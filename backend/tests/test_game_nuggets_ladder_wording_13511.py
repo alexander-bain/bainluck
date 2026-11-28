@@ -1109,3 +1109,358 @@ def test_singular_and_plural_subject_verb_agreement_and_player_control():
 )
 def test_legacy_jargon_claims_are_rejected_by_match_claim_template(legacy_claim: str):
     assert match_claim_template(legacy_claim) is None
+
+
+def test_headshotless_player_named_after_opposing_city_stays_in_players():
+    now = datetime(2026, 11, 28, 16, 0, tzinfo=timezone.utc)
+
+    # 1. Eagles TE Dallas Goedert (typed player, no headshot) in Eagles at Cowboys
+    eagles_event = {
+        "event_id": 15184699,
+        "home_team": "Dallas Cowboys",
+        "away_team": "Philadelphia Eagles",
+        "sport": "americanfootball_nfl",
+        "status": "scheduled",
+        "commence_time": (now + timedelta(hours=3)).isoformat(),
+    }
+    typed_res = rank_game_nuggets(
+        event_info=eagles_event,
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9101,
+                    "player": {"key": "dallas goedert", "name": "Dallas Goedert"},
+                    "player_headshot": None,
+                    "player_team": "away",
+                    "stat": {"key": "receiving_yards", "label": "Receiving Yards"},
+                    "line": {"kind": "count_at_least", "value": 40, "label": "40+"},
+                    "over_probability": 0.56,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                }
+            ]
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    assert [n["kind"] for n in typed_res["nuggets"]] == ["players"]
+    assert typed_res["nuggets"][0]["subject"]["name"] == "Dallas Goedert"
+    assert typed_res["nuggets"][0]["claim"] == "Dallas Goedert has 40 or more receiving yards"
+    assert match_claim_template(typed_res["nuggets"][0]["claim"]) is not None
+
+    # Untyped player whose name contains Dallas without a team marker or "Team " prefix stays in players
+    untyped_res = rank_game_nuggets(
+        event_info=eagles_event,
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9102,
+                    "market_name": "Dallas Goedert 40+ Receiving Yards",
+                    "outcome_name": "Over",
+                    "threshold": 40.0,
+                    "over_probability": 0.56,
+                    "player": None,
+                    "stat": None,
+                    "line": None,
+                    "observed_at": _fresh_ts(now),
+                }
+            ]
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    assert [n["kind"] for n in untyped_res["nuggets"]] == ["players"]
+    assert untyped_res["nuggets"][0]["claim"] == "Dallas Goedert has 40 or more receiving yards"
+
+    # 2. P.J. Washington (no headshot) against Washington Wizards stays in players
+    wizards_res = rank_game_nuggets(
+        event_info={
+            "event_id": 15184700,
+            "home_team": "Washington Wizards",
+            "away_team": "Dallas Mavericks",
+            "sport": "basketball_nba",
+            "status": "scheduled",
+            "commence_time": (now + timedelta(hours=3)).isoformat(),
+        },
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9103,
+                    "player": {"key": "pj washington", "name": "P.J. Washington"},
+                    "player_headshot": None,
+                    "stat": {"key": "rebounds", "label": "Rebounds"},
+                    "line": {"kind": "count_at_least", "value": 8, "label": "8+"},
+                    "over_probability": 0.54,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                }
+            ]
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    assert [n["kind"] for n in wizards_res["nuggets"]] == ["players"]
+    assert wizards_res["nuggets"][0]["subject"]["name"] == "P.J. Washington"
+    assert wizards_res["nuggets"][0]["claim"] == "P.J. Washington grabs 8 or more rebounds"
+
+    # 3. Defender named Milan (no headshot) against AC Milan stays in players
+    milan_res = rank_game_nuggets(
+        event_info={
+            "event_id": 15184701,
+            "home_team": "AC Milan",
+            "away_team": "Inter Milan",
+            "sport": "soccer_italy_serie_a",
+            "status": "scheduled",
+            "commence_time": (now + timedelta(hours=3)).isoformat(),
+        },
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9104,
+                    "player": {"key": "milan skrinjar", "name": "Milan"},
+                    "player_headshot": None,
+                    "stat": {"key": "goals", "label": "Goals"},
+                    "line": {"kind": "count_at_least", "value": 1, "label": "1+"},
+                    "over_probability": 0.44,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                }
+            ]
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    assert [n["kind"] for n in milan_res["nuggets"]] == ["players"]
+    assert milan_res["nuggets"][0]["subject"]["name"] == "Milan"
+    assert milan_res["nuggets"][0]["claim"] == "Milan scores a goal"
+
+    # 4. Defense: untyped team_subject marker without "Team " prefix still routes to teams
+    team_marker_res = rank_game_nuggets(
+        event_info=eagles_event,
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9105,
+                    "market_name": "Eagles vs Cowboys: Rushing Yards",
+                    "outcome_name": "Eagles: 100+",
+                    "threshold": 100.0,
+                    "over_probability": 0.55,
+                    "player": None,
+                    "typing_refusal": "team_subject",
+                    "observed_at": _fresh_ts(now),
+                }
+            ]
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    assert [n["kind"] for n in team_marker_res["nuggets"]] == ["teams"]
+    assert team_marker_res["nuggets"][0]["claim"] == "Philadelphia Eagles rush for 100 or more yards"
+
+
+def test_dst_touchdown_rows_never_emit_team_scores_touchdown():
+    now = datetime(2026, 11, 28, 16, 0, tzinfo=timezone.utc)
+    seahawks_event = {
+        "event_id": 15184634,
+        "home_team": "San Francisco 49ers",
+        "away_team": "Seattle Seahawks",
+        "sport": "americanfootball_nfl",
+        "status": "scheduled",
+        "commence_time": (now + timedelta(hours=3)).isoformat(),
+    }
+    res = rank_game_nuggets(
+        event_info=seahawks_event,
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9201,
+                    "market_name": "SEA vs SF D/ST Touchdown",
+                    "outcome_name": "SEA Seahawks D/ST: 1+",
+                    "player": {"key": "sea seahawks d/st", "name": "SEA Seahawks D/ST"},
+                    "player_headshot": None,
+                    "stat": {"key": "touchdowns", "label": "Touchdowns"},
+                    "line": {"kind": "count_at_least", "value": 1, "label": "1+"},
+                    "threshold": 1.0,
+                    "over_probability": 0.48,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                },
+                {
+                    "_market_id": 9202,
+                    "market_name": "SEA vs SF D/ST Touchdown",
+                    "outcome_name": "SF 49ers D/ST: 1+",
+                    "player": {"key": "sf 49ers d/st", "name": "SF 49ers D/ST"},
+                    "player_headshot": None,
+                    "stat": {"key": "touchdowns", "label": "Touchdowns"},
+                    "line": {"kind": "count_at_least", "value": 1, "label": "1+"},
+                    "threshold": 1.0,
+                    "over_probability": 0.46,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                },
+                {
+                    "_market_id": 9203,
+                    "market_name": "Seattle Seahawks DST: 1+ Touchdowns",
+                    "outcome_name": "SEA Seahawks DST: 1+",
+                    "player": None,
+                    "over_probability": 0.45,
+                    "observed_at": _fresh_ts(now),
+                },
+            ],
+            "other": [
+                {
+                    "_market_id": 9204,
+                    "market_name": "Touchdown: Seahawks DST",
+                    "outcome_name": "Seahawks DST",
+                    "probability": 0.44,
+                    "observed_at": _fresh_ts(now),
+                }
+            ],
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    assert res["nuggets"] == []
+    assert res["excluded_counts"]["unreadable_claim"] >= 3
+
+
+def test_singular_goal_assist_point_and_period_goal_wording():
+    now = datetime(2026, 11, 28, 16, 0, tzinfo=timezone.utc)
+    nhl_res = rank_game_nuggets(
+        event_info={
+            "event_id": 991009,
+            "home_team": "Edmonton Oilers",
+            "away_team": "Calgary Flames",
+            "sport": "icehockey_nhl",
+            "status": "scheduled",
+            "commence_time": (now + timedelta(hours=2)).isoformat(),
+        },
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9301,
+                    "player": {"key": "connor mcdavid", "name": "Connor McDavid"},
+                    "stat": {"key": "goals", "label": "Goals"},
+                    "line": {"kind": "count_at_least", "value": 1, "label": "1+"},
+                    "over_probability": 0.52,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                },
+                {
+                    "_market_id": 9302,
+                    "player": {"key": "leon draisaitl", "name": "Leon Draisaitl"},
+                    "stat": {"key": "assists", "label": "Assists"},
+                    "line": {"kind": "total", "value": 0.5, "label": "0.5"},
+                    "over_probability": 0.61,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                },
+                {
+                    "_market_id": 9303,
+                    "player": {"key": "zach hyman", "name": "Zach Hyman"},
+                    "stat": {"key": "points", "label": "Points"},
+                    "line": {"kind": "count_at_least", "value": 1, "label": "1+"},
+                    "over_probability": 0.62,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                },
+            ],
+            "period_markets": [
+                {
+                    "_market_id": 9305,
+                    "market_name": "Flames vs. Oilers: 1P O/U 0.5",
+                    "outcome_name": "Over",
+                    "period": "1P",
+                    "threshold": 0.5,
+                    "probability": 0.64,
+                    "observed_at": _fresh_ts(now),
+                }
+            ],
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    nhl_by_mid = {n["source_market_id"]: n for n in nhl_res["nuggets"]}
+    assert nhl_by_mid[9301]["claim"] == "Connor McDavid scores a goal"
+    assert nhl_by_mid[9302]["claim"] == "Leon Draisaitl has an assist"
+    assert nhl_by_mid[9303]["claim"] == "Zach Hyman scores a point"
+    assert nhl_by_mid[9305]["claim"] == "A goal in the first period"
+
+    plural_prop_res = rank_game_nuggets(
+        event_info={
+            "event_id": 991011,
+            "home_team": "Edmonton Oilers",
+            "away_team": "Calgary Flames",
+            "sport": "icehockey_nhl",
+            "status": "scheduled",
+            "commence_time": (now + timedelta(hours=2)).isoformat(),
+        },
+        game_markets={
+            "player_props": [
+                {
+                    "_market_id": 9304,
+                    "player": {"key": "leon draisaitl", "name": "Leon Draisaitl"},
+                    "stat": {"key": "goals", "label": "Goals"},
+                    "line": {"kind": "count_at_least", "value": 2, "label": "2+"},
+                    "over_probability": 0.36,
+                    "side": "over",
+                    "observed_at": _fresh_ts(now),
+                },
+            ]
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    assert plural_prop_res["nuggets"][0]["claim"] == "Leon Draisaitl scores 2 or more goals"
+
+    soccer_res = rank_game_nuggets(
+        event_info={
+            "event_id": 991010,
+            "home_team": "Atlético Madrid",
+            "away_team": "Viking FK",
+            "sport": "soccer_uefa_champs_league",
+            "status": "scheduled",
+            "commence_time": (now + timedelta(hours=2)).isoformat(),
+        },
+        game_markets={
+            "team_totals": [
+                {
+                    "_market_id": 9306,
+                    "team_name": "Atlético Madrid",
+                    "team_side": "home",
+                    "threshold": 0.5,
+                    "over_probability": 0.66,
+                    "observed_at": _fresh_ts(now),
+                }
+            ],
+            "period_markets": [
+                {
+                    "_market_id": 9307,
+                    "market_name": "Atlético Madrid vs. Viking FK: 1H O/U 0.5",
+                    "outcome_name": "Over",
+                    "period": "1H",
+                    "threshold": 0.5,
+                    "probability": 0.68,
+                    "observed_at": _fresh_ts(now),
+                }
+            ],
+        },
+        related_futures={},
+        team_progression={},
+        now=now,
+    )
+    soccer_by_mid = {n["source_market_id"]: n for n in soccer_res["nuggets"]}
+    assert soccer_by_mid[9306]["claim"] == "Atlético Madrid scores a goal"
+    assert soccer_by_mid[9307]["claim"] == "A goal in the first half"
+
+    for n in [*nhl_res["nuggets"], *plural_prop_res["nuggets"], *soccer_res["nuggets"]]:
+        assert "1 or more" not in n["claim"]
+        assert match_claim_template(n["claim"]) is not None, n["claim"]

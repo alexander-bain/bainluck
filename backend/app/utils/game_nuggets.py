@@ -298,6 +298,27 @@ _MALFORMED_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DST_LABEL_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:"
+    r"d\s*/\s*st"
+    r"|d_st"
+    r"|dst"
+    r"|defen(?:se|ce|sive)\s*(?:/|and|or|&)\s*special\s+teams?"
+    r"|special\s+teams?"
+    r"|defen(?:se|ce|sive)\s+touchdowns?"
+    r"|defen(?:se|ce)"
+    r")(?:[^a-z0-9]|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_dst_label(*values: Any) -> bool:
+    """True when any label denotes defense / special teams rather than a named player or full team."""
+    return any(
+        isinstance(val, str) and bool(_DST_LABEL_RE.search(val))
+        for val in values
+    )
+
 CLAIM_TEMPLATES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "total_ou_line",
@@ -320,13 +341,14 @@ CLAIM_TEMPLATES: tuple[tuple[str, re.Pattern[str]], ...] = (
             rf"^{_CLAIM_ENTITY_RE}\s+(?:"
             rf"pass(?:es)?\s+for\s+(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+yards|"
             rf"rush(?:es)?\s+for\s+(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+yards|"
-            rf"(?:have|has)\s+(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+"
-            rf"(?:receiving\s+yards|receptions|assists|[a-z][a-z\s-]{{1,24}}\s+yards)|"
+            rf"(?:have|has)\s+(?:an\s+assist|"
+            rf"(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+"
+            rf"(?:receiving\s+yards|receptions|assists|[a-z][a-z\s-]{{1,24}}\s+yards))|"
             rf"totals?\s+(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+"
             rf"(?:passing\s+and\s+rushing|rushing\s+and\s+receiving)\s+yards|"
             rf"throws?\s+(?:an?\s+(?:passing\s+touchdown|interception)|"
             rf"(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+(?:passing\s+touchdowns?|interceptions?))|"
-            rf"scores?\s+(?:a\s+(?:rushing\s+|receiving\s+)?touchdown|"
+            rf"scores?\s+(?:a\s+(?:(?:rushing\s+|receiving\s+)?touchdown|goal|point)|"
             rf"(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+"
             rf"(?:(?:rushing\s+|receiving\s+)?touchdowns?|points|goals))|"
             rf"completes?\s+(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+passes|"
@@ -355,15 +377,17 @@ CLAIM_TEMPLATES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "team_total_line",
         re.compile(
             rf"^{_CLAIM_ENTITY_RE}\s+scores?\s+"
+            rf"(?:a\s+(?:goal|run|point)|"
             rf"(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:more|fewer)\s+than\s+{_CLAIM_NUM_RE})\s+"
-            rf"{_CLAIM_UNIT_RE}{_CLAIM_MOVE_OPT_RE}$"
+            rf"{_CLAIM_UNIT_RE}){_CLAIM_MOVE_OPT_RE}$"
         ),
     ),
     (
         "period_total_line",
         re.compile(
-            rf"^(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:More|Fewer)\s+than\s+{_CLAIM_NUM_RE})"
-            rf"\s+{_CLAIM_UNIT_RE}\s+{_CLAIM_PERIOD_IN_RE}{_CLAIM_MOVE_OPT_RE}$"
+            rf"^(?:A\s+(?:goal|run|point)|"
+            rf"(?:{_CLAIM_NUM_RE}\s+or\s+(?:more|fewer)|(?:More|Fewer)\s+than\s+{_CLAIM_NUM_RE})"
+            rf"\s+{_CLAIM_UNIT_RE})\s+{_CLAIM_PERIOD_IN_RE}{_CLAIM_MOVE_OPT_RE}$"
         ),
     ),
     (
@@ -1231,6 +1255,8 @@ def _plain_oddity_claim(
 
     # Touchdown scorer markets ("1st Touchdown: Mike Gesicki", "Chase Brown: Anytime Touchdown")
     if "touchdown" in low_m or "touchdown" in low_o or "first td" in low_m:
+        if _is_dst_label(mname, oname):
+            return None
         if "team first td" in low_m or re.search(
             r"\b(?:1st|first)\s+(?!touchdown\b)[a-z0-9'.-]+\s+touchdown\b", low_m
         ):
@@ -1410,6 +1436,13 @@ def _quantity_phrase(
     return f"more than {n_s}"
 
 
+_SINGULAR_TOTAL_UNITS: dict[str, str] = {
+    "goals": "goal",
+    "runs": "run",
+    "points": "point",
+}
+
+
 def _format_over_under_total_claim(
     threshold_str: str,
     unit: str,
@@ -1421,6 +1454,9 @@ def _format_over_under_total_claim(
     qty = _quantity_phrase(threshold_str, is_under=is_under, is_at_least_count=False)
     if not qty:
         return ""
+    if not is_total and qty == "1 or more" and unit in _SINGULAR_TOTAL_UNITS:
+        singular_unit = _SINGULAR_TOTAL_UNITS[unit]
+        return " ".join(p for p in (f"A {singular_unit}", suffix) if p).strip()
     if qty.startswith(("more ", "fewer ")):
         qty = qty[0].upper() + qty[1:]
     parts = [qty]
@@ -1443,6 +1479,8 @@ def _format_team_total_claim(
     if not qty or not team_name:
         return ""
     verb = "score" if _subject_is_plural_team(team_name) else "scores"
+    if qty == "1 or more" and unit in _SINGULAR_TOTAL_UNITS:
+        return f"{team_name} {verb} a {_SINGULAR_TOTAL_UNITS[unit]}"
     return f"{team_name} {verb} {qty} {unit}"
 
 
@@ -1466,7 +1504,7 @@ def _format_player_prop_expectation(
     def v(plural_form: str, singular_form: str) -> str:
         return plural_form if is_plural else singular_form
 
-    is_exact_one = num_str == "1" and not is_under and is_at_least_count
+    is_one_or_more = qty == "1 or more"
     if clean_stat_key == "passing_yards":
         return f"{subject_name} {v('pass', 'passes')} for {qty} yards"
     if clean_stat_key == "rushing_yards":
@@ -1478,19 +1516,19 @@ def _format_player_prop_expectation(
     if clean_stat_key in ("rushing_and_receiving_yards", "rushing_receiving_yards"):
         return f"{subject_name} {v('total', 'totals')} {qty} rushing and receiving yards"
     if clean_stat_key == "passing_touchdowns":
-        if is_exact_one:
+        if is_one_or_more:
             return f"{subject_name} {v('throw', 'throws')} a passing touchdown"
         return f"{subject_name} {v('throw', 'throws')} {qty} passing touchdowns"
     if clean_stat_key == "rushing_touchdowns":
-        if is_exact_one:
+        if is_one_or_more:
             return f"{subject_name} {v('score', 'scores')} a rushing touchdown"
         return f"{subject_name} {v('score', 'scores')} {qty} rushing touchdowns"
     if clean_stat_key == "receiving_touchdowns":
-        if is_exact_one:
+        if is_one_or_more:
             return f"{subject_name} {v('score', 'scores')} a receiving touchdown"
         return f"{subject_name} {v('score', 'scores')} {qty} receiving touchdowns"
     if clean_stat_key == "touchdowns":
-        if is_exact_one:
+        if is_one_or_more:
             return f"{subject_name} {v('score', 'scores')} a touchdown"
         return f"{subject_name} {v('score', 'scores')} {qty} touchdowns"
     if clean_stat_key == "receptions":
@@ -1498,18 +1536,26 @@ def _format_player_prop_expectation(
     if clean_stat_key in ("completions", "passing_completions"):
         return f"{subject_name} {v('complete', 'completes')} {qty} passes"
     if clean_stat_key in ("interceptions", "passing_interceptions"):
-        if is_exact_one:
+        if is_one_or_more:
             return f"{subject_name} {v('throw', 'throws')} an interception"
         return f"{subject_name} {v('throw', 'throws')} {qty} interceptions"
     if clean_stat_key == "three_pointers":
-        if is_exact_one:
+        if is_one_or_more:
             return f"{subject_name} {v('make', 'makes')} a three-pointer"
         return f"{subject_name} {v('make', 'makes')} {qty} three-pointers"
-    if clean_stat_key in ("points", "goals"):
-        return f"{subject_name} {v('score', 'scores')} {qty} {clean_stat_key}"
+    if clean_stat_key == "goals":
+        if is_one_or_more:
+            return f"{subject_name} {v('score', 'scores')} a goal"
+        return f"{subject_name} {v('score', 'scores')} {qty} goals"
+    if clean_stat_key == "points":
+        if is_one_or_more:
+            return f"{subject_name} {v('score', 'scores')} a point"
+        return f"{subject_name} {v('score', 'scores')} {qty} points"
     if clean_stat_key == "rebounds":
         return f"{subject_name} {v('grab', 'grabs')} {qty} rebounds"
     if clean_stat_key == "assists":
+        if is_one_or_more:
+            return f"{subject_name} {v('have', 'has')} an assist"
         return f"{subject_name} {v('have', 'has')} {qty} assists"
     if clean_stat_key in ("strikeouts", "hits", "saves", "blocks", "steals", "shots"):
         return f"{subject_name} {v('record', 'records')} {qty} {clean_stat_key}"
@@ -1884,8 +1930,21 @@ def _extract_candidates(
             continue
 
         mname_after_matchup = _strip_matchup_prefix(str(row.get("market_name") or ""))
-        resolved_team_name = _resolve_known_team(
-            player_name, home_team=home_team, away_team=away_team
+        if _is_dst_label(
+            player_name,
+            row.get("outcome_name"),
+            mname_after_matchup,
+            stat_label,
+            stat_key,
+        ):
+            excluded["unreadable_claim"] += 1
+            continue
+
+        has_typed_player = isinstance(player_field, Mapping) and bool(
+            str(player_field.get("name") or "").strip()
+        )
+        has_team_subject_marker = (
+            str(row.get("typing_refusal") or "").strip().lower() == "team_subject"
         )
         has_team_stat_prefix = bool(
             stat_key.startswith("team_")
@@ -1893,8 +1952,8 @@ def _extract_candidates(
             or re.match(r"^team\s+", mname_after_matchup, re.IGNORECASE)
         )
         is_team_stat = bool(
-            not row.get("player_headshot")
-            and (has_team_stat_prefix or resolved_team_name is not None)
+            not has_typed_player
+            and (has_team_subject_marker or has_team_stat_prefix)
         )
         raw_canonical_stat = _canonical_player_stat_key(stat_key or stat_label)
         canonical_stat = (
