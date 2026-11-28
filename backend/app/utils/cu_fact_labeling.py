@@ -60,7 +60,7 @@ PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
         "typical_breadth": (1, 2),
         "explanation": (
             "A city weather forecast has no named person, team, company, bill, or country, so choose None of these "
-            "(a place smaller than a country goes under Where). It happens on one calendar day (2026-11-28) and covers one city (Local)."
+            "(a place smaller than a country goes under Where). The day is printed right on the card (Nov 28, 2026) and it covers one city (Local)."
         ),
     },
     {
@@ -72,7 +72,7 @@ PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
         "typical_stakes": (2, 3),
         "typical_breadth": (2, 3),
         "explanation": (
-            "Pick the team (San Jose Sharks), not the competition. Making the playoffs spans a season rather than one day "
+            "Pick the team (San Jose Sharks), not the competition. Qualifying for the 2026-27 playoffs spans the entire NHL regular season rather than one day "
             "(No single day), and a team in a US national league (NHL) belongs under US (nationwide), not Local."
         ),
     },
@@ -86,7 +86,8 @@ PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
         "typical_breadth": (1, 2),
         "explanation": (
             "When an election market lists only party choices and no named candidates, choose None of these. "
-            "US general Election Day is Nov 7, 2028 (Kalshi settles months later in May 2029), and a state legislative district is Local."
+            "Vermont's general election is fixed by law for the first Tuesday after the first Monday in November — Nov 7, 2028 "
+            "(Kalshi settles months later on May 7, 2029) — and a state legislative district is Local."
         ),
     },
     {
@@ -98,21 +99,22 @@ PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
         "typical_stakes": (4, 5),
         "typical_breadth": (3, 5),
         "explanation": (
-            "Include both Israel and Iran. Phrases like 'through November 30' describe a window rather than one day "
-            "(No single day), and a ceasefire between nations is Global (multiple countries)."
+            "Include both Israel and Iran. Phrases on the card like 'through November 30' describe a multi-day window rather than one day "
+            "(No single day), and a ceasefire between two countries is Global (multiple countries)."
         ),
     },
     {
         "market_id": 71609185,
         "subjects": {"selection_kind": "candidate", "selected": ["Marvell"]},
         "accepted_subject_sets": (("Marvell",), ("MRVL",), ("Marvell", "MRVL")),
-        "event_date": {"mode": "cannot_tell", "value": None},
+        "event_date": {"mode": "date", "value": "2026-12-01"},
         "geography": "us",
         "typical_stakes": (2, 3),
         "typical_breadth": (2, 3),
         "explanation": (
-            "Earnings happen on one day, so it is not 'No single day' — yet neither the card nor the venue date (Dec 1 settlement) "
-            "proves the release day unless the Polymarket page names it. Choose Cannot tell when readable sources still do not settle the day."
+            "Pick Marvell (no need to add the ticker). Marvell's Nov 6, 2026 Investor Relations press release announced Q3 FY27 earnings for Dec 1, 2026 — "
+            "here Polymarket's settlement date happens to match the real day, and the rule is to confirm it from a public source rather than assume it. "
+            "A US-listed company's quarterly earnings report belongs under US (nationwide)."
         ),
     },
 )
@@ -1464,6 +1466,31 @@ def build_venue_market_link(
     }
 
 
+_EVENT_DATE_NOT_KNOWN_TOKENS: frozenset[str] = frozenset({
+    EVENT_DATE_CANNOT_TELL,
+    "unknown",
+    "not_sure",
+    "not sure",
+    "idk",
+    "unsure",
+    "abstain",
+})
+
+_MONTH_SHORT: tuple[str, ...] = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+
+def _normalize_date_score_token(value: str | None) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if len(text) >= 10 and _DATE_RE.match(text[:10]):
+        return text[:10]
+    return text
+
+
 def score_event_date_against_key(
     gold_event_date: str | None,
     writer_event_date: str | None,
@@ -1471,17 +1498,28 @@ def score_event_date_against_key(
     """Compare a writer event_date against the resolved human key per the 472: A matching rule.
 
     - Resolved ``cannot_tell``: a writer claiming a specific day is scored wrong
-      (an invented day), while leaving it blank / null / ``cannot_tell`` is right.
+      (an invented day), while leaving it blank / null / ``cannot_tell`` / not-known is right.
     - Resolved ``None`` (``No single day``): right iff writer returns ``None`` or blank.
     - Specific ``YYYY-MM-DD``: right on exact normalized match.
     """
-    gold = (gold_event_date or "").strip()
-    writer = (writer_event_date or "").strip()
+    gold = _normalize_date_score_token(gold_event_date)
+    writer = _normalize_date_score_token(writer_event_date)
     if gold.lower() == EVENT_DATE_CANNOT_TELL:
-        return writer == "" or writer.lower() == EVENT_DATE_CANNOT_TELL
+        return writer == "" or writer.lower() in _EVENT_DATE_NOT_KNOWN_TOKENS
     if not gold:
         return writer == ""
     return writer == gold
+
+
+def _format_plain_calendar_date(raw: str) -> str:
+    text = str(raw or "").strip()
+    if len(text) >= 10 and _DATE_RE.match(text[:10]):
+        yr, mo, dy = text[:10].split("-")
+        m_idx = int(mo) - 1
+        d_num = int(dy)
+        if 0 <= m_idx < len(_MONTH_SHORT) and 1 <= d_num <= 31:
+            return f"{_MONTH_SHORT[m_idx]} {d_num}, {int(yr)}"
+    return text
 
 
 def _format_subjects_label(subjects_answer: dict[str, Any] | None) -> str:
@@ -1501,7 +1539,9 @@ def _format_event_date_label(event_date_answer: str | None, no_single_day: bool)
         return "No single day"
     if str(event_date_answer or "").strip().lower() == EVENT_DATE_CANNOT_TELL:
         return "Cannot tell"
-    return str(event_date_answer or "Blank")
+    if not event_date_answer:
+        return "Blank"
+    return _format_plain_calendar_date(str(event_date_answer))
 
 
 def _format_geography_label(geography_answer: str | None) -> str:
@@ -1600,7 +1640,7 @@ def evaluate_practice_submission(
     fields = [
         {
             "field": "subjects",
-            "label": "Who or what is it about?",
+            "label": "Which named people, teams, companies or countries is it about?",
             "matched": subjects_ok,
             "your_answer": _format_subjects_label(user_subj),
             "right_answer": _format_subjects_label(gold_subj),

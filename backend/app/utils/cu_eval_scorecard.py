@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from app.utils.cu_event_facts import cu_event_facts
+from app.utils.cu_fact_labeling import EVENT_DATE_CANNOT_TELL, score_event_date_against_key
 from app.utils.cu_frame import NO_SUBJECT_MARKER, UNRESOLVED_PREFIX
 from app.utils.cu_junk_flags import cu_junk_flags
 
@@ -215,6 +216,17 @@ def classify_field_prediction(expected: Any, predicted: Any, spec: FieldSpec) ->
     """Return 'right', 'wrong', 'blank', or 'said_not_known' for one field cell."""
     if spec.kind == "entities":
         return _evaluate_entities(expected, predicted)[0]
+
+    if spec.kind == "date":
+        if score_event_date_against_key(expected, predicted):
+            return "right"
+        if _is_said_not_known(predicted, "date") or (
+            isinstance(predicted, str) and predicted.strip().lower() == EVENT_DATE_CANNOT_TELL
+        ):
+            return "said_not_known"
+        if _is_blank_value(predicted, "date"):
+            return "blank"
+        return "wrong"
 
     if _is_said_not_known(predicted, spec.kind):
         # If truth explicitly expects unknown/not_sure (e.g. unpriced liveness),

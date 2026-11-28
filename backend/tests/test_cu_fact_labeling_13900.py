@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -19,6 +20,7 @@ from app.utils.cu_fact_labeling import (
     DEFAULT_DATASET_PATHS,
     DEFAULT_REPEATABILITY_PATH,
     EVENT_DATE_CANNOT_TELL,
+    PRACTICE_CARD_BY_ID,
     PRACTICE_CARD_IDS,
     build_answer_key_bundle,
     build_answer_key_rows,
@@ -858,12 +860,29 @@ def test_live_datasets_and_real_score_sealed_route(monkeypatch):
         assert practice_body["practice_status"]["unlocked_sealed"] is False
         assert all(item["venue_url"] and item["venue_link_label"] for item in practice_body["items"])
 
-        # Sealed queue is locked until tester finishes all 5 practice cards.
+        # Sealed queue is locked until tester finishes all 5 practice cards (still locked at 4/5).
         sealed_locked = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "tester"})
         assert sealed_locked.status_code == 200
         locked_body = sealed_locked.json()
         assert locked_body["sealed_locked"] is True
         assert locked_body["items"] == []
+
+        partial_practice_rows = [
+            _sample_label(dataset_split="practice", market_id=mid, rater="tester", role="primary")
+            for mid in PRACTICE_CARD_IDS[:4]
+        ]
+        monkeypatch.setattr(
+            admin_cu_labeling,
+            "_db_rows_for_split",
+            AsyncMock(side_effect=lambda _db, split: partial_practice_rows if split == "practice" else []),
+        )
+        four_done_locked = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "tester"})
+        assert four_done_locked.status_code == 200
+        four_body = four_done_locked.json()
+        assert four_body["practice_status"]["completed"] == 4
+        assert four_body["practice_status"]["unlocked_sealed"] is False
+        assert four_body["sealed_locked"] is True
+        assert four_body["items"] == []
 
         # After saving all 5 practice cards for tester, sealed unlocks cleanly.
         completed_practice_rows = [
@@ -963,18 +982,50 @@ def test_cannot_tell_event_date_validation_agreement_tiebreak_and_scorecard():
     assert fact_disagreements(sub_a, sub_b) == []
     assert fact_disagreements(sub_a, sub_nsd) == ["event_date"]
 
-    # Resolved cannot_tell stays in the key as "cannot_tell" so a writer stating a specific day is scored wrong.
+    # Resolved cannot_tell stays in the key as "cannot_tell" so a writer stating a specific day is scored wrong,
+    # while blank / not-known tokens / "cannot_tell" are scored right through score_cu_eval_run.
     bundle = build_answer_key_bundle({}, [sub_a, sub_b], split="sealed")
     assert bundle["cannot_tell_event_date_count"] == 1
     assert len(bundle["rows"]) == 1
     assert bundle["rows"][0]["answers"]["event_date"] == EVENT_DATE_CANNOT_TELL
     assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, "2026-06-15") is False
     assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, None) is True
+    assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, "unknown") is True
     assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, EVENT_DATE_CANNOT_TELL) is True
     assert score_event_date_against_key(None, None) is True
     assert score_event_date_against_key(None, "2026-06-15") is False
     assert score_event_date_against_key("2028-11-07", "2028-11-07") is True
     assert score_event_date_against_key("2028-11-07", "2029-05-07") is False
+
+    from app.utils.cu_eval_scorecard import score_cu_eval_run
+
+    base_row = bundle["rows"][0]
+    for writer_val, expected_counts in (
+        (None, {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        ("", {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        ("unknown", {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        (EVENT_DATE_CANNOT_TELL, {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        ("2026-06-15", {"right": 0, "wrong": 1, "blank": 0, "said_not_known": 0, "total": 1}),
+    ):
+        scored = score_cu_eval_run(
+            [base_row],
+            [
+                {
+                    "market_id": 901,
+                    "profile": {
+                        "entities": [{"name": "Boston Celtics"}],
+                        "geography": "us",
+                        "event_date": writer_val,
+                        "stakes": 3,
+                        "breadth": 3,
+                    },
+                }
+            ],
+            as_of="2026-06-15",
+            dataset="sealed",
+        )
+        ev_field = next(f for f in scored["fields"] if f["field"] == "event_date")
+        assert ev_field["total"] == expected_counts, (writer_val, ev_field["total"])
 
 
 def test_sort_outcomes_for_display_numeric_buckets_thresholds_and_years():
@@ -1049,7 +1100,24 @@ def test_venue_market_link_variants_and_practice_round_feedback():
     practice_markets = load_practice_markets()
     assert [m["market_id"] for m in practice_markets] == list(PRACTICE_CARD_IDS)
 
+    marvell_key = PRACTICE_CARD_BY_ID[71609185]["event_date"]["value"]
+    assert marvell_key is not None
     feedback_ok = evaluate_practice_submission(
+        71609185,
+        {
+            "subjects_answer": {"selection_kind": "candidate", "selected": ["Marvell"]},
+            "event_date_answer": marvell_key,
+            "no_single_day": False,
+            "geography_answer": "us",
+        },
+    )
+    assert feedback_ok is not None
+    assert feedback_ok["all_facts_matched"] is True
+    assert feedback_ok["fields"][0]["label"] == "Which named people, teams, companies or countries is it about?"
+    assert feedback_ok["fields"][1]["your_answer"] == "Dec 1, 2026"
+    assert feedback_ok["fields"][1]["right_answer"] == "Dec 1, 2026"
+
+    feedback_cant_tell = evaluate_practice_submission(
         71609185,
         {
             "subjects_answer": {"selection_kind": "candidate", "selected": ["Marvell"]},
@@ -1058,15 +1126,64 @@ def test_venue_market_link_variants_and_practice_round_feedback():
             "geography_answer": "us",
         },
     )
-    assert feedback_ok is not None
-    assert feedback_ok["all_facts_matched"] is True
-    assert compute_practice_status(
+    assert feedback_cant_tell is not None
+    assert feedback_cant_tell["all_facts_matched"] is False
+    assert feedback_cant_tell["fields"][1]["matched"] is False
+    assert feedback_cant_tell["fields"][1]["right_answer"] == "Dec 1, 2026"
+
+    denver_key = PRACTICE_CARD_BY_ID[72559511]["event_date"]["value"]
+    denver_feedback = evaluate_practice_submission(
+        72559511,
+        {
+            "subjects_answer": {"selection_kind": "none_of_these", "selected": []},
+            "event_date_answer": denver_key,
+            "no_single_day": False,
+            "geography_answer": "local",
+        },
+    )
+    assert denver_feedback is not None
+    assert denver_feedback["all_facts_matched"] is True
+    assert denver_feedback["fields"][1]["your_answer"] == "Nov 28, 2026"
+    assert denver_feedback["fields"][1]["right_answer"] == "Nov 28, 2026"
+
+    iso_date_re = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+    for mid, card_spec in PRACTICE_CARD_BY_ID.items():
+        assert not iso_date_re.search(card_spec["explanation"]), (mid, card_spec["explanation"])
+        probe = evaluate_practice_submission(
+            mid,
+            {
+                "subjects_answer": card_spec["subjects"],
+                "event_date_answer": card_spec["event_date"].get("value")
+                or (EVENT_DATE_CANNOT_TELL if card_spec["event_date"]["mode"] == "cannot_tell" else None),
+                "no_single_day": card_spec["event_date"]["mode"] == "no_single_day",
+                "geography_answer": card_spec["geography"],
+            },
+        )
+        assert probe is not None and probe["all_facts_matched"] is True
+        assert probe["fields"][0]["label"] == "Which named people, teams, companies or countries is it about?"
+        for row in probe["fields"]:
+            assert not iso_date_re.search(row["your_answer"]), row
+            assert not iso_date_re.search(row["right_answer"]), row
+
+    status_four = compute_practice_status(
         [
             {"dataset_split": "practice", "market_id": mid, "rater": "  Alice  "}
-            for mid in PRACTICE_CARD_IDS[:3]
+            for mid in PRACTICE_CARD_IDS[:4]
         ],
         "alice",
-    )["completed"] == 3
+    )
+    assert status_four["completed"] == 4
+    assert status_four["unlocked_sealed"] is False
+
+    status_five = compute_practice_status(
+        [
+            {"dataset_split": "practice", "market_id": mid, "rater": "  Alice  "}
+            for mid in PRACTICE_CARD_IDS
+        ],
+        "alice",
+    )
+    assert status_five["completed"] == 5
+    assert status_five["unlocked_sealed"] is True
 
 
 def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feedback(monkeypatch):
@@ -1138,6 +1255,35 @@ def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feed
         )
         assert blocked.status_code == 403
         assert "5 practice cards" in blocked.json()["detail"]
+
+        # 4 completed practice cards still keeps sealed POST locked (5 required).
+        monkeypatch.setattr(
+            admin_cu_labeling,
+            "_db_rows_for_split",
+            AsyncMock(
+                return_value=[
+                    _sample_label(dataset_split="practice", market_id=mid, rater="Alice", role="primary")
+                    for mid in PRACTICE_CARD_IDS[:4]
+                ]
+            ),
+        )
+        blocked_at_four = client.post(
+            "/api/admin/cu-labeling/label",
+            json={
+                "dataset_split": "sealed",
+                "market_id": 68851041,
+                "rater": "Alice",
+                "role": "primary",
+                "subjects_answer": {"selection_kind": "candidate", "selected": ["Trump"]},
+                "event_date_answer": None,
+                "no_single_day": True,
+                "geography_answer": "us",
+                "stakes": 3,
+                "breadth": 4,
+            },
+        )
+        assert blocked_at_four.status_code == 403
+        assert "5 practice cards" in blocked_at_four.json()["detail"]
 
         monkeypatch.setattr(
             admin_cu_labeling,

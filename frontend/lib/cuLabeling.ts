@@ -393,10 +393,20 @@ export function formatPeerEventDate(
   noSingleDay: boolean
 ): string {
   if (noSingleDay) return "No single day";
-  if ((eventDateAnswer || "").trim().toLowerCase() === EVENT_DATE_CANNOT_TELL) {
+  const text = (eventDateAnswer || "").trim();
+  if (text.toLowerCase() === EVENT_DATE_CANNOT_TELL) {
     return "Cannot tell";
   }
-  return eventDateAnswer || "blank";
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (match) {
+    const year = Number(match[1]);
+    const monthIdx = Number(match[2]) - 1;
+    const day = Number(match[3]);
+    if (monthIdx >= 0 && monthIdx < MONTH_SHORT.length && day >= 1 && day <= 31) {
+      return `${MONTH_SHORT[monthIdx]} ${day}, ${year}`;
+    }
+  }
+  return text || "blank";
 }
 
 export function buildSubmissionPayload(params: {

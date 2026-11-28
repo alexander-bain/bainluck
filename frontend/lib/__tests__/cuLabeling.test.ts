@@ -125,5 +125,6 @@ describe("cuLabeling", () => {
     );
     expect(formatPeerEventDate("cannot_tell", false)).toBe("Cannot tell");
     expect(formatPeerEventDate(null, true)).toBe("No single day");
+    expect(formatPeerEventDate("2026-11-28", false)).toBe("Nov 28, 2026");
   });
 });

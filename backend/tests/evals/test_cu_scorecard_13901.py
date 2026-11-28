@@ -457,3 +457,34 @@ def test_matching_rules_for_entities_junk_flags_frame_and_taste_tolerance():
     table = format_scorecard_table(result)
     assert "Extra writer-only entity names (not counted wrong): 2" in table
     assert "Withheld taste fields (<80% agreement): oddity" in table
+
+
+def test_scorecard_cannot_tell_and_known_date_rules_via_score_cu_eval_run():
+    answers = [
+        {"market_id": 3001, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3002, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3003, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3004, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3005, "answers": {"event_date": "2028-11-07"}},
+        {"market_id": 3006, "answers": {"event_date": "2028-11-07"}},
+        {"market_id": 3007, "answers": {"event_date": "2028-11-07"}},
+        {"market_id": 3008, "answers": {"event_date": "2028-11-07"}},
+    ]
+    preds = [
+        {"market_id": 3001, "profile": {"event_date": None}},
+        {"market_id": 3002, "profile": {"event_date": "unknown"}},
+        {"market_id": 3003, "profile": {"event_date": "cannot_tell"}},
+        {"market_id": 3004, "profile": {"event_date": "2026-06-15"}},
+        {"market_id": 3005, "profile": {"event_date": None}},
+        {"market_id": 3006, "profile": {"event_date": "unknown"}},
+        {"market_id": 3007, "profile": {"event_date": "2029-05-07"}},
+        {"market_id": 3008, "profile": {"event_date": "2028-11-07"}},
+    ]
+
+    cannot_tell_res = score_cu_eval_run(answers[:4], preds[:4], as_of="2026-06-15", dataset="sealed")
+    ct_row = next(r for r in cannot_tell_res["fields"] if r["field"] == "event_date")
+    assert ct_row["total"] == {"right": 3, "wrong": 1, "blank": 0, "said_not_known": 0, "total": 4}
+
+    known_res = score_cu_eval_run(answers[4:], preds[4:], as_of="2026-06-15", dataset="sealed")
+    kd_row = next(r for r in known_res["fields"] if r["field"] == "event_date")
+    assert kd_row["total"] == {"right": 1, "wrong": 1, "blank": 1, "said_not_known": 1, "total": 4}

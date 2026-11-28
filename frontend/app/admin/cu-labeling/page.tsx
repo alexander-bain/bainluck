@@ -471,6 +471,11 @@ export default function CuFactLabelingPage() {
             </span>
           )}
         </div>
+        {split !== "practice" && (
+          <p className="text-xs text-text-secondary-strong">
+            Leave Queue and Role as they are unless the organizer asked you to change them.
+          </p>
+        )}
       </div>
 
       {showAgreement && agreement && (
@@ -1073,7 +1078,7 @@ export default function CuFactLabelingPage() {
                 Open the venue link above if needed, then quote the phrase or rule that settles the fact disagreement.
               </p>
               <p className="text-xs text-text-secondary">
-                <strong>Example:</strong> &quot;Venue rules say quarterly earnings release is Dec 3, 2026 → 2026-12-03.&quot;
+                <strong>Example:</strong> &quot;Venue rules say quarterly earnings release is Dec 3, 2026 → Dec 3, 2026.&quot;
               </p>
               <textarea
                 rows={3}
