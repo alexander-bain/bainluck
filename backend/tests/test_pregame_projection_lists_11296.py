@@ -191,9 +191,9 @@ def test_score_events_attaches_the_projection_after_the_current_pair():
     from app.routes import feed
 
     src = "".join(inspect.getsource(feed._score_events).split())
-    budget = "remaining_s=projection_budget_s()ifprojection_budget_selseNone,)"
+    budget = "remaining_s=projection_budget_s()ifprojection_budget_selseNone,"
     current = src.index("await_attach_card_projected_pairs(db,scored_items,events," + budget)
-    pregame = src.index("await_attach_pregame_projections(db,scored_items,events," + budget)
+    pregame = src.index("await_attach_pregame_projections(db,scored_items,events," + budget + ")")
     # Each call reads the budget when IT runs, so the second sees what the first left.
     assert current < pregame
     assert src.endswith("returnscored_items")

@@ -9,14 +9,25 @@ endpoint bypasses this module.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import itertools
+import json
 import logging
+import os
+import threading
+import time
+import weakref
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import and_, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager
 
 from app.models.models import Event, OddsSnapshot, Sport
@@ -116,6 +127,8 @@ class UnifiedGameReadBatch:
     folded_card_map: dict[int, _pd_mod.FoldedCardNumbers]
     odds_map: dict[int, dict[str, Any]]
     complete: bool = True
+    odds_complete: bool = True
+    odds_resolved: bool = False
 
 
 @dataclass(frozen=True)
@@ -150,6 +163,417 @@ def _is_sqlite_session(db: Any) -> bool:
         if getattr(dialect, "name", None) == "sqlite":
             return True
     return False
+
+
+def _is_postgres_session(db: Any) -> bool:
+    """Return True only when ``db`` is backed by an active PostgreSQL dialect."""
+    if not isinstance(db, AsyncSession):
+        return False
+    for candidate in (
+        db,
+        getattr(db, "_session", None),
+        getattr(db, "base", None),
+        getattr(db, "sync_session", None),
+    ):
+        bind = getattr(candidate, "bind", None) if candidate is not None else None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            return True
+    return False
+
+
+def _savepoint_ctx(db: Any, *, fault_tolerant: bool):
+    """Wrap fault-tolerant Postgres reads in a SAVEPOINT so caught errors do not
+    leave the caller's outer transaction aborted (``sqlalche.me/e/20/8s2b``).
+    """
+    if fault_tolerant and _is_postgres_session(db):
+        return db.begin_nested()
+    return nullcontext()
+
+
+# ── Non-live per-event L1 + Redis L2 latest-odds snapshot cache (#13573) ──────
+#
+# Caching sits inside ``load_unified_game_reads(..., include_odds=True)``, so it
+# covers every default multi-event PostgreSQL caller (`GET /api/feed`, search,
+# events list/live/highlights/rankings, leagues, teams, containers, tournaments,
+# March Madness, and `/api/feed/price-cards`) running `WITH RECURSIVE
+# odds_bookmakers`. Finished events' sportsbook consensus rarely moves and
+# scheduled games (>2m before start) poll every 2-60m and bump
+# ``win_probability_sources["betting"]`` / ``opening_*`` whenever consensus
+# changes. Caching ONLY non-live owner events (never live, starting-soon <=2m,
+# absorbed twins, custom query functions, or single-event `/api/events/{id}`)
+# cuts the cold candidate pool while keeping live/detail truth 100% direct.
+
+UNIFIED_ODDS_SNAPSHOT_CACHE_ENV = "UNIFIED_ODDS_SNAPSHOT_CACHE_ENABLED"
+UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV = "UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENABLED"
+UNIFIED_ODDS_CACHE_TTL_FINISHED_SECONDS = 600
+UNIFIED_ODDS_CACHE_TTL_SCHEDULED_SECONDS = 120
+_UNIFIED_ODDS_SCHEDULED_CUTOFF_SECONDS = 120
+_UNIFIED_ODDS_L1_MAX_ENTRIES = 1024
+_UNIFIED_ODDS_L2_PREFIX = "ugr_odds:v1"
+
+_ENGINE_NS_LOCK = threading.Lock()
+_ENGINE_NS_COUNTER = itertools.count(1)
+_ENGINE_NS_IDS: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+
+_ugr_l1_lock = threading.Lock()
+_ugr_l1_cache: OrderedDict[tuple[int, int, str, str], tuple[float, list[Any]]] = OrderedDict()
+
+
+def clear_unified_odds_snapshot_cache() -> None:
+    """Clear the process-local unified odds snapshot cache (tests)."""
+    with _ugr_l1_lock:
+        _ugr_l1_cache.clear()
+
+
+def unified_odds_snapshot_cache_enabled() -> bool:
+    """Rollback kill-switch for non-live unified odds caching. Defaults ON."""
+    raw = os.environ.get(UNIFIED_ODDS_SNAPSHOT_CACHE_ENV, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def unified_odds_snapshot_cache_shared_enabled() -> bool:
+    """Rollback switch for the Redis L2 tier. Defaults ON outside pytest."""
+    raw = os.environ.get(UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV)
+    if raw is None:
+        return "PYTEST_CURRENT_TEST" not in os.environ
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _session_bind_token(db: Any) -> int:
+    """Stable per-Engine token that cannot suffer ``id()`` address reuse across tests."""
+    if not isinstance(db, AsyncSession):
+        return 0
+    try:
+        bind = db.get_bind()
+    except Exception:
+        return 0
+    target = getattr(bind, "engine", bind)
+    if target is None:
+        return 0
+    try:
+        with _ENGINE_NS_LOCK:
+            token = _ENGINE_NS_IDS.get(target)
+            if token is None:
+                token = next(_ENGINE_NS_COUNTER)
+                _ENGINE_NS_IDS[target] = token
+            return token
+    except TypeError:
+        return id(target)
+
+
+def _float_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return float(value)
+    return float(value)
+
+
+def _iso_or_none(value: Any) -> str | None:
+    if not isinstance(value, datetime):
+        return None
+    dt_utc = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return dt_utc.isoformat()
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedOddsSnapshot:
+    """Session-detached copy of one ``OddsSnapshot`` row for L1/L2 caching."""
+
+    id: int | None
+    event_id: int
+    captured_at: datetime
+    bookmaker: str
+    home_moneyline: int | None = None
+    away_moneyline: int | None = None
+    home_spread: float | None = None
+    home_spread_odds: int | None = None
+    away_spread_odds: int | None = None
+    over_under: float | None = None
+    over_odds: int | None = None
+    under_odds: int | None = None
+    home_win_probability: float | None = None
+    away_win_probability: float | None = None
+    projected_home_score: float | None = None
+    projected_away_score: float | None = None
+    reading_count: int = 1
+    valid_until: datetime | None = None
+
+    @classmethod
+    def from_orm(cls, row: Any) -> _CachedOddsSnapshot:
+        captured = getattr(row, "captured_at")
+        if captured.tzinfo is None:
+            captured = captured.replace(tzinfo=timezone.utc)
+        valid_until = getattr(row, "valid_until", None)
+        if isinstance(valid_until, datetime) and valid_until.tzinfo is None:
+            valid_until = valid_until.replace(tzinfo=timezone.utc)
+        rc = getattr(row, "reading_count", 1)
+        return cls(
+            id=getattr(row, "id", None),
+            event_id=int(getattr(row, "event_id")),
+            captured_at=captured,
+            bookmaker=str(getattr(row, "bookmaker")),
+            home_moneyline=getattr(row, "home_moneyline", None),
+            away_moneyline=getattr(row, "away_moneyline", None),
+            home_spread=_float_or_none(getattr(row, "home_spread", None)),
+            home_spread_odds=getattr(row, "home_spread_odds", None),
+            away_spread_odds=getattr(row, "away_spread_odds", None),
+            over_under=_float_or_none(getattr(row, "over_under", None)),
+            over_odds=getattr(row, "over_odds", None),
+            under_odds=getattr(row, "under_odds", None),
+            home_win_probability=_float_or_none(getattr(row, "home_win_probability", None)),
+            away_win_probability=_float_or_none(getattr(row, "away_win_probability", None)),
+            projected_home_score=_float_or_none(getattr(row, "projected_home_score", None)),
+            projected_away_score=_float_or_none(getattr(row, "projected_away_score", None)),
+            reading_count=int(rc) if rc is not None else 1,
+            valid_until=valid_until if isinstance(valid_until, datetime) else None,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "event_id": self.event_id,
+            "captured_at": _iso_or_none(self.captured_at),
+            "bookmaker": self.bookmaker,
+            "home_moneyline": self.home_moneyline,
+            "away_moneyline": self.away_moneyline,
+            "home_spread": self.home_spread,
+            "home_spread_odds": self.home_spread_odds,
+            "away_spread_odds": self.away_spread_odds,
+            "over_under": self.over_under,
+            "over_odds": self.over_odds,
+            "under_odds": self.under_odds,
+            "home_win_probability": self.home_win_probability,
+            "away_win_probability": self.away_win_probability,
+            "projected_home_score": self.projected_home_score,
+            "projected_away_score": self.projected_away_score,
+            "reading_count": self.reading_count,
+            "valid_until": _iso_or_none(self.valid_until),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> _CachedOddsSnapshot | None:
+        if not isinstance(raw, dict):
+            return None
+        captured = _parse_iso_dt(raw.get("captured_at"))
+        event_id = raw.get("event_id")
+        bookmaker = raw.get("bookmaker")
+        if (
+            captured is None
+            or not isinstance(event_id, int)
+            or isinstance(event_id, bool)
+            or not isinstance(bookmaker, str)
+            or not bookmaker
+        ):
+            return None
+        return cls(
+            id=raw.get("id"),
+            event_id=event_id,
+            captured_at=captured,
+            bookmaker=bookmaker,
+            home_moneyline=raw.get("home_moneyline"),
+            away_moneyline=raw.get("away_moneyline"),
+            home_spread=raw.get("home_spread"),
+            home_spread_odds=raw.get("home_spread_odds"),
+            away_spread_odds=raw.get("away_spread_odds"),
+            over_under=raw.get("over_under"),
+            over_odds=raw.get("over_odds"),
+            under_odds=raw.get("under_odds"),
+            home_win_probability=raw.get("home_win_probability"),
+            away_win_probability=raw.get("away_win_probability"),
+            projected_home_score=raw.get("projected_home_score"),
+            projected_away_score=raw.get("projected_away_score"),
+            reading_count=int(raw.get("reading_count") or 1),
+            valid_until=_parse_iso_dt(raw.get("valid_until")),
+        )
+
+
+def _event_odds_cache_signature(ev: Any) -> str:
+    """Deterministic fingerprint of sportsbook-related Event columns so polls bust cache."""
+    wps = getattr(ev, "win_probability_sources", None)
+    betting = wps.get("betting") if isinstance(wps, dict) else None
+    if isinstance(betting, dict):
+        betting_sig: Any = (
+            betting.get("value"),
+            betting.get("away_value"),
+            betting.get("draw_value"),
+            betting.get("updated_at"),
+            betting.get("price_read_at"),
+        )
+    else:
+        betting_sig = betting
+    payload = {
+        "b": betting_sig,
+        "c": wps.get("betting_book_count") if isinstance(wps, dict) else None,
+        "oh": _float_or_none(getattr(ev, "opening_home_probability", None)),
+        "oa": _float_or_none(getattr(ev, "opening_away_probability", None)),
+        "ct": _iso_or_none(getattr(ev, "commence_time", None)),
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _event_odds_cache_policy(
+    ev: Any,
+    *,
+    clock_now: datetime,
+    ev_count: int,
+    owner_id: int | None,
+    eid: int,
+) -> tuple[int, str, str] | None:
+    """Return ``(ttl_s, status, signature)`` if eligible, else ``None`` (bypass cache)."""
+    if ev_count <= 1 or ev is None or owner_id != eid:
+        return None
+    status = str(getattr(ev, "status", None) or "").lower()
+    if status in ("completed", "closed", "suspended"):
+        ttl_s = UNIFIED_ODDS_CACHE_TTL_FINISHED_SECONDS
+    elif status == "scheduled":
+        ct = getattr(ev, "commence_time", None)
+        if not isinstance(ct, datetime):
+            return None
+        ct_utc = ct if ct.tzinfo else ct.replace(tzinfo=timezone.utc)
+        now_utc = clock_now if clock_now.tzinfo else clock_now.replace(tzinfo=timezone.utc)
+        if ct_utc <= now_utc + timedelta(seconds=_UNIFIED_ODDS_SCHEDULED_CUTOFF_SECONDS):
+            return None
+        ttl_s = UNIFIED_ODDS_CACHE_TTL_SCHEDULED_SECONDS
+    else:
+        return None
+    return ttl_s, status, _event_odds_cache_signature(ev)
+
+
+def _ugr_l1_get(key: tuple[int, int, str, str]) -> list[_CachedOddsSnapshot] | None:
+    now_mono = time.monotonic()
+    with _ugr_l1_lock:
+        entry = _ugr_l1_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, rows = entry
+        if now_mono >= expires_at:
+            _ugr_l1_cache.pop(key, None)
+            return None
+        _ugr_l1_cache.move_to_end(key)
+        return list(rows)
+
+
+def _ugr_l1_put(
+    key: tuple[int, int, str, str], rows: Sequence[_CachedOddsSnapshot], ttl_s: float
+) -> None:
+    ttl_val = float(ttl_s)
+    if ttl_val <= 0.0:
+        return
+    expires_at = time.monotonic() + ttl_val
+    stored = list(rows)
+    with _ugr_l1_lock:
+        _ugr_l1_cache[key] = (expires_at, stored)
+        _ugr_l1_cache.move_to_end(key)
+        while len(_ugr_l1_cache) > _UNIFIED_ODDS_L1_MAX_ENTRIES:
+            _ugr_l1_cache.popitem(last=False)
+
+
+def _ugr_l2_redis_key(eid: int, status: str, sig: str) -> str:
+    digest = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:12]
+    return f"{_UNIFIED_ODDS_L2_PREFIX}:{eid}:{status}:{digest}"
+
+
+def _ugr_l2_redis_client():
+    from app.tasks.redis_state import get_redis_client
+
+    return get_redis_client(socket_timeout=0.5, fast_fail=True)
+
+
+async def _ugr_l2_mget(
+    keys: Sequence[tuple[int, int, str, str]],
+) -> dict[tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]]:
+    if not keys or not unified_odds_snapshot_cache_shared_enabled():
+        return {}
+    try:
+        client = _ugr_l2_redis_client()
+        if client is None:
+            return {}
+        redis_keys = [_ugr_l2_redis_key(k[1], k[2], k[3]) for k in keys]
+        blobs = await asyncio.to_thread(client.mget, redis_keys)
+    except Exception:
+        logger.debug("unified_game_read L2 mget skipped", exc_info=True)
+        return {}
+
+    now_wall = time.time()
+    hits: dict[tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]] = {}
+    for key, blob in zip(keys, blobs or []):
+        if not blob:
+            continue
+        try:
+            raw = blob.decode("utf-8") if isinstance(blob, (bytes, bytearray)) else str(blob)
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                continue
+            exp_wall = parsed.get("expires_at")
+            rows_raw = parsed.get("rows")
+            if (
+                isinstance(exp_wall, bool)
+                or not isinstance(exp_wall, (int, float))
+                or not isinstance(rows_raw, list)
+            ):
+                continue
+            remaining_s = float(exp_wall) - now_wall
+            if remaining_s <= 0.0:
+                continue
+            snaps: list[_CachedOddsSnapshot] = []
+            valid = True
+            for item in rows_raw:
+                snap = _CachedOddsSnapshot.from_dict(item)
+                if snap is None:
+                    valid = False
+                    break
+                snaps.append(snap)
+            if valid:
+                hits[key] = (snaps, remaining_s)
+        except Exception:
+            logger.debug("unified_game_read L2 decode skipped", exc_info=True)
+    return hits
+
+
+async def _ugr_l2_mset(
+    items: Sequence[tuple[tuple[int, int, str, str], list[_CachedOddsSnapshot], int]],
+) -> None:
+    if not items or not unified_odds_snapshot_cache_shared_enabled():
+        return
+    try:
+        client = _ugr_l2_redis_client()
+        if client is None:
+            return
+
+        now_wall = time.time()
+
+        def _write() -> None:
+            pipe = client.pipeline(transaction=False)
+            for key, rows, ttl_s in items:
+                ttl_int = max(1, int(ttl_s))
+                payload = {
+                    "expires_at": now_wall + ttl_int,
+                    "rows": [r.to_dict() for r in rows],
+                }
+                pipe.set(
+                    _ugr_l2_redis_key(key[1], key[2], key[3]),
+                    json.dumps(payload, separators=(",", ":")),
+                    ex=ttl_int,
+                )
+            pipe.execute()
+
+        await asyncio.to_thread(_write)
+    except Exception:
+        logger.debug("unified_game_read L2 mset skipped", exc_info=True)
 
 
 def _positive_int(value: Any) -> int | None:
@@ -472,6 +896,8 @@ async def load_unified_game_reads(
 
     clock_now = now or datetime.now(timezone.utc)
     complete = True
+    odds_complete = True
+    odds_resolved = False
     runtime_absorbed_rows: dict[int, list[Any]] = {}
     fold_result = _empty_fold_result(ev_list)
 
@@ -479,9 +905,10 @@ async def load_unified_game_reads(
     if len(ev_list) == 1 and not collapse_in_page and include_same_league_external:
         ev0 = ev_list[0]
         try:
-            abs_rows, complete = await _serve_fold_mod.serve_fold_absorbed_rows_with_completeness(
-                db, ev0, keep_page_survivor=True
-            )
+            async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                abs_rows, complete = await _serve_fold_mod.serve_fold_absorbed_rows_with_completeness(
+                    db, ev0, keep_page_survivor=True
+                )
             if abs_rows:
                 runtime_absorbed_rows[int(ev0.id)] = abs_rows
         except Exception:
@@ -495,12 +922,13 @@ async def load_unified_game_reads(
     else:
         extras: list[Any] = []
         try:
-            extras, complete = await _fetch_external_candidates_batch(
-                db,
-                ev_list,
-                sport_key_fallback=sport_key,
-                include_same_league_external=include_same_league_external,
-            )
+            async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                extras, complete = await _fetch_external_candidates_batch(
+                    db,
+                    ev_list,
+                    sport_key_fallback=sport_key,
+                    include_same_league_external=include_same_league_external,
+                )
         except Exception:
             if not fault_tolerant_external:
                 raise
@@ -583,7 +1011,8 @@ async def load_unified_game_reads(
                 int(r.id) for r in abs_for_ev if _pd_mod.is_corner_flipped_absorbed(r)
             }
             try:
-                sources, rev = await rev_loader(db, ev, abs_for_ev)
+                async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                    sources, rev = await rev_loader(db, ev, abs_for_ev)
             except Exception:
                 if not fault_tolerant_external:
                     raise
@@ -616,7 +1045,8 @@ async def load_unified_game_reads(
 
             if include_series_fold_ids:
                 try:
-                    series_ids = await _pd_mod.folded_series_event_ids(db, eid, non_flipped_abs)
+                    async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                        series_ids = await _pd_mod.folded_series_event_ids(db, eid, non_flipped_abs)
                 except Exception:
                     if not fault_tolerant_external:
                         raise
@@ -683,7 +1113,8 @@ async def load_unified_game_reads(
     else:
         if fold_sources_fn is not None:
             try:
-                raw_sources_map = await fold_sources_fn(db, ev_list)
+                async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                    raw_sources_map = await fold_sources_fn(db, ev_list)
                 folded_card_map = {
                     eid: _pd_mod.FoldedCardNumbers(
                         win_probability_sources=srcs,
@@ -704,7 +1135,8 @@ async def load_unified_game_reads(
         else:
             card_loader = fold_card_fn or _pd_mod.folded_card_numbers_batch
             try:
-                folded_card_map = await card_loader(db, ev_list)
+                async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                    folded_card_map = await card_loader(db, ev_list)
             except Exception:
                 if not fault_tolerant_external:
                     raise
@@ -849,20 +1281,99 @@ async def load_unified_game_reads(
     if include_odds:
         with _stage_ctx("bookmaker_odds"):
             if odds_query_ids:
-                query_fn = odds_query_fn or _default_odds_query_fn()
-                raw_snapshots: list[Any] = []
-                try:
-                    raw_snapshots = await _fetch_odds_snapshots(
-                        db,
-                        odds_query_ids,
-                        query_fn,
-                        single_event=(len(ev_list) == 1),
-                    )
-                except Exception:
-                    if not fault_tolerant_odds:
-                        raise
-                    logger.exception("unified game read: odds snapshot lookup failed")
-                    raw_snapshots = []
+                default_query_fn = _default_odds_query_fn()
+                query_fn = odds_query_fn or default_query_fn
+                use_odds_cache = (
+                    _is_postgres_session(db)
+                    and query_fn is default_query_fn
+                    and unified_odds_snapshot_cache_enabled()
+                )
+                cached_snapshots: list[Any] = []
+                miss_cache_keys: dict[int, tuple[tuple[int, int, str, str], int]] = {}
+                uncached_ids: list[int] = []
+                if use_odds_cache:
+                    ev_by_id_pre = {
+                        int(e.id): e for e in ev_list if getattr(e, "id", None) is not None
+                    }
+                    bind_token = _session_bind_token(db)
+                    l2_candidates: list[tuple[int, tuple[int, int, str, str], int]] = []
+                    for qid in odds_query_ids:
+                        policy = _event_odds_cache_policy(
+                            ev_by_id_pre.get(qid),
+                            clock_now=clock_now,
+                            ev_count=len(ev_list),
+                            owner_id=owner_by_event_id.get(qid),
+                            eid=qid,
+                        )
+                        if policy is None:
+                            uncached_ids.append(qid)
+                            continue
+                        ttl_s, ev_status, sig = policy
+                        l1_key = (bind_token, qid, ev_status, sig)
+                        hit = _ugr_l1_get(l1_key)
+                        if hit is not None:
+                            cached_snapshots.extend(hit)
+                        else:
+                            l2_candidates.append((qid, l1_key, ttl_s))
+                    if l2_candidates:
+                        l2_hits = await _ugr_l2_mget([k for _, k, _ in l2_candidates])
+                        for qid, l1_key, ttl_s in l2_candidates:
+                            if l1_key in l2_hits:
+                                l2_rows, l2_remaining_s = l2_hits[l1_key]
+                                effective_ttl_s = min(float(ttl_s), l2_remaining_s)
+                                if effective_ttl_s > 0.0:
+                                    _ugr_l1_put(l1_key, l2_rows, effective_ttl_s)
+                                cached_snapshots.extend(l2_rows)
+                            else:
+                                miss_cache_keys[qid] = (l1_key, ttl_s)
+                                uncached_ids.append(qid)
+                else:
+                    uncached_ids = list(odds_query_ids)
+
+                fetched_snapshots: list[Any] = []
+                fetch_ok = True
+                if uncached_ids:
+                    try:
+                        async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_odds):
+                            fetched_snapshots = await _fetch_odds_snapshots(
+                                db,
+                                uncached_ids,
+                                query_fn,
+                                single_event=(len(ev_list) == 1),
+                            )
+                    except Exception:
+                        if not fault_tolerant_odds:
+                            raise
+                        logger.exception("unified game read: odds snapshot lookup failed")
+                        fetched_snapshots = []
+                        fetch_ok = False
+                        odds_complete = False
+
+                if fetch_ok:
+                    odds_resolved = True
+                    if use_odds_cache and miss_cache_keys:
+                        fetched_by_eid: dict[int, list[_CachedOddsSnapshot]] = {}
+                        for snap in fetched_snapshots:
+                            seid = getattr(snap, "event_id", None)
+                            if isinstance(seid, int) and seid in miss_cache_keys:
+                                fetched_by_eid.setdefault(seid, []).append(
+                                    _CachedOddsSnapshot.from_orm(snap)
+                                )
+                        to_l2: list[
+                            tuple[tuple[int, int, str, str], list[_CachedOddsSnapshot], int]
+                        ] = []
+                        for qid, (l1_key, ttl_s) in miss_cache_keys.items():
+                            rows_for_q = fetched_by_eid.get(qid, [])
+                            _ugr_l1_put(l1_key, rows_for_q, ttl_s)
+                            to_l2.append((l1_key, rows_for_q, ttl_s))
+                        if to_l2:
+                            await _ugr_l2_mset(to_l2)
+
+                raw_snapshots = (
+                    [*cached_snapshots, *fetched_snapshots]
+                    if cached_snapshots
+                    else fetched_snapshots
+                )
 
                 if on_stage is not None:
                     on_stage("event_odds_query")
@@ -938,8 +1449,10 @@ async def load_unified_game_reads(
                         "aggregated": aggregated,
                         "captured_at": latest_time,
                     }
-            elif on_stage is not None and ev_list:
-                on_stage("event_odds_query")
+            else:
+                odds_resolved = True
+                if on_stage is not None and ev_list:
+                    on_stage("event_odds_query")
 
         if include_recent_projections:
             with _stage_ctx("recent_lines"):
@@ -1004,6 +1517,8 @@ async def load_unified_game_reads(
         folded_card_map=folded_card_map,
         odds_map=odds_map,
         complete=complete,
+        odds_complete=odds_complete,
+        odds_resolved=odds_resolved,
     )
 
 

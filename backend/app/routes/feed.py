@@ -13240,6 +13240,7 @@ async def _score_events(
                     len(_unified_feed.fold_result.merged_sources),
                     _unified_feed.fold_result.dropped_ids[:20],
                 )
+            _mark_event_stage("unified_read")
         if _unified_feed is not None:
             _proven_absorbed_by_canonical = {
                 eid: read.absorbed_ids
@@ -14197,11 +14198,30 @@ async def _score_events(
         # above (see `card_projected_pair`). After the loop, so only cards that were
         # admitted are read. `projection_budget_s` is the request budget still left
         # (the events stage passes it), so the optional read is bounded inside it.
+        # Reuse owner-scoped snapshots already loaded by `load_unified_game_reads`
+        # so the feed build never executes `latest_odds_per_bookmaker_query` twice.
+        from app.utils.unified_game_read import UnifiedGameReadBatch
+
+        _preloaded_card_snaps: dict[int, list] | None = None
+        if (
+            isinstance(_unified_feed, UnifiedGameReadBatch)
+            and _unified_feed.odds_resolved
+            and _unified_feed.odds_complete
+        ):
+            _preloaded_card_snaps = {
+                eid: [
+                    s
+                    for s in read.latest_raw_snapshots
+                    if getattr(s, "event_id", None) == eid
+                ]
+                for eid, read in _unified_feed.by_id.items()
+            }
         await _attach_card_projected_pairs(
             db,
             scored_items,
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
+            preloaded_snapshots_by_event=_preloaded_card_snaps,
         )
         # #11296 — a finished card's pregame projection, by the same served status,
         # so no card carries both pairs, under its own bound inside what is left
@@ -14329,6 +14349,7 @@ async def _attach_card_projected_pairs(
     events: list,
     *,
     remaining_s: float | None = None,
+    preloaded_snapshots_by_event: dict[int, list] | None = None,
 ) -> None:
     """Add the detail page's projected pair to each scheduled/live game card.
 
@@ -14369,9 +14390,18 @@ async def _attach_card_projected_pairs(
     if not cards:
         return
     try:
-        pairs = await read_card_projected_pairs_bounded(
-            db, cards, timeout_ms=card_projection_read_timeout_ms(remaining_s)
-        )
+        timeout_ms = card_projection_read_timeout_ms(remaining_s)
+        if preloaded_snapshots_by_event is not None:
+            pairs = await read_card_projected_pairs_bounded(
+                db,
+                cards,
+                timeout_ms=timeout_ms,
+                preloaded_snapshots_by_event=preloaded_snapshots_by_event,
+            )
+        else:
+            pairs = await read_card_projected_pairs_bounded(
+                db, cards, timeout_ms=timeout_ms
+            )
     except Exception:  # noqa: BLE001 — see the docstring
         logger.exception("Feed: projected-pair read failed; cards keep no pair")
         return

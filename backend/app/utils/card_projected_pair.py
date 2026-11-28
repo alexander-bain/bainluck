@@ -672,19 +672,35 @@ async def _store_cached_scheduled_cards(
 
 
 async def _read_card_projected_pairs_uncached(
-    db: Any, wanted: dict[int, dict]
+    db: Any,
+    wanted: dict[int, dict],
+    *,
+    preloaded_snapshots_by_event: dict[int, list] | None = None,
 ) -> tuple[dict[int, dict], set[int]]:
     """Run the DB reads for ``wanted`` and return ``(pairs, errored_ids)``."""
     from app.routes.events import latest_odds_per_bookmaker_query
     from app.utils import recent_line_readings as _rl
 
     by_event: dict[int, list] = defaultdict(list)
-    for snap in (
-        (await db.execute(latest_odds_per_bookmaker_query(sorted(wanted))))
-        .scalars()
-        .all()
-    ):
-        by_event[snap.event_id].append(snap)
+    missing_ids: list[int] = []
+    if preloaded_snapshots_by_event is not None:
+        for eid in sorted(wanted):
+            if eid in preloaded_snapshots_by_event:
+                snaps = preloaded_snapshots_by_event[eid]
+                if snaps:
+                    by_event[eid].extend(snaps)
+            else:
+                missing_ids.append(eid)
+    else:
+        missing_ids = sorted(wanted)
+
+    if missing_ids:
+        for snap in (
+            (await db.execute(latest_odds_per_bookmaker_query(missing_ids)))
+            .scalars()
+            .all()
+        ):
+            by_event[snap.event_id].append(snap)
 
     # #12595: a scheduled card in scope takes its pair from recent line readings
     # (the same rule, the same function, as detail and search), so the card never
@@ -753,7 +769,11 @@ async def _read_card_projected_pairs_uncached(
 
 
 async def read_card_projected_pairs(
-    db: Any, cards: Iterable[dict], *, _use_cache: bool = True
+    db: Any,
+    cards: Iterable[dict],
+    *,
+    _use_cache: bool = True,
+    preloaded_snapshots_by_event: dict[int, list] | None = None,
 ) -> dict[int, dict]:
     """``{event_id: pair}`` for the cards that may carry one, in ONE statement.
 
@@ -768,6 +788,11 @@ async def read_card_projected_pairs(
     if not wanted:
         return {}
 
+    uncached_kwargs = (
+        {"preloaded_snapshots_by_event": preloaded_snapshots_by_event}
+        if preloaded_snapshots_by_event is not None
+        else {}
+    )
     use_cache = (
         _use_cache
         and isinstance(db, AsyncSession)
@@ -778,12 +803,14 @@ async def read_card_projected_pairs(
         if not uncached_cards:
             return cached_pairs
         uncached_wanted = {int(c["id"]): c for c in uncached_cards}
-        fresh_pairs, errored_ids = await _read_card_projected_pairs_uncached(db, uncached_wanted)
+        fresh_pairs, errored_ids = await _read_card_projected_pairs_uncached(
+            db, uncached_wanted, **uncached_kwargs
+        )
         await _store_cached_scheduled_cards(miss_keys, fresh_pairs, skip_ids=errored_ids)
         cached_pairs.update(fresh_pairs)
         return cached_pairs
 
-    pairs, _ = await _read_card_projected_pairs_uncached(db, wanted)
+    pairs, _ = await _read_card_projected_pairs_uncached(db, wanted, **uncached_kwargs)
     return pairs
 
 
@@ -791,7 +818,11 @@ _DEFAULT_READ_CARD_PROJECTED_PAIRS = read_card_projected_pairs
 
 
 async def read_card_projected_pairs_bounded(
-    db: Any, cards: list[dict], *, timeout_ms: int
+    db: Any,
+    cards: list[dict],
+    *,
+    timeout_ms: int,
+    preloaded_snapshots_by_event: dict[int, list] | None = None,
 ) -> dict[int, dict]:
     """`read_card_projected_pairs` under its own server-side bound.
 
@@ -805,6 +836,8 @@ async def read_card_projected_pairs_bounded(
 
     No wanted card, or ``timeout_ms`` below the floor, means no round trip at all.
     """
+    from app.utils import recent_line_readings as _rl
+
     if timeout_ms < CARD_PROJECTION_MIN_READ_MS:
         return {}
     wanted: dict[int, dict] = {}
@@ -817,7 +850,12 @@ async def read_card_projected_pairs_bounded(
     if read_card_projected_pairs is not _DEFAULT_READ_CARD_PROJECTED_PAIRS:
         async with db.begin_nested() as savepoint:
             await db.execute(text(f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'"))
-            pairs = await read_card_projected_pairs(db, cards)
+            if preloaded_snapshots_by_event is not None:
+                pairs = await read_card_projected_pairs(
+                    db, cards, preloaded_snapshots_by_event=preloaded_snapshots_by_event
+                )
+            else:
+                pairs = await read_card_projected_pairs(db, cards)
             await savepoint.rollback()
         return pairs
 
@@ -851,6 +889,11 @@ async def read_card_projected_pairs_bounded(
     deadline = time.monotonic() + (int(timeout_ms) / 1000.0)
     fresh_pairs: dict[int, dict] = {}
     completed_cards = 0
+    uncached_kwargs = (
+        {"preloaded_snapshots_by_event": preloaded_snapshots_by_event}
+        if preloaded_snapshots_by_event is not None
+        else {}
+    )
     for batch_idx, batch in enumerate(batches):
         if batch_idx == 0:
             batch_timeout_ms = int(timeout_ms)
@@ -868,15 +911,28 @@ async def read_card_projected_pairs_bounded(
             batch_timeout_ms = min(int(timeout_ms), remaining_ms)
 
         batch_wanted = {int(c["id"]): c for c in batch}
+        batch_needs_db = preloaded_snapshots_by_event is None or any(
+            eid not in preloaded_snapshots_by_event
+            or (
+                bool(preloaded_snapshots_by_event[eid])
+                and _rl.card_in_scope(card.get("stored_status"), card.get("sport_key"))
+            )
+            for eid, card in batch_wanted.items()
+        )
         try:
-            async with db.begin_nested() as savepoint:
-                await db.execute(
-                    text(f"SET LOCAL statement_timeout = '{batch_timeout_ms}ms'")
-                )
+            if batch_needs_db:
+                async with db.begin_nested() as savepoint:
+                    await db.execute(
+                        text(f"SET LOCAL statement_timeout = '{batch_timeout_ms}ms'")
+                    )
+                    batch_pairs, batch_errored = await _read_card_projected_pairs_uncached(
+                        db, batch_wanted, **uncached_kwargs
+                    )
+                    await savepoint.rollback()
+            else:
                 batch_pairs, batch_errored = await _read_card_projected_pairs_uncached(
-                    db, batch_wanted
+                    db, batch_wanted, **uncached_kwargs
                 )
-                await savepoint.rollback()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
