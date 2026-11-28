@@ -508,8 +508,7 @@ async def test_timeout_and_structured_info_log_outcomes(monkeypatch, caplog):
         r.levelno == logging.INFO
         and "outcome=rebuilt" in r.message
         and "elapsed_ms=" in r.message
-        and "tier=response mode=sports limit=50 offset=0" in r.message
-        and "machinery=1" in r.message
+        and "tier=response mode=sports limit=50 offset=0 sport=0 category=0 tags=0 machinery=1" in r.message
         for r in caplog.records
     )
 
@@ -557,7 +556,7 @@ async def test_timeout_and_structured_info_log_outcomes(monkeypatch, caplog):
     assert any(
         r.levelno == logging.INFO
         and "outcome=failed" in r.message
-        and "RuntimeError: boom" in r.message
+        and "err_type=RuntimeError" in r.message
         for r in caplog.records
     )
 

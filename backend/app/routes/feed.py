@@ -3941,6 +3941,7 @@ FEED_STALE_REFRESH_ENV = "FEED_STALE_REFRESH_ENABLED"
 _FEED_STALE_REFRESH_MAX_CONCURRENT = 2
 _FEED_STALE_REFRESH_LOCK_TTL_SECONDS = 20
 _FEED_STALE_REFRESH_TIMEOUT_SECONDS = 15.0
+_STALE_REFRESH_LOG_MODES = {"discover": "discover", "sports": "sports"}
 _FEED_STALE_REFRESH_INFLIGHT: set[str] = set()
 _FEED_STALE_REFRESH_TASKS: set[asyncio.Task] = set()
 _STALE_REFRESH_SESSION_FACTORY: Any = None
@@ -4004,17 +4005,24 @@ def _schedule_anonymous_stale_feed_refresh(
     _FEED_STALE_REFRESH_INFLIGHT.add(cache_key)
     kw = dict(rebuild_kwargs)
     tier = "page_base" if cache_key.startswith("feed_cache:pagebase:") else "response"
-    shape_desc = (
-        f"tier={tier} mode={kw.get('mode') or 'discover'} "
-        f"limit={kw.get('limit')} offset={kw.get('offset')} "
-        f"sport={kw.get('sport') or '-'} category={kw.get('category') or '-'} "
-        f"tags={kw.get('tags') or '-'} machinery={kw.get('machinery') or '-'}"
+    mode_label = _STALE_REFRESH_LOG_MODES.get(
+        str(kw.get("mode") or "discover").strip().lower(), "other"
+    )
+    limit_val = int(kw["limit"])
+    offset_val = int(kw["offset"])
+    has_sport = 1 if kw.get("sport") else 0
+    has_category = 1 if kw.get("category") else 0
+    has_tags = 1 if kw.get("tags") else 0
+    machinery_label = (
+        "1"
+        if str(kw.get("machinery") or "").strip().lower() in {"1", "true", "yes"}
+        else "0"
     )
 
     async def _run() -> None:
         started_at = time.monotonic()
         outcome = "failed"
-        err_detail: str | None = None
+        err_type = "none"
         try:
             if shared_redis is not None and callable(getattr(shared_redis, "set", None)):
                 lock_res = await _rc.bounded_redis_call(
@@ -4027,15 +4035,14 @@ def _schedule_anonymous_stale_feed_refresh(
                 )
                 if lock_res.is_failure:
                     outcome = "failed"
-                    err_detail = "redis_lock_error"
+                    err_type = "redis_lock_error"
                     return
                 if not lock_res.is_ok or not lock_res.value:
                     outcome = "lock_held"
                     return
 
             bg_request = build_feed_prewarm_request(
-                allow_machinery=str(kw.get("machinery") or "").strip().lower()
-                in {"1", "true", "yes"}
+                allow_machinery=machinery_label == "1"
             )
             async with session_factory() as bg_db:
                 await asyncio.wait_for(
@@ -4069,24 +4076,34 @@ def _schedule_anonymous_stale_feed_refresh(
             outcome = "rebuilt"
         except asyncio.TimeoutError:
             outcome = "timed_out"
+            err_type = "TimeoutError"
         except Exception as exc:  # noqa: BLE001 — background refresh never escapes
             outcome = "failed"
-            err_detail = f"{type(exc).__name__}: {exc}"
+            err_type = type(exc).__name__
             logger.warning(
-                "Feed stale_hit background refresh failed for %s: %s",
+                "Feed stale_hit background refresh failed for %s (%s)",
                 cache_key,
-                exc,
+                err_type,
             )
         finally:
             _FEED_STALE_REFRESH_INFLIGHT.discard(cache_key)
             elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
             logger.info(
-                "Feed stale_hit background refresh outcome=%s elapsed_ms=%.1f %s key=%s%s",
+                "Feed stale_hit background refresh outcome=%s elapsed_ms=%.1f "
+                "tier=%s mode=%s limit=%d offset=%d sport=%d category=%d tags=%d "
+                "machinery=%s key=%s err_type=%s",
                 outcome,
                 elapsed_ms,
-                shape_desc,
+                tier,
+                mode_label,
+                limit_val,
+                offset_val,
+                has_sport,
+                has_category,
+                has_tags,
+                machinery_label,
                 cache_key,
-                f" error={err_detail}" if err_detail else "",
+                err_type,
             )
 
     task = loop.create_task(_run())
