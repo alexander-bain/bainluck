@@ -600,7 +600,9 @@ export default function CuFactLabelingPage() {
             <h2 className="text-lg font-bold text-text-primary">
               {practiceFeedback.all_facts_matched
                 ? "Nice — all three facts matched the answer key."
-                : "Review the answer key below before the next card."}
+                : unlockedSealed
+                  ? "Review the answer key below — practice is complete and the Sealed test set is open."
+                  : "Review the answer key below before the next card."}
             </h2>
             <p className="text-sm text-text-secondary-strong">{practiceFeedback.explanation}</p>
           </div>
@@ -809,11 +811,11 @@ export default function CuFactLabelingPage() {
                 1. Which named people, teams, companies or countries is it about?
               </div>
               <p className="text-xs text-text-secondary-strong">
-                Pick every named person, team, company, agency, bill, tournament, or country the market turns on. Pick only the team beside a league playoff, pick all named actors and targets, choose None of these for city weather or elections with party-only choices, and put places smaller than a country under Where.
+                Pick only what the title names — not the answer options (if the title names nobody, choose None of these). Pick every named person, team, company, agency, bill, tournament, or country in the title; pick only the team beside a league playoff, choose None of these for city weather or party-only seats, and put places smaller than a country under Where.
               </p>
               {showExamples && (
                 <p className="text-xs text-text-secondary">
-                  <strong>Example:</strong> &quot;Brazil vs Chile&quot; → <strong>Brazil</strong> and <strong>Chile</strong> · &quot;Fitch downgrades Portugal&quot; → <strong>Fitch</strong> and <strong>Portugal</strong> · City temperature or party-only house seat → <strong>None of these</strong>.
+                  <strong>Example:</strong> &quot;Brazil vs Chile&quot; → <strong>Brazil</strong> and <strong>Chile</strong> · &quot;Fitch downgrades Portugal&quot; → <strong>Fitch</strong> and <strong>Portugal</strong> · &quot;Best AI this month&quot;, city temperature, or party-only house seat → <strong>None of these</strong>.
                 </p>
               )}
             </div>
@@ -861,7 +863,7 @@ export default function CuFactLabelingPage() {
                 type="text"
                 value={draft.customSubject}
                 onChange={(e) => setDraft((d) => ({ ...d, customSubject: e.target.value }))}
-                placeholder="Type comma-separated names from the card"
+                placeholder="Type comma-separated names from the title"
                 className="w-full px-3 py-2 text-sm bg-surface-deep border border-surface-border rounded-lg"
               />
             )}

@@ -264,9 +264,9 @@ _DATE_ONLY_CHIP_RE = re.compile(
     re.IGNORECASE,
 )
 _TITLE_CANDIDATE_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:[A-Z][A-Za-z0-9&'.-]*"
-    r"(?:\s+(?:of|the|and|for|in|on|at|vs\.?|v\.|y|de|del|la|el|van|von|al|"
-    r"[A-Z][A-Za-z0-9&'.-]*|\d{1,3}(?![\d%$.,])))*)"
+    r"(?<![A-Za-zÀ-ÖØ-öø-ÿ0-9])(?:[A-ZÀ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9&'.-]*"
+    r"(?:\s+(?:of|the|and|for|in|on|at|y|de|del|la|el|van|von|al|"
+    r"[A-ZÀ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9&'.-]*|\d{1,3}(?![\d%$.,])))*)"
 )
 _TICKER_PAREN_RE = re.compile(r"(?<=[A-Za-z.])\s*\([A-Z]{1,6}\)")
 _LOCAL_WEATHER_HOME_PLACE_RE = re.compile(
@@ -285,11 +285,6 @@ _ELECTION_SEAT_OR_PARTY_RE = re.compile(
 _COMPETITION_STAGE_CHIP_RE = re.compile(
     r"(?:\bplayoffs?\b|\bpostseason\b|\bfinals?\b|\bplay-?in\b)",
     re.IGNORECASE,
-)
-_OUTCOME_SKIP_PREFIXES = (
-    "above ", "below ", "over ", "under ", "before ", "after ", "by ",
-    "more than ", "less than ", "at least ", "at most ", "between ",
-    "spread ", "o/u ", "no next ",
 )
 _ABBREV_END_RE = re.compile(r"(?:^|[.\s])[A-Za-z]\.$")
 
@@ -467,7 +462,7 @@ def _clean_subject_chip(raw: str) -> str | None:
 
 
 def extract_subject_candidates(market: dict[str, Any]) -> list[str]:
-    """Blind candidate extraction strictly from title + outcomes (never from LLM output)."""
+    """Blind candidate extraction strictly from the market title (never outcomes or LLM output)."""
     candidates: list[str] = []
     seen: set[str] = set()
 
@@ -488,20 +483,6 @@ def extract_subject_candidates(market: dict[str, Any]) -> list[str]:
     dateless_title = _LOCAL_WEATHER_HOME_PLACE_RE.sub(" ", dateless_title)
     for match in _TITLE_CANDIDATE_RE.findall(dateless_title):
         _add(match)
-
-    outcomes = market.get("outcome_names") or [
-        o.get("name") for o in (market.get("outcomes") or []) if isinstance(o, dict)
-    ]
-    for outcome_name in outcomes[:12]:
-        if isinstance(outcome_name, str):
-            text = outcome_name.strip()
-            if (
-                text
-                and not text.lower().startswith(_OUTCOME_SKIP_PREFIXES)
-                and ": o/u " not in text.lower()
-                and not re.match(r"^[$£€¥₹₩+\-<>0-9]", text)
-            ):
-                _add(text)
 
     if any(not _COMPETITION_STAGE_CHIP_RE.search(c) for c in candidates):
         candidates = [c for c in candidates if not _COMPETITION_STAGE_CHIP_RE.search(c)]
@@ -1276,9 +1257,9 @@ def _row_to_scorecard_answers(
 
     if mode in {"candidate", "custom"}:
         answers["entities"] = list(selected)
-    elif mode == "none_of_these":
-        answers["entities"] = []
-    # When selection_kind == "not_sure", omit "entities" so it is not scored as a false mismatch.
+    # When selection_kind is "none_of_these" or "not_sure", omit "entities" from answers
+    # so the market is left out of the subject score. "none_of_these" is flagged on the
+    # exported row so the scorecard reports writer names on those markets on their own line.
 
     for taste_field in TASTE_FIELDS:
         if taste_field in withheld_fields:
@@ -1327,6 +1308,7 @@ def build_answer_key_bundle(
     exported: list[dict[str, Any]] = []
     unlisted_measure_count = 0
     cannot_tell_event_date_count = 0
+    none_of_these_subjects_count = 0
     for mid, mrows in sorted(by_market.items()):
         tiebreak = next((r for r in mrows if r.get("role") == "tiebreak"), None)
         pair = _extract_distinct_rater_pair(mrows)
@@ -1358,6 +1340,14 @@ def build_answer_key_bundle(
             and "event_date" not in unresolved
         ):
             cannot_tell_event_date_count += 1
+        subj_mode = str((source_row.get("subjects_answer") or {}).get("selection_kind") or "").strip().lower()
+        is_none_of_these_subjects = (
+            subj_mode == "none_of_these"
+            and "subjects" not in unresolved
+            and "subjects" not in withheld_set
+        )
+        if is_none_of_these_subjects:
+            none_of_these_subjects_count += 1
 
         exported.append(
             {
@@ -1370,6 +1360,7 @@ def build_answer_key_bundle(
                 ),
                 "unresolved_fact_fields": unresolved,
                 "unlisted_measure": bool(unlisted_measure and "claim_frame" not in unresolved),
+                "none_of_these_subjects": is_none_of_these_subjects,
                 "market_meta": {
                     "market_id": mid,
                     "title": title,
@@ -1397,6 +1388,7 @@ def build_answer_key_bundle(
         "withheld_examples": withheld_examples,
         "unlisted_measure_count": unlisted_measure_count,
         "cannot_tell_event_date_count": cannot_tell_event_date_count,
+        "none_of_these_subjects_count": none_of_these_subjects_count,
     }
 
 
@@ -1411,6 +1403,7 @@ def build_answer_key_rows(
 
 
 _KALSHI_SERIES_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+_KALSHI_EVENT_TICKER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+$")
 _POLYMARKET_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)+$", re.IGNORECASE)
 
 
@@ -1428,6 +1421,11 @@ def build_venue_market_link(
     if source == "kalshi":
         series = external_id.split("-", 1)[0].strip() if external_id else ""
         if series and _KALSHI_SERIES_PREFIX_RE.match(series):
+            if _KALSHI_EVENT_TICKER_RE.match(external_id):
+                return {
+                    "venue_url": f"https://kalshi.com/markets/{quote(series.lower())}/{quote(external_id.lower())}",
+                    "venue_link_label": "Open on Kalshi",
+                }
             return {
                 "venue_url": f"https://kalshi.com/markets/{quote(series.lower())}",
                 "venue_link_label": "Open on Kalshi",

@@ -583,13 +583,33 @@ def test_shared_100_selection_and_dev_priority_queue_ordering():
 def test_blind_subject_candidates_exclude_llm_metadata():
     candidates = extract_subject_candidates({
         "title": "Will Arsenal FC beat Chelsea FC on May 10?",
-        "outcome_names": ["Arsenal FC", "Draw", "Yes"],
+        "outcome_names": ["Arsenal FC", "Draw", "Yes", "OptionOnlyTeam"],
         "discover_llm": {"entities": [{"name": "LeakedLLMSubject", "type": "team"}]},
     })
     assert "Arsenal FC" in candidates
+    assert "Chelsea FC" in candidates
+    assert "OptionOnlyTeam" not in candidates
     assert "LeakedLLMSubject" not in candidates
 
-    # Strip leading question words, competition beside teams, tickers, city weather places, and generic/party chips.
+    # Strip leading question words, competition beside teams, tickers, city weather places, generic chips,
+    # and never offer answer options unless the title itself names them.
+    assert extract_subject_candidates(
+        {"title": "Best AI this month", "outcome_names": ["Gemini", "Claude", "ChatGPT", "Muse", "Grok", "Qwen", "Kimi"]}
+    ) == []
+    assert extract_subject_candidates(
+        {"title": "Which company has best AI model end of 2026?", "outcome_names": ["OpenAI", "Anthropic", "Google"]}
+    ) == []
+    assert extract_subject_candidates({"title": "Warriors vs. Trail Blazers"}) == [
+        "Warriors",
+        "Trail Blazers",
+    ]
+    assert extract_subject_candidates({"title": "SAS Épinal vs. Amiens SC"}) == [
+        "SAS Épinal",
+        "Amiens SC",
+    ]
+    assert "Central Córdoba" in extract_subject_candidates(
+        {"title": "Will Central Córdoba (SdE) be relegated from the 2026 Liga Profesional (Argentina)?"}
+    )
     assert extract_subject_candidates({"title": "Will the St. Louis Blues make the 2026-27 NHL Playoffs?"}) == [
         "St. Louis Blues",
     ]
@@ -612,7 +632,6 @@ def test_blind_subject_candidates_exclude_llm_metadata():
     assert extract_subject_candidates(
         {"title": "Artist with the most monthly Spotify listeners at the end of June 2027?"}
     ) == ["Spotify"]
-    assert extract_subject_candidates({"title": "Best AI this month"}) == []
     micron_chips = extract_subject_candidates({"title": "Will Micron Technology, Inc. (MU) hit (HIGH) $840 in June 2027?"})
     assert micron_chips == ["Micron Technology"]
     assert "Inc" not in micron_chips
@@ -626,7 +645,7 @@ def test_blind_subject_candidates_exclude_llm_metadata():
     corporate_suffixes = {"inc", "corp", "ltd", "llc", "plc"}
     expected_counts = {"sealed": 300, "dev": 200}
     checked_total = 0
-    dev_by_id: dict[int, dict] = {}
+    all_by_id: dict[int, dict] = {}
     for split_name, expected_n in expected_counts.items():
         path = DEFAULT_DATASET_PATHS[split_name]
         assert path.exists(), f"Missing frozen {split_name} dataset at {path}"
@@ -634,16 +653,16 @@ def test_blind_subject_candidates_exclude_llm_metadata():
         assert len(markets) == expected_n
         checked_total += len(markets)
         for market in markets:
-            if split_name == "dev":
-                dev_by_id[int(market["market_id"])] = market
+            all_by_id[int(market["market_id"])] = market
             for chip in extract_subject_candidates(market):
                 assert chip.split()[0].lower() not in question_starters, (split_name, market["title"], chip)
                 assert chip.rstrip(".").lower() not in corporate_suffixes, (split_name, market["title"], chip)
     assert checked_total == 500
-    assert extract_subject_candidates(dev_by_id[72559511]) == []
-    assert extract_subject_candidates(dev_by_id[63119270]) == ["San Jose Sharks"]
-    assert extract_subject_candidates(dev_by_id[70136122]) == []
-    assert extract_subject_candidates(dev_by_id[65059801]) == ["Moody's", "S&P", "France"]
+    assert extract_subject_candidates(all_by_id[72559511]) == []
+    assert extract_subject_candidates(all_by_id[63119270]) == ["San Jose Sharks"]
+    assert extract_subject_candidates(all_by_id[70136122]) == []
+    assert extract_subject_candidates(all_by_id[65059801]) == ["Moody's", "S&P", "France"]
+    assert extract_subject_candidates(all_by_id[70170820]) == []
 
 
 def test_dev_shared_100_ids_checked_in_and_valid():
@@ -1070,12 +1089,131 @@ def test_optional_structure_and_claim_frame_omitted_from_card_submission():
     assert answers["geography"] == "us"
 
 
+def test_none_of_these_subjects_omitted_from_score_and_counted_separately():
+    from app.utils.cu_eval_scorecard import format_scorecard_table, score_cu_eval_run
+
+    rows = [
+        _sample_label(
+            market_id=950,
+            rater="a",
+            role="primary",
+            subjects_answer={"selection_kind": "none_of_these", "selected": []},
+        ),
+        _sample_label(
+            market_id=950,
+            rater="b",
+            role="second",
+            subjects_answer={"selection_kind": "none_of_these", "selected": []},
+        ),
+        _sample_label(
+            market_id=951,
+            rater="a",
+            role="primary",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
+        ),
+        _sample_label(
+            market_id=951,
+            rater="b",
+            role="second",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
+        ),
+        _sample_label(
+            market_id=952,
+            rater="a",
+            role="primary",
+            subjects_answer={"selection_kind": "not_sure", "selected": []},
+        ),
+    ]
+    markets_by_id = {
+        mid: {
+            "market_id": mid,
+            "title": "Ohio House District 14 winner?" if mid == 950 else "Celtics wins",
+            "source": "kalshi",
+            "category": "politics" if mid == 950 else "sports",
+            "outcome_names": ["Yes", "No"],
+        }
+        for mid in (950, 951, 952)
+    }
+
+    bundle = build_answer_key_bundle(markets_by_id, rows, split="sealed")
+    assert bundle["none_of_these_subjects_count"] == 1
+    by_mid = {r["market_id"]: r for r in bundle["rows"]}
+    assert by_mid[950]["none_of_these_subjects"] is True
+    assert "entities" not in by_mid[950]["answers"]
+    assert by_mid[951]["none_of_these_subjects"] is False
+    assert by_mid[951]["answers"]["entities"] == ["Boston Celtics"]
+    assert by_mid[952]["none_of_these_subjects"] is False
+    assert "entities" not in by_mid[952]["answers"]
+
+    preds = [
+        {
+            "market_id": 950,
+            "profile": {
+                "entities": [
+                    {"name": "Ohio House District 14", "type": "place"},
+                    {"name": "Ohio", "type": "place"},
+                ],
+                "geography": "us",
+                "event_date": "2026-06-15",
+                "junk_flags": [],
+                "stakes": 3,
+                "breadth": 3,
+            },
+        },
+        {
+            "market_id": 951,
+            "profile": {
+                "entities": [{"name": "Boston Celtics", "type": "team"}],
+                "geography": "us",
+                "event_date": "2026-06-15",
+                "junk_flags": [],
+                "stakes": 3,
+                "breadth": 3,
+            },
+        },
+        {
+            "market_id": 952,
+            "profile": {
+                "entities": [{"name": "Something Else", "type": "org"}],
+                "geography": "us",
+                "event_date": "2026-06-15",
+                "junk_flags": [],
+                "stakes": 3,
+                "breadth": 3,
+            },
+        },
+    ]
+    scorecard = score_cu_eval_run(bundle["rows"], preds, as_of="2026-06-15", dataset="sealed")
+    entities_row = next(r for r in scorecard["fields"] if r["field"] == "entities")
+    assert entities_row["total"] == {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}
+    assert entities_row["none_of_these_markets"] == 1
+    assert entities_row["none_of_these_writer_names"] == 2
+    table = format_scorecard_table(scorecard)
+    assert "Writer names on 'None of these' subject markets (left out of subject score): 2 across 1 market(s)" in table
+
+
 def test_venue_market_link_variants_and_practice_round_feedback():
     kalshi = build_venue_market_link(
         {"market_id": 56862751, "source": "kalshi", "external_id": "KXCHINABIRTHLIMITS-26JUL08", "title": "Will China abolish birth limits?"}
     )
     assert kalshi == {
-        "venue_url": "https://kalshi.com/markets/kxchinabirthlimits",
+        "venue_url": "https://kalshi.com/markets/kxchinabirthlimits/kxchinabirthlimits-26jul08",
+        "venue_link_label": "Open on Kalshi",
+    }
+
+    kalshi_vermont = build_venue_market_link(
+        {"market_id": 70136122, "source": "kalshi", "external_id": "KXSTATELEGVT-28NOV07VTHO3", "title": "Vermont House Orleans-3 winner? (2028)"}
+    )
+    assert kalshi_vermont == {
+        "venue_url": "https://kalshi.com/markets/kxstatelegvt/kxstatelegvt-28nov07vtho3",
+        "venue_link_label": "Open on Kalshi",
+    }
+
+    kalshi_series_only = build_venue_market_link(
+        {"market_id": 108494, "source": "kalshi", "external_id": "KXESVI", "title": "When will Elder Scrolls VI be released?"}
+    )
+    assert kalshi_series_only == {
+        "venue_url": "https://kalshi.com/markets/kxesvi",
         "venue_link_label": "Open on Kalshi",
     }
 
