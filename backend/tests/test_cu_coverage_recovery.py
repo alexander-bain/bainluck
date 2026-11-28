@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+from collections import Counter
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from openai import APITimeoutError
 from sqlalchemy.exc import DBAPIError
 
 from scripts.cu_coverage import budget, frozen, store, worker
@@ -248,3 +251,279 @@ async def test_reservation_cannot_pass_all_in_guardrail(journal):
             shared_daily_micros=10_000_000,
         )
     assert budget.attempt_identity(5) not in journal.entries
+
+
+@pytest.fixture
+def market_block(journal, monkeypatch):
+    raw_profile = '{"topic":"weather"}'
+    reads = Counter()
+    calls = Counter()
+    titles = {}
+    timeouts = Counter()
+
+    async def read_market(_engine, market_id):
+        reads[market_id] += 1
+        before = journal.undo.get(market_id)
+        row = {
+            "id": market_id,
+            "name": titles.get(market_id, f"{market_id}: Fixture market"),
+            "source": "kalshi",
+            "status": "open",
+            "profile_json": raw_profile if before else None,
+        }
+        return row, before, await budget.read_attempt(journal.session, market_id)
+
+    def complete(*_args, messages, max_retries, **_kwargs):
+        assert max_retries == 0
+        market_id = int(messages[0]["content"].split(":")[0])
+        calls[market_id] += 1
+        if calls[market_id] <= timeouts[market_id]:
+            request = httpx.Request("POST", "https://example.test/completions")
+            raise APITimeoutError(request=request)
+        return SimpleNamespace(
+            model=worker.MODEL,
+            cost_usd=0.0001,
+            response=SimpleNamespace(
+                id="fixture-completion",
+                choices=[SimpleNamespace(message=SimpleNamespace(content=raw_profile))],
+            ),
+        )
+
+    async def build_profile(_engine, _row, content, *_args):
+        return json.loads(content)
+
+    async def write_profile(_db, market_id, **_kwargs):
+        assert market_id not in journal.undo
+        journal.undo[market_id] = {"written_sha256": store.profile_hash(raw_profile)}
+        return "written"
+
+    async def run(*market_ids, **overrides):
+        payload = {
+            "manifest_sha256": frozen.ROSTER_SHA256,
+            "pilot_sha256": frozen.PILOT_SHA256,
+            "model": worker.MODEL,
+            "start": 0,
+            "end": len(market_ids),
+            "roster_ids": list(market_ids),
+            "sample_seed": "fixture",
+            "sample_cutoff": None,
+            "excluded_sample_ids": [],
+        } | overrides
+        return await worker.run_chunk(payload, object(), object())
+
+    monkeypatch.setattr(worker, "read_market", read_market)
+    monkeypatch.setattr(worker, "market_prompt", lambda row: (row["name"], [], {}, {}))
+    monkeypatch.setattr(worker, "complete_chat_detailed", complete)
+    monkeypatch.setattr(worker, "build_profile", build_profile)
+    monkeypatch.setattr(worker, "daily_budget_micros", lambda: 10_000_000)
+    monkeypatch.setattr(store, "write_profile", write_profile)
+    return SimpleNamespace(
+        run=run, reads=reads, calls=calls, titles=titles, timeouts=timeouts
+    )
+
+
+@pytest.mark.parametrize("timeouts", [1, 2])
+async def test_model_timeout_books_each_attempt_and_retries_once(
+    journal, market_block, timeouts
+):
+    market_block.timeouts[1] = timeouts
+
+    report = await market_block.run(1, 2, 3, 4, 5)
+    repeat = await market_block.run(1, 2, 3, 4, 5)
+
+    assert market_block.calls == {1: 2, 2: 1, 3: 1, 4: 1, 5: 1}
+    assert report["next_index"] == repeat["next_index"] == 5
+    assert report["failures"] == []
+    assert report["in_flight"] == report["uncertain"] == 0
+    holds = [
+        entry.payload["reserved_micros"]
+        for identity, entry in journal.entries.items()
+        if identity.startswith(f"{budget.attempt_identity(1)}:retained:")
+    ]
+    assert len(holds) == timeouts
+    assert report["retained_usd"] == sum(holds) / 1_000_000
+    assert report["actual_usd"] == repeat["actual_usd"]
+    if timeouts == 2:
+        assert report["counts"] == {"left_out": 1, "written": 4}
+        assert (
+            report["left_out"]
+            == repeat["left_out"]
+            == [
+                {"id": 1, "reason": "model API timed out"},
+            ]
+        )
+    else:
+        assert report["counts"] == {"written": 5}
+        assert report["left_out"] == []
+
+
+async def test_spend_journal_lock_retries_the_saved_answer_and_continues(
+    journal, market_block, monkeypatch
+):
+    original_settle = budget.settle
+    attempts = 0
+
+    class LockTimeout(Exception):
+        sqlstate = "55P03"
+
+    async def locked_settle(db, **kwargs):
+        nonlocal attempts
+        if kwargs["reservation"].market_id == 1:
+            attempts += 1
+            if attempts <= 6:
+                raise DBAPIError("lock spend row", {}, LockTimeout())
+        return await original_settle(db, **kwargs)
+
+    monkeypatch.setattr(budget, "settle", locked_settle)
+
+    report = await market_block.run(1, 2, 3, 4, 5)
+    repeat = await market_block.run(1, 2, 3, 4, 5)
+
+    assert attempts == 7
+    assert market_block.calls == {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
+    assert report["next_index"] == repeat["next_index"] == 5
+    assert report["counts"] == {"left_out": 1, "written": 4}
+    assert (
+        report["left_out"]
+        == repeat["left_out"]
+        == [
+            {"id": 1, "reason": "spend journal lock timed out"},
+        ]
+    )
+    assert report["actual_usd"] == repeat["actual_usd"] == 0.0005
+    assert report["in_flight"] == report["uncertain"] == 0
+    saved = await budget.read_attempt(journal.session, 1)
+    assert saved["content"] == '{"topic":"weather"}'
+
+
+async def test_changed_paid_input_retries_the_read_and_lists_the_market(
+    journal, market_block
+):
+    market_block.titles[1] = "1: New title"
+    db = journal.session
+    await budget.initialize(
+        db,
+        manifest_sha256=frozen.ROSTER_SHA256,
+        model=worker.MODEL,
+        pilot_sha256=frozen.PILOT_SHA256,
+    )
+    prior = budget.Reservation(
+        1, _today(), worker.MODEL, hashlib.sha256(b"1: Old title").hexdigest(), 500
+    )
+    await budget.reserve(
+        db,
+        manifest_sha256=frozen.ROSTER_SHA256,
+        reservation=prior,
+        shared_daily_micros=10_000_000,
+    )
+    await budget.settle(
+        db,
+        manifest_sha256=frozen.ROSTER_SHA256,
+        reservation=prior,
+        actual_micros=100,
+        content='{"topic":"weather"}',
+    )
+
+    report = await market_block.run(1, 2, 3, 4, 5)
+
+    assert market_block.reads[1] == 2
+    assert market_block.calls == {2: 1, 3: 1, 4: 1, 5: 1}
+    assert report["next_index"] == 5
+    assert report["left_out"] == [
+        {"id": 1, "reason": "input changed after a paid call for 1"}
+    ]
+    assert report["actual_usd"] == 0.0005
+    assert 1 not in journal.undo
+
+
+@pytest.mark.parametrize(
+    ("previous_ids", "first_unprocessed", "pause"),
+    [
+        ([], 6, "five consecutive market failures"),
+        (list(range(101, 110)), 2, "ten markets left out"),
+    ],
+)
+async def test_block_does_not_start_a_market_beyond_the_failure_limit(
+    market_block, monkeypatch, previous_ids, first_unprocessed, pause
+):
+    attempts = Counter()
+
+    async def changed(_engine, _client, _payload, market_id, *_args):
+        attempts[market_id] += 1
+        raise worker.PaidInputChanged("input changed after a paid call")
+
+    monkeypatch.setattr(worker, "process_market", changed)
+    report = await market_block.run(*range(1, 8), left_out_ids=previous_ids)
+
+    assert attempts == {mid: 2 for mid in range(1, first_unprocessed)}
+    assert report["next_index"] == first_unprocessed - 1
+    assert report["pause"] == pause
+    assert len(report["left_out"]) == first_unprocessed - 1
+
+
+async def test_timeout_retry_respects_the_all_in_limit(
+    journal, market_block, monkeypatch
+):
+    db = journal.session
+    await budget.initialize(
+        db,
+        manifest_sha256=frozen.ROSTER_SHA256,
+        model=worker.MODEL,
+        pilot_sha256=frozen.PILOT_SHA256,
+    )
+    ledger = journal.entries[budget.BUDGET_ID].payload
+    ledger["held_micros"] = ledger["spent_micros"] = budget.RUN_LIMIT_MICROS - 1000
+    monkeypatch.setattr(worker, "cost_upper_bound_usd", lambda *_args: 0.001)
+    market_block.timeouts[1] = 1
+
+    report = await market_block.run(1)
+
+    assert market_block.calls == {1: 1}
+    assert report["next_index"] == 0
+    assert report["pause"] == "coverage run budget exhausted"
+    assert report["left_out"] == []
+    assert report["in_flight"] == report["uncertain"] == 0
+
+
+@pytest.mark.parametrize(
+    ("count", "reserved_micros", "reason"),
+    [
+        (4, 1000, "more than three reservations are uncertain"),
+        (3, 340_000, "unreconciled reservations total more than"),
+    ],
+)
+async def test_stopped_worker_recovery_respects_reservation_limits(
+    journal, count, reserved_micros, reason
+):
+    db = journal.session
+    await budget.initialize(
+        db, manifest_sha256=frozen.ROSTER_SHA256, model=worker.MODEL
+    )
+    reservations = [
+        budget.Reservation(mid, _today(), worker.MODEL, "b" * 64, reserved_micros)
+        for mid in range(1, count + 1)
+    ]
+    for item in reservations:
+        await budget.reserve(
+            db,
+            manifest_sha256=frozen.ROSTER_SHA256,
+            reservation=item,
+            shared_daily_micros=10_000_000,
+        )
+    for item in reservations:
+        await budget.settle(
+            db,
+            manifest_sha256=frozen.ROSTER_SHA256,
+            reservation=item,
+            actual_micros=None,
+        )
+
+    with pytest.raises(budget.CoverageBudgetStopped, match=reason):
+        await budget.recover_stopped_attempts(
+            db,
+            manifest_sha256=frozen.ROSTER_SHA256,
+            market_ids=[item.market_id for item in reservations],
+        )
+
+    totals = journal.entries[budget.BUDGET_ID].payload
+    assert (totals["uncertain"], totals["spent_micros"]) == (count, 0)
