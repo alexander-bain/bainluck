@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -99,7 +100,17 @@ def _feed_client(monkeypatch):
     monkeypatch.setattr("app.main.init_db", AsyncMock())
 
     async def _mock_db():
-        yield AsyncMock()
+        res = MagicMock()
+        res.scalars.return_value.all.return_value = []
+        res.scalars.return_value.first.return_value = None
+        res.scalar_one_or_none.return_value = None
+        res.scalar.return_value = None
+        res.fetchall.return_value = []
+        res.all.return_value = []
+        res.first.return_value = None
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=res)
+        yield session
 
     async def _no_user():
         return None
@@ -345,60 +356,210 @@ async def test_redis_nx_lock_held_skips_db_rebuild(monkeypatch):
     assert session_calls == 0
 
 
-async def test_kill_switch_and_identified_or_over_ceiling_never_refresh(
-    _feed_client, monkeypatch
-):
+async def test_gates_block_bg_refresh_via_real_scheduler(_feed_client, monkeypatch):
     from app.dependencies.auth import get_optional_user
 
-    fake_redis = _FakeRedis(mode="stale", payload=_ANON_STALE_PAYLOAD)
-    monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(fake_redis))
-
-    scheduled_keys: list[str] = []
-
-    def _spy_schedule(key, **kw):
-        scheduled_keys.append(key)
-        return False
-
-    monkeypatch.setattr(feed_route, "_schedule_anonymous_stale_feed_refresh", _spy_schedule)
-
-    # 1. Kill switch off blocks refresh even on helper directly
-    monkeypatch.setenv(feed_route.FEED_STALE_REFRESH_ENV, "0")
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        resp = await ac.get("/api/feed?limit=5&mode=sports")
-    assert resp.headers["x-feed-cache"] == "stale_hit"
-    assert feed_route.feed_stale_refresh_enabled() is False
-
-    # 2. Signed-in user never calls background refresh
-    monkeypatch.setenv(feed_route.FEED_STALE_REFRESH_ENV, "1")
-    scheduled_keys.clear()
-    signed_in_user = type("U", (), {"id": 42})()
-    app.dependency_overrides[get_optional_user] = lambda: signed_in_user
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        resp2 = await ac.get("/api/feed?limit=5&mode=sports")
-    assert resp2.headers["x-feed-cache"] == "stale_hit"
-    assert scheduled_keys == []
-
-    # 3. Over-ceiling (#4013) live stale_hit is still refused, never reaches stale_hit refresh
-    app.dependency_overrides[get_optional_user] = lambda: None
-    live_old_payload = {
-        "items": [{"type": "event", "data": {"id": 9, "status": "live"}}],
-        "total": 1,
-        "limit": 5,
-        "offset": 0,
-        "has_more": False,
-        "cache": {"status": "stale_hit", "built_at": 1700000000.0},
+    base_body = {
+        "items": [{"type": "futures", "data": {"id": i}} for i in range(1, 12)],
+        "total": 11,
+        FEED_PAGE_BASE_BUILT_AT_FIELD: 1700000000.0,
     }
-    monkeypatch.setattr("app.routes.feed.time.time", lambda: 1700000075.0)
-    monkeypatch.setattr(
-        _rc,
-        "get_shared_async_redis",
-        lambda: _async(_FakeRedis(mode="stale", payload=live_old_payload)),
-    )
-    scheduled_keys.clear()
+    stale_redis = _FakeRedis(mode="stale", payload=_ANON_STALE_PAYLOAD, page_base_payload=base_body)
+    stale_pb_redis = _FakeRedis(mode="stale", payload=None, page_base_payload=base_body)
+    monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(stale_redis))
+
+    opened_sessions = 0
+    bg_calls: list[dict] = []
+
+    @asynccontextmanager
+    async def _session_factory():
+        nonlocal opened_sessions
+        opened_sessions += 1
+        yield object()
+
+    orig_get_feed = feed_route.get_feed
+
+    async def _wrapped_get_feed(**kwargs):
+        req = kwargs.get("request")
+        if req is not None and getattr(req, "scope", {}).get(FEED_PREWARM_SCOPE_KEY):
+            bg_calls.append(kwargs)
+            return {"items": [], "total": 0}
+        return await orig_get_feed(**kwargs)
+
+    monkeypatch.setattr(feed_route, "_STALE_REFRESH_SESSION_FACTORY", _session_factory)
+    monkeypatch.setattr(feed_route, "get_feed", _wrapped_get_feed)
+
+    async def _assert_no_bg_scheduled(redis_obj=_FakeRedis()):
+        await asyncio.sleep(0)
+        assert list(feed_route._FEED_STALE_REFRESH_TASKS) == []
+        assert opened_sessions == 0
+        assert bg_calls == []
+        assert [c for c in redis_obj.set_calls if c[0].endswith(":bg_refresh")] == []
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        resp3 = await ac.get("/api/feed?limit=5&mode=sports")
-    assert resp3.headers["x-feed-cache"] != "stale_hit"
-    assert scheduled_keys == []
+        # 1. Kill switch off blocks real scheduler before session or Redis NX lock
+        monkeypatch.setenv(feed_route.FEED_STALE_REFRESH_ENV, "0")
+        resp = await ac.get("/api/feed?limit=5&mode=sports")
+        assert resp.headers["x-feed-cache"] == "stale_hit"
+        assert feed_route.feed_stale_refresh_enabled() is False
+        await _assert_no_bg_scheduled(stale_redis)
+
+        monkeypatch.setenv(feed_route.FEED_STALE_REFRESH_ENV, "1")
+
+        # 2. Reader with session (x-session-id) at response and page-base tiers
+        resp_sess = await ac.get("/api/feed?limit=5&mode=sports", headers={"x-session-id": "sess-123"})
+        assert resp_sess.headers["x-feed-cache"] == "stale_hit"
+        await _assert_no_bg_scheduled(stale_redis)
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(stale_pb_redis))
+        resp_sess_pb = await ac.get(
+            "/api/feed?limit=5&offset=5&mode=sports", headers={"x-session-id": "sess-123"}
+        )
+        assert resp_sess_pb.headers["x-feed-cache"] == "page_base_stale_hit"
+        await _assert_no_bg_scheduled(stale_pb_redis)
+
+        # 3. my_teams_only=true, pinned edition, and debug=true never refresh
+        monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(stale_redis))
+        resp_teams = await ac.get("/api/feed?limit=5&mode=sports&my_teams_only=true")
+        assert resp_teams.headers["x-feed-cache"] == "stale_hit"
+        await _assert_no_bg_scheduled(stale_redis)
+
+        resp_edition = await ac.get("/api/feed?limit=5&mode=sports&edition=ed-123")
+        assert resp_edition.headers["x-feed-cache"] == "stale_hit"
+        await _assert_no_bg_scheduled(stale_redis)
+
+        monkeypatch.setattr(feed_route, "_check_admin_auth", AsyncMock(return_value=True))
+        resp_debug = await ac.get("/api/feed?limit=5&mode=sports&debug=true")
+        assert resp_debug.status_code == 200
+        await _assert_no_bg_scheduled(stale_redis)
+
+        # 4. Signed-in reader never refreshes at either stale_hit or page_base_stale_hit
+        signed_in_user = type("U", (), {"id": 42})()
+        app.dependency_overrides[get_optional_user] = lambda: signed_in_user
+        resp_user = await ac.get("/api/feed?limit=5&mode=sports")
+        assert resp_user.headers["x-feed-cache"] == "stale_hit"
+        await _assert_no_bg_scheduled(stale_redis)
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(stale_pb_redis))
+        with monkeypatch.context() as mp_ctx:
+            mp_ctx.setattr(
+                feed_route,
+                "_load_personalization_context",
+                AsyncMock(side_effect=RuntimeError("fallback to anonymous ctx")),
+            )
+            resp_user_pb = await ac.get("/api/feed?limit=5&offset=5&mode=sports")
+        assert resp_user_pb.headers["x-feed-cache"] == "page_base_stale_hit"
+        await _assert_no_bg_scheduled(stale_pb_redis)
+
+        # 5. Fresh page_base_hit never triggers background refresh
+        app.dependency_overrides[get_optional_user] = lambda: None
+        fresh_redis = _FakeRedis(mode="fresh", payload=None, page_base_payload=base_body)
+        monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(fresh_redis))
+        resp_pb_fresh = await ac.get("/api/feed?limit=5&offset=5&mode=sports")
+        assert resp_pb_fresh.headers["x-feed-cache"] == "page_base_hit"
+        await _assert_no_bg_scheduled(fresh_redis)
+
+        # 6. Over-ceiling (#4013) live stale_hit is still refused, never reaches refresh
+        live_old_payload = {
+            "items": [{"type": "event", "data": {"id": 9, "status": "live"}}],
+            "total": 1,
+            "limit": 5,
+            "offset": 0,
+            "has_more": False,
+            "cache": {"status": "stale_hit", "built_at": 1700000000.0},
+        }
+        monkeypatch.setattr("app.routes.feed.time.time", lambda: 1700000075.0)
+        over_ceiling_redis = _FakeRedis(mode="stale", payload=live_old_payload)
+        monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(over_ceiling_redis))
+        resp_ceiling = await ac.get("/api/feed?limit=5&mode=sports")
+        assert resp_ceiling.headers["x-feed-cache"] != "stale_hit"
+        await _assert_no_bg_scheduled(over_ceiling_redis)
+
+
+async def test_timeout_and_structured_info_log_outcomes(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="app.routes.feed")
+
+    @asynccontextmanager
+    async def _session_factory():
+        yield object()
+
+    monkeypatch.setattr(feed_route, "_STALE_REFRESH_SESSION_FACTORY", _session_factory)
+    req = Request({"type": "http", "method": "GET", "path": "/api/feed", "headers": []})
+    kw = {
+        "limit": 50,
+        "offset": 0,
+        "sport": None,
+        "category": None,
+        "include_events": True,
+        "include_futures": True,
+        "mode": "sports",
+        "tags": None,
+        "event_pct": None,
+        "machinery": "1",
+    }
+
+    # 1. Rebuilt outcome logs INFO with shape + elapsed_ms
+    monkeypatch.setattr(feed_route, "get_feed", AsyncMock(return_value={"items": [], "total": 0}))
+    assert feed_route._schedule_anonymous_stale_feed_refresh(
+        "k-rebuilt", request=req, db=object(), shared_redis=None, rebuild_kwargs=kw
+    )
+    await asyncio.gather(*list(feed_route._FEED_STALE_REFRESH_TASKS))
+    assert any(
+        r.levelno == logging.INFO
+        and "outcome=rebuilt" in r.message
+        and "elapsed_ms=" in r.message
+        and "tier=response mode=sports limit=50 offset=0" in r.message
+        and "machinery=1" in r.message
+        for r in caplog.records
+    )
+
+    # 2. Lock-held outcome logs INFO
+    caplog.clear()
+    assert feed_route._schedule_anonymous_stale_feed_refresh(
+        "k-lock", request=req, db=object(), shared_redis=_FakeRedis(lock_acquired=None), rebuild_kwargs=kw
+    )
+    await asyncio.gather(*list(feed_route._FEED_STALE_REFRESH_TASKS))
+    assert any(
+        r.levelno == logging.INFO and "outcome=lock_held" in r.message and "elapsed_ms=" in r.message
+        for r in caplog.records
+    )
+
+    # 3. Timed-out outcome cancels cleanly, logs INFO outcome=timed_out, clears inflight
+    caplog.clear()
+    monkeypatch.setattr(feed_route, "_FEED_STALE_REFRESH_TIMEOUT_SECONDS", 0.02)
+
+    async def _hang_get_feed(**kwargs):
+        await asyncio.sleep(5.0)
+        return {"items": [], "total": 0}
+
+    monkeypatch.setattr(feed_route, "get_feed", _hang_get_feed)
+    assert feed_route._schedule_anonymous_stale_feed_refresh(
+        "feed_cache:pagebase:k-timeout", request=req, db=object(), shared_redis=None, rebuild_kwargs=kw
+    )
+    await asyncio.gather(*list(feed_route._FEED_STALE_REFRESH_TASKS))
+    assert "feed_cache:pagebase:k-timeout" not in feed_route._FEED_STALE_REFRESH_INFLIGHT
+    assert any(
+        r.levelno == logging.INFO
+        and "outcome=timed_out" in r.message
+        and "tier=page_base" in r.message
+        and "elapsed_ms=" in r.message
+        for r in caplog.records
+    )
+
+    # 4. Failed outcome logs INFO outcome=failed and clears inflight
+    caplog.clear()
+    monkeypatch.setattr(feed_route, "get_feed", AsyncMock(side_effect=RuntimeError("boom")))
+    assert feed_route._schedule_anonymous_stale_feed_refresh(
+        "k-fail", request=req, db=object(), shared_redis=None, rebuild_kwargs=kw
+    )
+    await asyncio.gather(*list(feed_route._FEED_STALE_REFRESH_TASKS))
+    assert "k-fail" not in feed_route._FEED_STALE_REFRESH_INFLIGHT
+    assert any(
+        r.levelno == logging.INFO
+        and "outcome=failed" in r.message
+        and "RuntimeError: boom" in r.message
+        for r in caplog.records
+    )
 
 
 async def test_machinery_stale_refresh_scope_and_preview_exclusion(_feed_client, monkeypatch):

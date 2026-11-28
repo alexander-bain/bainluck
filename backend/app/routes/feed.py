@@ -3992,10 +3992,6 @@ def _schedule_anonymous_stale_feed_refresh(
     if session_factory is None:
         if not _is_postgres_async_session(db):
             return False
-        app_obj = getattr(request, "app", None)
-        overrides = getattr(app_obj, "dependency_overrides", None)
-        if isinstance(overrides, dict) and (get_db in overrides or get_db_rw in overrides):
-            return False
         from app.services.database import async_session_maker
 
         session_factory = async_session_maker
@@ -4007,8 +4003,18 @@ def _schedule_anonymous_stale_feed_refresh(
 
     _FEED_STALE_REFRESH_INFLIGHT.add(cache_key)
     kw = dict(rebuild_kwargs)
+    tier = "page_base" if cache_key.startswith("feed_cache:pagebase:") else "response"
+    shape_desc = (
+        f"tier={tier} mode={kw.get('mode') or 'discover'} "
+        f"limit={kw.get('limit')} offset={kw.get('offset')} "
+        f"sport={kw.get('sport') or '-'} category={kw.get('category') or '-'} "
+        f"tags={kw.get('tags') or '-'} machinery={kw.get('machinery') or '-'}"
+    )
 
     async def _run() -> None:
+        started_at = time.monotonic()
+        outcome = "failed"
+        err_detail: str | None = None
         try:
             if shared_redis is not None and callable(getattr(shared_redis, "set", None)):
                 lock_res = await _rc.bounded_redis_call(
@@ -4019,7 +4025,12 @@ def _schedule_anonymous_stale_feed_refresh(
                         nx=True,
                     )
                 )
+                if lock_res.is_failure:
+                    outcome = "failed"
+                    err_detail = "redis_lock_error"
+                    return
                 if not lock_res.is_ok or not lock_res.value:
+                    outcome = "lock_held"
                     return
 
             bg_request = build_feed_prewarm_request(
@@ -4055,7 +4066,12 @@ def _schedule_anonymous_stale_feed_refresh(
                     ),
                     timeout=_FEED_STALE_REFRESH_TIMEOUT_SECONDS,
                 )
+            outcome = "rebuilt"
+        except asyncio.TimeoutError:
+            outcome = "timed_out"
         except Exception as exc:  # noqa: BLE001 — background refresh never escapes
+            outcome = "failed"
+            err_detail = f"{type(exc).__name__}: {exc}"
             logger.warning(
                 "Feed stale_hit background refresh failed for %s: %s",
                 cache_key,
@@ -4063,6 +4079,15 @@ def _schedule_anonymous_stale_feed_refresh(
             )
         finally:
             _FEED_STALE_REFRESH_INFLIGHT.discard(cache_key)
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
+            logger.info(
+                "Feed stale_hit background refresh outcome=%s elapsed_ms=%.1f %s key=%s%s",
+                outcome,
+                elapsed_ms,
+                shape_desc,
+                cache_key,
+                f" error={err_detail}" if err_detail else "",
+            )
 
     task = loop.create_task(_run())
     _FEED_STALE_REFRESH_TASKS.add(task)
