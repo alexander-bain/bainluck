@@ -507,10 +507,6 @@ def extract_subject_candidates(market: dict[str, Any]) -> list[str]:
 
 
 _UNIT_MULTIPLIER = {"k": 1_000.0, "m": 1_000_000.0, "b": 1_000_000_000.0}
-_NUMERIC_OPTION_TOKEN_RE = re.compile(
-    r"^\s*(?:([<>])\s*)?[$£€¥₹₩+]?\s*(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*([kmbKMB])?",
-    re.IGNORECASE,
-)
 
 
 def _scaled_float(num_raw: str, suffix: str | None) -> float:
