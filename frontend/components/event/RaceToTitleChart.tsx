@@ -19,9 +19,17 @@
 // (The old header credited this axis to "#883"; #883 is the futures page redesign
 // and carries no axis rule. The rule is P4 of docs/chart-design-spec.md.)
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import useSWR from "swr";
 import type { EventConceptCompetitor, FuturesOutcomeHistory } from "@/lib/types";
+import { fetchGolfTournamentProbabilityTimeline } from "@/lib/api";
 import { competitorsToOutcomeHistory } from "@/lib/eventConceptDisplay";
+import {
+  filterOutcomeHistoryByHours,
+  hasDrawableTimelineOutcomes,
+  normalizeGolferNameKey,
+  timelineResponseToOutcomeHistory,
+} from "@/lib/golfTournamentTimeline";
 import { FuturesChart } from "@/components/FuturesChart";
 import { golfRoundMarkers } from "@/lib/golfRounds";
 
@@ -30,6 +38,12 @@ interface RaceToTitleChartProps {
   competitors: EventConceptCompetitor[];
   /** Golf tints the leader gold; other domains use the default palette. */
   domain?: string;
+  /** Golf tournament slug — reads blended `/probability-timeline` first (#13426). */
+  golfSlug?: string | null;
+  /** Hide section once loading settles with no drawable lines (#8372). */
+  hideWhenEmpty?: boolean;
+  /** Report whether the chart currently has a drawable series (for nav pill sync). */
+  onHasHistoryChange?: (hasHistory: boolean) => void;
   /** L2-135: tournament start/end — golf gets R1..R4 round markers on the axis. */
   startDate?: string | null;
   endDate?: string | null;
@@ -108,9 +122,23 @@ export function raceTopSelection(
 ): Set<number> {
   if (topN === 0) return new Set(outcomes.map((o) => o.outcome_id));
   const drawable = new Set(outcomes.map((o) => o.outcome_id));
+  const outcomeIdByName = new Map<string, number>();
+  for (const o of outcomes) {
+    const k = normalizeGolferNameKey(o.name);
+    if (k && !outcomeIdByName.has(k)) outcomeIdByName.set(k, o.outcome_id);
+  }
   const priced = competitors
-    .map((c) => ({ id: c.outcome_id, p: currentPrice(c) }))
-    .filter((r): r is { id: number | undefined; p: number } => r.p != null);
+    .map((c) => {
+      const p = currentPrice(c);
+      if (p == null) return null;
+      const directId =
+        typeof c.outcome_id === "number" && drawable.has(c.outcome_id)
+          ? c.outcome_id
+          : undefined;
+      const resolvedId = directId ?? outcomeIdByName.get(normalizeGolferNameKey(c.name));
+      return { id: resolvedId, p };
+    })
+    .filter((r): r is { id: number | undefined; p: number } => r !== null);
   if (priced.length === 0) {
     const ranked = [...outcomes].sort((a, b) => lastProb(b) - lastProb(a));
     return new Set(ranked.slice(0, topN).map((o) => o.outcome_id));
@@ -126,6 +154,9 @@ export function raceTopSelection(
 export default function RaceToTitleChart({
   competitors,
   domain,
+  golfSlug,
+  hideWhenEmpty = false,
+  onHasHistoryChange,
   startDate,
   endDate,
 }: RaceToTitleChartProps) {
@@ -145,11 +176,46 @@ export default function RaceToTitleChart({
     [domain, startDate, endDate],
   );
 
+  const useGolfBlended = domain === "golf" && !!golfSlug;
+  const {
+    data: blendedTimeline,
+    error: blendedError,
+    isLoading: blendedLoading,
+  } = useSWR(
+    useGolfBlended ? ["golf-tournament-timeline", golfSlug] : null,
+    () =>
+      fetchGolfTournamentProbabilityTimeline(golfSlug!, {
+        top: 20,
+        hours: 168,
+        range: "full",
+      }),
+    { revalidateOnFocus: false, refreshInterval: 60_000 },
+  );
+
+  const unwindowedBlended = useMemo(
+    () =>
+      useGolfBlended && !blendedError && blendedTimeline
+        ? timelineResponseToOutcomeHistory(blendedTimeline, competitors)
+        : [],
+    [useGolfBlended, blendedError, blendedTimeline, competitors],
+  );
+  const hasBlended = hasDrawableTimelineOutcomes(unwindowedBlended);
+
   // Built from the envelope's per-competitor history; the range switch filters
-  // points client-side (no refetch).
-  const outcomes: FuturesOutcomeHistory[] = useMemo(
+  // points client-side (no refetch). Used for non-golf concepts and as fallback
+  // when `/api/golf/tournaments/{slug}/probability-timeline` errors or is empty.
+  const fallbackOutcomes: FuturesOutcomeHistory[] = useMemo(
     () => competitorsToOutcomeHistory(competitors, hours),
     [competitors, hours],
+  );
+  const hasFallback = hasDrawableTimelineOutcomes(fallbackOutcomes);
+
+  const outcomes: FuturesOutcomeHistory[] = useMemo(
+    () =>
+      hasBlended
+        ? filterOutcomeHistoryByHours(unwindowedBlended, hours)
+        : fallbackOutcomes,
+    [hasBlended, unwindowedBlended, hours, fallbackOutcomes],
   );
 
   // Pick the current top-N contenders (by served current price, #9391) and hand
@@ -167,7 +233,13 @@ export default function RaceToTitleChart({
   const hasHistory = outcomes.some(
     (o) => o.history.filter((p) => p.probability != null).length >= 2,
   );
-  const isLoading = false;
+  const isLoading = useGolfBlended && blendedLoading && !hasBlended && !hasFallback;
+
+  useEffect(() => {
+    onHasHistoryChange?.(hasHistory);
+  }, [hasHistory, onHasHistoryChange]);
+
+  if (hideWhenEmpty && !isLoading && !hasHistory) return null;
 
   return (
     <section id="race" className="bg-surface-card rounded-card shadow-card p-6">

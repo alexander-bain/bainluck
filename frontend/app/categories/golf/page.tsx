@@ -366,6 +366,7 @@ export default function GolfPage() {
                   marketName={`${data.current_event!.name} — Win Probability`}
                   defaultTopN={8}
                   hours={168}
+                  golfTournamentSlug={data.current_event?.slug ?? undefined}
                 />
               </section>
             )}

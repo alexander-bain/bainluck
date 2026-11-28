@@ -3,7 +3,8 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { fetchGolfTournament, fetchGolfLeaderboard, fetchSportHierarchyDetail, fetchFuturesHistory, formatProbability } from "@/lib/api";
+import { fetchGolfTournament, fetchGolfLeaderboard, fetchSportHierarchyDetail, fetchFuturesHistory, fetchGolfTournamentProbabilityTimeline, formatProbability } from "@/lib/api";
+import { timelineResponseToFuturesHistory } from "@/lib/golfTournamentTimeline";
 import type {
   GolfTournamentDetailResponse,
   GolfGolfer,
@@ -28,6 +29,7 @@ function EvolutionViewWithFallback({
   hours,
   tournamentStart,
   tournamentEnd,
+  golfTournamentSlug,
 }: {
   marketIds: number[];
   marketName: string;
@@ -35,13 +37,58 @@ function EvolutionViewWithFallback({
   hours: number;
   tournamentStart?: string | null;
   tournamentEnd?: string | null;
+  golfTournamentSlug?: string | null;
 }) {
+  const [blendedStatus, setBlendedStatus] = useState<"checking" | "ready" | "fallback">(
+    golfTournamentSlug ? "checking" : "fallback",
+  );
   const [currentIndex, setCurrentIndex] = useState(0);
 
   useEffect(() => {
     setCurrentIndex(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marketIds.join(",")]);
+
+  useEffect(() => {
+    if (!golfTournamentSlug) {
+      setBlendedStatus("fallback");
+      return;
+    }
+    let cancelled = false;
+    setBlendedStatus("checking");
+    fetchGolfTournamentProbabilityTimeline(golfTournamentSlug, {
+      top: 20,
+      hours: 168,
+      range: "full",
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setBlendedStatus(timelineResponseToFuturesHistory(res) ? "ready" : "fallback");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBlendedStatus("fallback");
+      });
+    return () => { cancelled = true; };
+  }, [golfTournamentSlug]);
+
+  if (golfTournamentSlug && blendedStatus === "checking") {
+    return <div className="h-64 bg-surface-elevated rounded-xl border border-surface-border animate-pulse" />;
+  }
+
+  if (golfTournamentSlug && blendedStatus === "ready") {
+    return (
+      <EvolutionView
+        marketId={marketIds[0] ?? 0}
+        marketName={marketName}
+        defaultTopN={defaultTopN}
+        hours={hours}
+        tournamentStart={tournamentStart ?? null}
+        tournamentEnd={tournamentEnd ?? null}
+        golfTournamentSlug={golfTournamentSlug}
+      />
+    );
+  }
 
   const marketId = marketIds[currentIndex];
   if (!marketId) return null;
@@ -562,7 +609,7 @@ export default function SportEventDetailPage() {
       <div className="max-w-7xl mx-auto px-4 py-8 space-y-10">
 
         {/* Evolution Chart */}
-        {allMarketIds.length > 0 && (
+        {(allMarketIds.length > 0 || sportSlug === "golf") && (
           <section>
             <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">Odds Movement</h2>
             <EvolutionViewWithFallback
@@ -572,6 +619,7 @@ export default function SportEventDetailPage() {
               hours={168}
               tournamentStart={t.start_date}
               tournamentEnd={t.end_date}
+              golfTournamentSlug={sportSlug === "golf" ? slug : undefined}
             />
           </section>
         )}

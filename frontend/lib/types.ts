@@ -1422,6 +1422,8 @@ export interface FuturesHistoryResponse {
   auto_extended?: boolean;
   /** True if fewer than 10 total data points (very sparse) */
   sparse?: boolean;
+  /** True when populated from `/api/golf/tournaments/{slug}/probability-timeline`. */
+  blended_tournament_timeline?: boolean;
   /** #683 — the server's account of what the Kalshi archive served, present only
    *  when the archive store answered. Metadata: the chart labels archive points
    *  from the points themselves (`lib/archiveHistory.ts`), never from this block. */
@@ -3181,8 +3183,11 @@ export interface ProbabilityTimelineResponse {
   /** Sources contributing to the merged timeline */
   sources?: string[];
   hours: number;
+  actual_hours?: number;
   top: number;
   bucket_seconds: number;
+  coverage_hours?: number | null;
+  observation_times?: number | null;
   timeline: TimelineEntry[];
   outcomes: TimelineOutcomeMeta[];
   /** #9387/#10224 — present only when the caller opted in. `history_basis`
