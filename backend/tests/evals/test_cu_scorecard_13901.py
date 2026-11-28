@@ -362,8 +362,8 @@ def test_matching_rules_for_entities_junk_flags_frame_and_taste_tolerance():
                 "outcome_names": ["Yes", "No"],
                 "draw_bucket": "roster_spread",
             },
+            "none_of_these_subjects": True,
             "answers": {
-                "entities": [],
                 "junk_flags": [],
                 "stakes": 3,
                 "breadth": [1, 2],
@@ -411,7 +411,7 @@ def test_matching_rules_for_entities_junk_flags_frame_and_taste_tolerance():
         {
             "market_id": 2002,
             "profile": {
-                "entities": [],  # right on none_of_these
+                "entities": [{"name": "Ohio House District 14", "type": "place"}],  # omitted from score, counted separately
                 "junk_flags": ["duplicate_phrasing"],  # ignored unasked flag on neither -> right
                 "stakes": 5,  # outside +-1 of 3 -> wrong
                 "breadth": 4,  # outside +-1 of [1, 2] -> wrong
@@ -437,9 +437,12 @@ def test_matching_rules_for_entities_junk_flags_frame_and_taste_tolerance():
     )
     assert result["withheld_fields"] == ["oddity"]
     by_field = {row["field"]: row for row in result["fields"]}
-    assert by_field["entities"]["total"]["right"] == 2
+    assert by_field["entities"]["total"]["right"] == 1
     assert by_field["entities"]["total"]["wrong"] == 1
+    assert by_field["entities"]["total"]["total"] == 2
     assert by_field["entities"]["extra_names"] == 2  # "UNC" on 2001 + unmatched "Bain" on 2003
+    assert by_field["entities"]["none_of_these_markets"] == 1
+    assert by_field["entities"]["none_of_these_writer_names"] == 1
     assert by_field["junk_flags"]["total"]["right"] == 2
     assert by_field["junk_flags"]["total"]["wrong"] == 1
     assert by_field["frame"]["total"]["right"] == 1
@@ -456,4 +459,53 @@ def test_matching_rules_for_entities_junk_flags_frame_and_taste_tolerance():
 
     table = format_scorecard_table(result)
     assert "Extra writer-only entity names (not counted wrong): 2" in table
+    assert "Writer names on 'None of these' subject markets (left out of subject score): 1 across 1 market(s)" in table
     assert "Withheld taste fields (<80% agreement): oddity" in table
+
+
+def test_scorecard_empty_entities_list_also_omits_subject_and_counts_writer_names():
+    answers = [
+        {"market_id": 4001, "answers": {"entities": [], "geography": "local"}},
+        {"market_id": 4002, "none_of_these_subjects": True, "answers": {"geography": "local"}},
+    ]
+    preds = [
+        {"market_id": 4001, "profile": {"entities": [{"name": "Denver", "type": "place"}], "geography": "local"}},
+        {"market_id": 4002, "profile": {"entities": [], "geography": "local"}},
+    ]
+    res = score_cu_eval_run(answers, preds, as_of="2026-06-15", dataset="sealed")
+    entities_row = next(r for r in res["fields"] if r["field"] == "entities")
+    assert entities_row["total"] == {"right": 0, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 0}
+    assert entities_row["none_of_these_markets"] == 2
+    assert entities_row["none_of_these_writer_names"] == 1
+    assert res["decider_totals"]["model"]["total"] == 2  # only geography evaluated on both rows
+
+
+def test_scorecard_cannot_tell_and_known_date_rules_via_score_cu_eval_run():
+    answers = [
+        {"market_id": 3001, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3002, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3003, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3004, "answers": {"event_date": "cannot_tell"}},
+        {"market_id": 3005, "answers": {"event_date": "2028-11-07"}},
+        {"market_id": 3006, "answers": {"event_date": "2028-11-07"}},
+        {"market_id": 3007, "answers": {"event_date": "2028-11-07"}},
+        {"market_id": 3008, "answers": {"event_date": "2028-11-07"}},
+    ]
+    preds = [
+        {"market_id": 3001, "profile": {"event_date": None}},
+        {"market_id": 3002, "profile": {"event_date": "unknown"}},
+        {"market_id": 3003, "profile": {"event_date": "cannot_tell"}},
+        {"market_id": 3004, "profile": {"event_date": "2026-06-15"}},
+        {"market_id": 3005, "profile": {"event_date": None}},
+        {"market_id": 3006, "profile": {"event_date": "unknown"}},
+        {"market_id": 3007, "profile": {"event_date": "2029-05-07"}},
+        {"market_id": 3008, "profile": {"event_date": "2028-11-07"}},
+    ]
+
+    cannot_tell_res = score_cu_eval_run(answers[:4], preds[:4], as_of="2026-06-15", dataset="sealed")
+    ct_row = next(r for r in cannot_tell_res["fields"] if r["field"] == "event_date")
+    assert ct_row["total"] == {"right": 3, "wrong": 1, "blank": 0, "said_not_known": 0, "total": 4}
+
+    known_res = score_cu_eval_run(answers[4:], preds[4:], as_of="2026-06-15", dataset="sealed")
+    kd_row = next(r for r in known_res["fields"] if r["field"] == "event_date")
+    assert kd_row["total"] == {"right": 1, "wrong": 1, "blank": 1, "said_not_known": 1, "total": 4}

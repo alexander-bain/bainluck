@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from app.utils.cu_event_facts import cu_event_facts
+from app.utils.cu_fact_labeling import EVENT_DATE_CANNOT_TELL, score_event_date_against_key
 from app.utils.cu_frame import NO_SUBJECT_MARKER, UNRESOLVED_PREFIX
 from app.utils.cu_junk_flags import cu_junk_flags
 
@@ -216,6 +217,17 @@ def classify_field_prediction(expected: Any, predicted: Any, spec: FieldSpec) ->
     if spec.kind == "entities":
         return _evaluate_entities(expected, predicted)[0]
 
+    if spec.kind == "date":
+        if score_event_date_against_key(expected, predicted):
+            return "right"
+        if _is_said_not_known(predicted, "date") or (
+            isinstance(predicted, str) and predicted.strip().lower() == EVENT_DATE_CANNOT_TELL
+        ):
+            return "said_not_known"
+        if _is_blank_value(predicted, "date"):
+            return "blank"
+        return "wrong"
+
     if _is_said_not_known(predicted, spec.kind):
         # If truth explicitly expects unknown/not_sure (e.g. unpriced liveness),
         # returning that value is right rather than an evasion.
@@ -383,6 +395,8 @@ def _init_field_accumulator(spec: FieldSpec) -> dict[str, Any]:
     }
     if spec.key == "entities":
         acc["extra_names"] = 0
+        acc["none_of_these_markets"] = 0
+        acc["none_of_these_writer_names"] = 0
     return acc
 
 
@@ -410,6 +424,9 @@ def _finalize_field_rows(accumulators: dict[str, dict[str, Any]]) -> list[dict[s
         }
         if "extra_names" in entry:
             row["extra_names"] = entry["extra_names"]
+        if "none_of_these_markets" in entry:
+            row["none_of_these_markets"] = entry["none_of_these_markets"]
+            row["none_of_these_writer_names"] = entry["none_of_these_writer_names"]
         rows.append(row)
     return rows
 
@@ -434,6 +451,17 @@ def _score_subset(
         market_meta = ans_row.get("market_meta") if isinstance(ans_row.get("market_meta"), dict) else ans_row
 
         for spec in CU_SCORECARD_FIELDS:
+            if spec.key == "entities":
+                is_none_of_these = bool(ans_row.get("none_of_these_subjects"))
+                if not is_none_of_these and "entities" in ans_fields:
+                    expected_entities = ans_fields["entities"]
+                    if isinstance(expected_entities, list) and len(_extract_entity_names(expected_entities)) == 0:
+                        is_none_of_these = True
+                if is_none_of_these:
+                    writer_names = _extract_entity_names(pred_profile.get("entities"))
+                    field_accs["entities"]["none_of_these_markets"] += 1
+                    field_accs["entities"]["none_of_these_writer_names"] += len(writer_names)
+                    continue
             if spec.key not in ans_fields:
                 continue
             expected_val = ans_fields[spec.key]
@@ -637,6 +665,12 @@ def format_scorecard_table(scorecard: dict[str, Any]) -> str:
     entities_row = next((r for r in scorecard.get("fields", []) if r.get("field") == "entities"), None)
     if entities_row and entities_row.get("extra_names"):
         lines.append(f"Extra writer-only entity names (not counted wrong): {entities_row['extra_names']}")
+    if entities_row and (entities_row.get("none_of_these_markets") or entities_row.get("none_of_these_writer_names")):
+        lines.append(
+            "Writer names on 'None of these' subject markets (left out of subject score): "
+            f"{entities_row.get('none_of_these_writer_names', 0)} across "
+            f"{entities_row.get('none_of_these_markets', 0)} market(s)"
+        )
     if scorecard.get("withheld_fields"):
         lines.append(f"Withheld taste fields (<80% agreement): {', '.join(scorecard['withheld_fields'])}")
     return "\n".join(lines)

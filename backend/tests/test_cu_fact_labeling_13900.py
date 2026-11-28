@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -13,19 +14,28 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.models.models import CuFactLabel
 from app.routes import admin_cu_labeling
-from app.services import get_db
+from app.services import get_db, get_db_rw
 from app.utils.cu_fact_labeling import (
     CLAIM_SLOTS,
     DEFAULT_DATASET_PATHS,
     DEFAULT_REPEATABILITY_PATH,
+    EVENT_DATE_CANNOT_TELL,
+    PRACTICE_CARD_BY_ID,
+    PRACTICE_CARD_IDS,
     build_answer_key_bundle,
     build_answer_key_rows,
+    build_venue_market_link,
+    compute_practice_status,
+    evaluate_practice_submission,
     extract_subject_candidates,
     fact_disagreements,
     get_claim_vocabulary,
+    load_practice_markets,
     load_repeatability_priority_ids,
     order_queue_markets,
+    score_event_date_against_key,
     select_shared_100_ids,
+    sort_outcomes_for_display,
     validate_label_submission,
     visible_labels_for_rater,
 )
@@ -176,7 +186,7 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
     rows = []
     # 5 paired markets:
     # - geography disagrees on 1/5 (m500 -> 80% exact, tiebroken to local)
-    # - structure disagrees on 1/5 (m501 -> 80% exact, left unresolved so omitted on m501)
+    # - event_date disagrees on 1/5 (m501 -> 80% exact, left unresolved so omitted on m501)
     # - stakes differs by 1 on all 5 (100% within-1 -> scorable as [3, 4])
     # - breadth differs by 3 on 2/5 (60% < 80% -> withheld from scorecard answers with examples)
     for idx in range(5):
@@ -187,6 +197,7 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
                 rater="labeler-a",
                 role="primary",
                 geography="us",
+                event_date="2026-06-15",
                 structure="neither",
                 subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
                 claim_frame={
@@ -207,7 +218,8 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
                 rater="labeler-b",
                 role="second",
                 geography="local" if idx == 0 else "us",
-                structure="ladder" if idx == 1 else "neither",
+                event_date=EVENT_DATE_CANNOT_TELL if idx == 1 else "2026-06-15",
+                structure="neither",
                 subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
                 claim_frame={
                     "measure": "wins",
@@ -290,9 +302,9 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
     assert m500["answers"]["stakes"] == [3, 4]  # both raters kept even when tiebreak resolved facts
     assert "breadth" not in m500["answers"]  # < 80% agreement goes to Alex, never scored
 
-    # Unresolved fact disagreement on market 501 omits only the disputed fact field (structure/junk_flags).
+    # Unresolved fact disagreement on market 501 omits only the disputed fact field (event_date).
     m501 = by_mid[501]
-    assert "junk_flags" not in m501["answers"]
+    assert "event_date" not in m501["answers"]
     assert m501["answers"]["geography"] == "us"
     assert m501["answers"]["stakes"] == [3, 4]
     assert "breadth" not in m501["answers"]
@@ -571,27 +583,57 @@ def test_shared_100_selection_and_dev_priority_queue_ordering():
 def test_blind_subject_candidates_exclude_llm_metadata():
     candidates = extract_subject_candidates({
         "title": "Will Arsenal FC beat Chelsea FC on May 10?",
-        "outcome_names": ["Arsenal FC", "Draw", "Yes"],
+        "outcome_names": ["Arsenal FC", "Draw", "Yes", "OptionOnlyTeam"],
         "discover_llm": {"entities": [{"name": "LeakedLLMSubject", "type": "team"}]},
     })
     assert "Arsenal FC" in candidates
+    assert "Chelsea FC" in candidates
+    assert "OptionOnlyTeam" not in candidates
     assert "LeakedLLMSubject" not in candidates
 
-    # Strip leading question words, preserve trailing title numbers, drop date/generic chips.
+    # Strip leading question words, competition beside teams, tickers, city weather places, generic chips,
+    # and never offer answer options unless the title itself names them.
+    assert extract_subject_candidates(
+        {"title": "Best AI this month", "outcome_names": ["Gemini", "Claude", "ChatGPT", "Muse", "Grok", "Qwen", "Kimi"]}
+    ) == []
+    assert extract_subject_candidates(
+        {"title": "Which company has best AI model end of 2026?", "outcome_names": ["OpenAI", "Anthropic", "Google"]}
+    ) == []
+    assert extract_subject_candidates({"title": "Warriors vs. Trail Blazers"}) == [
+        "Warriors",
+        "Trail Blazers",
+    ]
+    assert extract_subject_candidates({"title": "SAS Épinal vs. Amiens SC"}) == [
+        "SAS Épinal",
+        "Amiens SC",
+    ]
+    assert "Central Córdoba" in extract_subject_candidates(
+        {"title": "Will Central Córdoba (SdE) be relegated from the 2026 Liga Profesional (Argentina)?"}
+    )
     assert extract_subject_candidates({"title": "Will the St. Louis Blues make the 2026-27 NHL Playoffs?"}) == [
         "St. Louis Blues",
-        "NHL Playoffs",
+    ]
+    assert extract_subject_candidates({"title": "Will the San Jose Sharks make the 2026-27 NHL Playoffs?"}) == [
+        "San Jose Sharks",
     ]
     assert extract_subject_candidates({"title": "Will Half-Life 3 be announced before 2027?"}) == ["Half-Life 3"]
     assert extract_subject_candidates({"title": "Will the U.S. invade Iran before 2027?"}) == ["U.S.", "Iran"]
     assert extract_subject_candidates({"title": "Will Trump praise Allah again by June 30, 2027?"}) == ["Trump", "Allah"]
-    assert extract_subject_candidates({"title": "Rain in Chicago in June 2027?"}) == ["Chicago"]
+    assert extract_subject_candidates({"title": "Rain in Chicago in June 2027?"}) == []
+    assert extract_subject_candidates({"title": "Highest temperature in Denver on July 28?"}) == []
+    assert extract_subject_candidates({"title": "Amazon (AMZN) closes above ___ on July 30?"}) == ["Amazon"]
+    assert extract_subject_candidates({"title": "Will Marvell (MRVL) beat quarterly earnings?"}) == ["Marvell"]
+    assert extract_subject_candidates(
+        {"title": "Vermont House Orleans-3 winner? (2028)", "outcome_names": ["Democratic party", "Republican party"]}
+    ) == []
+    assert extract_subject_candidates(
+        {"title": "Moody's or S&P downgrades France by July 30, 2027?"}
+    ) == ["Moody's", "S&P", "France"]
     assert extract_subject_candidates(
         {"title": "Artist with the most monthly Spotify listeners at the end of June 2027?"}
     ) == ["Spotify"]
-    assert extract_subject_candidates({"title": "Best AI this month"}) == []
     micron_chips = extract_subject_candidates({"title": "Will Micron Technology, Inc. (MU) hit (HIGH) $840 in June 2027?"})
-    assert "Micron Technology" in micron_chips
+    assert micron_chips == ["Micron Technology"]
     assert "Inc" not in micron_chips
 
     # Unconditionally check all 500 frozen market titles on master (no silent skip).
@@ -603,6 +645,7 @@ def test_blind_subject_candidates_exclude_llm_metadata():
     corporate_suffixes = {"inc", "corp", "ltd", "llc", "plc"}
     expected_counts = {"sealed": 300, "dev": 200}
     checked_total = 0
+    all_by_id: dict[int, dict] = {}
     for split_name, expected_n in expected_counts.items():
         path = DEFAULT_DATASET_PATHS[split_name]
         assert path.exists(), f"Missing frozen {split_name} dataset at {path}"
@@ -610,10 +653,16 @@ def test_blind_subject_candidates_exclude_llm_metadata():
         assert len(markets) == expected_n
         checked_total += len(markets)
         for market in markets:
+            all_by_id[int(market["market_id"])] = market
             for chip in extract_subject_candidates(market):
                 assert chip.split()[0].lower() not in question_starters, (split_name, market["title"], chip)
                 assert chip.rstrip(".").lower() not in corporate_suffixes, (split_name, market["title"], chip)
     assert checked_total == 500
+    assert extract_subject_candidates(all_by_id[72559511]) == []
+    assert extract_subject_candidates(all_by_id[63119270]) == ["San Jose Sharks"]
+    assert extract_subject_candidates(all_by_id[70136122]) == []
+    assert extract_subject_candidates(all_by_id[65059801]) == ["Moody's", "S&P", "France"]
+    assert extract_subject_candidates(all_by_id[70170820]) == []
 
 
 def test_dev_shared_100_ids_checked_in_and_valid():
@@ -693,17 +742,21 @@ def test_migration_router_and_sealed_protection(monkeypatch, caplog):
     try:
         client = TestClient(app)
 
-        # Queue announces missing frozen dataset file + ships full claim vocabulary.
+        # Queue announces missing frozen dataset file and sealed lock status.
         q_resp = client.get("/api/admin/cu-labeling/queue", params={"rater": "tester"})
         assert q_resp.status_code == 200
         q_body = q_resp.json()
         assert q_body["dataset_file_present"] is False
         assert "not loaded" in q_body["dataset_file_missing_message"]
+        assert q_body["sealed_locked"] is True
+        assert q_body["practice_status"]["required"] == 5
         assert "wins" in q_body["claim_vocabulary"]["measures"]
 
-        # Sealed export is forbidden so sealed answers cannot leave the server.
+        # Sealed & practice exports are forbidden so only dev exports leave the server.
         sealed_export = client.get("/api/admin/cu-labeling/export-answer-key", params={"split": "sealed"})
         assert sealed_export.status_code == 403
+        practice_export = client.get("/api/admin/cu-labeling/export-answer-key", params={"split": "practice"})
+        assert practice_export.status_code == 403
 
         # Dev export remains permitted.
         dev_export = client.get("/api/admin/cu-labeling/export-answer-key", params={"split": "dev"})
@@ -817,13 +870,64 @@ def test_live_datasets_and_real_score_sealed_route(monkeypatch):
         assert dev_body["total_in_scope"] == 200
         assert dev_body["items"][0]["market_id"] in shared_ids
 
-        # Sealed queue loads real cu_sealed_300_v1.json.
+        # Practice round loads 5 curated dev cards in order and locks sealed until completed.
+        practice_q = client.get("/api/admin/cu-labeling/queue", params={"split": "practice", "rater": "tester"})
+        assert practice_q.status_code == 200
+        practice_body = practice_q.json()
+        assert [item["market_id"] for item in practice_body["items"]] == list(PRACTICE_CARD_IDS)
+        assert practice_body["practice_status"]["completed"] == 0
+        assert practice_body["practice_status"]["unlocked_sealed"] is False
+        assert all(item["venue_url"] and item["venue_link_label"] for item in practice_body["items"])
+
+        # Sealed queue is locked until tester finishes all 5 practice cards (still locked at 4/5).
+        sealed_locked = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "tester"})
+        assert sealed_locked.status_code == 200
+        locked_body = sealed_locked.json()
+        assert locked_body["sealed_locked"] is True
+        assert locked_body["items"] == []
+
+        partial_practice_rows = [
+            _sample_label(dataset_split="practice", market_id=mid, rater="tester", role="primary")
+            for mid in PRACTICE_CARD_IDS[:4]
+        ]
+        monkeypatch.setattr(
+            admin_cu_labeling,
+            "_db_rows_for_split",
+            AsyncMock(side_effect=lambda _db, split: partial_practice_rows if split == "practice" else []),
+        )
+        four_done_locked = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "tester"})
+        assert four_done_locked.status_code == 200
+        four_body = four_done_locked.json()
+        assert four_body["practice_status"]["completed"] == 4
+        assert four_body["practice_status"]["unlocked_sealed"] is False
+        assert four_body["sealed_locked"] is True
+        assert four_body["items"] == []
+
+        # After saving all 5 practice cards for tester, sealed unlocks cleanly.
+        completed_practice_rows = [
+            _sample_label(dataset_split="practice", market_id=mid, rater="tester", role="primary")
+            for mid in PRACTICE_CARD_IDS
+        ]
+        monkeypatch.setattr(
+            admin_cu_labeling,
+            "_db_rows_for_split",
+            AsyncMock(side_effect=lambda _db, split: completed_practice_rows if split == "practice" else []),
+        )
         sealed_q = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "tester"})
         assert sealed_q.status_code == 200
         sealed_body = sealed_q.json()
         assert sealed_body["dataset_file_present"] is True
+        assert sealed_body["sealed_locked"] is False
         assert sealed_body["total_in_scope"] == 300
         first_sealed_id = int(sealed_body["items"][0]["market_id"])
+        assert sealed_body["items"][0]["venue_url"].startswith("https://")
+        assert sealed_body["items"][0]["venue_link_label"]
+
+        # Another rater remains locked until they finish their own 5 practice cards.
+        other_locked = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "other-person"})
+        assert other_locked.status_code == 200
+        assert other_locked.json()["sealed_locked"] is True
+        assert other_locked.json()["items"] == []
 
         # Real cu_eval_scorecard + zero sealed labels returns HTTP 200 no_labels_yet (not 503).
         no_labels = client.post(
@@ -870,3 +974,484 @@ def test_live_datasets_and_real_score_sealed_route(monkeypatch):
         assert m_body["scorecard"]["market_count"] == 1
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_cannot_tell_event_date_validation_agreement_tiebreak_and_scorecard():
+    # Reject mixing no_single_day=True and event_date_answer="cannot_tell", and reject empty date.
+    with pytest.raises(ValueError, match="Cannot choose both"):
+        validate_label_submission(
+            _sample_label(event_date=EVENT_DATE_CANNOT_TELL, no_single_day=True)
+        )
+    with pytest.raises(ValueError, match="event_date_answer is required"):
+        validate_label_submission(_sample_label(event_date=None, no_single_day=False))
+
+    sub_a = validate_label_submission(
+        _sample_label(market_id=901, rater="a", role="primary", event_date=EVENT_DATE_CANNOT_TELL, no_single_day=False)
+    )
+    sub_b = validate_label_submission(
+        _sample_label(market_id=901, rater="b", role="second", event_date=EVENT_DATE_CANNOT_TELL, no_single_day=False)
+    )
+    sub_nsd = validate_label_submission(
+        _sample_label(market_id=902, rater="b", role="second", event_date=None, no_single_day=True)
+    )
+    assert sub_a["event_date_answer"] == EVENT_DATE_CANNOT_TELL
+    assert sub_a["no_single_day"] is False
+
+    # Two raters both choosing cannot_tell agree; cannot_tell vs no_single_day disagrees.
+    assert fact_disagreements(sub_a, sub_b) == []
+    assert fact_disagreements(sub_a, sub_nsd) == ["event_date"]
+
+    # Resolved cannot_tell stays in the key as "cannot_tell" so a writer stating a specific day is scored wrong,
+    # while blank / not-known tokens / "cannot_tell" are scored right through score_cu_eval_run.
+    bundle = build_answer_key_bundle({}, [sub_a, sub_b], split="sealed")
+    assert bundle["cannot_tell_event_date_count"] == 1
+    assert len(bundle["rows"]) == 1
+    assert bundle["rows"][0]["answers"]["event_date"] == EVENT_DATE_CANNOT_TELL
+    assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, "2026-06-15") is False
+    assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, None) is True
+    assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, "unknown") is True
+    assert score_event_date_against_key(EVENT_DATE_CANNOT_TELL, EVENT_DATE_CANNOT_TELL) is True
+    assert score_event_date_against_key(None, None) is True
+    assert score_event_date_against_key(None, "2026-06-15") is False
+    assert score_event_date_against_key("2028-11-07", "2028-11-07") is True
+    assert score_event_date_against_key("2028-11-07", "2029-05-07") is False
+
+    from app.utils.cu_eval_scorecard import score_cu_eval_run
+
+    base_row = bundle["rows"][0]
+    for writer_val, expected_counts in (
+        (None, {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        ("", {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        ("unknown", {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        (EVENT_DATE_CANNOT_TELL, {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}),
+        ("2026-06-15", {"right": 0, "wrong": 1, "blank": 0, "said_not_known": 0, "total": 1}),
+    ):
+        scored = score_cu_eval_run(
+            [base_row],
+            [
+                {
+                    "market_id": 901,
+                    "profile": {
+                        "entities": [{"name": "Boston Celtics"}],
+                        "geography": "us",
+                        "event_date": writer_val,
+                        "stakes": 3,
+                        "breadth": 3,
+                    },
+                }
+            ],
+            as_of="2026-06-15",
+            dataset="sealed",
+        )
+        ev_field = next(f for f in scored["fields"] if f["field"] == "event_date")
+        assert ev_field["total"] == expected_counts, (writer_val, ev_field["total"])
+
+
+def test_sort_outcomes_for_display_numeric_buckets_thresholds_and_years():
+    assert sort_outcomes_for_display(
+        ["60°F or higher", "52-53°F", "48-49°F", "41°F or below", "42-43°F"]
+    ) == ["41°F or below", "42-43°F", "48-49°F", "52-53°F", "60°F or higher"]
+    assert sort_outcomes_for_display(
+        ["1", "2", "3 to 9", "10 to 24", "Above 249", "25 to 99", "0", "100 to 249"]
+    ) == ["0", "1", "2", "3 to 9", "10 to 24", "25 to 99", "100 to 249", "Above 249"]
+    assert sort_outcomes_for_display(
+        ["Above 13100", "Above 13000", "Above 13200"]
+    ) == ["Above 13000", "Above 13100", "Above 13200"]
+    assert sort_outcomes_for_display(
+        ["Before 2030", "Before 2028", "Before 2027", "Before 2029"]
+    ) == ["Before 2027", "Before 2028", "Before 2029", "Before 2030"]
+    assert sort_outcomes_for_display(["Yes", "No"]) == ["Yes", "No"]
+
+
+def test_optional_structure_and_claim_frame_omitted_from_card_submission():
+    sub = validate_label_submission(
+        {
+            "dataset_split": "sealed",
+            "market_id": 777,
+            "rater": "Grader One",
+            "role": "primary",
+            "subjects_answer": {"selection_kind": "candidate", "selected": ["Boston Celtics"]},
+            "event_date_answer": "2026-06-15",
+            "no_single_day": False,
+            "geography_answer": "us",
+            "stakes": 2,
+            "breadth": 3,
+        }
+    )
+    assert sub["structure_answer"] is None
+    assert sub["claim_frame"] is None
+
+    bundle = build_answer_key_bundle({}, [sub], split="sealed")
+    answers = bundle["rows"][0]["answers"]
+    assert "junk_flags" not in answers
+    assert "frame" not in answers
+    assert answers["event_date"] == "2026-06-15"
+    assert answers["geography"] == "us"
+
+
+def test_none_of_these_subjects_omitted_from_score_and_counted_separately():
+    from app.utils.cu_eval_scorecard import format_scorecard_table, score_cu_eval_run
+
+    rows = [
+        _sample_label(
+            market_id=950,
+            rater="a",
+            role="primary",
+            subjects_answer={"selection_kind": "none_of_these", "selected": []},
+        ),
+        _sample_label(
+            market_id=950,
+            rater="b",
+            role="second",
+            subjects_answer={"selection_kind": "none_of_these", "selected": []},
+        ),
+        _sample_label(
+            market_id=951,
+            rater="a",
+            role="primary",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
+        ),
+        _sample_label(
+            market_id=951,
+            rater="b",
+            role="second",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
+        ),
+        _sample_label(
+            market_id=952,
+            rater="a",
+            role="primary",
+            subjects_answer={"selection_kind": "not_sure", "selected": []},
+        ),
+    ]
+    markets_by_id = {
+        mid: {
+            "market_id": mid,
+            "title": "Ohio House District 14 winner?" if mid == 950 else "Celtics wins",
+            "source": "kalshi",
+            "category": "politics" if mid == 950 else "sports",
+            "outcome_names": ["Yes", "No"],
+        }
+        for mid in (950, 951, 952)
+    }
+
+    bundle = build_answer_key_bundle(markets_by_id, rows, split="sealed")
+    assert bundle["none_of_these_subjects_count"] == 1
+    by_mid = {r["market_id"]: r for r in bundle["rows"]}
+    assert by_mid[950]["none_of_these_subjects"] is True
+    assert "entities" not in by_mid[950]["answers"]
+    assert by_mid[951]["none_of_these_subjects"] is False
+    assert by_mid[951]["answers"]["entities"] == ["Boston Celtics"]
+    assert by_mid[952]["none_of_these_subjects"] is False
+    assert "entities" not in by_mid[952]["answers"]
+
+    preds = [
+        {
+            "market_id": 950,
+            "profile": {
+                "entities": [
+                    {"name": "Ohio House District 14", "type": "place"},
+                    {"name": "Ohio", "type": "place"},
+                ],
+                "geography": "us",
+                "event_date": "2026-06-15",
+                "junk_flags": [],
+                "stakes": 3,
+                "breadth": 3,
+            },
+        },
+        {
+            "market_id": 951,
+            "profile": {
+                "entities": [{"name": "Boston Celtics", "type": "team"}],
+                "geography": "us",
+                "event_date": "2026-06-15",
+                "junk_flags": [],
+                "stakes": 3,
+                "breadth": 3,
+            },
+        },
+        {
+            "market_id": 952,
+            "profile": {
+                "entities": [{"name": "Something Else", "type": "org"}],
+                "geography": "us",
+                "event_date": "2026-06-15",
+                "junk_flags": [],
+                "stakes": 3,
+                "breadth": 3,
+            },
+        },
+    ]
+    scorecard = score_cu_eval_run(bundle["rows"], preds, as_of="2026-06-15", dataset="sealed")
+    entities_row = next(r for r in scorecard["fields"] if r["field"] == "entities")
+    assert entities_row["total"] == {"right": 1, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 1}
+    assert entities_row["none_of_these_markets"] == 1
+    assert entities_row["none_of_these_writer_names"] == 2
+    table = format_scorecard_table(scorecard)
+    assert "Writer names on 'None of these' subject markets (left out of subject score): 2 across 1 market(s)" in table
+
+
+def test_venue_market_link_variants_and_practice_round_feedback():
+    kalshi = build_venue_market_link(
+        {"market_id": 56862751, "source": "kalshi", "external_id": "KXCHINABIRTHLIMITS-26JUL08", "title": "Will China abolish birth limits?"}
+    )
+    assert kalshi == {
+        "venue_url": "https://kalshi.com/markets/kxchinabirthlimits/kxchinabirthlimits-26jul08",
+        "venue_link_label": "Open on Kalshi",
+    }
+
+    kalshi_vermont = build_venue_market_link(
+        {"market_id": 70136122, "source": "kalshi", "external_id": "KXSTATELEGVT-28NOV07VTHO3", "title": "Vermont House Orleans-3 winner? (2028)"}
+    )
+    assert kalshi_vermont == {
+        "venue_url": "https://kalshi.com/markets/kxstatelegvt/kxstatelegvt-28nov07vtho3",
+        "venue_link_label": "Open on Kalshi",
+    }
+
+    kalshi_series_only = build_venue_market_link(
+        {"market_id": 108494, "source": "kalshi", "external_id": "KXESVI", "title": "When will Elder Scrolls VI be released?"}
+    )
+    assert kalshi_series_only == {
+        "venue_url": "https://kalshi.com/markets/kxesvi",
+        "venue_link_label": "Open on Kalshi",
+    }
+
+    pm_slug = build_venue_market_link(
+        {"market_id": 71609185, "source": "polymarket", "external_id": "1434884", "title": "Will Marvell (MRVL) beat quarterly earnings?"},
+        {"market_metadata": {"polymarket_event_slug": "will-marvell-beat-quarterly-earnings"}},
+    )
+    assert pm_slug == {
+        "venue_url": "https://polymarket.com/event/will-marvell-beat-quarterly-earnings",
+        "venue_link_label": "Open on Polymarket",
+    }
+
+    pm_search = build_venue_market_link(
+        {"market_id": 71609185, "source": "polymarket", "external_id": "1434884", "title": "Will Marvell (MRVL) beat quarterly earnings?"}
+    )
+    assert pm_search["venue_url"].startswith("https://polymarket.com/markets?_q=")
+    assert pm_search["venue_link_label"] == "Find on Polymarket"
+
+    odds = build_venue_market_link({"market_id": 99999, "source": "odds_api", "title": "NASCAR cup"})
+    assert odds == {"venue_url": "https://bainluck.com/futures/99999", "venue_link_label": "Open on Bain Luck"}
+
+    practice_markets = load_practice_markets()
+    assert [m["market_id"] for m in practice_markets] == list(PRACTICE_CARD_IDS)
+
+    marvell_key = PRACTICE_CARD_BY_ID[71609185]["event_date"]["value"]
+    assert marvell_key is not None
+    feedback_ok = evaluate_practice_submission(
+        71609185,
+        {
+            "subjects_answer": {"selection_kind": "candidate", "selected": ["Marvell"]},
+            "event_date_answer": marvell_key,
+            "no_single_day": False,
+            "geography_answer": "us",
+        },
+    )
+    assert feedback_ok is not None
+    assert feedback_ok["all_facts_matched"] is True
+    assert feedback_ok["fields"][0]["label"] == "Which named people, teams, companies or countries is it about?"
+    assert feedback_ok["fields"][1]["your_answer"] == "Dec 1, 2026"
+    assert feedback_ok["fields"][1]["right_answer"] == "Dec 1, 2026"
+
+    feedback_cant_tell = evaluate_practice_submission(
+        71609185,
+        {
+            "subjects_answer": {"selection_kind": "candidate", "selected": ["Marvell"]},
+            "event_date_answer": EVENT_DATE_CANNOT_TELL,
+            "no_single_day": False,
+            "geography_answer": "us",
+        },
+    )
+    assert feedback_cant_tell is not None
+    assert feedback_cant_tell["all_facts_matched"] is False
+    assert feedback_cant_tell["fields"][1]["matched"] is False
+    assert feedback_cant_tell["fields"][1]["right_answer"] == "Dec 1, 2026"
+
+    denver_key = PRACTICE_CARD_BY_ID[72559511]["event_date"]["value"]
+    denver_feedback = evaluate_practice_submission(
+        72559511,
+        {
+            "subjects_answer": {"selection_kind": "none_of_these", "selected": []},
+            "event_date_answer": denver_key,
+            "no_single_day": False,
+            "geography_answer": "local",
+        },
+    )
+    assert denver_feedback is not None
+    assert denver_feedback["all_facts_matched"] is True
+    assert denver_feedback["fields"][1]["your_answer"] == "Nov 28, 2026"
+    assert denver_feedback["fields"][1]["right_answer"] == "Nov 28, 2026"
+
+    iso_date_re = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+    for mid, card_spec in PRACTICE_CARD_BY_ID.items():
+        assert not iso_date_re.search(card_spec["explanation"]), (mid, card_spec["explanation"])
+        probe = evaluate_practice_submission(
+            mid,
+            {
+                "subjects_answer": card_spec["subjects"],
+                "event_date_answer": card_spec["event_date"].get("value")
+                or (EVENT_DATE_CANNOT_TELL if card_spec["event_date"]["mode"] == "cannot_tell" else None),
+                "no_single_day": card_spec["event_date"]["mode"] == "no_single_day",
+                "geography_answer": card_spec["geography"],
+            },
+        )
+        assert probe is not None and probe["all_facts_matched"] is True
+        assert probe["fields"][0]["label"] == "Which named people, teams, companies or countries is it about?"
+        for row in probe["fields"]:
+            assert not iso_date_re.search(row["your_answer"]), row
+            assert not iso_date_re.search(row["right_answer"]), row
+
+    status_four = compute_practice_status(
+        [
+            {"dataset_split": "practice", "market_id": mid, "rater": "  Alice  "}
+            for mid in PRACTICE_CARD_IDS[:4]
+        ],
+        "alice",
+    )
+    assert status_four["completed"] == 4
+    assert status_four["unlocked_sealed"] is False
+
+    status_five = compute_practice_status(
+        [
+            {"dataset_split": "practice", "market_id": mid, "rater": "  Alice  "}
+            for mid in PRACTICE_CARD_IDS
+        ],
+        "alice",
+    )
+    assert status_five["completed"] == 5
+    assert status_five["unlocked_sealed"] is True
+
+
+def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feedback(monkeypatch):
+    class _ScalarRes:
+        def __init__(self, val):
+            self._val = val
+
+        def scalar_one_or_none(self):
+            return self._val
+
+        def scalar_one(self):
+            return self._val
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _PracticeDb:
+        async def execute(self, stmt, *args, **kwargs):
+            text_sql = str(stmt)
+            if "INSERT INTO cu_fact_labels" in text_sql.upper() or ("cu_fact_labels" in text_sql and "VALUES" in text_sql):
+                row = CuFactLabel(
+                    id=1,
+                    dataset_split="practice",
+                    market_id=70733228,
+                    rater="Alice",
+                    role="primary",
+                    subjects_answer={"selection_kind": "candidate", "selected": ["Israel", "Iran"]},
+                    event_date_answer=None,
+                    no_single_day=True,
+                    geography_answer="global",
+                    structure_answer=None,
+                    claim_frame=None,
+                    stakes=4,
+                    breadth=4,
+                    evidence_note=None,
+                )
+                return _ScalarRes(row)
+            return _ScalarRes("Practice Market Title")
+
+        async def commit(self):
+            return None
+
+    async def _fake_rw():
+        yield _PracticeDb()
+
+    monkeypatch.setattr(admin_cu_labeling, "_check_admin_secret", lambda *args, **kwargs: None)
+    monkeypatch.setattr(admin_cu_labeling, "_db_rows_for_split", AsyncMock(return_value=[]))
+    app.dependency_overrides[get_db_rw] = _fake_rw
+    try:
+        client = TestClient(app)
+
+        blocked = client.post(
+            "/api/admin/cu-labeling/label",
+            json={
+                "dataset_split": "sealed",
+                "market_id": 68851041,
+                "rater": "Alice",
+                "role": "primary",
+                "subjects_answer": {"selection_kind": "candidate", "selected": ["Trump"]},
+                "event_date_answer": None,
+                "no_single_day": True,
+                "geography_answer": "us",
+                "stakes": 3,
+                "breadth": 4,
+            },
+        )
+        assert blocked.status_code == 403
+        assert "5 practice cards" in blocked.json()["detail"]
+
+        # 4 completed practice cards still keeps sealed POST locked (5 required).
+        monkeypatch.setattr(
+            admin_cu_labeling,
+            "_db_rows_for_split",
+            AsyncMock(
+                return_value=[
+                    _sample_label(dataset_split="practice", market_id=mid, rater="Alice", role="primary")
+                    for mid in PRACTICE_CARD_IDS[:4]
+                ]
+            ),
+        )
+        blocked_at_four = client.post(
+            "/api/admin/cu-labeling/label",
+            json={
+                "dataset_split": "sealed",
+                "market_id": 68851041,
+                "rater": "Alice",
+                "role": "primary",
+                "subjects_answer": {"selection_kind": "candidate", "selected": ["Trump"]},
+                "event_date_answer": None,
+                "no_single_day": True,
+                "geography_answer": "us",
+                "stakes": 3,
+                "breadth": 4,
+            },
+        )
+        assert blocked_at_four.status_code == 403
+        assert "5 practice cards" in blocked_at_four.json()["detail"]
+
+        monkeypatch.setattr(
+            admin_cu_labeling,
+            "_db_rows_for_split",
+            AsyncMock(
+                return_value=[
+                    _sample_label(dataset_split="practice", market_id=70733228, rater="Alice", role="primary")
+                ]
+            ),
+        )
+        saved = client.post(
+            "/api/admin/cu-labeling/label",
+            json={
+                "dataset_split": "practice",
+                "market_id": 70733228,
+                "rater": "Alice",
+                "role": "primary",
+                "subjects_answer": {"selection_kind": "candidate", "selected": ["Israel", "Iran"]},
+                "event_date_answer": None,
+                "no_single_day": True,
+                "geography_answer": "global",
+                "stakes": 4,
+                "breadth": 4,
+            },
+        )
+        assert saved.status_code == 200
+        body = saved.json()
+        assert body["saved"] is True
+        assert body["practice_feedback"]["all_facts_matched"] is True
+        assert body["practice_status"]["completed"] == 1
+        assert body["practice_status"]["unlocked_sealed"] is False
+    finally:
+        app.dependency_overrides.pop(get_db_rw, None)
