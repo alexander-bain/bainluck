@@ -262,6 +262,7 @@ from app.utils.feed_cache import (
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
     FEED_PREWARM_SCOPE_KEY,
+    FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY,
     FEED_RESPONSE_STALE_TTL_LIVE_GROUPING_ONLY_SECONDS,
     FEED_RESPONSE_STALE_TTL_LIVE_SECONDS,
     FEED_RESPONSE_STALE_TTL_SECONDS,
@@ -269,6 +270,7 @@ from app.utils.feed_cache import (
     FEED_PAGE_BASE_BUILT_AT_FIELD,
     base_from_last_good,
     build_feed_cache_metadata,
+    build_feed_prewarm_request,
     dumps_feed_cache,
     encode_base_last_good,
     feed_edition_token,
@@ -3966,22 +3968,6 @@ def _is_postgres_async_session(db: Any) -> bool:
     return False
 
 
-def _build_stale_refresh_request() -> Request:
-    """Synthetic anonymous ASGI request carrying the internal pre-warm marker."""
-    from starlette.requests import Request as _StarletteRequest
-
-    return _StarletteRequest(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": "/api/feed",
-            "headers": [],
-            "query_string": b"",
-            FEED_PREWARM_SCOPE_KEY: True,
-        }
-    )
-
-
 def _schedule_anonymous_stale_feed_refresh(
     cache_key: str,
     *,
@@ -4036,7 +4022,10 @@ def _schedule_anonymous_stale_feed_refresh(
                 if not lock_res.is_ok or not lock_res.value:
                     return
 
-            bg_request = _build_stale_refresh_request()
+            bg_request = build_feed_prewarm_request(
+                allow_machinery=str(kw.get("machinery") or "").strip().lower()
+                in {"1", "true", "yes"}
+            )
             async with session_factory() as bg_db:
                 await asyncio.wait_for(
                     get_feed(
@@ -4876,10 +4865,15 @@ async def get_feed(
         if isinstance(machinery, (str, int))
         else ""
     )
+    _allow_stale_refresh_machinery = bool(
+        getattr(request, "scope", None)
+        and request.scope.get(FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY)
+    )
     _include_machinery_preview = _machinery_raw == "preview" and not _prewarm_rebuild
-    _include_machinery_feed = (
-        _include_machinery_preview or _machinery_raw in {"1", "true", "yes"}
-    ) and not _prewarm_rebuild
+    _include_machinery_feed = _include_machinery_preview or (
+        _machinery_raw in {"1", "true", "yes"}
+        and (not _prewarm_rebuild or _allow_stale_refresh_machinery)
+    )
     _machinery_cache_mode: bool | str = (
         "preview" if _include_machinery_preview else _include_machinery_feed
     )
@@ -5056,6 +5050,7 @@ async def get_feed(
                         and not _prewarm_rebuild
                         and not my_teams_only
                         and not _edition_request
+                        and not _include_machinery_preview
                         and not debug
                         and not exclude_reviewed
                     ):
@@ -5962,6 +5957,7 @@ async def get_feed(
                     and not _prewarm_rebuild
                     and not my_teams_only
                     and not _edition_request
+                    and not _include_machinery_preview
                     and not debug
                     and not exclude_reviewed
                 ):

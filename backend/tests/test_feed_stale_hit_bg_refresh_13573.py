@@ -18,6 +18,7 @@ from app.utils import request_cache as _rc
 from app.utils.feed_cache import (
     FEED_PREWARM_SCOPE_KEY,
     FEED_PAGE_BASE_BUILT_AT_FIELD,
+    FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY,
     feed_page_base_cache_key,
     feed_response_cache_key,
 )
@@ -398,3 +399,62 @@ async def test_kill_switch_and_identified_or_over_ceiling_never_refresh(
         resp3 = await ac.get("/api/feed?limit=5&mode=sports")
     assert resp3.headers["x-feed-cache"] != "stale_hit"
     assert scheduled_keys == []
+
+
+async def test_machinery_stale_refresh_scope_and_preview_exclusion(_feed_client, monkeypatch):
+    fake_redis = _FakeRedis(mode="stale", payload=_ANON_STALE_PAYLOAD)
+    monkeypatch.setattr(_rc, "get_shared_async_redis", lambda: _async(fake_redis))
+
+    bg_calls: list[dict] = []
+    bg_done = asyncio.Event()
+
+    @asynccontextmanager
+    async def _session_factory():
+        yield object()
+
+    orig_get_feed = feed_route.get_feed
+
+    async def _wrapped_get_feed(**kwargs):
+        req = kwargs.get("request")
+        if req is not None and getattr(req, "scope", {}).get(FEED_PREWARM_SCOPE_KEY):
+            bg_calls.append(kwargs)
+            bg_done.set()
+            return {"items": [], "total": 0}
+        return await orig_get_feed(**kwargs)
+
+    monkeypatch.setattr(feed_route, "_STALE_REFRESH_SESSION_FACTORY", _session_factory)
+    monkeypatch.setattr(feed_route, "get_feed", _wrapped_get_feed)
+
+    # (a) machinery=1 carries FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY=True and passes machinery="1"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        resp1 = await ac.get("/api/feed?limit=5&mode=sports&machinery=1")
+    assert resp1.status_code == 200
+    assert resp1.headers["x-feed-cache"] == "stale_hit"
+    await asyncio.wait_for(bg_done.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    assert len(bg_calls) == 1
+    assert bg_calls[0]["machinery"] == "1"
+    assert bg_calls[0]["request"].scope.get(FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY) is True
+
+    # (b) machinery=None does not set FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY
+    bg_calls.clear()
+    bg_done.clear()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        resp2 = await ac.get("/api/feed?limit=5&mode=sports")
+    assert resp2.status_code == 200
+    assert resp2.headers["x-feed-cache"] == "stale_hit"
+    await asyncio.wait_for(bg_done.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    assert len(bg_calls) == 1
+    assert bg_calls[0]["machinery"] is None
+    assert FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY not in bg_calls[0]["request"].scope
+
+    # (c) machinery=preview never schedules background refresh
+    bg_calls.clear()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        resp3 = await ac.get("/api/feed?limit=5&mode=sports&machinery=preview")
+    assert resp3.status_code == 200
+    assert resp3.headers["x-feed-cache"] == "stale_hit"
+    await asyncio.sleep(0)
+    assert bg_calls == []
+    assert list(feed_route._FEED_STALE_REFRESH_TASKS) == []
