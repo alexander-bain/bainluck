@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -113,7 +114,7 @@ def _make_pg_session(
     monkeypatch,
     snapshots: list[OddsSnapshot],
     *,
-    raise_on_odds: bool = False,
+    raise_on_odds: bool | Callable[[], bool] = False,
 ):
     engine = create_async_engine("postgresql+asyncpg://postgres:postgres@localhost:5432/unused")
     session = AsyncSession(engine, expire_on_commit=False)
@@ -142,7 +143,8 @@ def _make_pg_session(
             params = {}
 
         if "odds_snapshots" in sql or "odds_bookmakers" in sql:
-            if raise_on_odds:
+            should_fail = raise_on_odds() if callable(raise_on_odds) else raise_on_odds
+            if should_fail:
                 raise RuntimeError("simulated odds query timeout")
             id_set: set[int] = set()
             for key, v in params.items():
@@ -279,10 +281,10 @@ async def test_signature_change_or_kill_switch_invalidates_nonlive_odds_cache(mo
         )
         assert calls == [[201, 202]]
 
-        # Poll bumps win_probability_sources["betting"]["updated_at"] -> 201 misses, 202 hits L1
+        # Poll bumps ONLY win_probability_sources["betting"]["updated_at"] -> 201 misses, 202 hits L1
         ev.win_probability_sources = {
-            "betting": {"value": 0.65, "updated_at": "2026-03-02T11:35:00+00:00"},
-            "betting_book_count": 7,
+            "betting": {"value": 0.62, "updated_at": "2026-03-02T11:35:00+00:00"},
+            "betting_book_count": 6,
         }
         await ugr.load_unified_game_reads(
             session, [ev, other], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
@@ -303,10 +305,14 @@ async def test_signature_change_or_kill_switch_invalidates_nonlive_odds_cache(mo
 async def test_fault_tolerant_odds_uses_savepoint_and_does_not_cache_empty_failure(monkeypatch):
     ev1 = _event(301, status="completed")
     ev2 = _event(302, status="completed")
-    session, engine, calls, savepoints = _make_pg_session(monkeypatch, [], raise_on_odds=True)
+    snaps = [_orm_snap(20, 301, "fanduel"), _orm_snap(21, 302, "draftkings")]
+    state = {"fail": True}
+    session, engine, calls, savepoints = _make_pg_session(
+        monkeypatch, snaps, raise_on_odds=lambda: state["fail"]
+    )
     try:
         monkeypatch.setenv(ugr.UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV, "0")
-        batch = await ugr.load_unified_game_reads(
+        batch1 = await ugr.load_unified_game_reads(
             session,
             [ev1, ev2],
             collapse_in_page=False,
@@ -315,10 +321,27 @@ async def test_fault_tolerant_odds_uses_savepoint_and_does_not_cache_empty_failu
             fault_tolerant_external=True,
             now=_T0,
         )
-        assert batch.odds_complete is False
-        assert batch.odds_resolved is False
+        assert batch1.odds_complete is False
+        assert batch1.odds_resolved is False
         assert any(sp.rolled_back == 1 for sp in savepoints)
         assert calls == []
+
+        # Second call after DB recovers must read Postgres (failure was NOT cached empty)
+        state["fail"] = False
+        batch2 = await ugr.load_unified_game_reads(
+            session,
+            [ev1, ev2],
+            collapse_in_page=False,
+            fold_card_fn=AsyncMock(return_value={}),
+            fault_tolerant_odds=True,
+            fault_tolerant_external=True,
+            now=_T0,
+        )
+        assert batch2.odds_complete is True
+        assert batch2.odds_resolved is True
+        assert calls == [[301, 302]]
+        assert batch2.by_id[301].bookmaker_count == 1
+        assert batch2.by_id[302].bookmaker_count == 1
     finally:
         await session.close()
         await engine.dispose()
@@ -475,3 +498,171 @@ async def test_score_events_records_unified_read_stage_and_passes_preloaded_snap
     assert captured_preloaded[0] is not None
     # Twin snapshot (event_id 999401 != 401) is filtered out before card_projected_pair
     assert [s.id for s in captured_preloaded[0][401]] == [200]
+
+
+async def test_score_events_does_not_reuse_incomplete_odds_batch(monkeypatch):
+    from app.routes import feed as feed_route
+
+    ev = _event(402, status="live", commence_time=_T0 - timedelta(minutes=25))
+    snap = _orm_snap(202, 402, "fanduel", captured_at=_T0 - timedelta(minutes=2))
+
+    async def _fake_incomplete_unified(db, events, **kwargs):
+        return ugr.UnifiedGameReadBatch(
+            events=list(events),
+            by_id={
+                402: ugr.UnifiedGameRead(
+                    event=ev,
+                    folded_sources=ev.win_probability_sources,
+                    folded_opening=(0.58, 0.42),
+                    blend_view=ev,
+                    latest_raw_snapshots=[snap],
+                    latest_snapshots=[snap],
+                    odds_data={"snapshots": [snap], "all_snapshots": [snap], "aggregated": {"bookmaker_count": 1}},
+                    bookmaker_count=1,
+                )
+            },
+            fold_result=ugr._empty_fold_result(events),
+            folded_card_map={},
+            odds_map={},
+            complete=True,
+            odds_complete=False,
+            odds_resolved=True,
+        )
+
+    captured_preloaded: list[dict | None] = []
+
+    async def _fake_attach_pairs(db, items, events, *, remaining_s=None, preloaded_snapshots_by_event=None):
+        captured_preloaded.append(preloaded_snapshots_by_event)
+
+    db = AsyncMock(spec=AsyncSession)
+    ev_res = MagicMock()
+    ev_res.scalars.return_value.all.return_value = [ev]
+    db.execute = AsyncMock(return_value=ev_res)
+
+    monkeypatch.setattr(ugr, "load_unified_game_reads", _fake_incomplete_unified)
+    monkeypatch.setattr(feed_route, "_get_championship_probabilities", AsyncMock(return_value={}))
+    monkeypatch.setattr(feed_route, "_attach_card_projected_pairs", _fake_attach_pairs)
+    monkeypatch.setattr(feed_route, "_attach_pregame_projections", AsyncMock())
+    monkeypatch.setattr("app.utils.prematch_reading.read_prematch_priors", AsyncMock(return_value={}))
+
+    await feed_route._score_events(
+        db,
+        _T0,
+        None,
+        PersonalizationContext(),
+        sports_mode=True,
+        share_scored_events=False,
+    )
+    assert captured_preloaded == [None]
+
+
+async def test_l1_and_l2_shared_hit_respect_exact_expiry_bound(monkeypatch):
+    clock = {"mono": 1000.0, "wall": 1_700_000_000.0}
+    monkeypatch.setattr(ugr.time, "monotonic", lambda: clock["mono"])
+    monkeypatch.setattr(ugr.time, "time", lambda: clock["wall"])
+
+    ev_sched = _event(501, status="scheduled", commence_time=_T0 + timedelta(hours=4))  # TTL 120s
+    ev_done = _event(502, status="completed", commence_time=_T0 - timedelta(hours=4))  # TTL 600s
+    snaps = [_orm_snap(30, 501, "fanduel"), _orm_snap(31, 502, "draftkings")]
+
+    # Part A: L1 expiry respects exact TTL (120s scheduled, 600s completed)
+    monkeypatch.setenv(ugr.UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV, "0")
+    s1, e1, calls1, _ = _make_pg_session(monkeypatch, snaps)
+    try:
+        await ugr.load_unified_game_reads(
+            s1, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
+        )
+        assert calls1 == [[501, 502]]
+
+        clock["mono"] += 119.0
+        clock["wall"] += 119.0
+        await ugr.load_unified_game_reads(
+            s1, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
+        )
+        assert calls1 == [[501, 502]]  # both hit L1 at t=119s
+
+        clock["mono"] += 2.0
+        clock["wall"] += 2.0
+        await ugr.load_unified_game_reads(
+            s1, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
+        )
+        assert calls1 == [[501, 502], [501]]  # 501 expired at t=121s; 502 still L1 hit
+    finally:
+        await s1.close()
+        await e1.dispose()
+
+    # Part B: Shared L2 hit carries remaining lifetime (never re-arms full 120s / 600s)
+    ugr.clear_unified_odds_snapshot_cache()
+    clock["mono"] = 2000.0
+    clock["wall"] = 1_700_001_000.0
+    fake_store: dict[str, tuple[str, float]] = {}
+
+    class _ClockRedis:
+        def mget(self, keys):
+            now_w = clock["wall"]
+            out = []
+            for k in keys:
+                entry = fake_store.get(k)
+                if entry is None or now_w >= entry[1]:
+                    out.append(None)
+                else:
+                    out.append(entry[0])
+            return out
+
+        def pipeline(self, transaction=False):
+            class _Pipe:
+                def __init__(self):
+                    self.ops = []
+
+                def set(self, k, v, ex=None):
+                    self.ops.append((k, v, clock["wall"] + float(ex or 0)))
+
+                def execute(self):
+                    for k, v, exp in self.ops:
+                        fake_store[k] = (v, exp)
+
+            return _Pipe()
+
+    monkeypatch.setenv(ugr.UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV, "1")
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda **kw: _ClockRedis())
+
+    sa, ea, calls_a, _ = _make_pg_session(monkeypatch, snaps)
+    try:
+        # Worker A writes at t=0
+        await ugr.load_unified_game_reads(
+            sa, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
+        )
+        assert calls_a == [[501, 502]]
+    finally:
+        await sa.close()
+        await ea.dispose()
+
+    # Worker B starts fresh at t=119s: L2 serves both, seeding L1 with 1.0s left on 501
+    ugr.clear_unified_odds_snapshot_cache()
+    clock["mono"] += 119.0
+    clock["wall"] += 119.0
+    sb, eb, calls_b, _ = _make_pg_session(monkeypatch, snaps)
+    try:
+        await ugr.load_unified_game_reads(
+            sb, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
+        )
+        assert calls_b == []
+
+        # At t=121s (+2s), Worker B's L1 + L2 for 501 must have expired (no 238s double-TTL)
+        clock["mono"] += 2.0
+        clock["wall"] += 2.0
+        await ugr.load_unified_game_reads(
+            sb, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
+        )
+        assert calls_b == [[501]]
+
+        # Advance past 600s total (t=601s): 502 must expire too despite being re-armed at t=119s
+        clock["mono"] += 480.0
+        clock["wall"] += 480.0
+        await ugr.load_unified_game_reads(
+            sb, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
+        )
+        assert calls_b == [[501], [501, 502]]
+    finally:
+        await sb.close()
+        await eb.dispose()

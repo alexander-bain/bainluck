@@ -193,22 +193,23 @@ def _savepoint_ctx(db: Any, *, fault_tolerant: bool):
 
 # ── Non-live per-event L1 + Redis L2 latest-odds snapshot cache (#13573) ──────
 #
-# `_score_events` and `/api/events/search` call `load_unified_game_reads(...,
-# include_odds=True)` across pages of up to 500 events (`completed`, `closed`,
-# `suspended`, `scheduled`, and `live`), running `WITH RECURSIVE odds_bookmakers`
-# over the full batch every time. Finished events' sportsbook consensus rarely
-# moves and scheduled games (>2m before start) poll every 2-60m and bump
-# `win_probability_sources["betting"]` / `opening_*` whenever consensus changes.
-# Caching ONLY non-live owner events (never live, starting-soon <=2m, absorbed
-# twins, or single-event `/api/events/{id}` reads) cuts the cold candidate pool
-# cleanly while keeping live/detail truth 100% direct.
+# Caching sits inside ``load_unified_game_reads(..., include_odds=True)``, so it
+# covers every default multi-event PostgreSQL caller (`GET /api/feed`, search,
+# events list/live/highlights/rankings, leagues, teams, containers, tournaments,
+# March Madness, and `/api/feed/price-cards`) running `WITH RECURSIVE
+# odds_bookmakers`. Finished events' sportsbook consensus rarely moves and
+# scheduled games (>2m before start) poll every 2-60m and bump
+# ``win_probability_sources["betting"]`` / ``opening_*`` whenever consensus
+# changes. Caching ONLY non-live owner events (never live, starting-soon <=2m,
+# absorbed twins, custom query functions, or single-event `/api/events/{id}`)
+# cuts the cold candidate pool while keeping live/detail truth 100% direct.
 
 UNIFIED_ODDS_SNAPSHOT_CACHE_ENV = "UNIFIED_ODDS_SNAPSHOT_CACHE_ENABLED"
 UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV = "UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENABLED"
 UNIFIED_ODDS_CACHE_TTL_FINISHED_SECONDS = 600
 UNIFIED_ODDS_CACHE_TTL_SCHEDULED_SECONDS = 120
 _UNIFIED_ODDS_SCHEDULED_CUTOFF_SECONDS = 120
-_UNIFIED_ODDS_L1_MAX_ENTRIES = 4096
+_UNIFIED_ODDS_L1_MAX_ENTRIES = 1024
 _UNIFIED_ODDS_L2_PREFIX = "ugr_odds:v1"
 
 _ENGINE_NS_LOCK = threading.Lock()
@@ -467,9 +468,12 @@ def _ugr_l1_get(key: tuple[int, int, str, str]) -> list[_CachedOddsSnapshot] | N
 
 
 def _ugr_l1_put(
-    key: tuple[int, int, str, str], rows: Sequence[_CachedOddsSnapshot], ttl_s: int
+    key: tuple[int, int, str, str], rows: Sequence[_CachedOddsSnapshot], ttl_s: float
 ) -> None:
-    expires_at = time.monotonic() + max(1, int(ttl_s))
+    ttl_val = float(ttl_s)
+    if ttl_val <= 0.0:
+        return
+    expires_at = time.monotonic() + ttl_val
     stored = list(rows)
     with _ugr_l1_lock:
         _ugr_l1_cache[key] = (expires_at, stored)
@@ -491,7 +495,7 @@ def _ugr_l2_redis_client():
 
 async def _ugr_l2_mget(
     keys: Sequence[tuple[int, int, str, str]],
-) -> dict[tuple[int, int, str, str], list[_CachedOddsSnapshot]]:
+) -> dict[tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]]:
     if not keys or not unified_odds_snapshot_cache_shared_enabled():
         return {}
     try:
@@ -504,25 +508,37 @@ async def _ugr_l2_mget(
         logger.debug("unified_game_read L2 mget skipped", exc_info=True)
         return {}
 
-    hits: dict[tuple[int, int, str, str], list[_CachedOddsSnapshot]] = {}
+    now_wall = time.time()
+    hits: dict[tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]] = {}
     for key, blob in zip(keys, blobs or []):
         if not blob:
             continue
         try:
             raw = blob.decode("utf-8") if isinstance(blob, (bytes, bytearray)) else str(blob)
             parsed = json.loads(raw)
-            if not isinstance(parsed, list):
+            if not isinstance(parsed, dict):
+                continue
+            exp_wall = parsed.get("expires_at")
+            rows_raw = parsed.get("rows")
+            if (
+                isinstance(exp_wall, bool)
+                or not isinstance(exp_wall, (int, float))
+                or not isinstance(rows_raw, list)
+            ):
+                continue
+            remaining_s = float(exp_wall) - now_wall
+            if remaining_s <= 0.0:
                 continue
             snaps: list[_CachedOddsSnapshot] = []
             valid = True
-            for item in parsed:
+            for item in rows_raw:
                 snap = _CachedOddsSnapshot.from_dict(item)
                 if snap is None:
                     valid = False
                     break
                 snaps.append(snap)
             if valid:
-                hits[key] = snaps
+                hits[key] = (snaps, remaining_s)
         except Exception:
             logger.debug("unified_game_read L2 decode skipped", exc_info=True)
     return hits
@@ -538,14 +554,20 @@ async def _ugr_l2_mset(
         if client is None:
             return
 
+        now_wall = time.time()
+
         def _write() -> None:
             pipe = client.pipeline(transaction=False)
             for key, rows, ttl_s in items:
-                payload = [r.to_dict() for r in rows]
+                ttl_int = max(1, int(ttl_s))
+                payload = {
+                    "expires_at": now_wall + ttl_int,
+                    "rows": [r.to_dict() for r in rows],
+                }
                 pipe.set(
                     _ugr_l2_redis_key(key[1], key[2], key[3]),
                     json.dumps(payload, separators=(",", ":")),
-                    ex=max(1, int(ttl_s)),
+                    ex=ttl_int,
                 )
             pipe.execute()
 
@@ -1297,8 +1319,10 @@ async def load_unified_game_reads(
                         l2_hits = await _ugr_l2_mget([k for _, k, _ in l2_candidates])
                         for qid, l1_key, ttl_s in l2_candidates:
                             if l1_key in l2_hits:
-                                l2_rows = l2_hits[l1_key]
-                                _ugr_l1_put(l1_key, l2_rows, ttl_s)
+                                l2_rows, l2_remaining_s = l2_hits[l1_key]
+                                effective_ttl_s = min(float(ttl_s), l2_remaining_s)
+                                if effective_ttl_s > 0.0:
+                                    _ugr_l1_put(l1_key, l2_rows, effective_ttl_s)
                                 cached_snapshots.extend(l2_rows)
                             else:
                                 miss_cache_keys[qid] = (l1_key, ttl_s)
