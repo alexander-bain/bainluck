@@ -271,20 +271,19 @@ def run_synthetic() -> list[dict]:
 
 async def run_live_db() -> list[dict]:
     """Read-only timing against PostgreSQL for 1 live field + 1 multi-month major."""
-    from fastapi import Request, Response
+    from types import SimpleNamespace
+
+    from fastapi import Response
     from sqlalchemy import select, func as sqlfunc
 
     from app.models import FuturesOddsSnapshot
     from app.services.database import async_session_maker
     from app.utils.golf_blended_timeline import reset_timeline_cache_for_tests
 
-    async def _noop_receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+    async def _never_disconnected() -> bool:
+        return False
 
-    dummy_request = Request(
-        {"type": "http", "method": "GET", "path": "/", "headers": []},
-        receive=_noop_receive,
-    )
+    dummy_request = SimpleNamespace(is_disconnected=_never_disconnected)
 
     results: list[dict] = []
     async with async_session_maker() as db:

@@ -6360,6 +6360,8 @@ async def get_golf_tournament_probability_timeline(
     req_t0 = time.monotonic()
     deadline_mono = req_t0 + GOLF_TIMELINE_BUILD_BUDGET_S
     stage = "cache_lookup"
+    safe_slug = slug.replace("\r\n", "").replace("\n", "").replace("\r", "")[:120]
+    safe_range = (history_range or "hours").replace("\r\n", "").replace("\n", "").replace("\r", "")[:32]
 
     async def _is_disconnected() -> bool:
         try:
@@ -6622,8 +6624,8 @@ async def get_golf_tournament_probability_timeline(
         logger.info(
             "Golf blended timeline built slug=%s range=%s hours=%d completed=%s "
             "points=%d bucket_s=%s evaluated=%d reused=%d elapsed_ms=%.1f total_ms=%.1f",
-            slug,
-            history_range or "hours",
+            safe_slug,
+            safe_range,
             hours,
             is_completed,
             len(payload.get("timeline") or []),
@@ -6649,7 +6651,7 @@ async def get_golf_tournament_probability_timeline(
     except GolfTimelineAbortedError as exc:
         logger.warning(
             "Golf blended timeline aborted slug=%s stage=%s reason=%s elapsed_ms=%.1f",
-            slug,
+            safe_slug,
             stage,
             exc.reason,
             (time.monotonic() - req_t0) * 1000.0,
@@ -6668,7 +6670,7 @@ async def get_golf_tournament_probability_timeline(
         if isinstance(exc, (TimeoutError, DBAPIError)):
             logger.warning(
                 "Golf blended timeline timed out slug=%s stage=%s err=%s elapsed_ms=%.1f",
-                slug,
+                safe_slug,
                 stage,
                 type(exc).__name__,
                 (time.monotonic() - req_t0) * 1000.0,
