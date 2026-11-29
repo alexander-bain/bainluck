@@ -1,6 +1,6 @@
-"""Scheduled maintenance for the daily /guess challenge (#12619, 443: A).
+"""Scheduled maintenance for the daily /guess challenge (#12619, 443: A, 470: A).
 
-Sweeps expired editions and group entries older than 30 days PT, and
+Keeps finished group entries and frozen daily packs permanently (470: A) and
 best-effort pre-freezes today's PT daily pack shortly after midnight PT
 (08:05 UTC).
 """
@@ -26,7 +26,7 @@ async def run_guess_daily_maintenance(
     *,
     now_utc: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Delete >30d /guess rows and ensure today's PT edition is frozen."""
+    """Keep historical /guess rows intact (470: A) and freeze today's PT edition."""
     now = now_utc or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)

@@ -55,7 +55,7 @@ async function waitForCondition(predicate: () => boolean, maxRounds = 30): Promi
   }
 }
 
-describe("446: B public board, unscheduled copy, StrictMode addName, 30d storage prune, & error handling", () => {
+describe("446: B public board, unscheduled copy, StrictMode addName, persistent saved days (470: A), & error handling", () => {
   const origFetch = globalThis.fetch;
   const origScrollTo = window.scrollTo;
   let host: HTMLDivElement;
@@ -117,20 +117,21 @@ describe("446: B public board, unscheduled copy, StrictMode addName, 30d storage
     );
   });
 
-  it("prunes locally saved /guess days older than 30 days while keeping recent days and legacy sets", () => {
-    const expiredPack: GamePack = { ...GUESS_PACK, id: "2026-10-15", code: "p001" };
+  it("keeps locally saved /guess days older than 30 days alongside recent days and legacy sets (470: A)", () => {
+    const olderPack: GamePack = { ...GUESS_PACK, id: "2026-10-15", code: "p001" };
     const recentPack: GamePack = { ...GUESS_PACK, id: "2026-11-15", code: "p084" };
     const entry = { ...emptyEntry(DAILY_PACK, "Alex", "here"), guesses: DAILY_PACK.cards.map((c) => fullGuess(c)) };
 
-    saveGame({ packId: expiredPack.id, phase: "results", index: 14, turn: 0, here: [entry], link: [] });
+    saveGame({ packId: olderPack.id, phase: "results", index: 14, turn: 0, here: [entry], link: [] });
     saveGame({ packId: recentPack.id, phase: "results", index: 14, turn: 0, here: [entry], link: [] });
     window.localStorage.setItem("bainluck_guess_v1:c1", JSON.stringify({ packId: "c1", phase: "play", index: 2, turn: 0, here: [entry], link: [] }));
 
-    pruneExpiredSavedGames(new Date("2026-11-28T18:00:00Z"));
+    pruneExpiredSavedGames();
 
-    expect(window.localStorage.getItem("bainluck_guess_v1:2026-10-15")).toBeNull();
+    expect(window.localStorage.getItem("bainluck_guess_v1:2026-10-15")).not.toBeNull();
     expect(window.localStorage.getItem("bainluck_guess_v1:2026-11-15")).not.toBeNull();
     expect(window.localStorage.getItem("bainluck_guess_v1:c1")).not.toBeNull();
+    expect(loadGame(olderPack)).not.toBeNull();
     expect(loadGame(recentPack)).not.toBeNull();
   });
 
@@ -146,7 +147,8 @@ describe("446: B public board, unscheduled copy, StrictMode addName, 30d storage
 
     const input = host.querySelector('[data-testid="name-input"]') as HTMLInputElement;
     const notice = host.querySelector('[data-testid="name-board-notice"]');
-    expect(notice?.textContent).toContain("public board for 30 days");
+    expect(notice?.textContent).toContain("public board.");
+    expect(notice?.textContent).not.toContain("30 days");
     expect(notice?.textContent).toContain("nickname is fine");
 
     await act(async () => {
@@ -180,6 +182,47 @@ describe("446: B public board, unscheduled copy, StrictMode addName, 30d storage
 
     const banner = host.querySelector('[data-testid="fallback-edition-banner"]');
     expect(banner?.textContent).toContain("No new cards today. Here is the latest set.");
+  });
+
+  it("shows permanent missing-day copy without '30 days' when ?day= returns 404", async () => {
+    window.history.replaceState(null, "", "/guess?day=2026-10-01");
+    globalThis.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes("/api/guess/today?day=2026-10-01")) {
+        return mockJsonResponse(404, { detail: "No edition stored for 2026-10-01." });
+      }
+      if (s.includes("/api/guess/today")) {
+        return mockJsonResponse(200, {
+          day: DAILY_PACK.id,
+          today_day: DAILY_PACK.id,
+          is_today: true,
+          edition_code: DAILY_PACK.code,
+          pack: DAILY_PACK,
+        });
+      }
+      return mockJsonResponse(200, {
+        day: DAILY_PACK.id,
+        edition_code: DAILY_PACK.code,
+        steps: DAILY_PACK.steps.map((st) => ({ name: st.name })),
+        total_count: 0,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+        entries: [],
+        me: null,
+      });
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<GuessPage />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="expired-day-banner"]') !== null);
+
+    const banner = host.querySelector('[data-testid="expired-day-banner"]');
+    expect(banner?.textContent).toContain(
+      "That day's cards and board are not available. Here are today's cards.",
+    );
+    expect(banner?.textContent).not.toContain("30 days");
   });
 
   it("renders public board with >10 games, 'You finished Nth of M', pagination, and handles nickname_refused", async () => {

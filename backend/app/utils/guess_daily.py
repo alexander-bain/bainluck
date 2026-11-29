@@ -4,7 +4,7 @@ Freezes once per Pacific Time calendar day from live site-formatted futures
 details (`get_futures_market(..., representation="verified_title")`), never
 fabricated numbers, with zero LLM calls. Group boards and the daily public board
 filter out `hidden_at` rows while storing only
-`(day_pt, group_code, nickname, answers, step_times)` for 30 days.
+`(day_pt, group_code, nickname, answers, step_times)` permanently (470: A).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select, text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,10 +48,9 @@ CHANCE_MID_GAP = 5
 EARNED_MISS = 20
 LONGEST_LINE = 110
 
-RETENTION_DAYS = 30
 MAX_GROUP_ENTRIES = 30
-# 10,000 finished games per PT day is >100x a busy family week yet bounds 30-day
-# retention to <=300k compact rows if a script floods across new group codes.
+# 10,000 finished games per PT day is >100x a busy family week yet bounds each
+# day's storage if a script floods across new group codes.
 MAX_DAILY_ENTRIES = 10_000
 GROUP_CODE_RE = re.compile(r"^[a-z0-9]{8,24}$")
 
@@ -1352,8 +1351,7 @@ async def get_or_freeze_daily_edition(
         now = now.replace(tzinfo=timezone.utc)
     today = today_pt(now)
     day = requested_day or today
-    oldest_kept = today - timedelta(days=RETENTION_DAYS)
-    if day > today or day < oldest_kept:
+    if day > today:
         raise GuessEditionNotFoundError(f"Edition day {day} is outside the active window.")
 
     existing = await db.scalar(
@@ -1573,18 +1571,11 @@ async def sweep_expired_guess_data(
     db: AsyncSession,
     *,
     today: Optional[date] = None,
-) -> dict[str, int]:
-    """Delete stored editions and group entries strictly older than 30 days PT."""
-    cutoff = (today or today_pt()) - timedelta(days=RETENTION_DAYS)
-    del_entries = await db.execute(
-        delete(GuessGroupEntry).where(GuessGroupEntry.day_pt < cutoff)
-    )
-    del_editions = await db.execute(
-        delete(GuessDailyEdition).where(GuessDailyEdition.day_pt < cutoff)
-    )
-    await db.commit()
+) -> dict[str, Any]:
+    """Keep all stored editions and group entries permanently (470: A)."""
+    _ = (db, today)
     return {
-        "cutoff_day_pt": cutoff.isoformat(),
-        "deleted_entries": int(del_entries.rowcount or 0),
-        "deleted_editions": int(del_editions.rowcount or 0),
+        "cutoff_day_pt": None,
+        "deleted_entries": 0,
+        "deleted_editions": 0,
     }

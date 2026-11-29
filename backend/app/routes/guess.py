@@ -17,7 +17,7 @@ import json
 import logging
 import secrets
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -33,7 +33,6 @@ from app.utils.guess_daily import (
     GROUP_LOCK_NS,
     MAX_DAILY_ENTRIES,
     MAX_GROUP_ENTRIES,
-    RETENTION_DAYS,
     _acquire_advisory_lock,
     build_group_board_payload,
     build_public_board_snapshot,
@@ -343,8 +342,7 @@ async def get_public_guess_board(
     """Return one PT day's paged public board across visible games (1-min cached)."""
     today = today_pt()
     target_day = day or today
-    oldest_kept = today - timedelta(days=RETENTION_DAYS)
-    if target_day > today or target_day < oldest_kept:
+    if target_day > today:
         raise HTTPException(
             status_code=404,
             detail=f"Edition day {target_day} is outside the active window.",

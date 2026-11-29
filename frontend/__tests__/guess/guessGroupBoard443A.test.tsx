@@ -187,7 +187,7 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
         pack={GUESS_PACK}
         isLegacyPack
         earlierDayNotice="You are viewing Nov 26's cards and board."
-        expiredDayNotice="That day's cards and board are gone (games are kept for 30 days). Here are today's cards."
+        expiredDayNotice="That day's cards and board are not available. Here are today's cards."
         fallbackNotice="Today's live cards could not be reached, so you are playing the built-in set."
         onRetryLive={() => {}}
       />,

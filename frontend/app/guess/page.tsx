@@ -3,7 +3,7 @@
 // /guess — GUESS THE CHANCE (425: C, 426: A, 430: A, 443: A, 445: A). An unlisted
 // daily challenge: the server hands out each Pacific Time day's fifteen cards from
 // open numbers frozen that morning, and finishers in a group link share one
-// board stored for 30 days. Pre-existing `#g=...` links still open the set they
+// board kept open with no end date (470: A). Pre-existing `#g=...` links still open the set they
 // were made on (`packs.ts`), and an unreachable daily edition degrades to the
 // latest built-in set instead of dead-ending.
 
@@ -84,7 +84,7 @@ export default function GuessPage() {
             isToday: todayResp.is_today !== false,
             initialGroupError: null,
             earlierDayNotice: null,
-            expiredDayNotice: "That day's cards and board are gone (games are kept for 30 days). Here are today's cards.",
+            expiredDayNotice: "That day's cards and board are not available. Here are today's cards.",
             fallbackNotice: null,
           });
           return;

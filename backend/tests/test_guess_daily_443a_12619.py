@@ -31,7 +31,6 @@ from app.utils.guess_daily import (
     MAX_DAILY_ENTRIES,
     MAX_GROUP_ENTRIES,
     OPTION_GAP,
-    RETENTION_DAYS,
     SIDE_GAP,
     VERSUS_GAP,
     build_daily_pack,
@@ -729,9 +728,34 @@ async def test_pt_daily_freeze_historical_day_and_expired_day(guess_test_env):
     assert hist.json()["today_day"] == "2026-11-27"
     assert hist.json()["is_today"] is False
 
-    # Swept (>30d) or missing past day returns 404.
-    assert (await client.get("/api/guess/today?day=2026-10-01")).status_code == 404
+    # Missing past day or future day returns 404, while stored editions >30d stay open (470: A).
+    old_day = date(2026, 10, 1)
+    pack_old, _ = build_daily_pack(
+        old_day,
+        sched["days"]["2026-11-26"],
+        _baseline_details(),
+        datetime(2026, 10, 1, 16, 0, tzinfo=timezone.utc),
+    )
+    pack_old["id"] = old_day.isoformat()
+    db.add(
+        GuessDailyEdition(
+            day_pt=old_day,
+            edition_code=edition_code_for_day(old_day),
+            frozen_at=datetime(2026, 10, 1, 16, 0, tzinfo=timezone.utc),
+            pack_json=pack_old,
+            source_snapshot=[],
+        )
+    )
+    db.commit()
+
+    old_res = await client.get("/api/guess/today?day=2026-10-01")
+    assert old_res.status_code == 200
+    assert old_res.json()["day"] == "2026-10-01"
+    assert old_res.json()["is_today"] is False
+
+    # Missing unstored past day or future day still returns 404.
     assert (await client.get("/api/guess/today?day=2026-11-20")).status_code == 404
+    assert (await client.get("/api/guess/today?day=2026-11-28")).status_code == 404
 
 
 def test_stale_withheld_out_of_slot_and_over100_leader_swap_to_spare_or_fail():
@@ -884,19 +908,27 @@ async def test_anti_flood_client_burst_group_burst_30_cap_and_503(guess_test_env
 
 
 @pytest.mark.asyncio
-async def test_30_day_retention_sweep_and_beat_task(guess_test_env, monkeypatch):
-    _client, db, details, sched, _clock = guess_test_env
+async def test_finished_games_and_editions_kept_past_30_days_470a(guess_test_env, monkeypatch):
+    client, db, details, sched, _clock = guess_test_env
     today = date(2026, 11, 27)
-    expired_day = today - timedelta(days=RETENTION_DAYS + 1)
-    boundary_day = today - timedelta(days=RETENTION_DAYS)
+    old_day = today - timedelta(days=45)
+    boundary_day = today - timedelta(days=30)
 
-    for d, code in [(expired_day, "pold0"), (boundary_day, "pbnd0")]:
+    for d, code in [(old_day, "pold0"), (boundary_day, "pbnd0")]:
+        pack_d, _ = build_daily_pack(
+            d,
+            sched["days"]["2026-11-26"],
+            details,
+            datetime.combine(d, datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=16),
+        )
+        pack_d["id"] = d.isoformat()
+        pack_d["code"] = code
         db.add(
             GuessDailyEdition(
                 day_pt=d,
                 edition_code=code,
-                frozen_at=datetime(2026, 10, 27, 15, 0, tzinfo=timezone.utc),
-                pack_json={"id": d.isoformat(), "code": code, "cards": []},
+                frozen_at=datetime(2026, 10, 13, 15, 0, tzinfo=timezone.utc),
+                pack_json=pack_d,
                 source_snapshot=[],
             )
         )
@@ -906,7 +938,7 @@ async def test_30_day_retention_sweep_and_beat_task(guess_test_env, monkeypatch)
                 group_code="sweepgroup1",
                 nickname="Alex",
                 nickname_lower="alex",
-                answers=[1] * 15,
+                answers=[full_guess(c) for c in pack_d["cards"]],
                 step_times=[5, 5, 5],
             )
         )
@@ -933,17 +965,42 @@ async def test_30_day_retention_sweep_and_beat_task(guess_test_env, monkeypatch)
     result = await guess_task.run_guess_daily_maintenance(
         now_utc=datetime(2026, 11, 27, 16, 5, tzinfo=timezone.utc)
     )
-    assert result["deleted_entries"] == 1
-    assert result["deleted_editions"] == 1
+    assert result["deleted_entries"] == 0
+    assert result["deleted_editions"] == 0
+    assert result["cutoff_day_pt"] is None
     assert result["edition_frozen"] is True
 
     remaining_days = {r.day_pt for r in db.scalars(select(GuessDailyEdition)).all()}
-    assert expired_day not in remaining_days
+    assert old_day in remaining_days
     assert boundary_day in remaining_days
     assert today in remaining_days
 
     entry_days = {r.day_pt for r in db.scalars(select(GuessGroupEntry)).all()}
-    assert entry_days == {boundary_day}
+    assert entry_days == {old_day, boundary_day}
+
+    # Group board, public board, and group submissions stay open with no end date (>30d old).
+    grp_get = await client.get(f"/api/guess/groups/sweepgroup1?day={old_day.isoformat()}")
+    assert grp_get.status_code == 200
+    assert [e["nickname"] for e in grp_get.json()["entries"]] == ["Alex"]
+
+    pub_get = await client.get(f"/api/guess/board?day={old_day.isoformat()}")
+    assert pub_get.status_code == 200
+    assert pub_get.json()["total_count"] == 1
+
+    old_pack = (await client.get(f"/api/guess/today?day={old_day.isoformat()}")).json()["pack"]
+    late_join = await client.post(
+        "/api/guess/groups/sweepgroup1/entries",
+        json={
+            "day": old_day.isoformat(),
+            "nickname": "Sam",
+            "answers": [full_guess(c) for c in old_pack["cards"]],
+            "step_times": [6, 6, 6],
+        },
+        headers={"X-Forwarded-For": "192.0.2.99"},
+    )
+    assert late_join.status_code == 201
+    assert {e["nickname"] for e in late_join.json()["entries"]} == {"Alex", "Sam"}
+
     assert "guess-daily-maintenance" in celery_app.conf.beat_schedule
     assert today_pt(datetime(2026, 11, 27, 7, 59, tzinfo=timezone.utc)) == date(2026, 11, 26)
 
