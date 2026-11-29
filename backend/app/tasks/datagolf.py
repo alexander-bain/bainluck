@@ -80,6 +80,11 @@ INPLAY_WINDOW_TTL = 7200
 INPLAY_OWNER_KEY_PREFIX = "bainluck:datagolf:inplay_owner"
 INPLAY_OWNER_TTL = 1800
 
+# #13426: warn once per tournament (not per 90s beat) if an in-play board
+# skips every open market on a tour for event mismatch or ambiguity.
+INPLAY_SKIP_WARN_KEY_PREFIX = "bainluck:datagolf:inplay_skip_warn"
+INPLAY_SKIP_WARN_TTL = 7 * 86400
+
 # Tours to poll — all tours that DataGolf covers
 POLL_TOURS = ["pga", "euro", "kft", "opp", "alt"]
 
@@ -1314,6 +1319,8 @@ async def _poll_datagolf_live() -> dict:
                         if _normalize_event_label(m.name)
                     }
                     written_markets: list = []
+                    tour_skipped_mismatch = 0
+                    tour_skipped_ambiguous = 0
 
                     for market in markets:
                         market_type = market.external_id.rsplit(":", 1)[-1]  # "win", "top_5", etc.
@@ -1335,6 +1342,7 @@ async def _poll_datagolf_live() -> dict:
                             stats["skipped_ambiguous_event"] = (
                                 stats.get("skipped_ambiguous_event", 0) + 1
                             )
+                            tour_skipped_ambiguous += 1
                             continue
 
                         # Match explicit payload event_id when supplied upstream.
@@ -1347,6 +1355,7 @@ async def _poll_datagolf_live() -> dict:
                             stats["skipped_event_mismatch"] = (
                                 stats.get("skipped_event_mismatch", 0) + 1
                             )
+                            tour_skipped_mismatch += 1
                             continue
 
                         # Only write to markets belonging to the in-play event.
@@ -1354,6 +1363,7 @@ async def _poll_datagolf_live() -> dict:
                             stats["skipped_event_mismatch"] = (
                                 stats.get("skipped_event_mismatch", 0) + 1
                             )
+                            tour_skipped_mismatch += 1
                             continue
 
                         written_markets.append(market)
@@ -1535,6 +1545,40 @@ async def _poll_datagolf_live() -> dict:
                         await session.execute(
                             rerank_market_field_stmt(market.id)
                         )
+
+                    if not written_markets and (tour_skipped_mismatch or tour_skipped_ambiguous):
+                        warn_ident = (
+                            str(ip_event_id).strip()
+                            if _has_valid_event_id(ip_event_id)
+                            else (_normalize_event_label(ip_event_name) or "ambiguous")
+                        )
+                        warn_key = f"{INPLAY_SKIP_WARN_KEY_PREFIX}:{tour}:{warn_ident}"
+                        should_warn = True
+                        try:
+                            if r.get(warn_key):
+                                should_warn = False
+                            else:
+                                r.set(warn_key, "1", ex=INPLAY_SKIP_WARN_TTL)
+                        except Exception:
+                            logger.debug(
+                                "DataGolf live: skip-warn dedupe unavailable for tour=%s",
+                                tour,
+                                exc_info=True,
+                            )
+                        if should_warn:
+                            logger.warning(
+                                "DataGolf live wrote 0/%d open markets on tour=%s "
+                                "(payload event_id=%r event_name=%r; "
+                                "skipped_event_mismatch=%d skipped_ambiguous_event=%d; "
+                                "open_markets=%s)",
+                                len(markets),
+                                tour,
+                                ip_event_id,
+                                ip_event_name,
+                                tour_skipped_mismatch,
+                                tour_skipped_ambiguous,
+                                sorted({m.external_id for m in markets})[:6],
+                            )
 
                     # Detect tournament completion: if ALL players in the "win"
                     # market have prob exactly 0.0 or 1.0, the event is finished.

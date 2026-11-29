@@ -1942,3 +1942,161 @@ async def test_pg_masters_recovery_and_index_explain_plans():
             assert "Seq Scan on futures_odds_snapshots" not in field_plan, field_plan
             assert "Sort Key:" not in field_plan, field_plan
 
+
+async def test_pg_finished_winner_threshold_tie_promotion_and_lookback():
+    """#13426 real-PG mutation pins: 0.95 threshold, two-1.0 tie, 0.97->1.0 promotion, 14d lookback."""
+    async with _isolated_pg_schema(include_market_tables=True) as session_factory:
+        start_dt = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+        end_dt = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+        in_win_ts = datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc)
+        post_end_ts = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+
+        async def _seed_case(
+            db: AsyncSession,
+            *,
+            market_id: int,
+            ext_id: str,
+            name: str,
+            stored_winner: str,
+            snaps_by_name: dict[str, list[tuple[datetime, float]]],
+        ) -> None:
+            db.add(
+                FuturesMarket(
+                    id=market_id,
+                    source="datagolf",
+                    external_id=ext_id,
+                    name=name,
+                    category="golf",
+                    llm_sport_category="golf",
+                    status="resolved",
+                    mutually_exclusive=True,
+                    commence_time=start_dt,
+                    resolution_date=end_dt,
+                    settled_at=datetime(2026, 4, 20, 0, 0, tzinfo=timezone.utc),
+                    market_metadata={
+                        "tour": "pga",
+                        "datagolf_event_id": ext_id.split(":")[2],
+                        "leaderboard_updated_at": "2026-04-19T22:22:00+00:00",
+                    },
+                )
+            )
+            await db.flush()
+            snap_rows = []
+            for idx, (pname, snaps) in enumerate(snaps_by_name.items()):
+                oid = market_id * 100 + idx
+                is_w = pname == stored_winner
+                db.add(
+                    FuturesOutcome(
+                        id=oid,
+                        market_id=market_id,
+                        external_id=f"dg_{oid}",
+                        name=pname,
+                        current_probability=1.0 if is_w else 0.0,
+                        opening_probability=0.05,
+                        is_winner=is_w,
+                        resolution_source="leaderboard",
+                    )
+                )
+                for ts, prob in snaps:
+                    snap_rows.append(
+                        {
+                            "outcome_id": oid,
+                            "bookmaker": "datagolf_model",
+                            "probability": prob,
+                            "captured_at": ts,
+                        }
+                    )
+            await db.flush()
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), snap_rows)
+
+        async with session_factory() as db:
+            # Case 1 (Fault 1): 0.50 in-window peak must NOT crown a champion.
+            await _seed_case(
+                db,
+                market_id=7101,
+                ext_id="datagolf:pga:14:win",
+                name="Masters Tournament - Winner",
+                stored_winner="Next Week Champ",
+                snaps_by_name={
+                    "Half Peak Player": [(in_win_ts, 0.50), (post_end_ts, 0.0)],
+                    "Next Week Champ": [(in_win_ts, 0.05), (post_end_ts, 1.0)],
+                },
+            )
+            # Case 2 (Fault 2): Two players at 1.0 in-window -> neither crowned.
+            await _seed_case(
+                db,
+                market_id=7102,
+                ext_id="datagolf:pga:12:win",
+                name="RBC Heritage - Winner",
+                stored_winner="Next Week Champ",
+                snaps_by_name={
+                    "Tied Winner One": [(in_win_ts, 1.0), (post_end_ts, 0.0)],
+                    "Tied Winner Two": [(in_win_ts, 1.0), (post_end_ts, 0.0)],
+                    "Next Week Champ": [(in_win_ts, 0.0), (post_end_ts, 1.0)],
+                },
+            )
+            # Case 3 (Faults 3 & 4): 0.97 promoted to 1.0; >14d-old entrant dropped.
+            await _seed_case(
+                db,
+                market_id=7103,
+                ext_id="datagolf:pga:41:win",
+                name="Valero Texas Open - Winner",
+                stored_winner="Next Week Champ",
+                snaps_by_name={
+                    "True Near Winner": [(in_win_ts, 0.97), (post_end_ts, 0.0)],
+                    "Next Week Champ": [(in_win_ts, 0.03), (post_end_ts, 1.0)],
+                    "Too Old Entrant": [(start_dt - timedelta(days=20), 0.04)],
+                },
+            )
+            await db.commit()
+
+        async with session_factory() as db:
+            pga_sched = [
+                {
+                    "key": "masters_tournament",
+                    "name": "Masters Tournament",
+                    "tour": "pga",
+                    "status": "completed",
+                    "start_date": "2026-04-09",
+                    "end_date": "2026-04-12",
+                },
+                {
+                    "key": "rbc_heritage",
+                    "name": "RBC Heritage",
+                    "tour": "pga",
+                    "status": "completed",
+                    "start_date": "2026-04-09",
+                    "end_date": "2026-04-12",
+                },
+                {
+                    "key": "valero_texas_open",
+                    "name": "Valero Texas Open",
+                    "tour": "pga",
+                    "status": "completed",
+                    "start_date": "2026-04-09",
+                    "end_date": "2026-04-12",
+                },
+            ]
+            golf_data = {"tournaments": [], "biggest_movers": [], "pga_schedule": pga_sched}
+
+            res_1 = await golf_route.get_golf_tournament(
+                slug="the-masters", db=db, golf_data=golf_data
+            )
+            assert res_1["tournament"].get("champion") is None
+            assert not any(g.get("is_winner") is True for g in res_1["golfers"])
+
+            res_2 = await golf_route.get_golf_tournament(
+                slug="rbc-heritage", db=db, golf_data=golf_data
+            )
+            assert res_2["tournament"].get("champion") is None
+            assert not any(g.get("is_winner") is True for g in res_2["golfers"])
+
+            res_3 = await golf_route.get_golf_tournament(
+                slug="valero-texas-open", db=db, golf_data=golf_data
+            )
+            assert res_3["tournament"]["champion"] == "True Near Winner"
+            by_name_3 = {g["name"]: g for g in res_3["golfers"]}
+            assert by_name_3["True Near Winner"]["probability"] == 1.0
+            assert by_name_3["True Near Winner"]["is_winner"] is True
+            assert "Too Old Entrant" not in by_name_3
+

@@ -26,6 +26,7 @@ Danish `TBD`:
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -441,10 +442,21 @@ class _LiveService:
         return None
 
 
-def _run_live(monkeypatch, *, players_by_tour, info_by_tour, markets, outcomes, snapshots, schedule_by_tour=None):
+def _run_live(
+    monkeypatch,
+    *,
+    players_by_tour,
+    info_by_tour,
+    markets,
+    outcomes,
+    snapshots,
+    schedule_by_tour=None,
+    redis=None,
+):
     session = _LiveSession(markets, outcomes, snapshots)
     service = _LiveService(players_by_tour, info_by_tour, schedule_by_tour)
-    redis = _FakeRedis({})
+    if redis is None:
+        redis = _FakeRedis({})
 
     class _Ctx:
         async def __aenter__(self):
@@ -662,3 +674,240 @@ def test_live_poll_recovery_skips_tbd_and_matches_payload_event(monkeypatch):
     assert all(m.external_id.startswith("datagolf:pga:12:") for m in created)
     assert len(created) == len(datagolf.MARKET_TYPES)
     assert stats.get("markets_created") == len(datagolf.MARKET_TYPES)
+
+
+def test_edition_guard_and_strict_name_match_helpers():
+    ev = _tourn("pga", "14", "Masters Tournament", 0, status="upcoming")
+    ev_end = datetime.strptime(ev.end_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    ev_start = datetime.strptime(ev.start_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+
+    # Fault 7: end-date-only difference >21 days must reject edition match.
+    m_end_only_far = FuturesMarket(
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+    )
+    m_end_only_far.commence_time = None
+    m_end_only_far.resolution_date = ev_end - timedelta(days=22)
+    assert datagolf._market_belongs_to_current_edition(m_end_only_far, ev) is False
+
+    m_same_start_diff_end = FuturesMarket(
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+    )
+    m_same_start_diff_end.commence_time = ev_start
+    m_same_start_diff_end.resolution_date = ev_end + timedelta(days=22)
+    assert datagolf._market_belongs_to_current_edition(m_same_start_diff_end, ev) is False
+
+    m_end_edge_21d = FuturesMarket(
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+    )
+    m_end_edge_21d.commence_time = ev_start
+    m_end_edge_21d.resolution_date = ev_end + timedelta(days=21)
+    assert datagolf._market_belongs_to_current_edition(m_end_edge_21d, ev) is True
+
+    # Fault 8: empty event name on either side must never match.
+    assert datagolf._event_names_match_strict("", "RBC Heritage") is False
+    assert datagolf._event_names_match_strict("RBC Heritage", "") is False
+    assert datagolf._event_names_match_strict(None, "RBC Heritage") is False
+    assert datagolf._event_names_match_strict("RBC Heritage", None) is False
+    assert datagolf._event_names_match_strict("   ", "RBC Heritage") is False
+    assert datagolf._event_names_match_strict(" - Winner", "RBC Heritage") is False
+    assert datagolf._event_names_match_strict("RBC Heritage - Winner", "RBC Heritage") is True
+
+
+@pytest.mark.parametrize("use_matching_start", [False, True])
+def test_pre_tournament_refuses_edition_when_only_end_dates_differ_even_with_future_end(
+    monkeypatch, use_matching_start: bool
+):
+    now = datetime.now(timezone.utc)
+    sched_ev = _tourn("pga", "14", "Masters Tournament", 0, status="upcoming")
+    ev_start = datetime.strptime(sched_ev.start_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+
+    # Future resolution_date ensures _is_market_past_end_window is False, so only
+    # _market_belongs_to_current_edition can catch the +45d end-date difference.
+    markets, outcomes, snapshots = _seed_tour_markets(
+        "pga",
+        "14",
+        "Masters Tournament",
+        commence_time=ev_start if use_matching_start else None,
+        resolution_date=now + timedelta(days=45),
+    )
+    stats, session = _run_markets(
+        monkeypatch,
+        schedules={"pga": [sched_ev]},
+        players={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.08)]},
+        infos={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets=markets,
+        outcomes=outcomes,
+        snapshots=snapshots,
+    )
+    assert stats.get("past_end_market_writes_refused") == len(datagolf.MARKET_TYPES)
+    assert outcomes[(10, "dg_28237")].current_probability == 1.0
+    assert outcomes[(10, "dg_28237")].last_updated == OLD
+    assert [o for o in session.added if isinstance(o, FuturesOddsSnapshot)] == []
+
+
+def test_pre_tournament_blank_schedule_event_name_never_matches_named_payload(monkeypatch):
+    # Blank schedule row must never match RBC Heritage payload and receive writes.
+    blank_sched = _tourn("pga", "99", "", 0, status="upcoming")
+    rbc_sched = _tourn("pga", "12", "RBC Heritage", 0, status="upcoming")
+
+    # 1) When RBC Heritage is also in schedule, blank row is skipped and RBC Heritage is created.
+    stats, session = _run_markets(
+        monkeypatch,
+        schedules={"pga": [blank_sched, rbc_sched]},
+        players={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.08)]},
+        infos={"pga": {"event_name": "RBC Heritage", "event_id": ""}},
+        markets={},
+        outcomes={},
+        snapshots={},
+    )
+    created = [o for o in session.added if isinstance(o, FuturesMarket)]
+    assert created and all(m.external_id.startswith("datagolf:pga:12:") for m in created)
+    assert not any(m.external_id.startswith("datagolf:pga:99:") for m in created)
+    assert stats["markets_upserted"] == len(datagolf.MARKET_TYPES)
+
+    # 2) When only blank row is in schedule, writes are refused rather than misrouting.
+    stats2, session2 = _run_markets(
+        monkeypatch,
+        schedules={"pga": [blank_sched]},
+        players={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.08)]},
+        infos={"pga": {"event_name": "RBC Heritage"}},
+        markets={},
+        outcomes={},
+        snapshots={},
+    )
+    assert stats2.get("pre_tournament_event_mismatch") == 1
+    assert [o for o in session2.added if isinstance(o, FuturesMarket)] == []
+
+
+class _WarnFakeRedis(_FakeRedis):
+    def delete(self, key):
+        self.present.pop(key, None)
+
+
+def test_live_poll_warns_once_per_tournament_on_all_skipped_and_stays_silent_when_any_written(
+    monkeypatch, caplog
+):
+    now = datetime.now(timezone.utc)
+    open_a = FuturesMarket(
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        status="open",
+    )
+    open_a.id = 8101
+    open_a.commence_time = now - timedelta(days=1)
+    open_a.resolution_date = now + timedelta(days=2)
+    open_a.market_metadata = {}
+
+    open_b = FuturesMarket(
+        source="datagolf",
+        external_id="datagolf:pga:12:win",
+        name="RBC Heritage - Winner",
+        status="open",
+    )
+    open_b.id = 8102
+    open_b.commence_time = now - timedelta(days=1)
+    open_b.resolution_date = now + timedelta(days=2)
+    open_b.market_metadata = {}
+
+    # 1) Mismatch skips all open markets -> 1 warning on beat 1, 0 warnings on beat 2.
+    redis_mismatch = _WarnFakeRedis({})
+    with caplog.at_level(logging.WARNING, logger="app.tasks.datagolf"):
+        caplog.clear()
+        s1, _ = _run_live(
+            monkeypatch,
+            players_by_tour={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.45)]},
+            info_by_tour={"pga": {"event_name": "Travelers Championship", "event_id": "34"}},
+            markets={"datagolf:pga:14:win": open_a},
+            outcomes={},
+            snapshots={},
+            redis=redis_mismatch,
+        )
+        assert s1.get("skipped_event_mismatch") == 1
+        warns_1 = [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING and "DataGolf live wrote 0/" in r.getMessage()
+        ]
+        assert len(warns_1) == 1
+        assert f"{datagolf.INPLAY_SKIP_WARN_KEY_PREFIX}:pga:34" in redis_mismatch.present
+
+        caplog.clear()
+        s2, _ = _run_live(
+            monkeypatch,
+            players_by_tour={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.45)]},
+            info_by_tour={"pga": {"event_name": "Travelers Championship", "event_id": "34"}},
+            markets={"datagolf:pga:14:win": open_a},
+            outcomes={},
+            snapshots={},
+            redis=redis_mismatch,
+        )
+        assert s2.get("skipped_event_mismatch") == 1
+        warns_2 = [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING and "DataGolf live wrote 0/" in r.getMessage()
+        ]
+        assert warns_2 == []
+
+    # 2) Ambiguous blank event_name with >1 open event -> 1 warning on beat 1, 0 on beat 2.
+    redis_amb = _WarnFakeRedis({})
+    with caplog.at_level(logging.WARNING, logger="app.tasks.datagolf"):
+        caplog.clear()
+        s3, _ = _run_live(
+            monkeypatch,
+            players_by_tour={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.45)]},
+            info_by_tour={"pga": {"event_name": ""}},
+            markets={"datagolf:pga:14:win": open_a, "datagolf:pga:12:win": open_b},
+            outcomes={},
+            snapshots={},
+            redis=redis_amb,
+        )
+        assert s3.get("skipped_ambiguous_event") == 2
+        warns_3 = [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING and "DataGolf live wrote 0/" in r.getMessage()
+        ]
+        assert len(warns_3) == 1
+
+        caplog.clear()
+        _run_live(
+            monkeypatch,
+            players_by_tour={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.45)]},
+            info_by_tour={"pga": {"event_name": ""}},
+            markets={"datagolf:pga:14:win": open_a, "datagolf:pga:12:win": open_b},
+            outcomes={},
+            snapshots={},
+            redis=redis_amb,
+        )
+        assert not [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING and "DataGolf live wrote 0/" in r.getMessage()
+        ]
+
+    # 3) Control: if ANY market on the tour is written while another is skipped -> 0 skip warnings.
+    redis_ok = _WarnFakeRedis({})
+    with caplog.at_level(logging.WARNING, logger="app.tasks.datagolf"):
+        caplog.clear()
+        s_ok, _ = _run_live(
+            monkeypatch,
+            players_by_tour={"pga": [_win_player(17646, "Matt Fitzpatrick", 0.45)]},
+            info_by_tour={"pga": {"event_name": "RBC Heritage", "event_id": "12"}},
+            markets={"datagolf:pga:14:win": open_a, "datagolf:pga:12:win": open_b},
+            outcomes={},
+            snapshots={},
+            redis=redis_ok,
+        )
+        assert s_ok.get("skipped_event_mismatch") == 1
+        assert s_ok.get("snapshots_written") == 1
+        assert not [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING and "DataGolf live wrote 0/" in r.getMessage()
+        ]

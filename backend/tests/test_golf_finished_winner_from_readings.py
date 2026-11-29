@@ -191,6 +191,62 @@ def test_stored_winner_is_post_end_contaminated_cases():
         lb_updated_at=datetime(2026, 7, 14, 19, 44, tzinfo=timezone.utc),
     )
 
+    in_win_ts = datetime(2026, 4, 13, 0, 0, tzinfo=timezone.utc)
+    post_end_ts = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+
+    # Fault 1: in-window peak below 0.95 (0.50 and 0.94) + post-end 1.0 -> contaminated
+    for sub_thresh in (0.50, 0.94):
+        assert stored_winner_is_post_end_contaminated(
+            {5: (in_win_ts, sub_thresh, post_end_ts, 1.0)},
+            start_floor=start_floor,
+            end_window=end_window,
+            lb_updated_at=None,
+        )
+
+    # Fault 5: valid 1.0 in-window followed by a post-end non-winning reading -> suspect
+    assert stored_winner_is_post_end_contaminated(
+        {6: (in_win_ts, 1.0, post_end_ts, 0.05)},
+        start_floor=start_floor,
+        end_window=end_window,
+        lb_updated_at=None,
+    )
+    # Control: valid 1.0 in-window + redundant post-end 1.0 (not contradicted) -> clean
+    assert not stored_winner_is_post_end_contaminated(
+        {6: (in_win_ts, 1.0, post_end_ts, 1.0)},
+        start_floor=start_floor,
+        end_window=end_window,
+        lb_updated_at=None,
+    )
+
+    # Fault 6: two stored winners with any late reading -> suspect (control: none late -> clean)
+    assert stored_winner_is_post_end_contaminated(
+        {
+            1: (in_win_ts, 1.0, in_win_ts, 1.0),
+            2: (in_win_ts, 1.0, post_end_ts, 1.0),
+        },
+        start_floor=start_floor,
+        end_window=end_window,
+        lb_updated_at=None,
+    )
+    assert stored_winner_is_post_end_contaminated(
+        {
+            1: (in_win_ts, 1.0, in_win_ts, 1.0),
+            2: (in_win_ts, 1.0, in_win_ts, 1.0),
+        },
+        start_floor=start_floor,
+        end_window=end_window,
+        lb_updated_at=post_end_ts,
+    )
+    assert not stored_winner_is_post_end_contaminated(
+        {
+            1: (in_win_ts, 1.0, in_win_ts, 1.0),
+            2: (in_win_ts, 1.0, in_win_ts, 1.0),
+        },
+        start_floor=start_floor,
+        end_window=end_window,
+        lb_updated_at=None,
+    )
+
 
 def test_build_detached_market_preserves_input_and_handles_all_subcases():
     start_floor = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
@@ -801,3 +857,337 @@ async def test_recent_get_golf_listing_also_reconciles_contaminated_winner(monke
     result = await golf_route.get_golf(db=_AsyncShim(session))
     tourn = next(t for t in result["tournaments"] if t["key"] == "baycurrent_classic")
     assert tourn["champion"] == "True Winner"
+
+
+def test_finished_winner_mutation_guards_threshold_tie_promotion_and_lookback():
+    start_floor = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+    end_window = datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    in_win_ts = datetime(2026, 4, 13, 0, 0, tzinfo=timezone.utc)
+
+    p1 = SimpleNamespace(
+        id=1, market_id=10, external_id="dg_1", name="Player One",
+        current_probability=0.0, opening_probability=0.1,
+        calibration_probability=0.0, current_american_odds=None,
+        is_winner=False, resolution_source="leaderboard",
+    )
+    p2 = SimpleNamespace(
+        id=2, market_id=10, external_id="dg_2", name="Player Two",
+        current_probability=1.0, opening_probability=0.05,
+        calibration_probability=1.0, current_american_odds=None,
+        is_winner=True, resolution_source="leaderboard",
+    )
+    stale_old = SimpleNamespace(
+        id=3, market_id=10, external_id="dg_3", name="Stale Old Golfer",
+        current_probability=0.0, opening_probability=0.04,
+        calibration_probability=0.0, current_american_odds=None,
+        is_winner=False, resolution_source="leaderboard",
+    )
+    edge_boundary = SimpleNamespace(
+        id=4, market_id=10, external_id="dg_4", name="Exact Boundary Golfer",
+        current_probability=0.0, opening_probability=0.05,
+        calibration_probability=0.0, current_american_odds=None,
+        is_winner=False, resolution_source="leaderboard",
+    )
+    market = SimpleNamespace(
+        id=10,
+        name="The Masters - Winner",
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        status="resolved",
+        mutually_exclusive=True,
+        market_type=None,
+        commence_time=start_floor,
+        resolution_date=datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc),
+        settled_at=datetime(2026, 4, 20, 0, 0, tzinfo=timezone.utc),
+        market_metadata={"datagolf_event_id": "14"},
+        outcomes=[p1, p2, stale_old, edge_boundary],
+    )
+
+    # Fault 1: 0.50 and 0.94 (< 0.95) in-window must NOT crown a winner.
+    for sub_thresh in (0.50, 0.94):
+        detached_sub = build_detached_market_from_readings(
+            market,
+            {1: (in_win_ts, sub_thresh), 2: (in_win_ts, 0.02)},
+            start_floor=start_floor,
+            end_window=end_window,
+        )
+        assert all(
+            o.is_winner is None and o.resolution_source is None
+            for o in detached_sub.outcomes
+        )
+        assert [o.current_probability for o in detached_sub.outcomes] == pytest.approx(
+            [sub_thresh, 0.02]
+        )
+
+    # Fault 2: two players at 1.0 in-window -> neither is crowned (not the first).
+    detached_tie = build_detached_market_from_readings(
+        market,
+        {1: (in_win_ts, 1.0), 2: (in_win_ts, 1.0)},
+        start_floor=start_floor,
+        end_window=end_window,
+    )
+    assert len(detached_tie.outcomes) == 2
+    assert all(
+        o.is_winner is None and o.resolution_source is None
+        for o in detached_tie.outcomes
+    )
+
+    # Fault 3 & Fault 4: unique 0.97 winner promoted to exact 1.0; >14d-old entrant dropped;
+    # exact 14d-before-start boundary kept.
+    detached_rec = build_detached_market_from_readings(
+        market,
+        {
+            1: (in_win_ts, 0.97),
+            2: (in_win_ts, 0.01),
+            3: (start_floor - timedelta(days=15), 0.04),
+            4: (start_floor - timedelta(days=14), 0.05),
+        },
+        start_floor=start_floor,
+        end_window=end_window,
+    )
+    by_name = {o.name: o for o in detached_rec.outcomes}
+    assert by_name["Player One"].is_winner is True
+    assert by_name["Player One"].current_probability == 1.0
+    assert by_name["Player One"].calibration_probability == pytest.approx(0.97)
+    assert by_name["Player Two"].is_winner is False
+    assert "Stale Old Golfer" not in by_name
+    assert "Exact Boundary Golfer" in by_name
+
+
+def _seed_route_market_case(
+    session: Session,
+    *,
+    market_id: int,
+    ext_id: str,
+    name: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    stored_winners: set[str],
+    snaps_by_name: dict[str, list[tuple[datetime, float]]],
+    lb_updated_at: str | None = None,
+) -> FuturesMarket:
+    meta: dict[str, str] = {"tour": "pga", "datagolf_event_id": ext_id.split(":")[2]}
+    if lb_updated_at is not None:
+        meta["leaderboard_updated_at"] = lb_updated_at
+    market = FuturesMarket(
+        id=market_id,
+        source="datagolf",
+        external_id=ext_id,
+        name=name,
+        category="golf",
+        llm_sport_category="golf",
+        status="resolved",
+        mutually_exclusive=True,
+        commence_time=start_dt,
+        resolution_date=end_dt,
+        settled_at=end_dt + timedelta(days=7),
+        market_metadata=meta,
+    )
+    session.add(market)
+    session.flush()
+
+    for idx, (pname, snaps) in enumerate(snaps_by_name.items()):
+        is_w = pname in stored_winners
+        latest_prob = snaps[-1][1] if snaps else None
+        o = FuturesOutcome(
+            id=market_id * 100 + idx,
+            market_id=market.id,
+            external_id=f"dg_{market_id}_{idx}",
+            name=pname,
+            current_probability=latest_prob,
+            opening_probability=0.05,
+            is_winner=is_w,
+            resolution_source="leaderboard",
+        )
+        session.add(o)
+        session.flush()
+        for ts, prob in snaps:
+            session.add(
+                FuturesOddsSnapshot(
+                    outcome_id=o.id,
+                    bookmaker="datagolf_model",
+                    probability=prob,
+                    captured_at=ts,
+                )
+            )
+    session.commit()
+    return market
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "in_win_prob"),
+    [
+        ("below_threshold_half", 0.50),
+        ("below_threshold_94", 0.94),
+        ("two_in_window_winners", 1.0),
+    ],
+)
+async def test_e2e_finished_winner_rejects_subthreshold_and_tie_in_window(
+    case: str, in_win_prob: float
+):
+    session = _sqlite_session()
+    start_dt = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+    end_dt = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+    in_win_ts = datetime(2026, 4, 13, 0, 0, tzinfo=timezone.utc)
+    post_end_ts = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+
+    snaps: dict[str, list[tuple[datetime, float]]] = {
+        "Alpha Contender": [(in_win_ts, in_win_prob), (post_end_ts, 0.0)],
+        "Beta Contender": [
+            (in_win_ts, 1.0 if case == "two_in_window_winners" else 0.10),
+            (post_end_ts, 0.0),
+        ],
+        "Next Week Champ": [(in_win_ts, 0.01), (post_end_ts, 1.0)],
+    }
+    _seed_route_market_case(
+        session,
+        market_id=9501,
+        ext_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        start_dt=start_dt,
+        end_dt=end_dt,
+        stored_winners={"Next Week Champ"},
+        snaps_by_name=snaps,
+        lb_updated_at="2026-04-19T22:22:00+00:00",
+    )
+
+    payload = await golf_route.get_golf_tournament(
+        slug="the-masters",
+        db=_AsyncShim(session),
+        golf_data={
+            "tournaments": [],
+            "biggest_movers": [],
+            "pga_schedule": [
+                {
+                    "key": "masters_tournament",
+                    "name": "Masters Tournament",
+                    "tour": "pga",
+                    "status": "completed",
+                    "start_date": "2026-04-09",
+                    "end_date": "2026-04-12",
+                }
+            ],
+        },
+    )
+    assert payload["tournament"].get("champion") is None
+    assert not any(g.get("is_winner") is True for g in payload["golfers"])
+
+
+@pytest.mark.asyncio
+async def test_e2e_finished_winner_promotes_096_to_100_and_drops_pre_14d_entrant():
+    session = _sqlite_session()
+    start_dt = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+    end_dt = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+    in_win_ts = datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc)
+    post_end_ts = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+
+    _seed_route_market_case(
+        session,
+        market_id=9502,
+        ext_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        start_dt=start_dt,
+        end_dt=end_dt,
+        stored_winners={"Next Week Champ"},
+        snaps_by_name={
+            "Rory McIlroy": [(in_win_ts, 0.96), (post_end_ts, 0.0)],
+            "Next Week Champ": [(in_win_ts, 0.04), (post_end_ts, 1.0)],
+            "Too Old Golfer": [(start_dt - timedelta(days=20), 0.04)],
+        },
+        lb_updated_at="2026-04-19T22:22:00+00:00",
+    )
+
+    payload = await golf_route.get_golf_tournament(
+        slug="the-masters",
+        db=_AsyncShim(session),
+        golf_data={
+            "tournaments": [],
+            "biggest_movers": [],
+            "pga_schedule": [
+                {
+                    "key": "masters_tournament",
+                    "name": "Masters Tournament",
+                    "tour": "pga",
+                    "status": "completed",
+                    "start_date": "2026-04-09",
+                    "end_date": "2026-04-12",
+                }
+            ],
+        },
+    )
+    assert payload["tournament"]["champion"] == "Rory McIlroy"
+    by_name = {g["name"]: g for g in payload["golfers"]}
+    assert by_name["Rory McIlroy"]["probability"] == 1.0
+    assert by_name["Rory McIlroy"]["is_winner"] is True
+    assert "Too Old Golfer" not in by_name
+
+
+@pytest.mark.asyncio
+async def test_e2e_stored_winner_post_end_loss_and_two_stored_winners_trigger_reconcile():
+    start_dt = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+    end_dt = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+    in_win_ts = datetime(2026, 4, 13, 0, 0, tzinfo=timezone.utc)
+    post_end_ts = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+    sched = {
+        "tournaments": [],
+        "biggest_movers": [],
+        "pga_schedule": [
+            {
+                "key": "masters_tournament",
+                "name": "Masters Tournament",
+                "tour": "pga",
+                "status": "completed",
+                "start_date": "2026-04-09",
+                "end_date": "2026-04-12",
+            }
+        ],
+    }
+
+    # Fault 5 E2E: stored winner had valid 1.0 in-window, then 0.05 post-end (lb_updated_at=None).
+    session_5 = _sqlite_session()
+    _seed_route_market_case(
+        session_5,
+        market_id=9503,
+        ext_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        start_dt=start_dt,
+        end_dt=end_dt,
+        stored_winners={"Rory McIlroy"},
+        snaps_by_name={
+            "Rory McIlroy": [(in_win_ts, 1.0), (post_end_ts, 0.05)],
+            "Other Contender": [(in_win_ts, 0.0), (post_end_ts, 0.02)],
+            "Next Week Only": [(post_end_ts, 0.15)],
+        },
+        lb_updated_at=None,
+    )
+    payload_5 = await golf_route.get_golf_tournament(
+        slug="the-masters", db=_AsyncShim(session_5), golf_data=sched
+    )
+    assert payload_5["tournament"]["champion"] == "Rory McIlroy"
+    by_name_5 = {g["name"]: g for g in payload_5["golfers"]}
+    assert by_name_5["Rory McIlroy"]["probability"] == 1.0
+    assert by_name_5["Rory McIlroy"]["is_winner"] is True
+    assert "Next Week Only" not in by_name_5
+
+    # Fault 6 E2E: two stored winners both 1.0 in-window + one late reading (lb_updated_at=None).
+    session_6 = _sqlite_session()
+    _seed_route_market_case(
+        session_6,
+        market_id=9504,
+        ext_id="datagolf:pga:14:win",
+        name="Masters Tournament - Winner",
+        start_dt=start_dt,
+        end_dt=end_dt,
+        stored_winners={"Winner A", "Winner B"},
+        snaps_by_name={
+            "Winner A": [(in_win_ts, 1.0)],
+            "Winner B": [(in_win_ts, 1.0), (post_end_ts, 1.0)],
+        },
+        lb_updated_at=None,
+    )
+    payload_6 = await golf_route.get_golf_tournament(
+        slug="the-masters", db=_AsyncShim(session_6), golf_data=sched
+    )
+    assert payload_6["tournament"].get("champion") is None
+    assert not any(g.get("is_winner") is True for g in payload_6["golfers"])
