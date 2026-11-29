@@ -769,3 +769,34 @@ async def test_time_limit_releases_reservation_before_sending(
     assert report["pause"] == "23-hour time limit"
     assert report["actual_usd"] == report["held_usd"] == 0
     assert report["in_flight"] == report["uncertain"] == 0
+
+
+async def test_halfway_progress_includes_market_and_reason(monkeypatch, capsys):
+    first, roster = worker.parse_launch(["--start", "25830", "--left-out", "182"], None)
+    skipped = roster["roster_ids"][25833]
+    monkeypatch.setattr(worker, "monotonic", lambda: 0)
+    monkeypatch.setattr(worker, "require_approved_source", lambda: None)
+
+    async def run_block(payload, _engine, _client, **_kwargs):
+        return block_report(payload, skip=skipped)
+
+    async def stop_after_this_block():
+        return False
+
+    monkeypatch.setattr(worker, "run_chunk", run_block)
+    report = await worker.run_roster(
+        first, roster, object(), object(), stop_at=10, verify_lock=stop_after_this_block
+    )
+
+    assert first["end"] == report["next_index"] == 25834
+    assert len(first["roster_ids"]) == 1000
+    assert report["pause"] == "coverage worker lock connection changed"
+    progress = [
+        json.loads(line.split(" ", 1)[1])
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("COVERAGE_PROGRESS ")
+    ]
+    assert len(progress) == 1
+    assert progress[0]["cursor"] == 25834
+    assert progress[0]["left_out_ids"] == sorted([182, skipped])
+    assert progress[0]["left_out"] == [{"id": skipped, "reason": "test timeout"}]

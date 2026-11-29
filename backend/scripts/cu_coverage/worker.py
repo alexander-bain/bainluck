@@ -84,6 +84,7 @@ RATES = (0.15, 0.60)
 MAX_LEFT_OUT = 10
 MAX_FAILURE_STREAK = 5
 ROSTER_SECONDS = 23 * 60 * 60
+HALFWAY_CURSOR = BASELINE_COUNT // 2
 
 
 class PilotStopped(RuntimeError):
@@ -757,12 +758,13 @@ def roster_block(
     roster: dict, start: int, left_out_ids: list[int], sample_cutoff: str | None
 ) -> dict:
     block_start = start // BLOCK_SIZE * BLOCK_SIZE
-    end = min(block_start + BLOCK_SIZE, BASELINE_COUNT)
+    block_end = min(block_start + BLOCK_SIZE, BASELINE_COUNT)
+    end = HALFWAY_CURSOR if start < HALFWAY_CURSOR < block_end else block_end
     return {
         "manifest_sha256": ROSTER_SHA256,
         "pilot_sha256": PILOT_SHA256,
         "model": MODEL,
-        "roster_ids": roster["roster_ids"][block_start:end],
+        "roster_ids": roster["roster_ids"][block_start:block_end],
         "start": start,
         "end": end,
         "sample_seed": roster["sample_seed"],
@@ -823,7 +825,9 @@ async def run_roster(
             left_out_ids.add(row["id"])
         examples.extend(result["examples"][: 3 - len(examples)])
         cursor = result["next_index"]
-        if cursor == payload["end"] and cursor % BLOCK_SIZE == 0:
+        if cursor == payload["end"] and (
+            cursor % BLOCK_SIZE == 0 or cursor == HALFWAY_CURSOR
+        ):
             print(
                 "COVERAGE_PROGRESS",
                 json.dumps(
@@ -838,6 +842,7 @@ async def run_roster(
                         "in_flight": result["in_flight"],
                         "uncertain": result["uncertain"],
                         "left_out_ids": sorted(left_out_ids),
+                        "left_out": list(left_out.values()),
                     }
                 ),
                 flush=True,
