@@ -9,7 +9,7 @@ import { preloadFirebaseAuth } from "@/lib/firebase";
 import { fetchFeed, fetchMyTeamFutures } from "@/lib/api";
 import { sourceHex } from "@/lib/sourceColors";
 import type { FeedItem, FeedEventData, FeedFuturesData, FeedTournamentData, TeamFutureItem } from "@/lib/types";
-import FeedCard from "@/components/FeedCard";
+import FeedCard, { type FeedCardPinBinding } from "@/components/FeedCard";
 import { SkeletonGrid } from "@/components/SkeletonCard";
 import ErrorMessage from "@/components/ErrorMessage";
 import { getCategoryForLeague } from "@/lib/sportCategories";
@@ -20,6 +20,7 @@ import EventCard from "@/components/EventCard";
 import { hostCuesForEvents } from "@/lib/sameFixtureHostCue";
 import FuturesCard from "@/components/FuturesCard";
 import ProgressionLadder from "@/components/ProgressionLadder";
+import { PinButton } from "@/components/PinButton";
 import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
 import {
@@ -133,12 +134,46 @@ function SignInPrompt({ onSignInGoogle, onSignInApple }: { onSignInGoogle: () =>
 
 function MyTeamsFeed({ principal }: { principal: string }) {
   // Pinned items
-  const { pinnedIds, togglePin, isMaxReached } = usePinnedEvents();
+  const { pinnedIds = [], togglePin, isMaxReached } = usePinnedEvents();
   const {
-    pinnedIds: pinnedFuturesIds,
+    pinnedIds: pinnedFuturesIds = [],
     togglePin: toggleFuturesPin,
     isMaxReached: isFuturesMaxReached,
   } = usePinnedFutures();
+
+  const safeToggleEventPin = useCallback(
+    (eventId: number) => {
+      togglePin?.(eventId);
+    },
+    [togglePin],
+  );
+  const safeToggleFuturesPin = useCallback(
+    (futuresId: number) => {
+      toggleFuturesPin?.(futuresId);
+    },
+    [toggleFuturesPin],
+  );
+  const eventsAtMax = Boolean(isMaxReached) || pinnedIds.length >= 6;
+  const futuresAtMax = Boolean(isFuturesMaxReached) || pinnedFuturesIds.length >= 6;
+
+  const eventPinFor = useCallback(
+    (eventId: number): FeedCardPinBinding => ({
+      pinned: pinnedIds.includes(eventId),
+      onToggle: () => safeToggleEventPin(eventId),
+      atMax: eventsAtMax,
+      noun: "game",
+    }),
+    [pinnedIds, safeToggleEventPin, eventsAtMax],
+  );
+  const futuresPinFor = useCallback(
+    (futuresId: number): FeedCardPinBinding => ({
+      pinned: pinnedFuturesIds.includes(futuresId),
+      onToggle: () => safeToggleFuturesPin(futuresId),
+      atMax: futuresAtMax,
+      noun: "market",
+    }),
+    [pinnedFuturesIds, safeToggleFuturesPin, futuresAtMax],
+  );
 
   // Load-start anchor for the attribution packet: the first render of this
   // subtree for THIS principal (the subtree is keyed on it, so a switch
@@ -563,8 +598,8 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                         positionIndex={index}
                         highlightLabel={event.highlight?.label}
                         isPinned={true}
-                        onPinToggle={togglePin}
-                        pinDisabled={isMaxReached}
+                        onPinToggle={safeToggleEventPin}
+                        pinDisabled={eventsAtMax}
                         hostCue={pinnedHostCues.get(event.id) ?? null}
                       />
                     ))}
@@ -574,8 +609,8 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                         market={market}
                         showSport={true}
                         isPinned={true}
-                        onPinToggle={toggleFuturesPin}
-                        pinDisabled={isFuturesMaxReached}
+                        onPinToggle={safeToggleFuturesPin}
+                        pinDisabled={futuresAtMax}
                       />
                     ))}
                   </div>
@@ -614,6 +649,8 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                           key={key}
                           item={item}
                           category={category}
+                          eventPinFor={eventPinFor}
+                          futuresPinFor={futuresPinFor}
                         />
                       );
                     })}
@@ -648,6 +685,8 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                         category={
                           (item.data as FeedFuturesData).llm_sport_category ?? "other"
                         }
+                        eventPinFor={eventPinFor}
+                        futuresPinFor={futuresPinFor}
                       />
                     ))}
                   </div>
@@ -660,6 +699,7 @@ function MyTeamsFeed({ principal }: { principal: string }) {
                   items={teamFuturesData!.items}
                   teamIds={teamFuturesData!.team_ids}
                   totalCount={teamFuturesData!.total_count}
+                  futuresPinFor={futuresPinFor}
                 />
               )}
             </div>
@@ -946,10 +986,12 @@ function TeamFuturesSection({
   items,
   teamIds,
   totalCount,
+  futuresPinFor,
 }: {
   items: TeamFutureItem[];
   teamIds: number[];
   totalCount: number;
+  futuresPinFor?: (futuresId: number) => FeedCardPinBinding | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -1046,6 +1088,13 @@ function TeamFuturesSection({
             const seasonYear = journey.stages
               .map((s) => deriveSeasonYear(s.merged.primary))
               .find((y) => y != null) ?? undefined;
+            const pinStage =
+              journey.stages.find((s) => futuresPinFor?.(s.merged.primary.market_id)?.pinned) ??
+              journey.stages.find((s) => s.stageOrder === 4) ??
+              journey.stages[journey.stages.length - 1];
+            const stagePin = pinStage
+              ? futuresPinFor?.(pinStage.merged.primary.market_id)
+              : undefined;
             return (
             <ProgressionLadder
               key={journey.teamId}
@@ -1069,6 +1118,7 @@ function TeamFuturesSection({
               }
               onStageClick={(stage) => router.push(`/futures/${stage.id}`)}
               seasonYear={seasonYear}
+              pin={stagePin}
             />
             );
           })}
@@ -1079,13 +1129,14 @@ function TeamFuturesSection({
       {(displayedAwards.length > 0 || displayedOther.length > 0) && (
         <div className="bg-surface-card border border-surface-border rounded-card overflow-hidden">
           {displayedAwards.length > 0 && (
-            <AwardsGroup items={displayedAwards} />
+            <AwardsGroup items={displayedAwards} futuresPinFor={futuresPinFor} />
           )}
           {displayedOther.length > 0 && (
             <MergedFuturesGroup
               label="Other Markets"
               items={displayedOther}
               borderTop={displayedAwards.length > 0}
+              futuresPinFor={futuresPinFor}
             />
           )}
         </div>
@@ -1120,7 +1171,13 @@ function TeamFuturesSection({
 // The card contract (#2910) row is: the nominee, the number, the movement.
 // ---------------------------------------------------------------------------
 
-function AwardsGroup({ items }: { items: MergedTeamFuture[] }) {
+function AwardsGroup({
+  items,
+  futuresPinFor,
+}: {
+  items: MergedTeamFuture[];
+  futuresPinFor?: (futuresId: number) => FeedCardPinBinding | undefined;
+}) {
   const groups = useMemo(
     () =>
       groupAwardRows(
@@ -1149,28 +1206,44 @@ function AwardsGroup({ items }: { items: MergedTeamFuture[] }) {
       <p className="text-[10px] uppercase tracking-widest text-text-muted px-3 pt-2.5 pb-1">
         Awards &amp; Players
       </p>
-      {groups.map((group) => (
+      {groups.map((group) => {
+        const groupPin = futuresPinFor?.(group.marketId);
+        return (
         <div key={group.marketId} className="border-t border-surface-border/40">
-          <Link
-            href={`/futures/${group.marketId}`}
-            className="flex items-baseline gap-1.5 px-3 pt-2 pb-1 hover:bg-surface-elevated/50 transition-colors"
-          >
-            <span className="text-xs font-semibold text-text-primary">
-              {group.title}
-            </span>
-            {group.seasonLabel && (
-              <span className="text-[11px] text-text-muted">
-                {group.seasonLabel}
+          <div className="flex items-center justify-between gap-2 hover:bg-surface-elevated/50 transition-colors">
+            <Link
+              href={`/futures/${group.marketId}`}
+              className="flex-1 min-w-0 flex items-baseline gap-1.5 px-3 pt-2 pb-1"
+            >
+              <span className="text-xs font-semibold text-text-primary">
+                {group.title}
               </span>
+              {group.seasonLabel && (
+                <span className="text-[11px] text-text-muted">
+                  {group.seasonLabel}
+                </span>
+              )}
+            </Link>
+            {groupPin && (
+              <div className="pr-2 pt-1 flex-shrink-0">
+                <PinButton
+                  variant="icon"
+                  pinned={groupPin.pinned}
+                  onToggle={groupPin.onToggle}
+                  atMax={groupPin.atMax}
+                  noun={groupPin.noun ?? "market"}
+                />
+              </div>
             )}
-          </Link>
+          </div>
           <div className="divide-y divide-surface-border/40">
             {group.nominees.map((nominee) => (
               <AwardNomineeRow key={nominee.key} nominee={nominee} />
             ))}
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -1231,10 +1304,12 @@ function MergedFuturesGroup({
   label,
   items,
   borderTop = false,
+  futuresPinFor,
 }: {
   label: string;
   items: MergedTeamFuture[];
   borderTop?: boolean;
+  futuresPinFor?: (futuresId: number) => FeedCardPinBinding | undefined;
 }) {
   return (
     <div className={borderTop ? "border-t border-surface-border" : ""}>
@@ -1246,6 +1321,7 @@ function MergedFuturesGroup({
           <MergedTeamFutureRow
             key={`${m.primary.market_id}-${m.primary.outcome_id}`}
             merged={m}
+            pin={futuresPinFor?.(m.primary.market_id)}
           />
         ))}
       </div>
@@ -1253,7 +1329,13 @@ function MergedFuturesGroup({
   );
 }
 
-function MergedTeamFutureRow({ merged }: { merged: MergedTeamFuture }) {
+function MergedTeamFutureRow({
+  merged,
+  pin,
+}: {
+  merged: MergedTeamFuture;
+  pin?: FeedCardPinBinding;
+}) {
   const { primary, sources, avgProbability, bestChange } = merged;
   const isMultiSource = sources.length > 1;
 
@@ -1295,10 +1377,11 @@ function MergedTeamFutureRow({ merged }: { merged: MergedTeamFuture }) {
   const linkMarketId = primary.market_id;
 
   return (
-    <Link
-      href={`/futures/${linkMarketId}`}
-      className="flex items-center gap-3 px-3 py-2.5 hover:bg-surface-elevated/50 transition-colors group"
-    >
+    <div className="flex items-center gap-1 pr-2 hover:bg-surface-elevated/50 transition-colors">
+      <Link
+        href={`/futures/${linkMarketId}`}
+        className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 group"
+      >
       {/* Team logo */}
       <div className="w-7 h-7 flex-shrink-0">
         {primary.matched_team.logo_small ? (
@@ -1388,7 +1471,19 @@ function MergedTeamFutureRow({ merged }: { merged: MergedTeamFuture }) {
           </>
         )}
       </div>
-    </Link>
+      </Link>
+      {pin && (
+        <div className="flex-shrink-0">
+          <PinButton
+            variant="icon"
+            pinned={pin.pinned}
+            onToggle={pin.onToggle}
+            atMax={pin.atMax}
+            noun={pin.noun ?? "market"}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 

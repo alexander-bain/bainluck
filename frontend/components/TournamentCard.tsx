@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { PinButton } from "@/components/PinButton";
 import { tournamentEventKey, eventPath } from "@/lib/eventKey";
 import { formatProbability } from "@/lib/api";
 import { formatMovementPoints, isRenderedMove, probabilityParts } from "@/lib/probabilityDisplay";
@@ -22,6 +23,13 @@ const GOLF_DEFAULT_TO_EVENT_PAGE = true;
 // Types
 // ============================================================================
 
+export interface TournamentCardPin {
+  pinned: boolean;
+  onToggle: () => void;
+  atMax: boolean;
+  noun?: string;
+}
+
 interface TournamentCardProps {
   tournament: GolfTournament;
   /** Optional leaderboard data (score, hole, position) from DataGolf */
@@ -34,13 +42,14 @@ interface TournamentCardProps {
    * pulse is suppressed, settled-means-settled grammar ("cards show results").
    */
   whatHit?: boolean;
+  pin?: TournamentCardPin;
 }
 
 // ============================================================================
 // Main Component — Feed-Native Hero (Variant 3)
 // ============================================================================
 
-export default function TournamentCard({ tournament, leaderboard, href: hrefOverride, whatHit = false }: TournamentCardProps) {
+export default function TournamentCard({ tournament, leaderboard, href: hrefOverride, whatHit = false, pin }: TournamentCardProps) {
   const slug = tournament.slug || tournament.key.replace(/_/g, "-");
   // Golf tournament rows land on the bespoke golf tournament detail surface
   // (/categories/golf/tournaments/[slug]) — it carries the live DataGolf
@@ -61,7 +70,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
   const isCupH2H = _isCupEvent(tournament) && tournament.golfers.length === 2;
 
   if (isCupH2H) {
-    return <CupCard tournament={tournament} href={href} />;
+    return <CupCard tournament={tournament} href={href} pin={pin} />;
   }
 
   // Determine live status. A just-settled WHAT-HIT card is never "live" (even if
@@ -92,7 +101,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
       <div className="bg-surface-card border border-border rounded-[10px] overflow-hidden hover:shadow-sm hover:border-text-muted transition-all cursor-pointer">
         <div className="p-3.5 px-4">
           {/* Header row */}
-          <div className="flex justify-between items-start mb-2">
+          <div className="flex justify-between items-start gap-2 mb-2">
             <div>
               <div className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
                 <span>⛳ {tourLabel}</span>
@@ -121,6 +130,16 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
                 <div className="text-[11px] text-text-tertiary">{tournament.venue}</div>
               )}
             </div>
+            {pin && (
+              <PinButton
+                variant="icon"
+                stopPropagation
+                pinned={pin.pinned}
+                onToggle={pin.onToggle}
+                atMax={pin.atMax}
+                noun={pin.noun ?? "market"}
+              />
+            )}
           </div>
 
           {/* Hero probability — leader */}
@@ -244,7 +263,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
 // Cup / Head-to-Head Card (Ryder Cup, Presidents Cup, etc.)
 // ============================================================================
 
-function CupCard({ tournament, href }: { tournament: GolfTournament; href: string }) {
+function CupCard({ tournament, href, pin }: { tournament: GolfTournament; href: string; pin?: TournamentCardPin }) {
   const isLive = _isLive(tournament);
   const [teamA, teamB] = tournament.golfers;
   // #9212 — the winning side, once ESPN calls the cup final. ESPN writes the side
@@ -274,30 +293,42 @@ function CupCard({ tournament, href }: { tournament: GolfTournament; href: strin
       <div className="bg-surface-card border border-border rounded-[10px] overflow-hidden hover:shadow-sm hover:border-text-muted transition-all cursor-pointer">
         <div className="p-3.5 px-4">
           {/* Header */}
-          <div className="mb-3">
-            <div className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
-              <span>⛳ Cup</span>
-              {decided && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-brand uppercase tracking-wide">
-                  <span aria-hidden>🏁</span>
-                  Final
-                </span>
-              )}
-              {isLive && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-500 uppercase tracking-wide">
-                  <span className="w-[7px] h-[7px] rounded-full bg-red-500 animate-pulse" />
-                  LIVE
-                </span>
-              )}
-              {!isLive && !decided && eyebrowDate && (
-                <span className="text-text-tertiary">
-                  {eyebrowDate}
-                </span>
+          <div className="flex justify-between items-start gap-2 mb-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
+                <span>⛳ Cup</span>
+                {decided && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-brand uppercase tracking-wide">
+                    <span aria-hidden>🏁</span>
+                    Final
+                  </span>
+                )}
+                {isLive && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-500 uppercase tracking-wide">
+                    <span className="w-[7px] h-[7px] rounded-full bg-red-500 animate-pulse" />
+                    LIVE
+                  </span>
+                )}
+                {!isLive && !decided && eyebrowDate && (
+                  <span className="text-text-tertiary">
+                    {eyebrowDate}
+                  </span>
+                )}
+              </div>
+              <div className="text-sm font-bold mt-0.5">{tournament.name}</div>
+              {tournament.venue && (
+                <div className="text-[11px] text-text-tertiary">{tournament.venue}</div>
               )}
             </div>
-            <div className="text-sm font-bold mt-0.5">{tournament.name}</div>
-            {tournament.venue && (
-              <div className="text-[11px] text-text-tertiary">{tournament.venue}</div>
+            {pin && (
+              <PinButton
+                variant="icon"
+                stopPropagation
+                pinned={pin.pinned}
+                onToggle={pin.onToggle}
+                atMax={pin.atMax}
+                noun={pin.noun ?? "market"}
+              />
             )}
           </div>
 

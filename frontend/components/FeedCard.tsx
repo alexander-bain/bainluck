@@ -32,6 +32,7 @@ import { getSportLabel, getEmojiForLeague, getEmojiForCategory, getNameForCatego
 import PersonalizedBadge from "./PersonalizedBadge";
 import EntityImage from "./EntityImage";
 import TournamentCard from "./TournamentCard";
+import { PinButton } from "./PinButton";
 import { isNonSportsCategory, isInternationalSport, flagUrl, espnTeamLogoByName } from "@/lib/images";
 import { useAnalyticsContext } from "@/components/Analytics";
 import { feedContextSnippet, feedItemHasRenderableContent, resolvesLabel, formatConceptMovement, conceptDomainLabel, stripCardTitleHead, stripResolutionWindowClause } from "@/components/discover/utils";
@@ -62,28 +63,39 @@ import EventCard183A, { buildUnifiedCardFromFeed } from "./EventCard183A";
 import { isWebGameCard183AEnabled } from "@/lib/gameCard183AFlag";
 import { isStoredOpeningChance } from "@/lib/probabilityEvidence";
 
+export interface FeedCardPinBinding {
+  pinned: boolean;
+  onToggle: () => void;
+  atMax: boolean;
+  noun?: string;
+}
+
 interface FeedCardProps {
   item: FeedItem;
   onThumbsUp?: (category: string) => void;
   onThumbsDown?: (category: string) => void;
   category?: string;
   collectionCard?: boolean;
+  eventPinFor?: (eventId: number) => FeedCardPinBinding | undefined;
+  futuresPinFor?: (futuresId: number) => FeedCardPinBinding | undefined;
 }
 
-export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard }: FeedCardProps) {
+export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard, eventPinFor, futuresPinFor }: FeedCardProps) {
   // L2-215 Item 1: fail-closed defense-in-depth (#1486). The Sports page filters
   // empty predictive envelopes at its section boundary; guard the leaf too so an
   // empty concept/futures/tournament can never render as a bare tile.
   if (!feedItemHasRenderableContent(item)) return null;
 
   if (item.type === "event") {
+    const eventData = item.data as FeedEventData;
     return (
       <EventFeedCard
         item={item}
-        data={item.data as FeedEventData}
+        data={eventData}
         onThumbsUp={onThumbsUp}
         onThumbsDown={onThumbsDown}
         category={category}
+        pin={eventPinFor?.(eventData.id)}
       />
     );
   }
@@ -117,7 +129,10 @@ export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, col
         sources: {},
       })),
     };
-    return <TournamentCard tournament={tournament} whatHit={td.marquee_whathit === true} />;
+    const pinMarketId =
+      td.market_ids?.find((id) => futuresPinFor?.(id)?.pinned) ?? td.market_ids?.[0];
+    const tournamentPin = pinMarketId != null ? futuresPinFor?.(pinMarketId) : undefined;
+    return <TournamentCard tournament={tournament} whatHit={td.marquee_whathit === true} pin={tournamentPin} />;
   }
 
   if (item.type === "concept") {
@@ -150,20 +165,24 @@ export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, col
             onThumbsDown={onThumbsDown}
             category={category}
             collectionCard={collectionCard}
+            eventPinFor={eventPinFor}
+            futuresPinFor={futuresPinFor}
           />
         ))}
       </>
     );
   }
 
+  const futuresData = item.data as FeedFuturesData;
   return (
     <FuturesFeedCard
       item={item}
-      data={item.data as FeedFuturesData}
+      data={futuresData}
       onThumbsUp={onThumbsUp}
       onThumbsDown={onThumbsDown}
       category={category}
       collectionCard={collectionCard}
+      pin={futuresPinFor?.(futuresData.id)}
     />
   );
 }
@@ -387,12 +406,14 @@ function EventFeedCard({
   onThumbsUp,
   onThumbsDown,
   category,
+  pin,
 }: {
   item: FeedItem;
   data: FeedEventData;
   onThumbsUp?: (category: string) => void;
   onThumbsDown?: (category: string) => void;
   category?: string;
+  pin?: FeedCardPinBinding;
 }) {
   const { track } = useAnalyticsContext();
   if (isWebGameCard183AEnabled()) {
@@ -401,6 +422,9 @@ function EventFeedCard({
       <EventCard183A
         card={unified}
         surface="standard"
+        isPinned={pin?.pinned ?? false}
+        pinDisabled={Boolean(pin?.atMax && !pin?.pinned)}
+        onPinToggle={pin?.onToggle}
         onCardClick={() =>
           track("event_card_click", {
             event_id: data.id,
@@ -860,47 +884,70 @@ function EventFeedCard({
           {/* Right side: game time for scheduled, score for live/finished,
               and — live/048 — the suspended line, which is FIRST in the chain
               because every later arm would tell a lie about this row. */}
-          {isSuspended ? (
-            <span
-              className="text-[11px] text-text-muted font-medium text-right leading-tight max-w-[46%]"
-              data-venue-settled={venueSettledSentence ? "true" : undefined}
-            >
-              {/* #2786 asked exactly the right question — "what order does this
-                  card use for its own scores?" — and read the answer off the one
-                  element that was wrong. It matched the live branch immediately
-                  below, which printed `{home} - {away}` on an away-first card
-                  (#2752), so the inversion propagated into this line too.
-                  The RULE stands and its reference moves with it: this card is
-                  away-first in its rows, its chips, its `aria-label` and now its
-                  live score, so the suspended line is away-home. Both arms still
-                  render into THIS SLOT and still agree, which is what #2786 was
-                  for — and its guard is what makes them move together. */}
-              {venueSettledSentence ??
-                suspendedSummary(data.away_score, data.home_score, "away-home", authorityStoppageLabel(data.espn?.period))}
-              {/* #6361 — the date, after the words and in the same slot, so the
-                  card reads "…no result reported · Sep 13" rather than going
-                  undated while its FINISHED sibling below is dated. */}
-              {unreportedDate && <> · {unreportedDate}</>}
-            </span>
-          ) : liveScoreLine ? (
-            <span
-              className="text-base font-mono font-bold flex-shrink-0 text-accent-live"
-              data-testid="feed-card-live-score"
-              aria-label={liveScoreLine
-                .map((side) => `${side.team} ${side.score}`)
-                .join(", ")}
-            >
-              {liveScoreLine.map((side) => side.score).join(" - ")}
-            </span>
-          ) : gameTime ? (
-            <span className="text-[11px] text-text-secondary font-medium flex-shrink-0">
-              {gameTime}
-            </span>
-          ) : finishedTime ? (
-            <span className="text-[11px] text-text-muted font-medium flex-shrink-0">
-              {finishedTime}
-            </span>
-          ) : null}
+          {(() => {
+            const statusNode = isSuspended ? (
+              <span
+                className={`text-[11px] text-text-muted font-medium text-right leading-tight ${
+                  pin ? "min-w-0" : "max-w-[46%]"
+                }`}
+                data-venue-settled={venueSettledSentence ? "true" : undefined}
+              >
+                {/* #2786 asked exactly the right question — "what order does this
+                    card use for its own scores?" — and read the answer off the one
+                    element that was wrong. It matched the live branch immediately
+                    below, which printed `{home} - {away}` on an away-first card
+                    (#2752), so the inversion propagated into this line too.
+                    The RULE stands and its reference moves with it: this card is
+                    away-first in its rows, its chips, its `aria-label` and now its
+                    live score, so the suspended line is away-home. Both arms still
+                    render into THIS SLOT and still agree, which is what #2786 was
+                    for — and its guard is what makes them move together. */}
+                {venueSettledSentence ??
+                  suspendedSummary(data.away_score, data.home_score, "away-home", authorityStoppageLabel(data.espn?.period))}
+                {/* #6361 — the date, after the words and in the same slot, so the
+                    card reads "…no result reported · Sep 13" rather than going
+                    undated while its FINISHED sibling below is dated. */}
+                {unreportedDate && <> · {unreportedDate}</>}
+              </span>
+            ) : liveScoreLine ? (
+              <span
+                className="text-base font-mono font-bold flex-shrink-0 text-accent-live"
+                data-testid="feed-card-live-score"
+                aria-label={liveScoreLine
+                  .map((side) => `${side.team} ${side.score}`)
+                  .join(", ")}
+              >
+                {liveScoreLine.map((side) => side.score).join(" - ")}
+              </span>
+            ) : gameTime ? (
+              <span className="text-[11px] text-text-secondary font-medium flex-shrink-0">
+                {gameTime}
+              </span>
+            ) : finishedTime ? (
+              <span className="text-[11px] text-text-muted font-medium flex-shrink-0">
+                {finishedTime}
+              </span>
+            ) : null;
+
+            if (!pin) return statusNode;
+            return (
+              <div
+                className={`flex items-center justify-end gap-1.5 min-w-0 ${
+                  isSuspended ? "max-w-[52%]" : "flex-shrink-0"
+                }`}
+              >
+                {statusNode}
+                <PinButton
+                  variant="icon"
+                  stopPropagation
+                  pinned={pin.pinned}
+                  onToggle={pin.onToggle}
+                  atMax={pin.atMax}
+                  noun={pin.noun ?? "game"}
+                />
+              </div>
+            );
+          })()}
         </div>
 
         {/* Main row: teams with logos + probability.
@@ -1200,6 +1247,7 @@ function FuturesFeedCard({
   onThumbsDown,
   category,
   collectionCard = false,
+  pin,
 }: {
   item: FeedItem;
   data: FeedFuturesData;
@@ -1207,6 +1255,7 @@ function FuturesFeedCard({
   onThumbsDown?: (category: string) => void;
   category?: string;
   collectionCard?: boolean;
+  pin?: FeedCardPinBinding;
 }) {
   // UX-P238 — the headline answers the title's question. See
   // `lib/discover/heroOutcome.ts`; the measured near-miss recorded there is the
@@ -1478,6 +1527,16 @@ function FuturesFeedCard({
               <span className="text-[11px] bg-accent-futures/10 text-accent-futures px-1.5 py-0.5 rounded font-medium">
                 {data.source_count} sources
               </span>
+            )}
+            {pin && (
+              <PinButton
+                variant="icon"
+                stopPropagation
+                pinned={pin.pinned}
+                onToggle={pin.onToggle}
+                atMax={pin.atMax}
+                noun={pin.noun ?? "market"}
+              />
             )}
           </div>
         </div>
