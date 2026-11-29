@@ -14,6 +14,15 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: jest.fn(),
 }));
 
+jest.mock("@/lib/guess/winChance", () => ({
+  winChances: (_pack: unknown, entries: unknown[]) =>
+    entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+  winChanceHistory: (_pack: unknown, entries: unknown[], upTo: number) =>
+    Array.from({ length: upTo + 1 }, () =>
+      entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+    ),
+}));
+
 import ChanceGame from "@/app/guess/ChanceGame";
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
@@ -288,6 +297,10 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
       is_legacy_pack: false,
     });
     expect(typeof cardAnswers[0].seconds_spent).toBe("number");
+
+    await advanceReveal(host);
+    await flushUi(1);
+    expect(trackedEventsOf("guess_game_finish")).toHaveLength(0);
   });
 
   it("tracks step-end copy and native share failures vs successes", async () => {
@@ -366,6 +379,13 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
         is_legacy_pack: false,
       },
     ]);
+
+    const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
+    await act(async () => {
+      roundBtn.click();
+    });
+    await flushUi(1);
+    expect(trackedEventsOf("guess_game_finish")).toHaveLength(0);
   });
 
   it("tracks card 15 step 3 answer, game finish, single results board open on auto-created groupCode, and results copy/share", async () => {
