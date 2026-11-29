@@ -1,6 +1,7 @@
 import { trackEvent } from "@/lib/analytics/core";
 import type {
   GuessBoardOpenParams,
+  GuessDailyPromptParams,
   GuessGameFinishParams,
   GuessGameStartParams,
   GuessLinkShareParams,
@@ -25,4 +26,8 @@ export function trackGuessBoardOpen(params: GuessBoardOpenParams): void {
 
 export function trackGuessLinkShare(params: GuessLinkShareParams): void {
   trackEvent("guess_link_share", params);
+}
+
+export function trackGuessDailyPrompt(params: GuessDailyPromptParams): void {
+  trackEvent("guess_daily_prompt", params);
 }

@@ -1100,6 +1100,16 @@ export interface AnalyticsEventMap {
   guess_game_finish: GuessGameFinishParams;
   guess_board_open: GuessBoardOpenParams;
   guess_link_share: GuessLinkShareParams;
+  // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A)
+  guess_daily_prompt: GuessDailyPromptParams;
+}
+
+export interface GuessDailyPromptParams {
+  guess_day: string;
+  prompt_topic: 'length' | 'difficulty' | 'reminder';
+  prompt_answer: string;
+  has_group: boolean;
+  is_legacy_pack: boolean;
 }
 
 export interface GuessGameStartParams {
