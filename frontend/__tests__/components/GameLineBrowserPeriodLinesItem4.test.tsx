@@ -730,4 +730,225 @@ describe("Item 4: GameLineBrowser ('Team scoring & period lines')", () => {
       nowSpy.mockRestore();
     }
   });
+
+  test("keeps a three-way period market over a newer two-way market so Tie stays on the row", () => {
+    const data = {
+      event_id: 15176004,
+      away_team: "New Orleans Saints",
+      home_team: "Cincinnati Bengals",
+      status: "scheduled",
+      team_totals: [],
+      period_markets: [
+        {
+          market_name: "New Orleans at Cincinnati: 1st Quarter Winner",
+          outcome_name: "New Orleans",
+          threshold: null,
+          probability: 0.23,
+          source: "polymarket",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:00:00Z",
+        },
+        {
+          market_name: "New Orleans at Cincinnati: 1st Quarter Winner",
+          outcome_name: "Cincinnati",
+          threshold: null,
+          probability: 0.54,
+          source: "polymarket",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:00:00Z",
+        },
+        {
+          market_name: "New Orleans at Cincinnati: 1st Quarter Winner",
+          outcome_name: "Tie",
+          threshold: null,
+          probability: 0.2,
+          source: "polymarket",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:00:00Z",
+        },
+        {
+          market_name: "New Orleans at Cincinnati: 1st Quarter Winner (2-Way)",
+          outcome_name: "Saints",
+          threshold: null,
+          probability: 0.3,
+          source: "kalshi",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:55:00Z",
+        },
+        {
+          market_name: "New Orleans at Cincinnati: 1st Quarter Winner (2-Way)",
+          outcome_name: "Bengals",
+          threshold: null,
+          probability: 0.7,
+          source: "kalshi",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:55:00Z",
+        },
+      ],
+    } as unknown as GameMarketsResponse;
+
+    render(
+      <GameLineBrowser
+        data={data}
+        status="scheduled"
+        sport="americanfootball_nfl"
+      />,
+    );
+    openDisclosure();
+    const row = host.querySelector("div.py-3")!;
+    expect(row.children[1].textContent).toBe("Saints23%Bengals54%Tie20%");
+    expect(row.textContent).not.toContain("30%");
+    expect(row.textContent).not.toContain("70%");
+  });
+
+  test("chooses an older market with usable live numbers when a newer market has no usable numbers", () => {
+    const NOW = Date.parse("2026-11-28T20:00:00Z");
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(NOW);
+    try {
+      const data = {
+        event_id: 15176004,
+        away_team: "New Orleans Saints",
+        home_team: "Cincinnati Bengals",
+        status: "in_progress",
+        team_totals: [],
+        period_markets: [
+          // Newer market overall (19:59:50Z), but fresh leg has null price and priced legs are too old (18:00:00Z) -> hasUsable === false
+          {
+            market_name: "New Orleans vs Cincinnati: First Quarter Winner A",
+            outcome_name: "New Orleans Saints",
+            threshold: null,
+            probability: null,
+            source: "kalshi",
+            market_type: "quarter_winner",
+            period: "1Q",
+            observed_at: "2026-11-28T19:59:50Z",
+          },
+          {
+            market_name: "New Orleans vs Cincinnati: First Quarter Winner A",
+            outcome_name: "Cincinnati Bengals",
+            threshold: null,
+            probability: 0.88,
+            source: "kalshi",
+            market_type: "quarter_winner",
+            period: "1Q",
+            observed_at: "2026-11-28T18:00:00Z",
+          },
+          {
+            market_name: "New Orleans vs Cincinnati: First Quarter Winner A",
+            outcome_name: "Tie",
+            threshold: null,
+            probability: 0.09,
+            source: "kalshi",
+            market_type: "quarter_winner",
+            period: "1Q",
+            observed_at: "2026-11-28T18:00:00Z",
+          },
+          // Slightly older market (19:59:30Z) with fresh usable live probabilities
+          {
+            market_name: "New Orleans vs Cincinnati: First Quarter Winner B",
+            outcome_name: "New Orleans Saints",
+            threshold: null,
+            probability: 0.42,
+            source: "polymarket",
+            market_type: "quarter_winner",
+            period: "1Q",
+            observed_at: "2026-11-28T19:59:30Z",
+          },
+          {
+            market_name: "New Orleans vs Cincinnati: First Quarter Winner B",
+            outcome_name: "Cincinnati Bengals",
+            threshold: null,
+            probability: 0.48,
+            source: "polymarket",
+            market_type: "quarter_winner",
+            period: "1Q",
+            observed_at: "2026-11-28T19:59:30Z",
+          },
+          {
+            market_name: "New Orleans vs Cincinnati: First Quarter Winner B",
+            outcome_name: "Tie",
+            threshold: null,
+            probability: 0.1,
+            source: "polymarket",
+            market_type: "quarter_winner",
+            period: "1Q",
+            observed_at: "2026-11-28T19:59:30Z",
+          },
+        ],
+      } as unknown as GameMarketsResponse;
+
+      render(
+        <GameLineBrowser
+          data={data}
+          status="in_progress"
+          sport="americanfootball_nfl"
+        />,
+      );
+      openDisclosure();
+      const row = host.querySelector("div.py-3")!;
+      expect(row.children[1].textContent).toBe("Saints42%Bengals48%Tie10%");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test("shows the non-100 explanation when raw floats sum to 1.0 but rounded on-screen percents sum to 99", () => {
+    const data = {
+      event_id: 15176004,
+      away_team: "New Orleans Saints",
+      home_team: "Cincinnati Bengals",
+      status: "scheduled",
+      team_totals: [],
+      period_markets: [
+        {
+          market_name: "New Orleans vs Cincinnati: 1st Quarter Winner",
+          outcome_name: "New Orleans Saints",
+          threshold: null,
+          probability: 0.334,
+          source: "kalshi",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:55:00Z",
+        },
+        {
+          market_name: "New Orleans vs Cincinnati: 1st Quarter Winner",
+          outcome_name: "Cincinnati Bengals",
+          threshold: null,
+          probability: 0.333,
+          source: "kalshi",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:55:00Z",
+        },
+        {
+          market_name: "New Orleans vs Cincinnati: 1st Quarter Winner",
+          outcome_name: "Tie",
+          threshold: null,
+          probability: 0.333,
+          source: "kalshi",
+          market_type: "quarter_winner",
+          period: "1Q",
+          observed_at: "2026-11-28T19:55:00Z",
+        },
+      ],
+    } as unknown as GameMarketsResponse;
+
+    render(
+      <GameLineBrowser
+        data={data}
+        status="scheduled"
+        sport="americanfootball_nfl"
+      />,
+    );
+    openDisclosure();
+    const row = host.querySelector("div.py-3")!;
+    expect(row.children[1].textContent).toBe("Saints33%Bengals33%Tie33%");
+    const note = host.querySelector('[data-testid="period-row-sum-note"]');
+    expect(note?.textContent).toBe(PERIOD_ROW_SUM_NOTE);
+  });
 });
