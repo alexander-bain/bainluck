@@ -3,10 +3,17 @@ import SwiftUI
 /// Futures market card showing top outcomes with probability bars.
 struct FuturesCardView: View {
     let futures: FeedFuturesData
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     #if os(macOS)
     @State private var isHovered = false
     #endif
+
+    init(futures: FeedFuturesData) {
+        self.futures = futures
+    }
+
+    private var namesWrap: Bool { dynamicTypeSize.isAccessibilitySize }
 
     /// #11920 / Ruling 141: collection & list cards never print raw `"both"` or venue names
     /// (`"Kalshi"` / `"Polymarket"`) on the card face.
@@ -40,23 +47,42 @@ struct FuturesCardView: View {
         let listed = SettledQuote.isSettled(futures.status) ? outcomes : outcomes.filter { $0.probability != nil }
         VStack(alignment: .leading, spacing: 8) {
             // Header
-            HStack {
-                // #1938 (Alex, bug report 145): `.capitalized` rendered the raw
-                // key "mma" as "Mma". `sportCategoryDisplayName` is the shared
-                // resolver the Discover cards already use — it knows the league
-                // acronyms AND the non-sport Discover categories, and falls back
-                // to acronym-aware title casing rather than to `.capitalized`.
-                Text(futures.llmSportCategory.map(sportCategoryDisplayName) ?? "Futures")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                // #490: confidence signal (1-3 bars) — renders nothing when absent.
-                SignalBarsView(tier: futures.confidenceTier)
-                Spacer()
-                PinButton(type: "future", id: futures.id, compact: true)
-                if let badge = Self.cardFaceSourceBadge(for: futures) {
-                    Text(badge)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+            if namesWrap {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(futures.llmSportCategory.map(sportCategoryDisplayName) ?? "Futures")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        SignalBarsView(tier: futures.confidenceTier)
+                        Spacer(minLength: 4)
+                        PinButton(type: "future", id: futures.id, compact: true)
+                    }
+                    if let badge = Self.cardFaceSourceBadge(for: futures) {
+                        Text(badge)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            } else {
+                HStack {
+                    // #1938 (Alex, bug report 145): `.capitalized` rendered the raw
+                    // key "mma" as "Mma". `sportCategoryDisplayName` is the shared
+                    // resolver the Discover cards already use — it knows the league
+                    // acronyms AND the non-sport Discover categories, and falls back
+                    // to acronym-aware title casing rather than to `.capitalized`.
+                    Text(futures.llmSportCategory.map(sportCategoryDisplayName) ?? "Futures")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    // #490: confidence signal (1-3 bars) — renders nothing when absent.
+                    SignalBarsView(tier: futures.confidenceTier)
+                    Spacer()
+                    PinButton(type: "future", id: futures.id, compact: true)
+                    if let badge = Self.cardFaceSourceBadge(for: futures) {
+                        Text(badge)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
             }
 
@@ -64,7 +90,7 @@ struct FuturesCardView: View {
             Text(futures.name)
                 .font(.subheadline)
                 .fontWeight(.medium)
-                .lineLimit(3)
+                .lineLimit(namesWrap ? nil : 3)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Top outcomes (Direction 228 #12885: numerical scales list ascending without #rank)
@@ -110,47 +136,12 @@ struct FuturesCardView: View {
     }
 
     private func outcomeRow(_ outcome: FeedFuturesOutcome, showsRank: Bool = true) -> some View {
-        HStack(spacing: 8) {
-            if showsRank, let rank = outcome.rank {
-                Text("#\(rank)")
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 20, alignment: .trailing)
-            }
-            Text(outcome.name)
-                .font(.caption)
-                .lineLimit(1)
-            Spacer()
-            movementIndicator(outcome.movement)
-            if let prob = outcome.probability {
-                HStack(spacing: 2) {
-                    Text(formatProbability(prob, renderedPercent: outcome.renderedPercent))
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                    let resolvedMark = outcome.sourceMark ?? futures.sourceMark
-                    if let mark = SourceMarkButton(
-                        resolvedMark,
-                        number: resolvedMark?.state == .settled ? nil : prob,
-                        renderedPercent: resolvedMark?.state == .settled ? nil : outcome.renderedPercent,
-                        numberSize: 12,
-                        compactRow: true
-                    ) {
-                        mark
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 2)
-        .background(
-            GeometryReader { geo in
-                if let prob = outcome.probability {
-                    Rectangle()
-                        .fill(categoryColor.opacity(0.06))
-                        .frame(width: geo.size.width * min(1, prob))
-                }
-            }
+        FuturesCardOutcomeRow12312(
+            futures: futures,
+            outcome: outcome,
+            showsRank: showsRank,
+            categoryColor: categoryColor,
+            namesWrap: namesWrap
         )
     }
 
@@ -170,17 +161,97 @@ struct FuturesCardView: View {
         default: return .blue
         }
     }
+}
+
+private struct FuturesCardOutcomeRow12312: View {
+    let futures: FeedFuturesData
+    let outcome: FeedFuturesOutcome
+    let showsRank: Bool
+    let categoryColor: Color
+    let namesWrap: Bool
+
+    @ScaledMetric(relativeTo: .caption2) private var rankSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var rankColumnWidth: CGFloat = 20
+    @ScaledMetric(relativeTo: .caption2) private var movementArrowSize: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption2) private var movementSize: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption) private var markNumberSize: CGFloat = 12
+
+    var body: some View {
+        HStack(alignment: namesWrap ? .firstTextBaseline : .center, spacing: 8) {
+            if showsRank, let rank = outcome.rank {
+                Text("#\(rank)")
+                    .font(.system(size: rankSize, weight: .medium, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .frame(minWidth: rankColumnWidth, alignment: .trailing)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            if namesWrap {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(outcome.name)
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        probabilityGroup
+                        movementIndicator(outcome.movement)
+                    }
+                }
+                Spacer(minLength: 0)
+            } else {
+                Text(outcome.name)
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer()
+                movementIndicator(outcome.movement)
+                probabilityGroup
+            }
+        }
+        .padding(.vertical, 2)
+        .background(
+            GeometryReader { geo in
+                if let prob = outcome.probability {
+                    Rectangle()
+                        .fill(categoryColor.opacity(0.06))
+                        .frame(width: geo.size.width * min(1, prob))
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var probabilityGroup: some View {
+        if let prob = outcome.probability {
+            HStack(spacing: 2) {
+                Text(formatProbability(prob, renderedPercent: outcome.renderedPercent))
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+                let resolvedMark = outcome.sourceMark ?? futures.sourceMark
+                if let mark = SourceMarkButton(
+                    resolvedMark,
+                    number: resolvedMark?.state == .settled ? nil : prob,
+                    renderedPercent: resolvedMark?.state == .settled ? nil : outcome.renderedPercent,
+                    numberSize: markNumberSize,
+                    compactRow: true
+                ) {
+                    mark
+                }
+            }
+        }
+    }
 
     @ViewBuilder
     private func movementIndicator(_ movement: Double?) -> some View {
         if let m = movement, abs(m) >= 0.005 {
             HStack(spacing: 1) {
                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
-                    .font(.system(size: 8))
+                    .font(.system(size: movementArrowSize))
                 Text(formatProbability(abs(m)))
-                    .font(.system(size: 9))
+                    .font(.system(size: movementSize))
             }
             .foregroundStyle(m > 0 ? .green : .red)
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 }

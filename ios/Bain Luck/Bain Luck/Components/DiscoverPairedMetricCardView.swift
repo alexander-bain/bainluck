@@ -521,11 +521,12 @@ struct DiscoverPairedMetricCardView: View {
     }
 
     @ViewBuilder
-    private func marketFooterLink(marketId: Int, title: String, identifier: String) -> some View {
+    private func marketFooterLink(marketId: Int, title: String, identifier: String, wraps: Bool = false) -> some View {
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
             .foregroundStyle(DS.emerald)
-            .fixedSize(horizontal: true, vertical: false)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenMarket {
             Button {
                 onOpenMarket(marketId)
@@ -544,14 +545,15 @@ struct DiscoverPairedMetricCardView: View {
     }
 
     @ViewBuilder
-    private func collectionFooterLink(dest: (slug: String, name: String)) -> some View {
+    private func collectionFooterLink(dest: (slug: String, name: String), wraps: Bool = false) -> some View {
         let isOscars = metricSet.setId.hasPrefix("oscars-") || dest.slug == "oscars-2027"
         let title = isOscars ? "All Oscars categories ›" : "View the \(dest.name) collection ›"
         let identifier = isOscars ? "discover.pairedMetric.allOscarsCategories" : "discover.pairedMetric.collectionLink"
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
             .foregroundStyle(DS.emerald)
-            .fixedSize(horizontal: true, vertical: false)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenCollection {
             Button {
                 onOpenCollection(dest.slug, dest.name)
@@ -605,18 +607,20 @@ struct DiscoverPairedMetricCardView: View {
                         marketFooterLink(
                             marketId: s2Id,
                             title: "\(metricSet.stage2Label) market ›",
-                            identifier: "discover.pairedMetric.stage2MarketLink"
+                            identifier: "discover.pairedMetric.stage2MarketLink",
+                            wraps: true
                         )
                     }
                     if let s1Id {
                         marketFooterLink(
                             marketId: s1Id,
                             title: "\(metricSet.stage1Label) market ›",
-                            identifier: "discover.pairedMetric.stage1MarketLink"
+                            identifier: "discover.pairedMetric.stage1MarketLink",
+                            wraps: true
                         )
                     }
                     if let footerCollectionDest {
-                        collectionFooterLink(dest: footerCollectionDest)
+                        collectionFooterLink(dest: footerCollectionDest, wraps: true)
                     }
                 }
             }

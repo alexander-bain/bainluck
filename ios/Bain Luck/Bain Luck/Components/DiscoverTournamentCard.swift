@@ -235,7 +235,8 @@ struct NativeTournamentDiscoverCard: View {
                                     Text(TeamShortName.short(golfer.name, sportKey: "golf"))
                                         .font(.caption)
                                         .foregroundStyle(.white.opacity(0.7))
-                                        .lineLimit(1)
+                                        .lineLimit(runnersStacked ? nil : 1)
+                                        .fixedSize(horizontal: false, vertical: runnersStacked)
                                 }
                             }
                         }

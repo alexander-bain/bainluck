@@ -1517,6 +1517,7 @@ private struct PlayoffJourneyCard: View {
         self.onStageTap = onStageTap
     }
 
+    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 10
     private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
@@ -1536,7 +1537,7 @@ private struct PlayoffJourneyCard: View {
                             .fontWeight(.medium)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("PLAYOFFS")
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: labelSize12312, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1555,7 +1556,7 @@ private struct PlayoffJourneyCard: View {
                         .lineLimit(1)
                     Spacer()
                     Text("PLAYOFFS")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: labelSize12312, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1687,6 +1688,7 @@ private struct TeamFuturesSection: View {
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .caption2) private var groupLabelSize12312: CGFloat = 10
 
     private static let initialShow = 8
 
@@ -1803,9 +1805,10 @@ private struct TeamFuturesSection: View {
     private func mergedGroup(label: String, items: [MergedTeamFuture], borderTop: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label.uppercased())
-                .font(.system(size: 10, weight: .medium))
-                .tracking(1.5)
+                .font(.system(size: groupLabelSize12312, weight: .medium))
+                .tracking(dynamicTypeSize.isAccessibilitySize ? 0.5 : 1.5)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
                 .padding(.top, 8)
                 .padding(.bottom, 4)
@@ -1986,6 +1989,7 @@ struct MyTeamFuturesCard: View {
     private let futures: FeedFuturesData
     private let matchedOutcomes: [MatchedOutcome]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var movementArrowSize12312: CGFloat = 8
 
     init(futures: FeedFuturesData, matchedOutcomes: [MatchedOutcome]) {
         self.futures = futures
@@ -2052,7 +2056,7 @@ struct MyTeamFuturesCard: View {
                         if let m = outcome.movement, abs(m) >= 0.005 {
                             HStack(spacing: 1) {
                                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
-                                    .font(.system(size: 8))
+                                    .font(.system(size: movementArrowSize12312))
                                 Text(formatProbability(abs(m)))
                                     .font(isAX ? .caption2 : .system(size: 9))
                             }

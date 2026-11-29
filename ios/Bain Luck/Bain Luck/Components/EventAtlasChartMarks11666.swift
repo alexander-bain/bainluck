@@ -393,6 +393,7 @@ struct EventAtlasChartHeaderView11666: View {
 private struct EventAtlasSelectedReadingSlot11666: View {
     @ObservedObject var selection: OddsChartSelection
     @Environment(\.timeZone) private var timeZone
+    @ScaledMetric(relativeTo: .caption2) private var badgeSize12312: CGFloat = 9
     let baseRows: [EventAtlasObservationRow11666]
     let checkpoints: PublicationCheckpointMount4974?
     let outcomeName: String
@@ -507,7 +508,7 @@ private struct EventAtlasSelectedReadingSlot11666: View {
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: true, vertical: false)
             Text(selectedModel.badgeText.uppercased())
-                .font(.system(size: 9, weight: .semibold))
+                .font(.system(size: badgeSize12312, weight: .semibold))
                 .foregroundStyle(DS.textSecondaryReadable)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
@@ -543,7 +544,7 @@ private struct EventAtlasSelectedReadingSlot11666: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.primary)
                 Text(selectedModel.badgeText.uppercased())
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: badgeSize12312, weight: .semibold))
                     .foregroundStyle(DS.textSecondaryReadable)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)

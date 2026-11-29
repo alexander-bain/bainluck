@@ -333,7 +333,10 @@ struct PlayerPropsCardView: View {
                 if !allPlayerCards.isEmpty {
                     // Team filter — full width. #12578: away first, the page
                     // title's order ("NE vs DET" → All / Patriots / Lions).
-                    HStack(spacing: 0) {
+                    let filterLayout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: 4))
+                        : AnyLayout(HStackLayout(spacing: 0))
+                    filterLayout {
                         filterButton("All", value: "all")
                             .frame(maxWidth: .infinity)
                         filterButton(awayAbbr, value: "away")
@@ -385,10 +388,13 @@ struct PlayerPropsCardView: View {
         } label: {
             Text(label)
                 .font(.subheadline.weight(isActive ? .semibold : .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .minimumScaleFactor(typeSize.isAccessibilitySize ? 1.0 : 0.85)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
                 .foregroundStyle(isActive ? .white : .secondary)
                 .padding(.horizontal, 10)
+                .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(isActive ? Color.blue : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -453,10 +459,13 @@ struct PlayerPropsCardView: View {
                         color: item.card.color,
                         stat: spokenStat(item))
                 }
-                HStack(alignment: .center, spacing: 8) {
+                let ruleRowLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+                ruleRowLayout {
                     targetRow(item, chosen: target?.index)
                     if item.protectedRule {
-                        participationRuleButton(item, compact: true)
+                        participationRuleButton(item, compact: !typeSize.isAccessibilitySize)
                     }
                 }
             } else {
@@ -669,8 +678,9 @@ struct PlayerPropsCardView: View {
             Label(compact ? "Rule" : PlayerPropsFamily.participationRuleTitle, systemImage: "info.circle")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.blue)
-                .lineLimit(1)
-                .fixedSize()
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
                 .padding(.horizontal, compact ? 6 : 0)
                 .padding(.trailing, compact ? 0 : 12)
                 .frame(minWidth: 44, minHeight: 44, alignment: compact ? .center : .leading)
@@ -888,7 +898,10 @@ struct PlayerPropsCardView: View {
             : []
 
         return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            let unpricedHeaderLayout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 4))
+            unpricedHeaderLayout {
                 // #11285 — the reader's caption style; wraps rather than clips.
                 Text(displayStat(group, card: card).uppercased())
                     .font(.caption.weight(.bold))
@@ -896,13 +909,15 @@ struct PlayerPropsCardView: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
                 if isDone, let final = group.finalValue {
-                    Spacer(minLength: 2)
+                    if !typeSize.isAccessibilitySize {
+                        Spacer(minLength: 2)
+                    }
                     Text("Final \(Self.formatStatValue(final))")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: typeSize.isAccessibilitySize)
                         .layoutPriority(1)
                 }
             }
