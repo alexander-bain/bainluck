@@ -110,7 +110,7 @@ export interface CuOutboxFlusher {
 
 export const CU_DEVICE_QUEUE_STORAGE_PREFIX = "bainluck_cu_labeling_queue_v1";
 export const CU_OUTBOX_STORAGE_KEY = "bainluck_cu_labeling_outbox_v1";
-export const CU_SENT_STORAGE_KEY = "bainluck_cu_labeling_sent_v1";
+export const CU_SENT_LEDGER_SLOT = "cu_sent_v1";
 export const CU_SELECTION_STORAGE_PREFIX = "bainluck_cu_labeling_selection_v1";
 
 const MAX_CONFIRMED_LEDGER_ENTRIES = 500;
@@ -403,7 +403,7 @@ function loadConfirmedSubmissions(
   const storage = getBrowserStorage(storageOverride);
   if (!storage) return [];
   try {
-    const raw = storage.getItem(CU_SENT_STORAGE_KEY);
+    const raw = storage.getItem(CU_SENT_LEDGER_SLOT);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -443,7 +443,7 @@ export function recordConfirmedSubmission(
       ? filtered.slice(filtered.length - MAX_CONFIRMED_LEDGER_ENTRIES)
       : filtered;
   try {
-    storage.setItem(CU_SENT_STORAGE_KEY, JSON.stringify(bounded));
+    storage.setItem(CU_SENT_LEDGER_SLOT, JSON.stringify(bounded));
   } catch {
     // Ignore storage errors cleanly.
   }

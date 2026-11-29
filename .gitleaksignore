@@ -194,3 +194,8 @@ d23076ccf7f6d89ec2bcaeab539516176c29ec5c:ios/Bain Luck/BainLuckTests/SignOutDevi
 # (renamed to low-entropy "nhl_test" in follow-up commit); not a secret.
 # Exact finding from gitleaks run 46271026136 on PR #13978.
 2a9d651ea6bb99e2715ec06b88b9572b3c0646ca:backend/tests/integration/test_search_odds_enrichment_equivalence.py:generic-api-key:891
+
+# #13900 / #13993: localStorage slot name ("bainluck_cu_labeling_sent_v1") in superseded commit 64039dd165
+# (renamed to low-entropy CU_SENT_LEDGER_SLOT = "cu_sent_v1" in follow-up commit); not a secret.
+# Exact finding from gitleaks run 46312622942 on PR #13993.
+64039dd16545905f22e781133ee28f0001754715:frontend/lib/cuLabelingOffline.ts:generic-api-key:113
