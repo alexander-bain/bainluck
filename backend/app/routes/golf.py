@@ -18,6 +18,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 if TYPE_CHECKING:
@@ -92,6 +93,7 @@ from app.utils.golf_finished_winner import (
     build_detached_market_from_readings,
     leaderboard_updated_at,
     parse_golf_window_dt,
+    resolve_finished_winner_end_cap,
     resolve_finished_winner_window,
     snapshot_bookmaker_for_market,
     stored_winner_is_post_end_contaminated,
@@ -6232,40 +6234,58 @@ def _resolve_golf_timeline_end_cap(
     commence_dt: datetime | None,
     is_completed: bool,
 ) -> tuple[datetime | None, datetime | None]:
-    """Return ``(end_cap, end_day_start)`` bounding completed tournament history (#13426).
+    """Return ``(end_cap, end_day_start)`` aligned to ``resolve_finished_winner_window`` (#13426).
 
-    Prevents single-row DataGolf rewrites from subsequent weeks (e.g. RBC Heritage
-    snapshots written into the Masters market) or post-settlement flatlines from
-    extending past the tournament's own finish window while still accommodating
-    West Coast / Hawaii Sunday finishes ending early Monday UTC.
+    Covers Sunday's final round and late-Monday/Tuesday settlement writes
+    (+77h date-only / +53h timestamp) while cutting off Thursday next-week
+    tournaments and guarding against cross-season (>21d) schedule rows.
     """
     if not is_completed:
         return None, None
 
-    dt = _parse_golf_dt(tournament.get("end_date"))
-    if dt is None:
-        dt = _parse_golf_dt(tournament.get("resolution_date"))
-    if dt is None:
-        mkt_dates = [
-            parsed
-            for m in tourn_markets
-            for parsed in (_parse_golf_dt(getattr(m, "resolution_date", None)),)
-            if parsed is not None
-        ]
-        dt = max(mkt_dates) if mkt_dates else None
-    if dt is None:
+    start_date = tournament.get("start_date")
+    end_date = tournament.get("end_date")
+    res_date = tournament.get("resolution_date")
+    tourn_comm = tournament.get("commence_time")
+    fallback_comm = tourn_comm if tourn_comm is not None else commence_dt
+    fallback_res = res_date if res_date is not None else end_date
+
+    candidates = (
+        list(tourn_markets)
+        if tourn_markets
+        else [SimpleNamespace(commence_time=fallback_comm, resolution_date=fallback_res)]
+    )
+
+    windows: list[tuple[datetime, datetime]] = []
+    for market in candidates:
+        mkt_comm = getattr(market, "commence_time", None)
+        mkt_res = getattr(market, "resolution_date", None)
+        eff_res = mkt_res if mkt_res is not None else res_date
+        eff_comm = mkt_comm if mkt_comm is not None else fallback_comm
+        comm_utc, _ = parse_golf_window_dt(eff_comm)
+        res_utc, _ = parse_golf_window_dt(eff_res)
+        if (
+            commence_dt is not None
+            and comm_utc is not None
+            and res_utc is not None
+            and comm_utc > res_utc
+            and _ensure_utc(commence_dt) <= res_utc
+        ):
+            eff_comm = commence_dt
+        if eff_comm is mkt_comm and eff_res is mkt_res:
+            m_for_win = market
+        else:
+            m_for_win = SimpleNamespace(commence_time=eff_comm, resolution_date=eff_res)
+        end_w, end_day = resolve_finished_winner_end_cap(
+            m_for_win, start_date=start_date, end_date=end_date
+        )
+        if end_w is not None and end_day is not None:
+            windows.append((end_w, end_day))
+
+    if not windows:
         return None, None
 
-    is_date_only = (
-        dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.microsecond == 0
-    )
-    if is_date_only:
-        end_day_start = dt
-        end_cap = dt + timedelta(hours=29)
-    else:
-        end_day_start = dt.replace(hour=0, minute=0, second=0, microsecond=0)
-        end_cap = dt + timedelta(hours=4)
-
+    end_cap, end_day_start = min(windows, key=lambda pair: pair[0])
     if commence_dt is not None and end_cap < _ensure_utc(commence_dt):
         return None, None
     return end_cap, end_day_start

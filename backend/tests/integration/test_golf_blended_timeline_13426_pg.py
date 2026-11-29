@@ -1543,7 +1543,7 @@ async def test_pg_finished_155_golfer_end_cap_peak_selection_and_range_play():
     commence = datetime(2026, 11, 19, 13, 0, tzinfo=timezone.utc)
     end_day_start = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
     settle_ts = datetime(2026, 11, 22, 21, 0, tzinfo=timezone.utc)
-    end_cap_dt = end_day_start + timedelta(hours=29)  # 2026-11-23 05:00Z
+    end_cap_dt = end_day_start + timedelta(hours=77)  # 2026-11-25 05:00Z
     query_now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
 
     tourn_meta = {
@@ -1559,6 +1559,11 @@ async def test_pg_finished_155_golfer_end_cap_peak_selection_and_range_play():
     )
     assert resolved_cap == end_cap_dt
     assert resolved_day == end_day_start
+
+    # Ensure market commence_time aligns with commence_dt so resolve_finished_winner_end_cap agrees.
+    m_dg.commence_time = commence
+    m_kal.commence_time = commence
+    markets = [detach_winner_market(m_dg), detach_winner_market(m_kal)]
 
     db_rows: list[tuple[int, str, float, float | None, float | None, datetime, datetime]] = []
 
@@ -2449,4 +2454,137 @@ async def test_pg_fast_timeline_legend_recovers_finished_winner_from_in_window_r
                 )
             ).scalar_one()
             assert stored_fitz is True
+
+
+async def test_pg_masters_end_window_covers_sunday_and_tuesday_settlement_excluding_rbc(
+    monkeypatch,
+):
+    """Real-PG Masters route test: aligned +77h end window keeps Sunday final round and Apr 14 settlement while blocking Apr 16-19 RBC Heritage contamination."""
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+    from app.services import get_db
+    from app.utils.golf_blended_timeline import reset_timeline_cache_for_tests
+
+    fake_schedule = [
+        {
+            "key": "masters",
+            "name": "Masters Tournament",
+            "start_date": "2027-04-08",
+            "end_date": "2027-04-11",
+            "status": "upcoming",
+            "venue": "Augusta National",
+        }
+    ]
+
+    async def _fake_sched():
+        return fake_schedule
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", _fake_sched)
+    monkeypatch.setattr(golf_route, "_get_datagolf_schedule", _fake_sched)
+
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as session_factory:
+        masters_start = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+        masters_res = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+        r3_sat = datetime(2026, 4, 12, 2, 45, tzinfo=timezone.utc)
+        r4_sun_early = datetime(2026, 4, 12, 18, 0, tzinfo=timezone.utc)
+        r4_sun_late = datetime(2026, 4, 12, 22, 30, tzinfo=timezone.utc)
+        tue_settle = datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc)
+        rbc_thu = datetime(2026, 4, 16, 16, 0, tzinfo=timezone.utc)
+        rbc_sun = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+
+        names = [
+            "Rory McIlroy",
+            "Cameron Young",
+            "Scottie Scheffler",
+            "Justin Rose",
+            "Matt Fitzpatrick",
+            *[f"Tour Entrant {i:02d}" for i in range(1, 51)],
+        ]
+        oid_by_name = {name: 95_000 + idx for idx, name in enumerate(names)}
+        m_masters = FuturesMarket(
+            id=9501,
+            source="datagolf",
+            external_id="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+            llm_sport_category="golf",
+            status="resolved",
+            mutually_exclusive=True,
+            market_type="field",
+            commence_time=masters_start,
+            resolution_date=masters_res,
+            settled_at=rbc_sun,
+            market_metadata={"leaderboard_updated_at": rbc_sun.isoformat()},
+            outcomes=[
+                FuturesOutcome(
+                    id=oid_by_name[name],
+                    external_id=f"dg:ms:{idx}",
+                    name=name,
+                    current_probability=1.0 if name == "Matt Fitzpatrick" else 0.0,
+                    opening_probability=0.05,
+                    is_winner=(name == "Matt Fitzpatrick"),
+                    resolution_source="leaderboard",
+                )
+                for idx, name in enumerate(names)
+            ],
+        )
+
+        snap_rows: list[dict] = []
+
+        def _add_all(ts: datetime, dist: dict[str, float]) -> None:
+            rem = max(0.0, 1.0 - sum(dist.values()))
+            rest = [n for n in names if n not in dist]
+            per = rem / max(1, len(rest))
+            for name in names:
+                snap_rows.append(
+                    {
+                        "outcome_id": oid_by_name[name],
+                        "bookmaker": "datagolf_model",
+                        "probability": dist.get(name, per),
+                        "captured_at": ts,
+                        "valid_until": ts + timedelta(hours=36),
+                    }
+                )
+
+        _add_all(r3_sat, {"Cameron Young": 0.32, "Rory McIlroy": 0.31, "Scottie Scheffler": 0.12})
+        _add_all(r4_sun_early, {"Rory McIlroy": 0.45, "Justin Rose": 0.25, "Cameron Young": 0.15})
+        _add_all(r4_sun_late, {"Rory McIlroy": 0.78, "Justin Rose": 0.18, "Scottie Scheffler": 0.02})
+        _add_all(tue_settle, {"Rory McIlroy": 1.0, "Justin Rose": 0.0, "Matt Fitzpatrick": 0.0})
+        _add_all(rbc_thu, {"Matt Fitzpatrick": 0.45, "Scottie Scheffler": 0.20, "Rory McIlroy": 0.01})
+        _add_all(rbc_sun, {"Matt Fitzpatrick": 1.0, "Rory McIlroy": 0.0})
+
+        async with session_factory() as db:
+            db.add(m_masters)
+            await db.flush()
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), snap_rows)
+            await db.commit()
+
+        async def _override_db():
+            async with session_factory() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = _override_db
+        try:
+            reset_timeline_cache_for_tests()
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+                r = await ac.get(
+                    "/api/golf/tournaments/the-masters/probability-timeline",
+                    params={"top": 20, "hours": 168, "range": "full"},
+                )
+                assert r.status_code == 200
+                body = r.json()
+                stamps = [datetime.fromisoformat(pt["timestamp"]) for pt in body["timeline"]]
+                assert stamps
+                # Covers Sunday final round AND Tuesday Apr 14 17:26Z real win reading, never Apr 16+ RBC Heritage.
+                assert any(r4_sun_early <= ts <= datetime(2026, 4, 12, 23, 0, tzinfo=timezone.utc) for ts in stamps)
+                assert any(datetime(2026, 4, 14, 17, 0, tzinfo=timezone.utc) <= ts <= datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc) for ts in stamps)
+                assert all(ts <= datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc) for ts in stamps)
+                last_pt = body["timeline"][-1]["outcomes"]
+                assert last_pt.get("Rory McIlroy") == pytest.approx(1.0, abs=1e-3)
+                assert last_pt.get("Matt Fitzpatrick", 0.0) <= 0.001
+                out_meta = {o["name"]: o["current_probability"] for o in body["outcomes"]}
+                assert out_meta.get("Rory McIlroy") == 1.0
+                assert out_meta.get("Field") == 0.0
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+
 
