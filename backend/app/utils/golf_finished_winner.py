@@ -245,8 +245,6 @@ def _clone_outcome(
         current_american_odds=getattr(outcome, "current_american_odds", None),
         is_winner=is_winner,
         resolution_source=resolution_source,
-        last_updated=getattr(outcome, "last_updated", None),
-        price_changed_at=getattr(outcome, "price_changed_at", None),
         probability_change_24h=None,
     )
 
