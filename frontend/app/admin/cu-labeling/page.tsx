@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
-import { adminFetchJSON } from "@/lib/adminFetch";
+import { adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import {
   buildSubmissionPayload,
   COUNTRY_OPTIONS,
@@ -24,6 +24,22 @@ import {
   type CuSplit,
   type CuSubjectMode,
 } from "@/lib/cuLabeling";
+import {
+  applyPendingOutboxToQueue,
+  createCuOutboxFlusher,
+  formatPendingCountLabel,
+  formatSyncCompleteMessage,
+  getBrowserOnlineStatus,
+  getPendingSubmissionsForRater,
+  loadLastSelection,
+  loadQueueWithOfflineFallback,
+  removeMarketFromQueue,
+  saveDeviceQueue,
+  saveLastSelection,
+  submitOrQueueLabel,
+  type CuFlushProgress,
+  type CuPendingSubmission,
+} from "@/lib/cuLabelingOffline";
 
 const EVENT_DAY_CHOICES: ReadonlyArray<{
   mode: "date" | "no_single_day" | "cannot_tell";
@@ -161,19 +177,142 @@ export default function CuFactLabelingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState(false);
+  const [usingDeviceCache, setUsingDeviceCache] = useState(false);
+  const [pendingItems, setPendingItems] = useState<CuPendingSubmission[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<CuFlushProgress | null>(null);
+  const [syncCompleteMsg, setSyncCompleteMsg] = useState<string | null>(null);
+
+  const secretRef = useRef(secret);
+  secretRef.current = secret;
+  const activeRaterRef = useRef(activeRater);
+  activeRaterRef.current = activeRater;
+  const splitRef = useRef(split);
+  splitRef.current = split;
+
+  const flusher = useMemo(
+    () =>
+      createCuOutboxFlusher({
+        sendLabel: (payload) => {
+          const currentSecret = secretRef.current;
+          if (!currentSecret) {
+            return Promise.reject(new Error("Admin access required"));
+          }
+          return adminFetchJSON<CuLabelSubmitResponse>("/api/admin/cu-labeling/label", currentSecret, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+        },
+      }),
+    []
+  );
+
+  const restoreRaterSelection = useCallback((normRater: string) => {
+    const savedSel = loadLastSelection(normRater);
+    if (savedSel) {
+      setSplit(savedSel.split);
+      setRole(savedSel.role);
+      setScope(savedSel.scope);
+      setShowExamples(savedSel.split === "practice");
+    }
+    setPendingItems(getPendingSubmissionsForRater(normRater));
+  }, []);
 
   useEffect(() => {
+    setIsOffline(!getBrowserOnlineStatus());
     try {
       const saved = window.localStorage.getItem(RATER_STORAGE_KEY) || "";
       const norm = normalizeRaterName(saved);
       if (norm) {
         setRaterInput(norm);
         setActiveRater(norm);
+        restoreRaterSelection(norm);
       }
     } catch {
       // Ignore storage failures in restricted contexts.
     }
-  }, []);
+  }, [restoreRaterSelection]);
+
+  const flushWaitingAnswers = useCallback(async () => {
+    const raterNow = activeRaterRef.current;
+    if (!secretRef.current || !raterNow) return null;
+    if (getPendingSubmissionsForRater(raterNow).length === 0) {
+      setPendingItems([]);
+      return null;
+    }
+
+    setSyncing(true);
+    setSyncProgress(null);
+    try {
+      const res = await flusher.flush({
+        rater: raterNow,
+        onProgress: setSyncProgress,
+      });
+      setPendingItems(getPendingSubmissionsForRater(raterNow));
+      if (res.latestPracticeStatus) {
+        setPracticeStatus(res.latestPracticeStatus);
+      }
+      if (res.sentMarketIds.length > 0) {
+        const sentSet = new Set(res.sentMarketIds);
+        setQueue((prev) => {
+          if (!prev) return prev;
+          const nextItems = prev.items.filter((item) => !sentSet.has(item.market_id));
+          const updated: CuQueueResponse = {
+            ...prev,
+            items: nextItems,
+            remaining: nextItems.length,
+            completed_by_rater: prev.completed_by_rater + res.sentCount,
+            practice_status: res.latestPracticeStatus ?? prev.practice_status,
+          };
+          saveDeviceQueue(updated);
+          return updated;
+        });
+      }
+      if (res.stoppedReason === "offline") {
+        setIsOffline(true);
+      } else {
+        setIsOffline(false);
+        if (res.stoppedReason === "completed" && res.remainingCount === 0 && res.sentCount > 0) {
+          setSyncCompleteMsg(formatSyncCompleteMessage(res.sentCount));
+          setErrorMsg(null);
+          if (splitRef.current === "practice" && res.latestPracticeFeedback) {
+            setPracticeFeedback(res.latestPracticeFeedback);
+          }
+        } else if (res.errorMessage) {
+          setErrorMsg(res.errorMessage);
+        }
+      }
+      return res;
+    } finally {
+      setSyncing(false);
+      setSyncProgress(null);
+    }
+  }, [flusher]);
+
+  useEffect(() => {
+    const handleOffline = () => {
+      setIsOffline(true);
+      setSyncCompleteMsg(null);
+    };
+    const handleOnline = () => {
+      setIsOffline(false);
+      if (
+        secretRef.current &&
+        activeRaterRef.current &&
+        getPendingSubmissionsForRater(activeRaterRef.current).length > 0
+      ) {
+        void flushWaitingAnswers();
+      }
+    };
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [flushWaitingAnswers]);
 
   const loadData = useCallback(async () => {
     if (!secret || !activeRater) return;
@@ -182,23 +321,53 @@ export default function CuFactLabelingPage() {
     setPracticeFeedback(null);
     try {
       const effectiveRole: CuRole = split === "practice" ? "primary" : role;
-      const q = await adminFetchJSON<CuQueueResponse>(
-        `/api/admin/cu-labeling/queue?split=${split}&role=${effectiveRole}&scope=${scope}&rater=${encodeURIComponent(activeRater)}`,
-        secret
-      );
-      setQueue(q);
-      setPracticeStatus(q.practice_status);
+      if (getBrowserOnlineStatus() && getPendingSubmissionsForRater(activeRater).length > 0) {
+        await flushWaitingAnswers();
+      }
+      const loadRes = await loadQueueWithOfflineFallback({
+        rater: activeRater,
+        split,
+        role: effectiveRole,
+        scope,
+        isOnline: getBrowserOnlineStatus(),
+        fetchQueue: () =>
+          adminFetchJSON<CuQueueResponse>(
+            `/api/admin/cu-labeling/queue?split=${split}&role=${effectiveRole}&scope=${scope}&rater=${encodeURIComponent(activeRater)}`,
+            secret
+          ),
+      });
+
+      setQueue(loadRes.queue);
+      setUsingDeviceCache(loadRes.fromDeviceCache);
+      setIsOffline(loadRes.offline);
+      setPendingItems(getPendingSubmissionsForRater(activeRater));
+      if (loadRes.queue?.practice_status) {
+        setPracticeStatus(loadRes.queue.practice_status);
+      }
       setIndex(0);
       setDraft(emptyCuDraft());
       setGeoPreset("");
       setCountryInput("");
 
-      if (split !== "practice") {
-        const ag = await adminFetchJSON<CuAgreementResponse>(
-          `/api/admin/cu-labeling/agreement?split=${split}`,
-          secret
+      if (loadRes.queue && !loadRes.offline) {
+        saveLastSelection({ rater: activeRater, split, role: effectiveRole, scope });
+      }
+
+      if (!loadRes.queue && loadRes.offline) {
+        setAgreement(null);
+        setErrorMsg(
+          "No connection and this set is not saved on your device yet. Reconnect once to load its cards."
         );
-        setAgreement(ag);
+      } else if (split !== "practice" && !loadRes.offline) {
+        try {
+          const ag = await adminFetchJSON<CuAgreementResponse>(
+            `/api/admin/cu-labeling/agreement?split=${split}`,
+            secret
+          );
+          setAgreement(ag);
+        } catch {
+          // Agreement report is advisory; do not block offline/flaky card labeling.
+        }
       } else {
         setAgreement(null);
       }
@@ -207,7 +376,7 @@ export default function CuFactLabelingPage() {
     } finally {
       setLoading(false);
     }
-  }, [secret, activeRater, split, role, scope]);
+  }, [secret, activeRater, split, role, scope, flushWaitingAnswers]);
 
   useEffect(() => {
     if (secret && activeRater) {
@@ -256,7 +425,9 @@ export default function CuFactLabelingPage() {
     }
     setErrorMsg(null);
     setStatusMsg(null);
+    setSyncCompleteMsg(null);
     setActiveRater(norm);
+    restoreRaterSelection(norm);
     try {
       window.localStorage.setItem(RATER_STORAGE_KEY, norm);
     } catch {
@@ -288,10 +459,31 @@ export default function CuFactLabelingPage() {
     });
   };
 
+  const advanceQueueAfterSubmit = (
+    marketId: number,
+    opts: { incrementCompletedOnServer: boolean; updatedPracticeStatus?: CuPracticeStatus | null }
+  ) => {
+    if (!queue) return;
+    const baseQueue: CuQueueResponse = opts.updatedPracticeStatus
+      ? { ...queue, practice_status: opts.updatedPracticeStatus }
+      : queue;
+    const updated = removeMarketFromQueue(baseQueue, marketId, {
+      incrementCompletedOnServer: opts.incrementCompletedOnServer,
+    });
+    const nextWithPending = applyPendingOutboxToQueue(
+      updated,
+      getPendingSubmissionsForRater(activeRater)
+    );
+    saveDeviceQueue(nextWithPending);
+    setQueue(nextWithPending);
+    setIndex((prev) => Math.min(prev, Math.max(0, nextWithPending.items.length - 1)));
+  };
+
   const handleSubmit = async () => {
     if (!current || !secret || !activeRater) return;
     setErrorMsg(null);
     setStatusMsg(null);
+    setSyncCompleteMsg(null);
     const effectiveRole: CuRole = split === "practice" ? "primary" : role;
     const built = buildSubmissionPayload({
       split,
@@ -307,26 +499,75 @@ export default function CuFactLabelingPage() {
 
     setSubmitting(true);
     try {
-      const resp = await adminFetchJSON<CuLabelSubmitResponse>("/api/admin/cu-labeling/label", secret, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(built.payload),
+      const res = await submitOrQueueLabel({
+        split,
+        role: effectiveRole,
+        rater: activeRater,
+        marketId: current.market_id,
+        title: current.title,
+        payload: built.payload,
+        isOnline: getBrowserOnlineStatus(),
+        flusher,
+        sendLabel: (payload) =>
+          adminFetchJSON<CuLabelSubmitResponse>("/api/admin/cu-labeling/label", secret, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          }),
       });
-      if (resp.practice_status) {
-        setPracticeStatus(resp.practice_status);
-      }
-      if (split === "practice" && resp.practice_feedback) {
-        setPracticeFeedback(resp.practice_feedback);
-        setStatusMsg(`Saved practice card (${resp.practice_status?.completed ?? practiceDone + 1}/${practiceRequired}).`);
-      } else {
-        setStatusMsg(`Saved your answers for market ${current.market_id}.`);
+
+      const raterPending = getPendingSubmissionsForRater(activeRater);
+      setPendingItems(raterPending);
+
+      if (res.outcome === "sent") {
+        setIsOffline(false);
+        if (res.response.practice_status) {
+          setPracticeStatus(res.response.practice_status);
+        }
+        advanceQueueAfterSubmit(current.market_id, {
+          incrementCompletedOnServer: true,
+          updatedPracticeStatus: res.response.practice_status,
+        });
         setDraft(emptyCuDraft());
         setGeoPreset("");
         setCountryInput("");
-        await loadData();
+        if (split === "practice" && res.response.practice_feedback) {
+          setPracticeFeedback(res.response.practice_feedback);
+          setStatusMsg(
+            `Saved practice card (${res.response.practice_status?.completed ?? practiceDone + 1}/${practiceRequired}).`
+          );
+        } else {
+          setStatusMsg(`Saved your answers for market ${current.market_id}.`);
+        }
+      } else if (res.outcome === "queued_offline") {
+        setIsOffline(true);
+        setPracticeFeedback(null);
+        advanceQueueAfterSubmit(current.market_id, {
+          incrementCompletedOnServer: false,
+        });
+        setDraft(emptyCuDraft());
+        setGeoPreset("");
+        setCountryInput("");
+        setStatusMsg(
+          `Saved on this device for market ${current.market_id} (${formatPendingCountLabel(raterPending.length)}).`
+        );
+      } else {
+        advanceQueueAfterSubmit(current.market_id, {
+          incrementCompletedOnServer: false,
+        });
+        setDraft(emptyCuDraft());
+        setGeoPreset("");
+        setCountryInput("");
+        setStatusMsg(`Already saved for market ${current.market_id} — moved to the next card.`);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to save answers");
+      if (isAdminAuthError(err)) {
+        setErrorMsg(
+          "Your admin session expired — sign in again to send answers. Your filled card is still here."
+        );
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to save answers");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -335,11 +576,9 @@ export default function CuFactLabelingPage() {
   const handleAdvanceAfterPracticeFeedback = async () => {
     setPracticeFeedback(null);
     setStatusMsg(null);
-    if (unlockedSealed && practiceDone >= practiceRequired && items.length <= 1) {
+    if (unlockedSealed && practiceDone >= practiceRequired && items.length === 0) {
       setSplit("sealed");
-      return;
     }
-    await loadData();
   };
 
   return (
@@ -535,6 +774,49 @@ export default function CuFactLabelingPage() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {(isOffline || usingDeviceCache || pendingItems.length > 0 || syncing) && (
+        <div
+          data-testid="cu-pending-sync-banner"
+          className="px-4 py-3 rounded-lg border border-accent-warning bg-surface-card text-text-primary text-sm flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-0.5">
+            <div className="font-semibold">
+              {syncing
+                ? syncProgress
+                  ? `Sending waiting answers (${syncProgress.index} of ${syncProgress.total})...`
+                  : "Sending waiting answers..."
+                : isOffline
+                  ? "No connection — keeping answers on this device"
+                  : formatPendingCountLabel(pendingItems.length)}
+            </div>
+            <div className="text-xs text-text-secondary-strong">
+              {pendingItems.length > 0
+                ? `${formatPendingCountLabel(pendingItems.length)}. They will send in order as soon as the connection returns.`
+                : usingDeviceCache
+                  ? "Working from cards saved on this device while offline."
+                  : "Any answers you save now will stay on this device until you reconnect."}
+            </div>
+          </div>
+          {!isOffline && !syncing && pendingItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void flushWaitingAnswers()}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
+            >
+              Send waiting answers now
+            </button>
+          )}
+        </div>
+      )}
+      {syncCompleteMsg && pendingItems.length === 0 && (
+        <div
+          data-testid="cu-sync-complete-banner"
+          className="px-4 py-2.5 rounded-lg border border-accent-brand bg-surface-card text-text-primary text-sm font-medium"
+        >
+          {syncCompleteMsg}
         </div>
       )}
 
