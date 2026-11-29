@@ -22,7 +22,7 @@ def _settled_event(event_id: int = 99001) -> SimpleNamespace:
     return SimpleNamespace(
         id=event_id,
         status="completed",
-        commence_time=dt.datetime(2026, 11, 29, 18, 0, tzinfo=dt.timezone.utc),
+        commence_time=dt.datetime(2025, 1, 15, 18, 0, tzinfo=dt.timezone.utc),
         home_team_id=1,
         away_team_id=2,
         home_score=110,
