@@ -147,15 +147,14 @@ def _time_build(
     closed_cache: dict[tuple[int, int], ClosedBucketEntry],
 ) -> dict:
     stats: dict[str, int] = {}
+    evaluator = golf_route.prepare_golf_timeline_evaluator("synthetic", detached)
     t0 = time.perf_counter()
     payload = build_golf_blended_timeline(
         "synthetic",
         detached,
         current_entry,
         snapshots,
-        build_entry=lambda k, mkts, snaps: golf_route._build_one_tournament(
-            k, [golf_route._AsOfMarket(m, snaps) for m in mkts], {}
-        ),
+        evaluate_bucket=evaluator,
         match_key_fn=golf_route._match_key,
         top=10,
         hours=168,
@@ -272,12 +271,19 @@ def run_synthetic() -> list[dict]:
 
 async def run_live_db() -> list[dict]:
     """Read-only timing against PostgreSQL for 1 live field + 1 multi-month major."""
+    from types import SimpleNamespace
+
     from fastapi import Response
     from sqlalchemy import select, func as sqlfunc
 
     from app.models import FuturesOddsSnapshot
     from app.services.database import async_session_maker
     from app.utils.golf_blended_timeline import reset_timeline_cache_for_tests
+
+    async def _never_disconnected() -> bool:
+        return False
+
+    dummy_request = SimpleNamespace(is_disconnected=_never_disconnected)
 
     results: list[dict] = []
     async with async_session_maker() as db:
@@ -329,6 +335,7 @@ async def run_live_db() -> list[dict]:
             t0 = time.perf_counter()
             payload = await golf_route.get_golf_tournament_probability_timeline(
                 slug=slug,
+                request=dummy_request,
                 response=resp,
                 top=10,
                 hours=168,
@@ -348,15 +355,418 @@ async def run_live_db() -> list[dict]:
     return results
 
 
+BENCH_SCHEMA = "bench_golf_timeline_13426"
+
+
+async def _assert_no_populated_events_table(conn) -> None:
+    """Refuse to run if any non-benchmark `events` table already holds rows."""
+    event_tables = await conn.fetch(
+        """
+        SELECT table_schema
+          FROM information_schema.tables
+         WHERE table_name = 'events'
+           AND table_type = 'BASE TABLE'
+           AND table_schema NOT IN ('pg_catalog', 'information_schema', $1)
+        """,
+        BENCH_SCHEMA,
+    )
+    for rec in event_tables:
+        schema_q = str(rec["table_schema"]).replace('"', '""')
+        has_rows = await conn.fetchval(f'SELECT EXISTS (SELECT 1 FROM "{schema_q}"."events")')
+        if has_rows:
+            raise SystemExit(
+                f"--pg-finished refuses to run against a database that already holds rows in "
+                f"{rec['table_schema']}.events"
+            )
+
+
+async def run_pg_finished(
+    database_url: str,
+    *,
+    post_decoys: int = 1_000_000,
+    pre_decoys: int = 200_000,
+) -> dict:
+    """Measure finished-tournament queries + end-to-end build on local PostgreSQL.
+
+    Refuses non-local hosts and databases with populated `events` tables, and
+    seeds exclusively inside a dedicated schema (never touching `public`).
+    """
+    import tracemalloc
+    from urllib.parse import urlparse
+
+    import asyncpg
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.utils.golf_blended_timeline import (
+        GOLF_TIMELINE_MAX_BUCKETS,
+        GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
+        resolve_timeline_window_bounds,
+    )
+
+    parsed = urlparse(database_url)
+    host = (parsed.hostname or "").strip().lower()
+    if host not in ("", "localhost", "127.0.0.1", "::1"):
+        raise SystemExit(f"--pg-finished refuses non-local database host: {host!r}")
+
+    sa_url = database_url
+    if sa_url.startswith("postgresql://"):
+        sa_url = "postgresql+asyncpg://" + sa_url[len("postgresql://") :]
+    elif sa_url.startswith("postgres://"):
+        sa_url = "postgresql+asyncpg://" + sa_url[len("postgres://") :]
+    raw_pg_url = sa_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+    now = datetime(2031, 6, 21, 16, 0, tzinfo=timezone.utc)
+    finish_ts = now - timedelta(days=6)
+    commence = finish_ts - timedelta(days=4)
+
+    # Create 3-source 156-golfer tournament (468 outcomes) with 10d hourly pre-tee + ~4d dense play (~800k rows),
+    # plus `post_decoys` newer rows and `pre_decoys` pre-cutoff rows in `BENCH_SCHEMA`.
+    markets, detached, current_entry, _, _, _, _ = _synthetic_markets_and_snaps(
+        n_golfers=156,
+        n_sources=3,
+        pre_tee_days=1,
+        pre_step_hours=24,
+        play_days=1,
+        play_step_minutes=1440,
+        full_range=True,
+        now=finish_ts,
+    )
+    outcome_ids = [o.id for m in detached for o in m.outcomes]
+    assert len(outcome_ids) == 468
+    seed_outcome_ids: list[int] = []
+    seed_bookmakers: list[str] = []
+    seed_ranks: list[int] = []
+    seed_base_probs: list[float] = []
+    for m in detached:
+        n_m = len(m.outcomes)
+        weights = [1.0 / ((idx + 1) ** 0.85) for idx in range(n_m)]
+        total_w = sum(weights)
+        for idx, o in enumerate(m.outcomes):
+            seed_outcome_ids.append(o.id)
+            seed_bookmakers.append(m.source or "datagolf")
+            seed_ranks.append(idx)
+            seed_base_probs.append(round(weights[idx] / total_w, 6))
+
+    engine = None
+    schema_created = False
+    try:
+        conn = await asyncpg.connect(raw_pg_url)
+        try:
+            await _assert_no_populated_events_table(conn)
+            schema_created = True
+            await conn.execute(f"DROP SCHEMA IF EXISTS {BENCH_SCHEMA} CASCADE")
+            await conn.execute(f"CREATE SCHEMA {BENCH_SCHEMA}")
+            await conn.execute(f"SET search_path TO {BENCH_SCHEMA}")
+            await conn.execute(
+                """
+                CREATE TABLE futures_odds_snapshots (
+                    id SERIAL PRIMARY KEY,
+                    outcome_id INTEGER NOT NULL,
+                    bookmaker VARCHAR(50) NOT NULL,
+                    probability NUMERIC(7,6) NOT NULL,
+                    american_odds INTEGER NULL,
+                    yes_bid NUMERIC(5,4) NULL,
+                    yes_ask NUMERIC(5,4) NULL,
+                    last_price NUMERIC(5,4) NULL,
+                    captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    reading_count INTEGER NOT NULL DEFAULT 1,
+                    valid_until TIMESTAMPTZ NULL
+                );
+                """
+            )
+            t_seed0 = time.perf_counter()
+            # Generate tournament timestamps: 10d hourly (240) + 4d every ~3.9m (1470) = 1710 ticks * 468 = 800,280 rows
+            # with realistic 900s probability drift on top-15 golfers so cold buckets evaluate instead of reusing prev_sig,
+            # plus non-tournament decoy rows before cutoff and after finish.
+            await conn.execute(
+                """
+                INSERT INTO futures_odds_snapshots
+                    (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, reading_count, valid_until)
+                SELECT
+                    meta.o_id,
+                    meta.bk,
+                    ROUND(p.prob::numeric, 6),
+                    ROUND(GREATEST(0.001, p.prob - 0.005)::numeric, 4),
+                    ROUND(LEAST(0.999, p.prob + 0.005)::numeric, 4),
+                    ticks.ts,
+                    1,
+                    ticks.ts + interval '4 hours'
+                FROM UNNEST($3::integer[], $4::text[], $5::integer[], $6::double precision[])
+                     AS meta(o_id, bk, rank_idx, base_p)
+                CROSS JOIN (
+                    SELECT gs AS ts
+                      FROM generate_series(
+                          $1::timestamptz - interval '10 days',
+                          $1::timestamptz - interval '1 hour',
+                          interval '1 hour'
+                      ) AS gs
+                    UNION ALL
+                    SELECT gs AS ts
+                      FROM generate_series(
+                          $1::timestamptz,
+                          $2::timestamptz,
+                          interval '235 seconds'
+                      ) AS gs
+                ) AS ticks
+                CROSS JOIN LATERAL (
+                    SELECT LEAST(
+                        0.85,
+                        GREATEST(
+                            0.001,
+                            meta.base_p
+                            + CASE
+                                WHEN meta.rank_idx < 15 THEN
+                                    (((CAST(FLOOR(EXTRACT(EPOCH FROM ticks.ts)) AS bigint) / 900 + meta.rank_idx) % 7) - 3)
+                                    * 0.002
+                                ELSE 0.0
+                            END
+                        )
+                    ) AS prob
+                ) AS p;
+                """,
+                commence,
+                finish_ts,
+                seed_outcome_ids,
+                seed_bookmakers,
+                seed_ranks,
+                seed_base_probs,
+            )
+            if post_decoys > 0:
+                await conn.execute(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, reading_count, valid_until)
+                    SELECT
+                        10000 + (idx % 2000),
+                        'kalshi',
+                        0.250000,
+                        0.2400,
+                        0.2600,
+                        $1::timestamptz + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '6 days'),
+                        1,
+                        $1::timestamptz + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '6 days') + interval '2 hours'
+                    FROM generate_series(1, $2) AS idx;
+                    """,
+                    finish_ts + timedelta(minutes=5),
+                    int(post_decoys),
+                )
+            if pre_decoys > 0:
+                await conn.execute(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, reading_count, valid_until)
+                    SELECT
+                        20000 + (idx % 1000),
+                        'polymarket',
+                        0.150000,
+                        0.1400,
+                        0.1600,
+                        $1::timestamptz - interval '15 days' + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '4 days'),
+                        1,
+                        $1::timestamptz - interval '15 days' + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '4 days') + interval '2 hours'
+                    FROM generate_series(1, $2) AS idx;
+                    """,
+                    commence,
+                    int(pre_decoys),
+                )
+            await conn.execute(
+                """
+                CREATE INDEX idx_fos_outcome_captured ON futures_odds_snapshots (outcome_id, captured_at);
+                CREATE INDEX ix_futures_odds_snapshots_captured_at ON futures_odds_snapshots (captured_at);
+                CREATE INDEX ix_futures_odds_snapshots_outcome_id ON futures_odds_snapshots (outcome_id);
+                CREATE INDEX ix_fos_outcome_bookmaker ON futures_odds_snapshots (outcome_id, bookmaker);
+                ANALYZE futures_odds_snapshots;
+                """
+            )
+            seed_s = round(time.perf_counter() - t_seed0, 3)
+            total_rows = int(await conn.fetchval("SELECT COUNT(*) FROM futures_odds_snapshots"))
+        finally:
+            await conn.close()
+
+        engine = create_async_engine(
+            sa_url,
+            pool_size=2,
+            max_overflow=0,
+            connect_args={"server_settings": {"search_path": BENCH_SCHEMA}},
+        )
+        session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+        async def _never_disconnected() -> bool:
+            return False
+
+        async with session_factory() as db:
+            # 1. EXPLAIN (ANALYZE, BUFFERS) on all index-bound queries
+            from sqlalchemy import text
+
+            window_floor = finish_ts - timedelta(days=90)
+            cutoff, _ah, play_start, play_boundary, pre_step, _us = resolve_timeline_window_bounds(
+                commence - timedelta(days=10),
+                finish_ts,
+                hours=168,
+                full_range=True,
+                commence_time=commence,
+                is_live=False,
+                max_buckets=GOLF_TIMELINE_MAX_BUCKETS,
+                pre_tee_max_buckets=GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
+            )
+            explain_specs = [
+                ("Q1_latest", golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": outcome_ids}),
+                (
+                    "Q2_first",
+                    golf_route._TIMELINE_FIRST_SQL.text,
+                    {"outcome_ids": outcome_ids, "window_floor": window_floor, "read_anchor": finish_ts},
+                ),
+                (
+                    "Q3_carry_in",
+                    golf_route._TIMELINE_CARRY_IN_SQL.text,
+                    {"outcome_ids": outcome_ids, "cutoff": cutoff, "carry_in_floor": cutoff - timedelta(hours=48)},
+                ),
+                (
+                    "Q4a_pre_tee",
+                    golf_route._TIMELINE_BUCKETED_LT_SQL.text,
+                    {
+                        "outcome_ids": outcome_ids,
+                        "win_start": cutoff,
+                        "win_end": play_boundary,
+                        "step_s": int(pre_step),
+                        "max_rows": 350000,
+                    },
+                ),
+                (
+                    "Q4b_play",
+                    golf_route._TIMELINE_BUCKETED_LE_SQL.text,
+                    {
+                        "outcome_ids": outcome_ids,
+                        "win_start": play_start,
+                        "win_end": finish_ts,
+                        "step_s": 900,
+                        "max_rows": 350000,
+                    },
+                ),
+            ]
+            explains: dict[str, list[str]] = {}
+            for name, sql_str, params in explain_specs:
+                rows = (await db.execute(text(f"EXPLAIN (ANALYZE, BUFFERS) {sql_str}"), params)).all()
+                explains[name] = [r[0] for r in rows]
+
+        async with session_factory() as db:
+            evaluator = golf_route.prepare_golf_timeline_evaluator("synthetic_finished", detached)
+            stats: dict[str, int] = {}
+            t0 = time.perf_counter()
+            readings, pg_first_ts = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=outcome_ids,
+                now=now,
+                is_completed=True,
+                hours=168,
+                full_range=True,
+                commence_dt=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disconnected,
+            )
+            t_sql = time.perf_counter() - t0
+            t_py0 = time.perf_counter()
+            payload = build_golf_blended_timeline(
+                "synthetic_finished",
+                detached,
+                current_entry,
+                readings,
+                evaluate_bucket=evaluator,
+                match_key_fn=golf_route._match_key,
+                top=10,
+                hours=168,
+                full_range=True,
+                commence_time=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                closed_bucket_cache=None,
+                build_stats=stats,
+                now=now,
+                window_first_snap_at=pg_first_ts,
+            )
+            t_py = time.perf_counter() - t_py0
+
+        # Separate memory pass so tracemalloc allocation hooks don't inflate the 10s wall-clock timing
+        async with session_factory() as db:
+            tracemalloc.start()
+            readings_mem, pg_first_mem = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=outcome_ids,
+                now=now,
+                is_completed=True,
+                hours=168,
+                full_range=True,
+                commence_dt=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 60.0,
+                is_disconnected=_never_disconnected,
+            )
+            build_golf_blended_timeline(
+                "synthetic_finished",
+                detached,
+                current_entry,
+                readings_mem,
+                evaluate_bucket=evaluator,
+                match_key_fn=golf_route._match_key,
+                top=10,
+                hours=168,
+                full_range=True,
+                commence_time=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                closed_bucket_cache=None,
+                now=now,
+                window_first_snap_at=pg_first_mem,
+            )
+            _, peak_bytes = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+
+        return {
+            "case": "pg_finished_156_golfers_3_sources_6d_stale",
+            "seed_seconds": seed_s,
+            "rows_total_in_table": total_rows,
+            "sql_bucketed_rows_returned": len(readings),
+            "timeline_points": len(payload["timeline"]),
+            "bucket_seconds": payload["bucket_seconds"],
+            "evaluated_buckets": stats.get("evaluated", 0),
+            "reused_buckets": stats.get("reused", 0),
+            "sql_seconds": round(t_sql, 4),
+            "python_seconds": round(t_py, 4),
+            "total_seconds": round(t_sql + t_py, 4),
+            "peak_tracemalloc_mb": round(peak_bytes / (1024 * 1024), 2),
+            "explains": explains,
+        }
+    finally:
+        if engine is not None:
+            await engine.dispose()
+        if schema_created:
+            cleanup_conn = await asyncpg.connect(raw_pg_url)
+            try:
+                await cleanup_conn.execute(f"DROP SCHEMA IF EXISTS {BENCH_SCHEMA} CASCADE")
+            finally:
+                await cleanup_conn.close()
+
+
 def main() -> int:
+    import os
+
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--synthetic", action="store_true")
     mode.add_argument("--live-db", action="store_true")
+    mode.add_argument("--pg-finished", action="store_true")
+    parser.add_argument("--database-url", default=None)
     args = parser.parse_args()
 
     if args.synthetic:
         out = run_synthetic()
+    elif args.pg_finished:
+        db_url = args.database_url or os.environ.get("DATABASE_URL") or ""
+        if not db_url:
+            raise SystemExit("--pg-finished requires --database-url or local DATABASE_URL")
+        out = asyncio.run(run_pg_finished(db_url))
     else:
         out = asyncio.run(run_live_db())
     print(json.dumps(out, indent=2))

@@ -729,6 +729,11 @@ COVERED = (
     # FOR NO KEY UPDATE must not conflict with. Each names `reading_count`
     # (NOT NULL, no server default), so it dies on the lock, never the schema.
     "test_movement_window_pg.py",
+    # #13426. Seeds `futures_odds_snapshots` in a disposable per-test schema
+    # (`reading_count` explicitly supplied) to run SQL pre-bucketing, carry-in,
+    # half-open window boundaries, row budget refusal, and idx_fos_outcome_captured
+    # EXPLAIN assertions against real PostgreSQL.
+    "test_golf_blended_timeline_13426_pg.py",
 )
 
 INTEGRATION_DIR = Path(__file__).parent / "integration"

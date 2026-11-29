@@ -34,6 +34,8 @@ import json
 import logging
 import math
 import struct
+import sys
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -51,15 +53,39 @@ GOLF_TIMELINE_PLAY_BUCKET_SECONDS = 900
 GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS = 120
 GOLF_TIMELINE_MAX_PLAY_DAYS = 7
 
-GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v2:"
+GOLF_TIMELINE_BUILD_BUDGET_S = 10.0
+GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS = 5000
+GOLF_TIMELINE_COALESCE_WAIT_S = 8.0
+GOLF_TIMELINE_MAX_SQL_ROWS = 350_000
+
+GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v3:"
 GOLF_TIMELINE_CACHE_TTL_LIVE_S = 120
 GOLF_TIMELINE_CACHE_TTL_IDLE_S = 600
+GOLF_TIMELINE_CACHE_TTL_COMPLETED_S = 3600
 GOLF_TIMELINE_L0_MAX_ENTRIES = 16
 GOLF_TIMELINE_CLOSED_BUCKETS_MAX_TOURNAMENTS = 4
 GOLF_TIMELINE_CLOSED_BUCKETS_TTL_S = 3600
 
 
-@dataclass(frozen=True)
+class GolfTimelineAbortedError(RuntimeError):
+    """Raised when a golf blended timeline build stops early on disconnect or deadline."""
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        self.reason = reason
+        super().__init__(detail or reason)
+
+
+def _check_abort(
+    cancel_event: threading.Event | None,
+    deadline_monotonic: float | None,
+) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise GolfTimelineAbortedError("client_disconnected")
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        raise GolfTimelineAbortedError("deadline_exceeded")
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotReading:
     outcome_id: int
     captured_at: datetime
@@ -69,7 +95,7 @@ class SnapshotReading:
     yes_ask: float | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DetachedOutcome:
     id: int
     external_id: str | None
@@ -83,7 +109,7 @@ class DetachedOutcome:
     resolution_source: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DetachedMarket:
     id: int
     name: str
@@ -318,11 +344,14 @@ async def get_or_build_cached_timeline(
     top: int,
     hours: int,
     history_range: str | None,
-    builder: Callable[[], Awaitable[tuple[dict, bool]]],
+    builder: Callable[[], Awaitable[tuple[dict, bool] | tuple[dict, bool, bool]]],
+    coalesce_timeout_s: float = GOLF_TIMELINE_COALESCE_WAIT_S,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[dict, str]:
     """Serve per-(slug, params) cached timeline across L0 LRU -> Redis -> singleflight.
 
-    ``builder`` returns ``(payload_dict, is_live)``.
+    ``builder`` returns ``(payload_dict, is_live)`` or
+    ``(payload_dict, is_live, is_completed)``.
     """
     key = _timeline_cache_key(slug, top=top, hours=hours, history_range=history_range)
 
@@ -346,21 +375,49 @@ async def get_or_build_cached_timeline(
                     _l0_set(key, parsed, ttl_s=GOLF_TIMELINE_CACHE_TTL_LIVE_S)
                     return parsed, "redis_hit"
             except Exception:
-                pass
+                logger.debug("Golf timeline redis payload decode failed", exc_info=True)
 
     is_leader, fut = _rc.begin_build(key)
     if not is_leader:
-        try:
-            payload = await asyncio.wait_for(asyncio.shield(fut), timeout=20.0)
-            return copy.deepcopy(payload), "coalesced_hit"
-        except Exception:
-            pass
+        deadline = time.monotonic() + max(0.05, float(coalesce_timeout_s))
+        while not fut.done():
+            if is_disconnected is not None and await is_disconnected():
+                raise GolfTimelineAbortedError("client_disconnected")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GolfTimelineAbortedError("coalesce_timeout")
+            try:
+                await asyncio.wait_for(asyncio.shield(fut), timeout=min(0.2, remaining))
+            except asyncio.TimeoutError:
+                continue
+            except Exception as exc:
+                if isinstance(exc, GolfTimelineAbortedError):
+                    raise
+                raise GolfTimelineAbortedError("leader_failed", str(exc)) from exc
+        if fut.cancelled():
+            raise GolfTimelineAbortedError("leader_cancelled")
+        exc = fut.exception()
+        if exc is not None:
+            if isinstance(exc, GolfTimelineAbortedError):
+                raise exc
+            raise GolfTimelineAbortedError("leader_failed", str(exc)) from exc
+        return copy.deepcopy(fut.result()), "coalesced_hit"
 
     leader_fut = fut if is_leader else None
     try:
-        payload, is_live = await builder()
-        ttl_s = GOLF_TIMELINE_CACHE_TTL_LIVE_S if is_live else GOLF_TIMELINE_CACHE_TTL_IDLE_S
-        _l0_set(key, payload, ttl_s=ttl_s)
+        built = await builder()
+        if len(built) == 3:
+            payload, is_live, is_completed = built
+        else:
+            payload, is_live = built
+            is_completed = False
+        if is_completed:
+            ttl_s = GOLF_TIMELINE_CACHE_TTL_COMPLETED_S
+        elif is_live:
+            ttl_s = GOLF_TIMELINE_CACHE_TTL_LIVE_S
+        else:
+            ttl_s = GOLF_TIMELINE_CACHE_TTL_IDLE_S
+        _l0_set(key, payload, ttl_s=GOLF_TIMELINE_CACHE_TTL_LIVE_S if is_live else ttl_s)
         if redis_client is not None:
             raw = json.dumps(payload, default=str)
             await _rc.bounded_redis_call(
@@ -372,7 +429,13 @@ async def get_or_build_cached_timeline(
         return payload, "miss_built"
     except BaseException as exc:
         if leader_fut is not None:
-            _rc.finish_build(key, leader_fut, exc=exc)
+            leader_fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+            finish_exc: BaseException = (
+                GolfTimelineAbortedError("leader_cancelled")
+                if isinstance(exc, asyncio.CancelledError)
+                else exc
+            )
+            _rc.finish_build(key, leader_fut, exc=finish_exc)
         raise
 
 
@@ -401,14 +464,88 @@ def _extract_bucket_pairs(
     return pairs, overflow, len(hist_golfers)
 
 
+def resolve_timeline_window_bounds(
+    first_snap_at: datetime | None,
+    series_end: datetime,
+    *,
+    hours: int,
+    full_range: bool,
+    commence_time: datetime | None = None,
+    is_live: bool = False,
+    full_max_days: int = GOLF_TIMELINE_FULL_MAX_DAYS,
+    max_buckets: int = GOLF_TIMELINE_MAX_BUCKETS,
+    pre_tee_max_buckets: int = GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
+) -> tuple[datetime, int, datetime | None, datetime | None, int, int]:
+    """Return ``(cutoff, actual_hours, play_start, play_boundary, pre_step, unstarted_step)``.
+
+    Single source of truth shared by PostgreSQL pre-bucketing and ``_plan_eval_points``.
+    """
+    end_utc = _ensure_utc(series_end)
+    effective_hours = max(1, min(int(hours), full_max_days * 24))
+    full_floor = end_utc - timedelta(days=full_max_days)
+    first_utc = _ensure_utc(first_snap_at) if first_snap_at is not None else None
+
+    if full_range:
+        if first_utc is not None and full_floor <= first_utc <= end_utc:
+            cutoff = max(full_floor, first_utc)
+            actual_hours = max(
+                1,
+                min(
+                    full_max_days * 24,
+                    int((end_utc - cutoff).total_seconds() // 3600) + 1,
+                ),
+            )
+        else:
+            cutoff = full_floor
+            actual_hours = effective_hours
+    else:
+        actual_hours = effective_hours
+        cutoff = end_utc - timedelta(hours=effective_hours)
+
+    in_window_first = (
+        first_utc if (first_utc is not None and cutoff <= first_utc <= end_utc) else None
+    )
+
+    play_start: datetime | None = None
+    if commence_time is not None and _ensure_utc(commence_time) <= end_utc:
+        play_start = max(
+            _ensure_utc(commence_time),
+            end_utc - timedelta(days=GOLF_TIMELINE_MAX_PLAY_DAYS),
+        )
+    elif is_live and in_window_first is not None:
+        play_start = max(cutoff, end_utc - timedelta(days=4))
+
+    play_boundary: datetime | None = None
+    pre_step = 3600
+    unstarted_step = 3600
+
+    if play_start is None:
+        effective_start = max(cutoff, in_window_first) if in_window_first is not None else cutoff
+        span_seconds = max(0.0, (end_utc - effective_start).total_seconds())
+        unstarted_step = choose_bucket_seconds(
+            span_seconds, started=False, max_buckets=max_buckets
+        )
+    else:
+        play_floor_ts = (
+            int(play_start.timestamp()) // GOLF_TIMELINE_PLAY_BUCKET_SECONDS
+        ) * GOLF_TIMELINE_PLAY_BUCKET_SECONDS
+        play_boundary = datetime.fromtimestamp(play_floor_ts, tz=timezone.utc)
+        if in_window_first is not None and in_window_first < play_start:
+            pre_span = max(0.0, (play_start - in_window_first).total_seconds())
+            pre_step = choose_bucket_seconds(
+                pre_span, started=False, max_buckets=pre_tee_max_buckets
+            )
+
+    return cutoff, actual_hours, play_start, play_boundary, pre_step, unstarted_step
+
+
 def _plan_eval_points(
     window_snaps: Sequence[SnapshotReading],
     *,
-    cutoff: datetime,
-    series_end: datetime,
-    commence_time: datetime | None,
+    play_start: datetime | None,
     is_live: bool,
-    pre_tee_max_buckets: int,
+    pre_step: int,
+    unstarted_step: int,
     max_buckets: int,
 ) -> tuple[list[tuple[datetime, datetime]], int]:
     """Build ordered ``(bucket_at, eval_at)`` half-open intervals.
@@ -416,43 +553,27 @@ def _plan_eval_points(
     Once play starts, buckets during play remain fixed at 15-minute resolution
     (``900s``); coarsening applies strictly to pre-tee history.
     """
-    play_start: datetime | None = None
-    if commence_time is not None and _ensure_utc(commence_time) <= series_end:
-        play_start = max(
-            _ensure_utc(commence_time),
-            series_end - timedelta(days=GOLF_TIMELINE_MAX_PLAY_DAYS),
-        )
-    elif is_live and window_snaps:
-        play_start = max(cutoff, series_end - timedelta(days=4))
-
     if play_start is None:
-        effective_start = max(cutoff, window_snaps[0].captured_at) if window_snaps else cutoff
-        span_seconds = max(0.0, (series_end - effective_start).total_seconds())
-        bucket_seconds = choose_bucket_seconds(
-            span_seconds, started=False, max_buckets=max_buckets
-        )
         ordered_bks = sorted(
-            {(int(s.captured_at.timestamp()) // bucket_seconds) * bucket_seconds for s in window_snaps}
+            {(int(s.captured_at.timestamp()) // unstarted_step) * unstarted_step for s in window_snaps}
         )
         if len(ordered_bks) > max_buckets:
             ordered_bks = ordered_bks[-max_buckets:]
         eval_points = [
             (
                 datetime.fromtimestamp(bk, tz=timezone.utc),
-                datetime.fromtimestamp(bk + bucket_seconds, tz=timezone.utc),
+                datetime.fromtimestamp(bk + unstarted_step, tz=timezone.utc),
             )
             for bk in ordered_bks
         ]
-        return eval_points, bucket_seconds
-
-    pre_snaps = [s for s in window_snaps if s.captured_at < play_start]
-    play_snaps = [s for s in window_snaps if s.captured_at >= play_start]
+        return eval_points, unstarted_step
 
     play_bks = sorted(
         {
             (int(s.captured_at.timestamp()) // GOLF_TIMELINE_PLAY_BUCKET_SECONDS)
             * GOLF_TIMELINE_PLAY_BUCKET_SECONDS
-            for s in play_snaps
+            for s in window_snaps
+            if s.captured_at >= play_start
         }
     )
     play_points = [
@@ -464,24 +585,24 @@ def _plan_eval_points(
     ]
     first_play_bucket_at = play_points[0][0] if play_points else play_start
 
+    pre_bks = sorted(
+        {
+            (int(s.captured_at.timestamp()) // pre_step) * pre_step
+            for s in window_snaps
+            if s.captured_at < play_start
+        }
+    )
     pre_points: list[tuple[datetime, datetime]] = []
-    pre_step = 3600
-    if pre_snaps:
-        pre_span = max(0.0, (play_start - pre_snaps[0].captured_at).total_seconds())
-        pre_step = choose_bucket_seconds(
-            pre_span, started=False, max_buckets=pre_tee_max_buckets
+    for bk in pre_bks:
+        b_at = datetime.fromtimestamp(bk, tz=timezone.utc)
+        if b_at >= first_play_bucket_at:
+            continue
+        e_at = min(
+            b_at + timedelta(seconds=pre_step),
+            first_play_bucket_at,
+            play_start,
         )
-        pre_bks = sorted({(int(s.captured_at.timestamp()) // pre_step) * pre_step for s in pre_snaps})
-        for bk in pre_bks:
-            b_at = datetime.fromtimestamp(bk, tz=timezone.utc)
-            if b_at >= first_play_bucket_at:
-                continue
-            e_at = min(
-                b_at + timedelta(seconds=pre_step),
-                first_play_bucket_at,
-                play_start,
-            )
-            pre_points.append((b_at, e_at))
+        pre_points.append((b_at, e_at))
 
     bucket_seconds = GOLF_TIMELINE_PLAY_BUCKET_SECONDS if (play_points or is_live) else pre_step
     return pre_points + play_points, bucket_seconds
@@ -493,7 +614,12 @@ def build_golf_blended_timeline(
     current_entry: Mapping[str, Any],
     snapshots: Sequence[SnapshotReading],
     *,
-    build_entry: Callable[[str, list, dict], dict | None],
+    build_entry: Callable[[str, list, dict], dict | None] | None = None,
+    evaluate_bucket: Callable[
+        [Mapping[int, tuple[float | None, float | None, float | None]], bool],
+        tuple[tuple[tuple[str, float], ...] | None, float, int],
+    ]
+    | None = None,
     match_key_fn: Callable[[str], str],
     top: int = 10,
     hours: int = 168,
@@ -507,6 +633,9 @@ def build_golf_blended_timeline(
     closed_bucket_cache: dict[tuple[int, int], ClosedBucketEntry] | None = None,
     build_stats: dict[str, int] | None = None,
     now: datetime | None = None,
+    cancel_event: threading.Event | None = None,
+    deadline_monotonic: float | None = None,
+    window_first_snap_at: datetime | None = None,
 ) -> dict:
     """Build a ``ProbabilityTimelineResponse``-shaped blended golf history.
 
@@ -523,50 +652,83 @@ def build_golf_blended_timeline(
     finished tournament returns the exact same timeline regardless of how many
     days later it is opened.
     """
-    ref_now = _ensure_utc(now or datetime.now(timezone.utc))
-    valid_snaps = sorted(
-        (
-            SnapshotReading(
-                outcome_id=s.outcome_id,
-                captured_at=_ensure_utc(s.captured_at),
-                valid_until=_ensure_utc(s.valid_until) if s.valid_until is not None else None,
-                probability=float(s.probability) if s.probability is not None else None,
-                yes_bid=float(s.yes_bid) if s.yes_bid is not None else None,
-                yes_ask=float(s.yes_ask) if s.yes_ask is not None else None,
-            )
-            for s in snapshots
-            if s.probability is not None and _ensure_utc(s.captured_at) <= ref_now
-        ),
-        key=lambda s: s.captured_at,
-    )
+    if evaluate_bucket is None and build_entry is None:
+        raise ValueError("build_golf_blended_timeline requires build_entry or evaluate_bucket")
 
+    _check_abort(cancel_event, deadline_monotonic)
+    ref_now = _ensure_utc(now or datetime.now(timezone.utc))
+
+    valid_snaps: list[SnapshotReading] = []
+    for idx, s in enumerate(snapshots):
+        if (idx & 2047) == 0:
+            _check_abort(cancel_event, deadline_monotonic)
+        if s.probability is None:
+            continue
+        cap = s.captured_at if s.captured_at.tzinfo is timezone.utc else _ensure_utc(s.captured_at)
+        if cap > ref_now:
+            continue
+        val_until = (
+            s.valid_until
+            if (s.valid_until is None or s.valid_until.tzinfo is timezone.utc)
+            else _ensure_utc(s.valid_until)
+        )
+        if (
+            cap is s.captured_at
+            and val_until is s.valid_until
+            and type(s.probability) is float
+            and (s.yes_bid is None or type(s.yes_bid) is float)
+            and (s.yes_ask is None or type(s.yes_ask) is float)
+        ):
+            valid_snaps.append(s)
+        else:
+            valid_snaps.append(
+                SnapshotReading(
+                    outcome_id=s.outcome_id,
+                    captured_at=cap,
+                    valid_until=val_until,
+                    probability=float(s.probability),
+                    yes_bid=float(s.yes_bid) if s.yes_bid is not None else None,
+                    yes_ask=float(s.yes_ask) if s.yes_ask is not None else None,
+                )
+            )
+    valid_snaps.sort(key=lambda s: s.captured_at)
+
+    _check_abort(cancel_event, deadline_monotonic)
     series_end = valid_snaps[-1].captured_at if valid_snaps else ref_now
     effective_hours = max(1, min(int(hours), full_max_days * 24))
-    full_floor = series_end - timedelta(days=full_max_days)
+    query_floor = (
+        series_end - timedelta(days=full_max_days)
+        if full_range
+        else series_end - timedelta(hours=effective_hours)
+    )
+    first_in_window = window_first_snap_at
+    if first_in_window is None:
+        first_in_window = next(
+            (s.captured_at for s in valid_snaps if query_floor <= s.captured_at <= series_end),
+            None,
+        )
 
-    if full_range:
-        in_window_snaps = [s for s in valid_snaps if full_floor <= s.captured_at <= series_end]
-        if in_window_snaps:
-            cutoff = max(full_floor, in_window_snaps[0].captured_at)
-            actual_hours = max(
-                1,
-                min(full_max_days * 24, int((series_end - cutoff).total_seconds() // 3600) + 1),
-            )
-        else:
-            cutoff = full_floor
-            actual_hours = effective_hours
-    else:
-        actual_hours = effective_hours
-        cutoff = series_end - timedelta(hours=effective_hours)
+    cutoff, actual_hours, play_start, _play_boundary, pre_step, unstarted_step = (
+        resolve_timeline_window_bounds(
+            first_in_window,
+            series_end,
+            hours=hours,
+            full_range=full_range,
+            commence_time=commence_time,
+            is_live=is_live,
+            full_max_days=full_max_days,
+            max_buckets=max_buckets,
+            pre_tee_max_buckets=pre_tee_max_buckets,
+        )
+    )
 
     window_snaps = [s for s in valid_snaps if cutoff <= s.captured_at <= series_end]
     eval_points, bucket_seconds = _plan_eval_points(
         window_snaps,
-        cutoff=cutoff,
-        series_end=series_end,
-        commence_time=commence_time,
+        play_start=play_start,
         is_live=is_live,
-        pre_tee_max_buckets=pre_tee_max_buckets,
+        pre_step=pre_step,
+        unstarted_step=unstarted_step,
         max_buckets=max_buckets,
     )
 
@@ -576,7 +738,7 @@ def build_golf_blended_timeline(
     for g in top_golfers:
         mk = match_key_fn(g.get("name") or "")
         if mk:
-            top_name_by_key[mk] = g["name"]
+            top_name_by_key[sys.intern(mk)] = g["name"]
 
     current_normalized = _is_field_normalized(dict(current_entry))
 
@@ -587,13 +749,14 @@ def build_golf_blended_timeline(
         active: dict[int, tuple[tuple[float | None, float | None, float | None], datetime]] = {}
         snap_idx = 0
         total_snaps = len(valid_snaps)
-        market_list = list(winner_markets)
+        market_list = list(winner_markets) if evaluate_bucket is None else None
         prev_sig: bytes | None = None
         prev_pairs: tuple[tuple[str, float], ...] | None = None
         prev_overflow = 0.0
         prev_hist_count = 0
 
         for bucket_at, eval_at in eval_points:
+            _check_abort(cancel_event, deadline_monotonic)
             while snap_idx < total_snaps and valid_snaps[snap_idx].captured_at < eval_at:
                 s = valid_snaps[snap_idx]
                 fresh_until = s.valid_until or s.captured_at
@@ -622,13 +785,19 @@ def build_golf_blended_timeline(
                 pairs, overflow, hist_count = prev_pairs, prev_overflow, prev_hist_count
                 reused_count += 1
             else:
-                hist_entry = build_entry(tourn_key, market_list, snaps_as_of)
+                if evaluate_bucket is not None:
+                    pairs, overflow, hist_count = evaluate_bucket(
+                        snaps_as_of, current_normalized
+                    )
+                else:
+                    assert build_entry is not None and market_list is not None
+                    hist_entry = build_entry(tourn_key, market_list, snaps_as_of)
+                    pairs, overflow, hist_count = _extract_bucket_pairs(
+                        hist_entry,
+                        current_normalized=current_normalized,
+                        match_key_fn=match_key_fn,
+                    )
                 evaluated_count += 1
-                pairs, overflow, hist_count = _extract_bucket_pairs(
-                    hist_entry,
-                    current_normalized=current_normalized,
-                    match_key_fn=match_key_fn,
-                )
 
             prev_sig = sig
             prev_pairs = pairs

@@ -5071,6 +5071,10 @@ jobs:
         id: db_12818_search_untraded_window_guard
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh search12818 tests/test_search_untraded_window_guard_12818.py
+      - name: "#13426 golf blended timeline SQL pushdown and index plans (real Postgres)"
+        id: db_13426_golf_blended_timeline_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh golf13426 tests/integration/test_golf_blended_timeline_13426_pg.py
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
