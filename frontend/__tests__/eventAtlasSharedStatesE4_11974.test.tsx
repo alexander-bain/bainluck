@@ -332,7 +332,7 @@ describe("Event-page Atlas Step E4 — shared state language (#11974)", () => {
     expect(pageSrc).toContain("venueVoided,");
     expect(pageSrc).toContain("stoppageLabel={stoppageLabel}");
     expect(pageSrc).toContain(
-      "<GameLineBrowser data={gameMarkets} status={event.status} atlasMode={atlasOptIn} />",
+      "<GameLineBrowser data={gameMarkets} status={event.status} sport={event.sport} atlasMode={atlasOptIn} />",
     );
     expect(pageSrc).toContain(
       "<QuestionCatalog data={gameMarkets} status={event.status} atlasMode={atlasOptIn} />",
