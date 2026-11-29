@@ -200,7 +200,11 @@ def _resolve_inplay_ownership(current_event, now_str: str, tour: str, stats: dic
                 str(current_event.event_id) in _inplay_owned_events(_redis, tour)
             )
     except Exception:
-        pass
+        # Redis hiccup or missing schedule fields falls through to allow writes
+        # rather than silencing the tour (#7935).
+        logger.debug(
+            "DataGolf: in-play ownership check failed for tour=%s", tour, exc_info=True
+        )
     if inplay_owns_prices:
         stats["debug"]["inplay_prices_owned_by_beat"] = (
             f"{stats['debug'].get('inplay_prices_owned_by_beat', '')}{tour} "

@@ -74,6 +74,7 @@ def parse_golf_window_dt(raw: Any) -> tuple[datetime | None, bool]:
                     True,
                 )
             except ValueError:
+                # Non-YYYY-MM-DD 10-char string falls through to full ISO parsing below.
                 pass
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
