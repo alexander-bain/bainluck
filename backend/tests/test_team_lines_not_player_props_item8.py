@@ -507,3 +507,150 @@ class TestTeamLinesOutOfPlayerProps:
         assert not any(n.get("kind") == "players" for n in nuggets)
         assert not any("D/ST" in str(n) for n in nuggets)
         assert not any(n.get("kind") == "oddities" for n in nuggets)
+
+    async def test_15176004_real_shapes_defense_rule_rescues_zero_prob_and_team_total_control(self):
+        from app.routes.events import _classify_game_market, _PLAYER_OUTCOME_RE, _PLAYER_PROP_RE, _is_team_stat_line
+
+        # Unified defense rule check: D/ST stat lines & D/ST markets are team lines,
+        # while a D/ST contender inside a one-winner field (1st Touchdown) is NOT.
+        assert _is_team_stat_line("New Orleans vs Cincinnati: D/ST Touchdown", "D/ST touchdown") is True
+        assert _is_team_stat_line("New Orleans Saints vs Cincinnati Bengals: Touchdowns", "CIN Bengals D/ST: 1+") is True
+        assert _is_team_stat_line("New Orleans vs Cincinnati: Fantasy Points", "NO Saints D/ST: Over 3.7") is True
+        assert _is_team_stat_line("New Orleans vs Cincinnati: 1st Touchdown", "CIN Bengals D/ST") is False
+        assert _is_team_stat_line("New Orleans vs Cincinnati: Team Total", "Cincinnati: 21+") is False
+
+        # Precondition assertions ensuring each rescue branch in _build_game_markets is hit.
+        assert _classify_game_market("New Orleans vs Cincinnati: Team First Downs") == "other"
+        assert _PLAYER_OUTCOME_RE.match("New Orleans: 15+")
+        assert _classify_game_market("New Orleans vs Cincinnati: Both Teams to Score D/ST Touchdowns") == "btts"
+        assert not _PLAYER_OUTCOME_RE.match("Yes")
+        assert _PLAYER_PROP_RE.search("New Orleans vs Cincinnati: Both Teams to Score D/ST Touchdowns")
+
+        now = datetime.now(timezone.utc)
+        event = _make_event(
+            event_id=15176004,
+            home_team="New Orleans Saints",
+            away_team="Cincinnati Bengals",
+            sport_key="americanfootball_nfl",
+            status="live",
+            now=now,
+        )
+        markets = [
+            _make_market(market_id=301, name="New Orleans vs Cincinnati: Team Field Goals", event_id=15176004, now=now),
+            _make_market(market_id=302, name="New Orleans Saints vs Cincinnati Bengals: Touchdowns", event_id=15176004, now=now),
+            _make_market(market_id=303, name="New Orleans vs Cincinnati: Fantasy Points", event_id=15176004, now=now),
+            _make_market(market_id=304, name="New Orleans vs Cincinnati: 1st Touchdown", event_id=15176004, now=now),
+            _make_market(market_id=305, name="New Orleans vs Cincinnati: D/ST Touchdown", event_id=15176004, now=now),
+            # Control: Team Total stays in team_totals[], even with subject: threshold outcome.
+            _make_market(market_id=306, name="New Orleans vs Cincinnati: Team Total", event_id=15176004, now=now),
+            _make_market(market_id=307, name="Bengals Team Total: O/U 16.5", event_id=15176004, now=now),
+            # Rescue 1 (_PLAYER_OUTCOME_RE in `other` branch).
+            _make_market(market_id=308, name="New Orleans vs Cincinnati: Team First Downs", event_id=15176004, now=now),
+            # Rescue 2 (_PLAYER_PROP_RE in `else` branch).
+            _make_market(market_id=309, name="New Orleans vs Cincinnati: Both Teams to Score D/ST Touchdowns", event_id=15176004, now=now),
+        ]
+        outcomes = [
+            _make_outcome(outcome_id=3001, market_id=301, name="Cincinnati: 1+", probability=0.68, now=now),
+            _make_outcome(outcome_id=3002, market_id=301, name="Cincinnati: 4+", probability=0.0, now=now),
+            _make_outcome(outcome_id=3003, market_id=302, name="CIN Bengals D/ST: 1+", probability=0.22, now=now),
+            _make_outcome(outcome_id=3004, market_id=302, name="Drew Sample: 1+", probability=0.21, now=now),
+            _make_outcome(outcome_id=3005, market_id=303, name="NO Saints D/ST: Over 3.7", probability=0.505, now=now),
+            _make_outcome(outcome_id=3006, market_id=303, name="CIN Bengals D/ST: Over 8.4", probability=0.395, now=now),
+            _make_outcome(outcome_id=3007, market_id=303, name="Joe Burrow: Over 23.6", probability=0.52, now=now),
+            _make_outcome(outcome_id=3008, market_id=304, name="Ja'Marr Chase", probability=0.155, now=now),
+            _make_outcome(outcome_id=3009, market_id=304, name="CIN Bengals D/ST", probability=0.03, now=now),
+            _make_outcome(outcome_id=3010, market_id=305, name="D/ST touchdown", probability=0.225, now=now),
+            _make_outcome(outcome_id=3011, market_id=306, name="Cincinnati: 21+", probability=0.56, now=now),
+            _make_outcome(outcome_id=3012, market_id=306, name="Cincinnati over 14.5 points", probability=0.77, now=now),
+            _make_outcome(outcome_id=3013, market_id=307, name="Over", probability=0.54, now=now),
+            _make_outcome(outcome_id=3014, market_id=308, name="New Orleans: 15+", probability=0.61, now=now),
+            _make_outcome(outcome_id=3015, market_id=309, name="Yes", probability=0.04, now=now),
+        ]
+
+        body = await _fetch_game_markets(event, markets, outcomes)
+
+        prop_names = {p["outcome_name"] for p in body["player_props"]}
+        assert prop_names == {"Drew Sample: 1+", "Joe Burrow: Over 23.6", "Cincinnati: 21+"}
+        assert "Cincinnati: 1+" not in prop_names
+        assert "Cincinnati: 4+" not in prop_names
+        assert "NO Saints D/ST: Over 3.7" not in prop_names
+        assert "CIN Bengals D/ST: Over 8.4" not in prop_names
+        assert "CIN Bengals D/ST: 1+" not in prop_names
+        assert "New Orleans: 15+" not in prop_names
+        assert all(p["market_name"] != "New Orleans vs Cincinnati: Both Teams to Score D/ST Touchdowns" for p in body["player_props"])
+
+        # Control: Team Total stays out of other[] and remains in team_totals[].
+        team_total_markets = {t["market_name"] for t in body["team_totals"]}
+        assert "New Orleans vs Cincinnati: Team Total" in team_total_markets
+        assert "Bengals Team Total: O/U 16.5" in team_total_markets
+
+        other_by_pair = {(o["market_name"], o["outcome_name"]): o for o in body["other"]}
+        assert "New Orleans vs Cincinnati: Team Total" not in {m for m, _ in other_by_pair}
+        assert "Bengals Team Total: O/U 16.5" not in {m for m, _ in other_by_pair}
+
+        # Real shapes moved cleanly to other[], and 0% keeps numeric 0.0 (never None).
+        assert ("New Orleans vs Cincinnati: Team Field Goals", "Cincinnati: 1+") in other_by_pair
+        zero_row = other_by_pair[("New Orleans vs Cincinnati: Team Field Goals", "Cincinnati: 4+")]
+        assert zero_row["probability"] == 0.0
+        assert ("New Orleans Saints vs Cincinnati Bengals: Touchdowns", "CIN Bengals D/ST: 1+") in other_by_pair
+        assert ("New Orleans vs Cincinnati: Fantasy Points", "NO Saints D/ST: Over 3.7") in other_by_pair
+        assert ("New Orleans vs Cincinnati: Fantasy Points", "CIN Bengals D/ST: Over 8.4") in other_by_pair
+        assert ("New Orleans vs Cincinnati: 1st Touchdown", "CIN Bengals D/ST") in other_by_pair
+        assert ("New Orleans vs Cincinnati: D/ST Touchdown", "D/ST touchdown") in other_by_pair
+        assert ("New Orleans vs Cincinnati: Team First Downs", "New Orleans: 15+") in other_by_pair
+
+    def test_game_nuggets_excludes_extreme_team_and_dst_stat_oddities(self):
+        now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+        fresh = (now - timedelta(minutes=1)).isoformat()
+
+        res = rank_game_nuggets(
+            event_info={
+                "event_id": 15176004,
+                "home_team": "New Orleans Saints",
+                "away_team": "Cincinnati Bengals",
+                "sport": "americanfootball_nfl",
+                "status": "scheduled",
+                "commence_time": (now + timedelta(hours=2)).isoformat(),
+            },
+            game_markets={
+                "player_props": [],
+                "other": [
+                    {
+                        "_market_id": 901,
+                        "market_name": "New Orleans vs Cincinnati: Team Receiving Touchdowns",
+                        "outcome_name": "Cincinnati",
+                        "probability": 0.44,
+                        "observed_at": fresh,
+                    },
+                    {
+                        "_market_id": 902,
+                        "market_name": "New Orleans vs Cincinnati: Team Safety",
+                        "outcome_name": "Yes",
+                        "probability": 0.12,
+                        "observed_at": fresh,
+                    },
+                    {
+                        "_market_id": 903,
+                        "market_name": "New Orleans vs Cincinnati: Fantasy Points",
+                        "outcome_name": "CIN Bengals D/ST: Over 8.4",
+                        "probability": 0.94,
+                        "observed_at": fresh,
+                    },
+                    {
+                        "_market_id": 904,
+                        "market_name": "New Orleans vs Cincinnati: 1st Touchdown",
+                        "outcome_name": "Ja'Marr Chase",
+                        "probability": 0.155,
+                        "observed_at": fresh,
+                    },
+                ],
+            },
+            related_futures={},
+            team_progression={},
+            now=now,
+        )
+
+        oddities = [n for n in res["nuggets"] if n.get("kind") == "oddities"]
+        claims = [str(n.get("claim", "")) for n in oddities]
+        assert claims == ["Ja'Marr Chase scores the first touchdown"], claims
+        assert not any("Cincinnati scores" in c or "safety" in c.lower() for c in claims)

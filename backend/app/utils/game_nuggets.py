@@ -1860,8 +1860,8 @@ def _extract_candidates(
 
     def _is_dst_other_row(row_obj: Mapping[str, Any]) -> bool:
         return bool(
-            re.search(r"\bD/ST\b", str(row_obj.get("outcome_name") or ""), re.IGNORECASE)
-            or re.search(r"\bD/ST\b", str(row_obj.get("market_name") or ""), re.IGNORECASE)
+            re.search(r"\bD/ST\b", str(row_obj.get("market_name") or ""), re.IGNORECASE)
+            or re.search(r"\bD/ST\s*:\s*\S+", str(row_obj.get("outcome_name") or ""), re.IGNORECASE)
         )
 
     prop_ladders: dict[tuple[str, str], list[dict[str, Any]]] = {}

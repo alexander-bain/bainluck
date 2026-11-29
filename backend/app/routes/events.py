@@ -22465,23 +22465,24 @@ def _is_team_stat_market(name: str) -> bool:
 
 
 _TEAM_POINTS_TOTAL_SUFFIX_RE = re.compile(
-    r"^(?:team\s+total(?:\s+points)?|team\s+points|team\s+score)$",
+    r"^(?:team\s+total(?:\s+points)?|team\s+points|team\s+score)(?:\s*[:(\-–—]|\s+o/u\b|\s*$)",
     re.IGNORECASE,
 )
-_DST_SUBJECT_RE = re.compile(r"\bD/ST\b", re.IGNORECASE)
+_DST_MARKET_RE = re.compile(r"\bD/ST\b", re.IGNORECASE)
+_DST_STAT_OUTCOME_RE = re.compile(r"\bD/ST\s*:\s*\S+", re.IGNORECASE)
 
 
 def _is_team_stat_line(
     market_name: str,
     outcome_name: Optional[str] = None,
 ) -> bool:
-    """True for team stat lines that must never be filed under ``player_props[]``.
+    """True for team stat lines or defense-owned lines that stay out of ``player_props[]``.
 
-    Covers ``<matchup>: Team <stat>`` markets (e.g. ``Team Receiving Yards``,
-    ``Team Rushing Yards``, ``Team Receiving Touchdowns``, ``Team Field Goals``,
-    ``Team Total Yards``, ``Team Sacks``) while excluding genuine team points
-    totals (``Team Total``, ``Team Points``, ``Team Total Points``), and team
-    defense/special-teams subjects (``NO Saints D/ST``, ``CIN Bengals D/ST``).
+    Covers ``<matchup>: Team <stat>`` markets (e.g. ``Team Field Goals``) while
+    excluding genuine team points totals (``Team Total``, ``Team Points``,
+    ``Team Score``), and D/ST lines only when the market itself names ``D/ST``
+    or the outcome is a D/ST stat line (``D/ST: <threshold>``) — never a bare
+    defense contender inside a one-winner field like ``1st Touchdown``.
     """
     name = market_name or ""
     after_sep: Optional[str] = None
@@ -22493,7 +22494,9 @@ def _is_team_stat_line(
             after_sep = dash_match.group(1).strip()
     if after_sep and after_sep.lower().startswith("team ") and not _TEAM_POINTS_TOTAL_SUFFIX_RE.match(after_sep):
         return True
-    if (outcome_name and _DST_SUBJECT_RE.search(outcome_name)) or _DST_SUBJECT_RE.search(name):
+    if _DST_MARKET_RE.search(name):
+        return True
+    if outcome_name and _DST_STAT_OUTCOME_RE.search(outcome_name):
         return True
     return False
 

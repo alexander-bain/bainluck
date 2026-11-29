@@ -222,7 +222,8 @@ export function parsePropLabel(
 
 /** Category that collects team stat and team defense/special-teams lines. */
 export const TEAM_LINES_CATEGORY = "Team Lines";
-const TEAM_STAT_MARKET_RE = /(?:^|:\s*|\s[-–—]\s*)team\s+(?!total(?:\s+points)?\s*$|points\s*$|score\s*$)/i;
+const TEAM_STAT_MARKET_RE =
+  /(?:^|:\s*|\s[-–—]\s*)team\s+(?!(?:total(?:\s+points)?|points|score)(?:\s*[:(\-–—]|\s+o\/u\b|\s*$))/i;
 
 const CATEGORY_PATTERNS: Array<{ pattern: RegExp; category: string; subtitle: string }> = [
   { pattern: /first\s*(score|td|touchdown|goal|basket)/i, category: "Game Props", subtitle: "scoring & flow" },
@@ -235,8 +236,18 @@ const CATEGORY_PATTERNS: Array<{ pattern: RegExp; category: string; subtitle: st
   { pattern: /both\s*teams?\s*(to\s*)?score/i, category: "Game Props", subtitle: "scoring & flow" },
 ];
 
-function isTeamDefenseOutcome(outcomeName: string | null | undefined): boolean {
-  return /\bD\/ST\b/i.test(outcomeName || "");
+export function isTeamDefenseLine(
+  marketName: string | null | undefined,
+  outcomeName: string | null | undefined,
+): boolean {
+  return /\bD\/ST\b/i.test(marketName || "") || /\bD\/ST\s*:\s*\S+/i.test(outcomeName || "");
+}
+
+export function isTeamStatOrDefenseLine(
+  marketName: string | null | undefined,
+  outcomeName: string | null | undefined,
+): boolean {
+  return TEAM_STAT_MARKET_RE.test(marketName || "") || isTeamDefenseLine(marketName, outcomeName);
 }
 
 /** Unchanged fallback for rows whose label names no statistic. */
@@ -785,6 +796,7 @@ export function scopedWinnerLabel(
 export function findWinProbMarkets(markets: OtherMarketRow[] | undefined | null): Set<string> {
   const byName = new Map<string, number[]>();
   const yesNo = new Map<string, { yes: number[]; no: number[] }>();
+  const hasTeamOrDefenseLine = new Set<string>();
   for (const m of markets ?? []) {
     const name = m.market_name || "";
     if (!byName.has(name)) byName.set(name, []);
@@ -794,6 +806,10 @@ export function findWinProbMarkets(markets: OtherMarketRow[] | undefined | null)
     const side = (m.outcome_name || "").trim().toLowerCase();
     if (m.probability != null && side === "yes") yesNo.get(name)!.yes.push(m.probability);
     if (m.probability != null && side === "no") yesNo.get(name)!.no.push(m.probability);
+
+    if (isTeamStatOrDefenseLine(name, m.outcome_name)) {
+      hasTeamOrDefenseLine.add(name);
+    }
   }
   const winProb = new Set<string>();
   for (const [name, probs] of byName) {
@@ -823,6 +839,10 @@ export function findWinProbMarkets(markets: OtherMarketRow[] | undefined | null)
     // the moneyline. Without this its 3rd-inning sibling (0.01 / 0.01) renders
     // and it does not.
     if (isPeriodTotalMarket(name)) continue;
+    // Team stat lines and defense lines moved out of player_props[] (e.g.
+    // Fantasy Points with `NO Saints D/ST: Over 3.7` at 0.505 and `CIN Bengals
+    // D/ST: Over 8.4` at 0.395 summing to 0.90) are never moneylines either.
+    if (hasTeamOrDefenseLine.has(name)) continue;
     // #8344 — a market whose name ASKS a question is never the hero's. On
     // `/events/15318167` "Will there be a run scored in the first inning?:
     // Chicago White Sox vs. Kansas City Royals" serves `Yes 0.505 / No 0.495`,
@@ -1628,10 +1648,7 @@ export function buildMarketSection(
     // by statistic". Stripping the parent title first leaves `Total Sets O/U
     // 2.5`, which correctly parses as no player prop at all.
     const named = stripCardPrefix(row.market_name, row.outcome_name);
-    const teamLine =
-      TEAM_STAT_MARKET_RE.test(row.market_name || "") ||
-      isTeamDefenseOutcome(row.outcome_name) ||
-      isTeamDefenseOutcome(row.market_name);
+    const teamLine = isTeamStatOrDefenseLine(row.market_name, row.outcome_name);
     const parsed = teamLine ? null : parsePropLabel(named);
 
     // `Set 1 Winner: Swiatek vs Zheng` + `Yes` → `Swiatek wins Set 1`. The
