@@ -888,7 +888,7 @@ async def test_pg_13573_ugr_ext_cand_union_preserves_shared_filters(pg_maker_135
     try:
         async with maker() as s:
             s.add(Sport(id=sids[0], key="basketball_nba_s13573", name="NBA S13573", active=True))
-            s.add(Sport(id=sids[1], key="icehockey_nhl_s13573", name="NHL S13573", active=True))
+            s.add(Sport(id=sids[1], key="nhl_test", name="NHL S13573", active=True))
             # Page has events in 2 distinct sports -> forces ugr_ext_cand UNION CTE on Postgres
             s.add(
                 Event(

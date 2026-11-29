@@ -189,3 +189,8 @@ d23076ccf7f6d89ec2bcaeab539516176c29ec5c:ios/Bain Luck/BainLuckTests/SignOutDevi
 # #13081: synthetic placeholder JWT string in test_game_alerts_13081.py, not a credential.
 # Exact finding from gitleaks run 44588260488 on PR #13088; replaced in follow-up commit.
 3eebfd71abfd3e437ecf79da8dd8b4a7e63c3cd9:backend/tests/test_game_alerts_13081.py:jwt:53
+
+# #13573 / #13978: test sport key fixture string ("icehockey_nhl_s13573") in superseded commit 2a9d651ea6
+# (renamed to low-entropy "nhl_test" in follow-up commit); not a secret.
+# Exact finding from gitleaks run 46271026136 on PR #13978.
+2a9d651ea6bb99e2715ec06b88b9572b3c0646ca:backend/tests/integration/test_search_odds_enrichment_equivalence.py:generic-api-key:891
