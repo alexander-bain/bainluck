@@ -29,10 +29,10 @@ from urllib.parse import urlparse, urlunparse
 
 import asyncpg
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.models.models import Base, FuturesMarket, FuturesOutcome
+from app.models.models import Base, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
 from app.routes import golf as golf_route
 from app.utils.golf_blended_timeline import (
     GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
@@ -1745,4 +1745,200 @@ async def test_pg_finished_155_golfer_end_cap_peak_selection_and_range_play():
     assert stamps
     assert max(stamps) == settle_ts
     assert not any(ts > settle_ts for ts in stamps)
+
+
+async def test_pg_masters_recovery_and_index_explain_plans():
+    """#13426 finished-winner read recovery & indexed probe/pre-end plans on real PG."""
+    async with _isolated_pg_schema(include_market_tables=True) as session_factory:
+        async with session_factory() as db:
+            await db.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_futures_odds_snapshots_outcome_bookmaker_captured "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker, captured_at DESC)"
+                )
+            )
+            market = FuturesMarket(
+                id=9230484,
+                source="datagolf",
+                external_id="datagolf:pga:14:win",
+                name="Masters Tournament - Winner",
+                category="golf",
+                llm_sport_category="golf",
+                status="resolved",
+                mutually_exclusive=True,
+                commence_time=datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc),
+                resolution_date=datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc),
+                settled_at=datetime(2026, 4, 20, 12, 0, tzinfo=timezone.utc),
+                market_metadata={
+                    "tour": "pga",
+                    "datagolf_event_id": "14",
+                    "leaderboard_updated_at": "2026-04-19T22:22:00+00:00",
+                },
+            )
+            db.add(market)
+            await db.flush()
+
+            outcomes: list[FuturesOutcome] = []
+            names = ["Matt Fitzpatrick", "Rory McIlroy", "Scottie Scheffler"] + [
+                f"PGA Golfer {i:02d}" for i in range(1, 20)
+            ]
+            for idx, name in enumerate(names):
+                is_fitz = name == "Matt Fitzpatrick"
+                o = FuturesOutcome(
+                    id=5000 + idx,
+                    market_id=market.id,
+                    external_id=f"dg_{5000 + idx}",
+                    name=name,
+                    current_probability=1.0 if is_fitz else 0.0,
+                    opening_probability=0.09 if name == "Rory McIlroy" else 0.03,
+                    is_winner=True if is_fitz else False,
+                    resolution_source="leaderboard",
+                )
+                db.add(o)
+                outcomes.append(o)
+
+            rbc_only = FuturesOutcome(
+                id=5999,
+                market_id=market.id,
+                external_id="dg_5999",
+                name="RBC Only Golfer",
+                current_probability=0.0,
+                is_winner=False,
+                resolution_source="leaderboard",
+            )
+            db.add(rbc_only)
+            await db.flush()
+
+            snap_rows = []
+            base_ts = datetime(2026, 4, 6, 12, 0, tzinfo=timezone.utc)
+            for o in outcomes:
+                for step in range(60):
+                    snap_rows.append(
+                        {
+                            "outcome_id": o.id,
+                            "bookmaker": "datagolf_model",
+                            "probability": 0.06 if o.name == "Rory McIlroy" else 0.02,
+                            "captured_at": base_ts + timedelta(hours=step * 2),
+                        }
+                    )
+                snap_rows.append(
+                    {
+                        "outcome_id": o.id,
+                        "bookmaker": "datagolf_model",
+                        "probability": 1.0 if o.name == "Rory McIlroy" else 0.0,
+                        "captured_at": datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc),
+                    }
+                )
+                snap_rows.append(
+                    {
+                        "outcome_id": o.id,
+                        "bookmaker": "datagolf_model",
+                        "probability": 1.0 if o.name == "Matt Fitzpatrick" else 0.0,
+                        "captured_at": datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc),
+                    }
+                )
+            # Null captured_at row on stored winner must be ignored safely.
+            snap_rows.append(
+                {
+                    "outcome_id": outcomes[0].id,
+                    "bookmaker": "datagolf_model",
+                    "probability": 0.5,
+                    "captured_at": None,
+                }
+            )
+            snap_rows.append(
+                {
+                    "outcome_id": rbc_only.id,
+                    "bookmaker": "datagolf_model",
+                    "probability": 0.0,
+                    "captured_at": datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc),
+                }
+            )
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), snap_rows)
+            await db.commit()
+
+        async with session_factory() as db:
+            await _vacuum_analyze_current_schema(db)
+
+        async with session_factory() as db:
+            assert golf_route._is_postgresql_session(db) is True
+
+            payload = await golf_route.get_golf_tournament(
+                slug="the-masters",
+                db=db,
+                golf_data={
+                    "tournaments": [],
+                    "biggest_movers": [],
+                    "pga_schedule": [
+                        {
+                            "key": "masters_tournament",
+                            "name": "Masters Tournament",
+                            "tour": "pga",
+                            "status": "completed",
+                            "start_date": "2026-04-09",
+                            "end_date": "2026-04-12",
+                        }
+                    ],
+                },
+            )
+            assert payload["tournament"]["champion"] == "Rory McIlroy"
+            assert payload["golfers"][0]["name"] == "Rory McIlroy"
+            assert payload["golfers"][0]["probability"] == 1.0
+            assert payload["golfers"][0]["is_winner"] is True
+            by_name = {g["name"]: g for g in payload["golfers"]}
+            assert by_name["Matt Fitzpatrick"]["is_winner"] is False
+            assert by_name["Matt Fitzpatrick"]["probability"] == 0.0
+            assert "RBC Only Golfer" not in by_name
+
+            db.expire_all()
+            fitz_db = (
+                await db.execute(
+                    select(FuturesOutcome).where(FuturesOutcome.id == 5000)
+                )
+            ).scalar_one()
+            rory_db = (
+                await db.execute(
+                    select(FuturesOutcome).where(FuturesOutcome.id == 5001)
+                )
+            ).scalar_one()
+            assert fitz_db.is_winner is True
+            assert rory_db.is_winner is False
+
+            end_window = datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+            probe_plan_lines = [
+                r[0]
+                for r in (
+                    await db.execute(
+                        text(f"EXPLAIN (ANALYZE, BUFFERS) {golf_route._FINISHED_WINNER_PROBE_SQL.text}"),
+                        {
+                            "outcome_ids": [5000],
+                            "bookmaker": "datagolf_model",
+                            "end_window": end_window,
+                        },
+                    )
+                ).all()
+            ]
+            probe_plan = "\n".join(probe_plan_lines)
+            assert "ix_futures_odds_snapshots_outcome_bookmaker_captured" in probe_plan, probe_plan
+            assert "Seq Scan on futures_odds_snapshots" not in probe_plan, probe_plan
+            assert "Sort Key:" not in probe_plan, probe_plan
+
+            field_oids = [5000 + i for i in range(len(names))] + [5999]
+            field_plan_lines = [
+                r[0]
+                for r in (
+                    await db.execute(
+                        text(f"EXPLAIN (ANALYZE, BUFFERS) {golf_route._FINISHED_FIELD_PRE_END_SQL.text}"),
+                        {
+                            "outcome_ids": field_oids,
+                            "bookmaker": "datagolf_model",
+                            "end_window": end_window,
+                        },
+                    )
+                ).all()
+            ]
+            field_plan = "\n".join(field_plan_lines)
+            assert "ix_futures_odds_snapshots_outcome_bookmaker_captured" in field_plan, field_plan
+            assert "Seq Scan on futures_odds_snapshots" not in field_plan, field_plan
+            assert "Sort Key:" not in field_plan, field_plan
 
