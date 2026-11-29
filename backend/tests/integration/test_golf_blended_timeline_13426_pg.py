@@ -36,7 +36,9 @@ from app.models.models import Base, FuturesMarket, FuturesOutcome
 from app.routes import golf as golf_route
 from app.utils.golf_blended_timeline import (
     GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+    GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
     GOLF_TIMELINE_MAX_BUCKETS,
+    GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
     GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
     GOLF_TIMELINE_PROBE_BUCKET_CHUNK,
     GolfTimelineAbortedError,
@@ -420,6 +422,11 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
             explain_queries = [
                 ("Q1_latest", golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": outcome_ids}),
                 (
+                    "Q1b_latest_capped",
+                    golf_route._TIMELINE_LATEST_CAPPED_SQL.text,
+                    {"outcome_ids": outcome_ids, "end_cap": finish},
+                ),
+                (
                     "Q2_first",
                     golf_route._TIMELINE_FIRST_SQL.text,
                     {"outcome_ids": outcome_ids, "window_floor": window_floor, "read_anchor": finish},
@@ -435,12 +442,13 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
                     },
                 ),
                 (
-                    "Q3_probe_play",
-                    golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
+                    "Q3_range_play",
+                    golf_route._TIMELINE_RANGE_PLAY_SQL.text,
                     {
                         "outcome_ids": outcome_ids,
-                        "eval_ats": play_eval_ats[:GOLF_TIMELINE_PROBE_BUCKET_CHUNK],
-                        "min_fresh_floor": min_fresh_floor,
+                        "range_start": max(calc_cutoff, play_start),
+                        "range_end": finish,
+                        "step_s": float(GOLF_TIMELINE_PLAY_BUCKET_SECONDS),
                         "max_rows": 100000,
                     },
                 ),
@@ -452,17 +460,26 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
                 ]
                 plan_text = "\n".join(plan_lines)
                 assert "idx_fos_outcome_captured" in plan_text, plan_text
-                assert "Seq Scan" not in plan_text, plan_text
-                if qname == "Q1_latest":
+                if qname in ("Q1_latest", "Q1b_latest_capped"):
+                    assert "Seq Scan" not in plan_text, plan_text
                     assert "Index Only Scan Backward using idx_fos_outcome_captured" in plan_text, plan_text
                     assert "ix_futures_odds_snapshots_captured_at" not in plan_text, plan_text
                 elif qname == "Q2_first":
+                    assert "Seq Scan" not in plan_text, plan_text
                     assert "Index Only Scan using idx_fos_outcome_captured" in plan_text, plan_text
                     assert "ix_futures_odds_snapshots_captured_at" not in plan_text, plan_text
+                elif qname == "Q3_range_play":
+                    assert "Seq Scan" not in plan_text, plan_text
+                    picked_plan_text = plan_text.split("\n  ->  Sort", 1)[0].split("\n  ->  Nested Loop", 1)[0]
+                    assert "Index Only Scan using idx_fos_outcome_captured" in picked_plan_text, plan_text
+                    assert "Heap Fetches: 0" in picked_plan_text, plan_text
+                    assert "ix_futures_odds_snapshots_captured_at" not in picked_plan_text, plan_text
+                    assert "ix_futures_odds_snapshots_outcome_id" not in picked_plan_text, plan_text
                 else:
-                    probed_plan_text = plan_text.split("\n  ->  Nested Loop", 1)[0]
+                    probed_plan_text = plan_text.split("\n  ->  Sort", 1)[0].split("\n  ->  Nested Loop", 1)[0]
                     assert "Index Only Scan Backward using idx_fos_outcome_captured" in probed_plan_text, plan_text
                     assert "Heap Fetches: 0" in probed_plan_text, plan_text
+                    assert "Seq Scan" not in probed_plan_text, plan_text
                     assert "ix_futures_odds_snapshots_captured_at" not in probed_plan_text, plan_text
 
             async def _never_disconnected() -> bool:
@@ -957,10 +974,11 @@ async def test_pg_production_not_null_index_only_backward_and_null_captured_at()
                 ).all()
             ]
             plan_text = "\n".join(plan_lines)
-            probed_plan_text = plan_text.split("\n  ->  Nested Loop", 1)[0]
+            probed_plan_text = plan_text.split("\n  ->  Sort", 1)[0].split("\n  ->  Nested Loop", 1)[0]
             assert "Index Only Scan Backward using idx_fos_outcome_captured" in probed_plan_text, plan_text
             assert "Heap Fetches: 0" in probed_plan_text, plan_text
             assert "Seq Scan" not in probed_plan_text, plan_text
+            assert "ix_futures_odds_snapshots_captured_at" not in probed_plan_text, plan_text
 
 
 async def test_pg_large_field_drawn_only_and_anchors_match_oracle_with_sunday_surge():
@@ -1094,7 +1112,7 @@ async def test_pg_large_field_drawn_only_and_anchors_match_oracle_with_sunday_su
     assert "latest" in stmt_names
     assert "first" in stmt_names
     assert "probe_anchors" in stmt_names
-    assert any(n.startswith("probe_play") for n in stmt_names)
+    assert "range_play" in stmt_names
     assert len(anchor_eval_ats) == GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
     assert drawn_readings and {r.outcome_id for r in drawn_readings}.issubset(set(drawn_ids))
     assert anchor_readings and {r.outcome_id for r in anchor_readings}.issubset(set(rest_ids))
@@ -1358,7 +1376,21 @@ async def test_pg_fast_tournament_resolver_prefers_winner_markets_and_resolves_o
                     FuturesOutcome(id=50041, external_id="c1", name="Maverick McNealy", current_probability=0.75),
                 ],
             )
-            db.add_all([m_masters_win, m_masters_top5, m_rsm_win, m_rsm_cut])
+            m_fm_win = FuturesMarket(
+                id=5005,
+                source="kalshi",
+                external_id="KXPGATOUR-FM26",
+                name="FM Championship Winner",
+                llm_sport_category="golf",
+                status="resolved",
+                mutually_exclusive=True,
+                resolution_date=datetime(2026, 8, 30, 22, 0, tzinfo=timezone.utc),
+                outcomes=[
+                    FuturesOutcome(id=50051, external_id="f1", name="Miranda Wang", current_probability=0.99, is_winner=True),
+                    FuturesOutcome(id=50052, external_id="f2", name="Jeeno Thitikul", current_probability=0.01, is_winner=False),
+                ],
+            )
+            db.add_all([m_masters_win, m_masters_top5, m_rsm_win, m_rsm_cut, m_fm_win])
             await db.commit()
 
         async def _never_disconnected() -> bool:
@@ -1379,7 +1411,12 @@ async def test_pg_fast_tournament_resolver_prefers_winner_markets_and_resolves_o
             assert tourn_open is not None
             assert comp_open is False
             assert set(preloaded_open.keys()) == {5001}
-            assert [s[0] for s in stmt_open] == ["set_timeout", "lookup_ident", "lookup_schedule", "lookup_markets"]
+            assert [s[0] for s in stmt_open] == [
+                "set_timeout",
+                "lookup_schedule",
+                "lookup_ident_narrow",
+                "lookup_markets",
+            ]
 
         async with session_factory() as db:
             stmt_closed: list[tuple[str, int | str, float]] = []
@@ -1396,4 +1433,316 @@ async def test_pg_fast_tournament_resolver_prefers_winner_markets_and_resolves_o
             assert tourn_closed is not None
             assert comp_closed is True
             assert set(preloaded_closed.keys()) == {5003}
-            assert [s[0] for s in stmt_closed] == ["set_timeout", "lookup_ident", "lookup_schedule", "lookup_markets"]
+            assert [s[0] for s in stmt_closed] == [
+                "set_timeout",
+                "lookup_schedule",
+                "lookup_ident_narrow",
+                "lookup_markets",
+            ]
+
+        async with session_factory() as db:
+            stmt_fm: list[tuple[str, int | str, float]] = []
+            active_fm: dict = {}
+            tourn_fm, preloaded_fm, comp_fm = await golf_route._resolve_timeline_tournament_fast(
+                "fm-championship",
+                db,
+                now=now + timedelta(days=30),
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disconnected,
+                stmt_log=stmt_fm,
+                active_stmt=active_fm,
+            )
+            assert tourn_fm is not None
+            assert comp_fm is True
+            assert set(preloaded_fm.keys()) == {5005}
+            assert [s[0] for s in stmt_fm] == [
+                "set_timeout",
+                "lookup_schedule",
+                "lookup_ident",
+                "lookup_markets",
+            ]
+
+        monkeypatch.setattr(
+            golf_route,
+            "_timeline_slug_name_patterns",
+            lambda _s, _sbk: ["%nonexistent_sentinel%"],
+        )
+        async with session_factory() as db:
+            stmt_fb: list[tuple[str, int | str, float]] = []
+            active_fb: dict = {}
+            tourn_fb, preloaded_fb, comp_fb = await golf_route._resolve_timeline_tournament_fast(
+                "the-rsm-classic",
+                db,
+                now=now + timedelta(days=30),
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disconnected,
+                stmt_log=stmt_fb,
+                active_stmt=active_fb,
+            )
+            assert tourn_fb is not None
+            assert comp_fb is True
+            assert set(preloaded_fb.keys()) == {5003}
+            assert [s[0] for s in stmt_fb] == [
+                "set_timeout",
+                "lookup_schedule",
+                "lookup_ident_narrow",
+                "lookup_ident",
+                "lookup_markets",
+            ]
+
+
+async def test_pg_finished_155_golfer_end_cap_peak_selection_and_range_play():
+    """Real-PG finished 155-golfer test: latest_capped blocks post-end contamination, 10-anchor probe picks peak contenders, range_play loads 15m play ticks, and flatlined tail is trimmed."""
+    names = [
+        "Marco Winner",
+        "A.J. Ewart",
+        "Aaron Wise",
+        "Adam Hadwin",
+        "Ben Griffin",
+        "Billy Horschel",
+        "Brian Harman",
+        "Cameron Young",
+        "Chris Kirk",
+        "Corey Conners",
+        "Xander Leader",
+        "Zach Contender",
+        "Tommy Runnerup",
+        "Viktor Mover",
+    ]
+    names.extend(f"Zzz Field {i:03d}" for i in range(1, 155 - len(names) + 1))
+    assert len(names) == 155
+
+    dg_outs = []
+    kal_outs = []
+    settled_golfers = []
+    for idx, name in enumerate(names):
+        settled_p = 1.0 if idx == 0 else 0.0
+        dg_outs.append(_outcome(10_000 + idx, name, settled_p))
+        kal_outs.append(
+            _outcome(
+                20_000 + idx,
+                name,
+                settled_p,
+                bid=settled_p,
+                ask=settled_p,
+            )
+        )
+        settled_golfers.append({"name": name, "probability": settled_p, "won": idx == 0})
+
+    m_dg = _market(6101, "datagolf", "datagolf:pga:rsm:win", dg_outs)
+    m_kal = _market(6102, "kalshi", "KXPGATOUR-RSM25", kal_outs)
+    m_dg.status = "resolved"
+    m_kal.status = "resolved"
+    m_dg.resolution_date = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
+    m_kal.resolution_date = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
+    markets = [detach_winner_market(m_dg), detach_winner_market(m_kal)]
+
+    commence = datetime(2026, 11, 19, 13, 0, tzinfo=timezone.utc)
+    end_day_start = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
+    settle_ts = datetime(2026, 11, 22, 21, 0, tzinfo=timezone.utc)
+    end_cap_dt = end_day_start + timedelta(hours=29)  # 2026-11-23 05:00Z
+    query_now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+
+    tourn_meta = {
+        "key": "rsm_classic",
+        "name": "The RSM Classic",
+        "start_date": "2026-11-19",
+        "end_date": "2026-11-22",
+        "schedule_status": "completed",
+        "commence_time": commence.isoformat(),
+    }
+    resolved_cap, resolved_day = golf_route._resolve_golf_timeline_end_cap(
+        tourn_meta, markets, commence_dt=commence, is_completed=True
+    )
+    assert resolved_cap == end_cap_dt
+    assert resolved_day == end_day_start
+
+    db_rows: list[tuple[int, str, float, float | None, float | None, datetime, datetime]] = []
+
+    def _add_tick(ts: datetime, probs_by_name: dict[str, float]) -> None:
+        val = ts + timedelta(hours=4)
+        for idx, name in enumerate(names):
+            p = probs_by_name[name]
+            db_rows.append((dg_outs[idx].id, "datagolf", p, None, None, ts, val))
+            db_rows.append(
+                (
+                    kal_outs[idx].id,
+                    "kalshi",
+                    p,
+                    round(max(0.001, p - 0.005), 4),
+                    round(min(0.999, p + 0.005), 4),
+                    ts,
+                    val,
+                )
+            )
+
+    def _dist(weights_special: dict[str, float]) -> dict[str, float]:
+        used = sum(weights_special.values())
+        rem = max(0.0, 1.0 - used)
+        rest_count = len(names) - len(weights_special)
+        per_rest = rem / max(1, rest_count)
+        return {name: weights_special.get(name, per_rest) for name in names}
+
+    # Pre-tee opening tick
+    _add_tick(
+        commence - timedelta(hours=12),
+        _dist({"Xander Leader": 0.14, "Zach Contender": 0.11, "Tommy Runnerup": 0.09, "Viktor Mover": 0.08, "Marco Winner": 0.07}),
+    )
+    # 15m play ticks up to settle_ts, with mid-tournament peak for Xander/Zach/Tommy/Viktor, then Marco surge
+    t = commence
+    while t < settle_ts:
+        frac = (t - commence).total_seconds() / (settle_ts - commence).total_seconds()
+        if 0.35 <= frac <= 0.55:
+            w = {"Xander Leader": 0.38, "Zach Contender": 0.26, "Tommy Runnerup": 0.15, "Viktor Mover": 0.14, "Marco Winner": 0.06}
+        elif frac > 0.75:
+            w = {"Marco Winner": 0.70, "Xander Leader": 0.10, "Zach Contender": 0.05, "Tommy Runnerup": 0.03, "Viktor Mover": 0.02}
+        else:
+            w = {"Xander Leader": 0.18, "Zach Contender": 0.13, "Tommy Runnerup": 0.10, "Viktor Mover": 0.08, "Marco Winner": 0.07}
+        _add_tick(t, _dist(w))
+        t += timedelta(minutes=15)
+
+    # Settled >=99% victory tick + 4h of trailing flatlined 15m ticks (should be trimmed back to settle_ts)
+    t_flat = settle_ts
+    while t_flat <= settle_ts + timedelta(hours=4):
+        w_settled = {"Marco Winner": 0.995}
+        _add_tick(t_flat, _dist(w_settled))
+        t_flat += timedelta(minutes=15)
+
+    # Post-tournament DataGolf next-week contamination (Nov 27) — must be excluded by end_cap_dt
+    _add_tick(
+        end_cap_dt + timedelta(days=4),
+        _dist({"A.J. Ewart": 0.55, "Aaron Wise": 0.25, "Marco Winner": 0.01}),
+    )
+
+    all_outcome_ids = [o.id for m in markets for o in m.outcomes]
+    plain_entry = {
+        "key": "rsm_classic",
+        "name": "The RSM Classic",
+        "market_ids": [6101, 6102],
+        "market_sources": ["datagolf", "kalshi"],
+        "golfers": settled_golfers[:50],
+        "_all_golfers": settled_golfers,
+    }
+
+    async with _isolated_pg_schema(prob_not_null=True) as session_factory:
+        async with session_factory() as db:
+            await _seed_rows(db, db_rows)
+            await db.commit()
+            await _vacuum_analyze_current_schema(db)
+
+        async with session_factory() as db:
+            async def _never_disconnected() -> bool:
+                return False
+
+            stmt_log: list[tuple[str, int | str, float]] = []
+            anchor_eval_ats: list[datetime] = []
+            anchor_readings: list[SnapshotReading] = []
+            selected_drawn: list[int] = []
+            precomputed_anchors: list[golf_route._TimelineAnchorSummary] = []
+
+            def _select_drawn(a_ats: list[datetime], a_rds: list[SnapshotReading]) -> tuple[list[int], list[int]]:
+                peak_probs: dict[str, float] = {}
+                golf_route.compute_golf_anchor_summaries(
+                    "rsm_classic",
+                    markets,
+                    a_ats,
+                    [],
+                    a_rds,
+                    [],
+                    max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                    peak_probs_out=peak_probs,
+                    peak_floor=commence - timedelta(hours=24),
+                )
+                ranked = golf_route._rank_golfers_by_peak(settled_golfers, peak_probs)
+                plain_entry["_all_golfers"] = ranked
+                plain_entry["golfers"] = ranked
+                d_ids, r_ids = select_drawn_outcome_ids(
+                    markets,
+                    ranked,
+                    top=5,
+                    match_key_fn=golf_route._match_key,
+                    is_team_side_fn=golf_route.is_team_side_name,
+                    canonical_team_fn=golf_route.canonical_team_side_name,
+                    is_prop_outcome_fn=golf_route.is_prop_outcome,
+                )
+                selected_drawn[:] = d_ids
+                d_set = set(d_ids)
+                precomputed_anchors[:] = golf_route.compute_golf_anchor_summaries(
+                    "rsm_classic",
+                    markets,
+                    a_ats,
+                    [r for r in a_rds if r.outcome_id in d_set],
+                    [r for r in a_rds if r.outcome_id not in d_set],
+                    d_ids,
+                    max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                )
+                return d_ids, r_ids
+
+            readings, pg_first_ts = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=all_outcome_ids,
+                now=query_now,
+                is_completed=True,
+                hours=168,
+                full_range=True,
+                commence_dt=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 20.0,
+                is_disconnected=_never_disconnected,
+                stmt_log=stmt_log,
+                anchor_eval_ats_out=anchor_eval_ats,
+                anchor_readings_out=anchor_readings,
+                end_cap_dt=end_cap_dt,
+                finished_select_drawn_fn=_select_drawn,
+            )
+
+    stmt_names = [s[0] for s in stmt_log]
+    assert "latest_capped" in stmt_names
+    assert "probe_anchors" in stmt_names
+    assert "range_play" in stmt_names
+    assert len(anchor_eval_ats) == GOLF_TIMELINE_FINISHED_ANCHOR_COUNT == 10
+    assert len(selected_drawn) == 10  # top 5 golfers * 2 sources
+    assert all(r.captured_at <= end_cap_dt for r in readings)
+
+    evaluator_drawn = golf_route.prepare_golf_timeline_evaluator(
+        "rsm_classic",
+        markets,
+        anchor_summaries=precomputed_anchors,
+        drawn_outcome_ids=selected_drawn,
+    )
+    payload = build_golf_blended_timeline(
+        "rsm_classic",
+        markets,
+        plain_entry,
+        readings,
+        evaluate_bucket=evaluator_drawn,
+        match_key_fn=golf_route._match_key,
+        top=5,
+        hours=168,
+        full_range=True,
+        commence_time=commence,
+        is_live=False,
+        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+        now=query_now,
+        window_first_snap_at=pg_first_ts,
+        pass_eval_at=True,
+        series_end_cap=end_cap_dt,
+        rank_by_peak=True,
+        trim_settled_after=end_day_start,
+    )
+    top_names = [o["name"] for o in payload["outcomes"] if o["name"] != "Field"]
+    assert top_names == [
+        "Marco Winner",
+        "Xander Leader",
+        "Zach Contender",
+        "Tommy Runnerup",
+        "Viktor Mover",
+    ]
+    assert "A.J. Ewart" not in top_names
+    assert "Aaron Wise" not in top_names
+    stamps = [datetime.fromisoformat(pt["timestamp"]) for pt in payload["timeline"]]
+    assert stamps
+    assert max(stamps) == settle_ts
+    assert not any(ts > settle_ts for ts in stamps)
+

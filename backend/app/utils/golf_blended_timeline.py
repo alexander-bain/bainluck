@@ -50,7 +50,7 @@ GOLF_TIMELINE_FULL_MAX_DAYS = 90
 GOLF_TIMELINE_FULL_MAX_HOURS = GOLF_TIMELINE_FULL_MAX_DAYS * 24  # 2160h
 GOLF_TIMELINE_MAX_BUCKETS = 240
 GOLF_TIMELINE_PLAY_BUCKET_SECONDS = 900
-GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS = 120
+GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS = 36
 GOLF_TIMELINE_MAX_PLAY_DAYS = 7
 
 GOLF_TIMELINE_BUILD_BUDGET_S = 10.0
@@ -60,8 +60,9 @@ GOLF_TIMELINE_MAX_SQL_ROWS = 350_000
 GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT = 45
 GOLF_TIMELINE_PROBE_BUCKET_CHUNK = 192
 GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT = 6
+GOLF_TIMELINE_FINISHED_ANCHOR_COUNT = 10
 
-GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v3:"
+GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v4:"
 GOLF_TIMELINE_CACHE_TTL_LIVE_S = 120
 GOLF_TIMELINE_CACHE_TTL_IDLE_S = 600
 GOLF_TIMELINE_CACHE_TTL_COMPLETED_S = 3600
@@ -824,6 +825,45 @@ def _plan_eval_points(
     return pre_points + play_points, bucket_seconds
 
 
+def trim_finished_settled_tail(
+    timeline: list[dict],
+    *,
+    end_day_start: datetime | None,
+) -> list[dict]:
+    """Drop post-victory flatlined ticks (>=99% settled unchanged) on/after ``end_day_start``."""
+    if end_day_start is None or len(timeline) < 2:
+        return timeline
+    end_floor = _ensure_utc(end_day_start)
+    while len(timeline) >= 2:
+        last_pt = timeline[-1]
+        prev_pt = timeline[-2]
+        try:
+            last_ts = _ensure_utc(datetime.fromisoformat(str(last_pt["timestamp"])))
+        except (ValueError, TypeError, KeyError):
+            break
+        if last_ts < end_floor:
+            break
+        o_last = {k: float(v) for k, v in (last_pt.get("outcomes") or {}).items() if k != "Field"}
+        o_prev = {k: float(v) for k, v in (prev_pt.get("outcomes") or {}).items() if k != "Field"}
+        if not o_last or not o_prev:
+            break
+        k_last, p_last = max(o_last.items(), key=lambda kv: kv[1])
+        k_prev, p_prev = max(o_prev.items(), key=lambda kv: kv[1])
+        if p_last < 0.99 or p_prev < 0.99 or k_last != k_prev:
+            break
+        all_last = last_pt.get("outcomes") or {}
+        all_prev = prev_pt.get("outcomes") or {}
+        max_delta = max(
+            (abs(float(all_last.get(k, 0.0)) - float(all_prev.get(k, 0.0))) for k in set(all_last) | set(all_prev)),
+            default=0.0,
+        )
+        if max_delta <= 0.005:
+            timeline.pop()
+        else:
+            break
+    return timeline
+
+
 def build_golf_blended_timeline(
     tourn_key: str,
     winner_markets: Sequence[DetachedMarket | Any],
@@ -853,6 +893,9 @@ def build_golf_blended_timeline(
     deadline_monotonic: float | None = None,
     window_first_snap_at: datetime | None = None,
     pass_eval_at: bool = False,
+    series_end_cap: datetime | None = None,
+    rank_by_peak: bool = False,
+    trim_settled_after: datetime | None = None,
 ) -> dict:
     """Build a ``ProbabilityTimelineResponse``-shaped blended golf history.
 
@@ -874,6 +917,7 @@ def build_golf_blended_timeline(
 
     _check_abort(cancel_event, deadline_monotonic)
     ref_now = _ensure_utc(now or datetime.now(timezone.utc))
+    cap_utc = _ensure_utc(series_end_cap) if series_end_cap is not None else None
 
     valid_snaps: list[SnapshotReading] = []
     for idx, s in enumerate(snapshots):
@@ -883,6 +927,8 @@ def build_golf_blended_timeline(
             continue
         cap = s.captured_at if s.captured_at.tzinfo is timezone.utc else _ensure_utc(s.captured_at)
         if cap > ref_now:
+            continue
+        if cap_utc is not None and cap > cap_utc:
             continue
         val_until = (
             s.valid_until
@@ -950,14 +996,50 @@ def build_golf_blended_timeline(
     )
 
     current_golfers = list(current_entry.get("_all_golfers") or current_entry.get("golfers") or [])
-    top_golfers = current_golfers[:top]
-    top_name_by_key: dict[str, str] = {}
-    for g in top_golfers:
-        mk = match_key_fn(g.get("name") or "")
-        if mk:
-            top_name_by_key[sys.intern(mk)] = g["name"]
-
     current_normalized = _is_field_normalized(dict(current_entry))
+
+    def _project_top(golfers_seq: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], dict[str, str]]:
+        chosen = list(golfers_seq[:top])
+        mapping: dict[str, str] = {}
+        for g in chosen:
+            mk = match_key_fn(g.get("name") or "")
+            if mk:
+                mapping[sys.intern(mk)] = str(g["name"])
+        return chosen, mapping
+
+    def _emit_bucket_point(
+        bucket_at: datetime,
+        pairs: tuple[tuple[str, float], ...],
+        overflow: float,
+        hist_count: int,
+    ) -> None:
+        outcomes_map: dict[str, float] = {}
+        field_prob = overflow
+        for mk, prob in pairs:
+            canonical = top_name_by_key.get(mk)
+            if canonical is not None:
+                outcomes_map[canonical] = round(prob, 6)
+            else:
+                field_prob += prob
+
+        if len(current_golfers) > top and (field_prob > 0 or len(top_name_by_key) < hist_count):
+            outcomes_map["Field"] = round(min(field_prob, 1.0), 6)
+
+        if outcomes_map:
+            timeline.append({
+                "timestamp": bucket_at.isoformat(),
+                "outcomes": outcomes_map,
+            })
+
+    top_golfers, top_name_by_key = _project_top(current_golfers)
+    peak_floor = (
+        (_ensure_utc(commence_time) - timedelta(hours=24))
+        if commence_time is not None
+        else cutoff
+    )
+    peak_by_mk_window: dict[str, float] = {}
+    peak_by_mk_all: dict[str, float] = {}
+    raw_buckets: list[tuple[datetime, tuple[tuple[str, float], ...], float, int]] = []
 
     timeline: list[dict] = []
     evaluated_count = 0
@@ -1031,23 +1113,36 @@ def build_golf_blended_timeline(
             if pairs is None:
                 continue
 
-            outcomes_map: dict[str, float] = {}
-            field_prob = overflow
-            for mk, prob in pairs:
-                canonical = top_name_by_key.get(mk)
-                if canonical is not None:
-                    outcomes_map[canonical] = round(prob, 6)
-                else:
-                    field_prob += prob
+            if rank_by_peak:
+                raw_buckets.append((bucket_at, pairs, overflow, hist_count))
+                in_peak_win = bucket_at >= peak_floor
+                for mk, prob in pairs:
+                    p_val = float(prob)
+                    if p_val > peak_by_mk_all.get(mk, 0.0):
+                        peak_by_mk_all[mk] = p_val
+                    if in_peak_win and p_val > peak_by_mk_window.get(mk, 0.0):
+                        peak_by_mk_window[mk] = p_val
+                continue
 
-            if len(current_golfers) > top and (field_prob > 0 or len(top_name_by_key) < hist_count):
-                outcomes_map["Field"] = round(min(field_prob, 1.0), 6)
+            _emit_bucket_point(bucket_at, pairs, overflow, hist_count)
 
-            if outcomes_map:
-                timeline.append({
-                    "timestamp": bucket_at.isoformat(),
-                    "outcomes": outcomes_map,
-                })
+        if rank_by_peak and raw_buckets:
+            peaks = peak_by_mk_window or peak_by_mk_all
+            current_golfers = sorted(
+                current_golfers,
+                key=lambda g: (
+                    -peaks.get(match_key_fn(g.get("name") or ""), 0.0),
+                    -(float(g["probability"]) if g.get("probability") is not None else 0.0),
+                    -(float(g["opening_probability"]) if g.get("opening_probability") is not None else 0.0),
+                    str(g.get("name") or ""),
+                ),
+            )
+            top_golfers, top_name_by_key = _project_top(current_golfers)
+            for bucket_at, pairs, overflow, hist_count in raw_buckets:
+                _emit_bucket_point(bucket_at, pairs, overflow, hist_count)
+
+    if trim_settled_after is not None:
+        timeline = trim_finished_settled_tail(timeline, end_day_start=trim_settled_after)
 
     if build_stats is not None:
         build_stats["evaluated"] = evaluated_count
