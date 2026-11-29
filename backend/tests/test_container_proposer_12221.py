@@ -2129,3 +2129,166 @@ def test_territorial_acquire_countdown_and_mixed_scoreboard_headings_12221():
     store = merge_preview_store(None, [res_e["page"]], now=REF_NOW, ranked_audit=fake_audit)
     assert len(store["ranked_audit"]) == 25
     assert store["ranked_audit"][0]["refusal_reason"] == "refused_core_already_in_public_set"
+
+
+def test_numeric_rungs_and_supermajority_kicker_rules_12221():
+    from app.utils.kit_container_page_builder import (
+        _build_plain_bar_stack_section,
+        _numeric_rung_sort_key,
+        resolve_kicker,
+    )
+
+    def _row_labels_and_bold(sec: dict) -> tuple[list[str], list[str]]:
+        labels: list[str] = []
+        bolded: list[str] = []
+        for item in sec["body"]["items"]:
+            word_mk = next(mk for mk in item["marks"] if mk.get("mark") == "word")
+            labels.append(str(word_mk["text"]))
+            if word_mk.get("bold"):
+                bolded.append(str(word_mk["text"]))
+        return labels, bolded
+
+    def _audit_single_section(sec: dict, mkt: dict) -> list[str]:
+        page = {
+            "slug": "test-page",
+            "title": "Apex Widget",
+            "kicker": "MARKETS",
+            "sections": [sec],
+        }
+        return audit_container_page_invariants(page, markets_by_id={mkt["id"]: mkt})
+
+    # 1. Integer count rungs ("4", "5", "6", "7+") must sort numerically, not by probability.
+    count_mkt = _multi(
+        98101,
+        "How many Apex launches will happen by December 31?",
+        {"4": 72.0, "5": 12.0, "7+": 9.0, "6": 7.0},
+        category="tech",
+    )
+    sec_counts = _build_plain_bar_stack_section(
+        "apex-widget",
+        "TECH",
+        [count_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Apex Widget",
+    )
+    assert sec_counts is not None
+    labels, bolded = _row_labels_and_bold(sec_counts)
+    assert labels == ["4", "5", "6", "7+"], labels
+    assert bolded == ["4"], bolded
+    assert "4" in sec_counts["stat_caption"] and "72%" in sec_counts["stat_caption"]
+    assert sec_counts["kicker"].endswith("· RANGE")
+    assert _audit_single_section(sec_counts, count_mkt) == []
+
+    # 2. Percentage range buckets ("5–15%", "15–25%", "25–35%", "35%+") sort ascending.
+    range_mkt = _multi(
+        98102,
+        "Orchard tariff rate on Maple on December 31, 2026?",
+        {"5–15%": 91.0, "15–25%": 5.0, "35%+": 2.0, "25–35%": 1.0},
+        category="economics",
+    )
+    sec_ranges = _build_plain_bar_stack_section(
+        "orchard-policy",
+        "ECONOMICS",
+        [range_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Orchard Policy",
+    )
+    assert sec_ranges is not None
+    labels_r, bolded_r = _row_labels_and_bold(sec_ranges)
+    assert labels_r == ["5–15%", "15–25%", "25–35%", "35%+"], labels_r
+    assert bolded_r == ["5–15%"], bolded_r
+    assert sec_ranges["kicker"].endswith("· RANGE")
+    assert _audit_single_section(sec_ranges, range_mkt) == []
+
+    # 3. Middle-rung leader keeps ascending rung order while bolding & captioning the true leader.
+    mid_lead_mkt = _multi(
+        98103,
+        "Orchard tariff rate on Elm on December 31, 2026?",
+        {"15–25%": 55.0, "5–15%": 25.0, "35%+": 12.0, "25–35%": 8.0},
+        category="economics",
+    )
+    sec_mid = _build_plain_bar_stack_section(
+        "orchard-policy",
+        "ECONOMICS",
+        [mid_lead_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Orchard Policy",
+    )
+    assert sec_mid is not None
+    labels_m, bolded_m = _row_labels_and_bold(sec_mid)
+    assert labels_m == ["5–15%", "15–25%", "25–35%", "35%+"], labels_m
+    assert bolded_m == ["15–25%"], bolded_m
+    assert "15–25%" in sec_mid["stat_caption"] and "55%" in sec_mid["stat_caption"]
+    assert sec_mid["kicker"].endswith("· RANGE")
+    assert _audit_single_section(sec_mid, mid_lead_mkt) == []
+
+    # 4. Invariant auditor catches out-of-order numeric rungs on plain_bar_stack sections.
+    bad_count_sec = {
+        **sec_counts,
+        "body": {
+            **sec_counts["body"],
+            "items": [sec_counts["body"]["items"][i] for i in (0, 1, 3, 2)],
+        },
+    }
+    bad_count_v = _audit_single_section(bad_count_sec, count_mkt)
+    assert any("numeric rung order is not ascending" in v for v in bad_count_v), bad_count_v
+
+    bad_range_sec = {
+        **sec_ranges,
+        "body": {
+            **sec_ranges["body"],
+            "items": [sec_ranges["body"]["items"][i] for i in (0, 1, 3, 2)],
+        },
+    }
+    bad_range_v = _audit_single_section(bad_range_sec, range_mkt)
+    assert any("numeric rung order is not ascending" in v for v in bad_range_v), bad_range_v
+
+    # 5. Additional numeric rung forms sort monotonically while alphanumeric contenders reject.
+    for sample in (
+        ["<$50k", "$50k–$100k", "$100k+"],
+        ["Under 5", "5–10", "Over 10"],
+        ["5 or fewer", "6", "7 or more"],
+        ["-10°F", "-5°F to 0°F", "5°F+"],
+    ):
+        parsed = [_numeric_rung_sort_key(lbl) for lbl in sample]
+        assert all(k is not None for k in parsed), sample
+        assert parsed == sorted(parsed), sample
+    for non_rung in ("Model-5", "49ers", "Cobalt Chip", "B300", "2026-12-31"):
+        assert _numeric_rung_sort_key(non_rung) is None, non_rung
+
+    # 6. Non-numeric contenders preserve descending probability order and "· RACE" kicker.
+    race_mkt = _multi(
+        98104,
+        "Which flagship release ships first in 2027?",
+        {"Model-5": 41.0, "49ers": 32.0, "Cobalt Chip": 27.0},
+        category="tech",
+    )
+    sec_race = _build_plain_bar_stack_section(
+        "flagship-race",
+        "TECH",
+        [race_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Flagship Release",
+    )
+    assert sec_race is not None
+    labels_race, bolded_race = _row_labels_and_bold(sec_race)
+    assert labels_race == ["Model-5", "49ers", "Cobalt Chip"], labels_race
+    assert bolded_race == ["Model-5"], bolded_race
+    assert sec_race["kicker"].endswith("· RACE")
+    assert _audit_single_section(sec_race, race_mkt) == []
+
+    # 7. resolve_kicker requires a strict >= 2/3 supermajority with no top tie.
+    def _cats(*cats: str) -> list[dict]:
+        return [{"id": i, "category": c, "llm_sport_category": c} for i, c in enumerate(cats, 1)]
+
+    assert resolve_kicker(_cats("politics", "politics", "tech", "tech")) == "MARKETS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "tech", "tech", "tech")) == "MARKETS"
+    assert resolve_kicker(_cats("tech", "tech", "politics", "politics", "economics", "health")) == "MARKETS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "tech", "tech", "economics")) == "MARKETS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "politics", "politics", "tech")) == "POLITICS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "politics", "tech", "tech")) == "POLITICS"
+    assert resolve_kicker(_cats("tech", "tech", "tech")) == "TECH"
