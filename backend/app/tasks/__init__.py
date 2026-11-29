@@ -1880,7 +1880,7 @@ def backfill_thin_event_charts(self, limit: int = 90):
 )
 def materialize_finished_event_charts(self, event_ids=None, limit=None):
     """#13606 Part 1: persist complete finished `"all"` `/history` payloads in durable storage."""
-    from app.services.database import get_task_session
+    from app.tasks.base import get_task_session
     from app.services.finished_event_history import materialize_finished_event_charts_async
 
     return _tracked_run(

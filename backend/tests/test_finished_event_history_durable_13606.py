@@ -1202,3 +1202,56 @@ def test_omit_pre_kickoff_points_preserve_range_all_counts():
         espn_history=[],
     )
     assert meta_trimmed["kalshi"]["snapshot_count"] == 2
+
+
+def test_materialize_finished_event_charts_task_runs_and_resolves_imports(monkeypatch):
+    """#13989: run the Celery task body itself so bad deferred imports fail in CI."""
+    import asyncio
+    import ast
+    import importlib
+    import inspect
+    import textwrap
+
+    import app.tasks as tasks_mod
+    from app.tasks.base import get_task_session as base_get_task_session
+
+    captured: dict = {}
+
+    async def _fake_async(session_factory, *, event_ids=None, limit=None):
+        captured["session_factory"] = session_factory
+        captured["event_ids"] = event_ids
+        captured["limit"] = limit
+        return {"status": "ok", "processed": 2, "written": 2}
+
+    def _run_coro(name: str, coro):
+        captured["task_name"] = name
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+    monkeypatch.setattr(feh, "materialize_finished_event_charts_async", _fake_async)
+    monkeypatch.setattr(tasks_mod, "_tracked_run", _run_coro)
+
+    res = tasks_mod.materialize_finished_event_charts.run(event_ids=[136061], limit=5)
+    assert res == {"status": "ok", "processed": 2, "written": 2}
+    assert captured["task_name"] == "materialize_finished_event_charts"
+    assert captured["session_factory"] is base_get_task_session
+    assert captured["event_ids"] == [136061]
+    assert captured["limit"] == 5
+
+    # Also verify every deferred ImportFrom in the task wrapper resolves cleanly.
+    src = textwrap.dedent(inspect.getsource(tasks_mod.materialize_finished_event_charts))
+    tree = ast.parse(src)
+    checked = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or node.level:
+            continue
+        mod = importlib.import_module(node.module)
+        for alias in node.names:
+            assert hasattr(mod, alias.name), (
+                f"{node.module}.{alias.name} does not exist (line {node.lineno})"
+            )
+            checked += 1
+    assert checked >= 2
