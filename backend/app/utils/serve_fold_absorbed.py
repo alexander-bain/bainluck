@@ -225,7 +225,10 @@ def _coalesced_list_time_predicate(commence_times: list[datetime]) -> Any:
             merged.append([lo, hi])
         elif hi > merged[-1][1]:
             merged[-1][1] = hi
-    if len(merged) > 12:
+    # Preserve narrow per-game BETWEEN windows up to 64 disjoint dates (#13573):
+    # a 25-50-game team search spanning two months otherwise collapsed into a
+    # single 56-day envelope scan in _fetch_external_candidates_batch.
+    if len(merged) > 64:
         merged = [[min(norm) - PAD_BAND[1], max(norm) + PAD_BAND[1]]]
     midnights = sorted({_utc_day_bounds(ct)[0] for ct in norm})
     clauses: list[Any] = [Event.commence_time.between(lo, hi) for lo, hi in merged]

@@ -562,10 +562,10 @@ async def test_l1_and_l2_shared_hit_respect_exact_expiry_bound(monkeypatch):
     monkeypatch.setattr(ugr.time, "time", lambda: clock["wall"])
 
     ev_sched = _event(501, status="scheduled", commence_time=_T0 + timedelta(hours=4))  # TTL 120s
-    ev_done = _event(502, status="completed", commence_time=_T0 - timedelta(hours=4))  # TTL 600s
+    ev_done = _event(502, status="completed", commence_time=_T0 - timedelta(hours=4))  # TTL 6h
     snaps = [_orm_snap(30, 501, "fanduel"), _orm_snap(31, 502, "draftkings")]
 
-    # Part A: L1 expiry respects exact TTL (120s scheduled, 600s completed)
+    # Part A: L1 expiry respects exact TTL (120s scheduled, 6h completed)
     monkeypatch.setenv(ugr.UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV, "0")
     s1, e1, calls1, _ = _make_pg_session(monkeypatch, snaps)
     try:
@@ -591,7 +591,7 @@ async def test_l1_and_l2_shared_hit_respect_exact_expiry_bound(monkeypatch):
         await s1.close()
         await e1.dispose()
 
-    # Part B: Shared L2 hit carries remaining lifetime (never re-arms full 120s / 600s)
+    # Part B: Shared L2 hit carries remaining lifetime (never re-arms full 120s / 6h)
     ugr.clear_unified_odds_snapshot_cache()
     clock["mono"] = 2000.0
     clock["wall"] = 1_700_001_000.0
@@ -656,9 +656,10 @@ async def test_l1_and_l2_shared_hit_respect_exact_expiry_bound(monkeypatch):
         )
         assert calls_b == [[501]]
 
-        # Advance past 600s total (t=601s): 502 must expire too despite being re-armed at t=119s
-        clock["mono"] += 480.0
-        clock["wall"] += 480.0
+        # Advance past finished TTL total (t=finished_ttl+1s): 502 must expire too despite being re-armed at t=119s
+        advance_s = float(ugr.UNIFIED_ODDS_CACHE_TTL_FINISHED_SECONDS - 120)
+        clock["mono"] += advance_s
+        clock["wall"] += advance_s
         await ugr.load_unified_game_reads(
             sb, [ev_sched, ev_done], collapse_in_page=False, fold_card_fn=AsyncMock(return_value={}), now=_T0
         )
