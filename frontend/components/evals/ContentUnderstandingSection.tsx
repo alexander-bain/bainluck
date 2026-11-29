@@ -96,14 +96,15 @@ function CoverageCard({ coverage }: { coverage: CuCoverageResult }) {
       truth={truth}
       linkLabel={COPY.coverageLink}
     >
-      <Figure truth={truth} value={String(coverage.profiledMarkets)}>
-        {coverage.profiledMarkets.toLocaleString("en-US")}
-      </Figure>{" "}
-      {COPY.coverageAfterProfiled}{" "}
+      {COPY.coverageBeforeChecked}{" "}
       <Figure truth={truth} value={String(coverage.checkedMarkets)}>
         {coverage.checkedMarkets.toLocaleString("en-US")}
       </Figure>{" "}
       {COPY.coverageAfterChecked}{" "}
+      <Figure truth={truth} value={String(coverage.profiledMarkets)}>
+        {coverage.profiledMarkets.toLocaleString("en-US")}
+      </Figure>{" "}
+      {COPY.coverageAfterProfiled}{" "}
       <time dateTime={coverage.asOf}>{measuredDay ?? coverage.asOf}</time>
       {COPY.coverageCostBefore}{" "}
       <Figure truth={truth} value={String(coverage.allInCostCents)}>

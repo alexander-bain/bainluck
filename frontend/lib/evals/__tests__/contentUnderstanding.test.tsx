@@ -62,7 +62,7 @@ describe("Content Understanding section on /evals (#13901)", () => {
 
     const covText = el.querySelector('[data-testid="evals-cu-coverage"]')?.textContent ?? "";
     expect(covText).toContain(
-      "959 markets now have a profile, from the first 1,000 checked. Measured Nov 28; the run has cost 93 cents so far."
+      "Of the first 1,000 markets checked, 959 have a profile. Measured Nov 28, when the run had cost 93 cents."
     );
     expect(el.querySelector('[data-testid="evals-cu-coverage"] [data-truth-chip]')?.textContent).toContain(
       "LAST RUN · NOV 28"
@@ -74,7 +74,7 @@ describe("Content Understanding section on /evals (#13901)", () => {
       Array.from(el.querySelectorAll('[data-testid="evals-cu-coverage"] [data-evals-figure]') ?? []).map(
         (f) => f.textContent
       )
-    ).toEqual(["959", "1,000", "93"]);
+    ).toEqual(["1,000", "959", "93"]);
 
     const unmeasured = el.querySelector('[data-testid="evals-cu-unmeasured"]');
     const statusText = unmeasured?.textContent ?? "";
