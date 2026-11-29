@@ -101,7 +101,7 @@ export default function TournamentCard({ tournament, leaderboard, href: hrefOver
       <div className="bg-surface-card border border-border rounded-[10px] overflow-hidden hover:shadow-sm hover:border-text-muted transition-all cursor-pointer">
         <div className="p-3.5 px-4">
           {/* Header row */}
-          <div className="flex justify-between items-start gap-2 mb-2">
+          <div className={pin ? "flex justify-between items-start gap-2 mb-2" : "flex justify-between items-start mb-2"}>
             <div>
               <div className="text-[11px] font-medium text-text-secondary flex items-center gap-1.5">
                 <span>⛳ {tourLabel}</span>
