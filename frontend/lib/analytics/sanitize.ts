@@ -122,6 +122,7 @@ const EVENT_NAME_REGISTRY: Record<AnalyticsEventName, true> = {
   guess_game_finish: true,
   guess_board_open: true,
   guess_link_share: true,
+  guess_daily_prompt: true,
 };
 
 /**
@@ -372,6 +373,8 @@ export const ALLOWED_PARAM_KEYS: ReadonlySet<string> = new Set<string>([
   'board_trigger',
   'share_method',
   'share_surface',
+  'prompt_topic',
+  'prompt_answer',
 ]);
 
 /**

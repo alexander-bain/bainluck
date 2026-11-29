@@ -86,11 +86,18 @@ import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
 import {
   trackGuessBoardOpen,
+  trackGuessDailyPrompt,
   trackGuessGameFinish,
   trackGuessGameStart,
   trackGuessLinkShare,
   trackGuessStepCardAnswer,
 } from "@/lib/guess/analytics";
+import {
+  dailyCheckInForPack,
+  loadDailyCheckInState,
+  saveDailyCheckInState,
+  type DailyCheckInState,
+} from "@/lib/guess/dailyCheckIn";
 import { clearGame, loadGame, saveGame, type Phase, type SavedGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
@@ -801,6 +808,36 @@ export default function ChanceGame({
   );
   const total = pack.cards.length;
   const coin = useMemo(() => coinEntry(pack), [pack]);
+  const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
+  const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
+
+  useEffect(() => {
+    setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
+  }, [pack.id, dailyCheckIn]);
+
+  const answerDailyCheckIn = useCallback(
+    (answerValue: string) => {
+      if (checkInState.status !== "open") return;
+      const nextState: DailyCheckInState = { status: "answered", answer: answerValue };
+      setCheckInState(nextState);
+      saveDailyCheckInState(pack.id, dailyCheckIn, nextState);
+      trackGuessDailyPrompt({
+        guess_day: pack.id,
+        prompt_topic: dailyCheckIn.topic,
+        prompt_answer: answerValue,
+        has_group: Boolean(groupCode),
+        is_legacy_pack: isLegacyPack,
+      });
+    },
+    [checkInState.status, pack.id, dailyCheckIn, groupCode, isLegacyPack],
+  );
+
+  const skipDailyCheckIn = useCallback(() => {
+    if (checkInState.status !== "open") return;
+    const nextState: DailyCheckInState = { status: "skipped" };
+    setCheckInState(nextState);
+    saveDailyCheckInState(pack.id, dailyCheckIn, nextState);
+  }, [checkInState.status, pack.id, dailyCheckIn]);
 
   const recordSavedEntryIds = useCallback((entries: { nickname: string; entry_id?: number }[]) => {
     setSavedEntryIds((prev) => {
@@ -2114,6 +2151,53 @@ export default function ChanceGame({
           </div>
           <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
         </section>
+
+        {checkInState.status !== "skipped" && (
+          <section className={PANEL} data-testid="daily-check-in">
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-sm font-black text-text-primary">{dailyCheckIn.prompt}</div>
+              {checkInState.status === "open" && (
+                <button
+                  type="button"
+                  onClick={skipDailyCheckIn}
+                  data-testid="daily-check-in-skip"
+                  className="shrink-0 text-xs font-bold text-text-secondary hover:text-text-primary underline-offset-2 hover:underline"
+                >
+                  Skip
+                </button>
+              )}
+            </div>
+            <div className={`mt-2 grid gap-2 ${dailyCheckIn.options.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
+              {dailyCheckIn.options.map((opt) => {
+                const selected = checkInState.status === "answered" && checkInState.answer === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={checkInState.status !== "open"}
+                    onClick={() => answerDailyCheckIn(opt.value)}
+                    data-testid={`daily-check-in-${opt.value}`}
+                    className={`min-h-[48px] rounded-2xl border-2 px-2 text-sm font-black transition-transform ${
+                      selected
+                        ? "border-text-primary bg-text-primary text-white"
+                        : checkInState.status === "answered"
+                          ? "border-surface-border bg-surface-card text-text-muted opacity-60"
+                          : "border-surface-border bg-surface-card text-text-primary active:scale-95"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-sm text-text-secondary" data-testid="daily-check-in-note">
+              {checkInState.status === "answered"
+                ? "Thanks — noted for today."
+                : "One quick tap, optional."}
+            </p>
+          </section>
+        )}
 
         <section className={PANEL} data-testid="share">
           <div className="text-sm font-black text-text-primary">{solo ? "You set the bar. Send it." : "Send it on."}</div>
