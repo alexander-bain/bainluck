@@ -19,9 +19,11 @@ from app.routes import golf as golf_route
 from app.services import get_db
 from app.utils import request_cache
 from app.utils.golf_blended_timeline import (
+    GOLF_TIMELINE_CACHE_PREFIX,
     GOLF_TIMELINE_CACHE_TTL_COMPLETED_S,
     GOLF_TIMELINE_CACHE_TTL_IDLE_S,
     GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+    GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
     GOLF_TIMELINE_FULL_MAX_DAYS,
     GOLF_TIMELINE_FULL_MAX_HOURS,
     GOLF_TIMELINE_MAX_BUCKETS,
@@ -41,6 +43,7 @@ from app.utils.golf_blended_timeline import (
     reset_timeline_cache_for_tests,
     resolve_timeline_window_bounds,
     select_drawn_outcome_ids,
+    trim_finished_settled_tail,
 )
 
 NOW = datetime(2031, 4, 12, 18, 0, tzinfo=timezone.utc)
@@ -2190,6 +2193,9 @@ def test_golf_timeline_budget_and_threshold_constants_pinned():
     assert golf_route.GOLF_TIMELINE_BUILD_BUDGET_S == 10.0
     assert golf_route.GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT == 45
     assert golf_route.GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
+    assert GOLF_TIMELINE_FINISHED_ANCHOR_COUNT == 10
+    assert GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS == 36
+    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v4:")
 
 
 @pytest.mark.asyncio
@@ -2319,7 +2325,7 @@ async def test_route_large_155_golfer_field_probes_only_drawn_outcomes_and_six_a
         "market_sources": ["datagolf", "kalshi"],
         "golfers": current_golfers[:50],
         "_all_golfers": current_golfers,
-        "schedule_status": "completed",
+        "schedule_status": "in-progress",
         "start_date": commence.date().isoformat(),
         "commence_time": commence.isoformat(),
     }
@@ -2437,6 +2443,409 @@ async def test_route_large_155_golfer_field_probes_only_drawn_outcomes_and_six_a
             assert 0.95 <= float(m_anc.group(1)) < float(m_anc.group(2)) <= 1.50
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_route_finished_155_golfer_field_ranks_by_peak_over_settled_alphabetical_losers(
+    monkeypatch, caplog
+):
+    # Settled field ordered winner first (1.0) then alphabetical 0.0 losers, hiding mid-tournament leaders.
+    names = [
+        "Marco Winner",
+        "A.J. Ewart",
+        "Aaron Wise",
+        "Adam Hadwin",
+        "Ben Griffin",
+        "Billy Horschel",
+        "Brian Harman",
+        "Cameron Young",
+        "Chris Kirk",
+        "Corey Conners",
+        "Xander Leader",
+        "Zach Contender",
+        "Tommy Runnerup",
+        "Viktor Mover",
+    ]
+    names.extend(f"Zzz Field {i:03d}" for i in range(1, 155 - len(names) + 1))
+    assert len(names) == 155
+
+    dg_outs = []
+    kal_outs = []
+    current_golfers = []
+    for i, name in enumerate(names):
+        settled_p = 1.0 if i == 0 else 0.0
+        o_dg = _outcome(name, settled_p, bid=None, ask=None)
+        o_kal = _outcome(name, settled_p, bid=settled_p, ask=settled_p)
+        if i == 0:
+            o_dg.is_winner = True
+            o_kal.is_winner = True
+        dg_outs.append(o_dg)
+        kal_outs.append(o_kal)
+        current_golfers.append({"name": name, "probability": settled_p, "won": i == 0})
+
+    m_dg = _market(7601, "datagolf", "datagolf:pga:rsm:win", dg_outs, name="The RSM Classic Winner")
+    m_kal = _market(7602, "kalshi", "KXRSM-25", kal_outs, name="The RSM Classic Winner")
+    m_dg.status = "resolved"
+    m_kal.status = "resolved"
+
+    commence = datetime(2026, 11, 19, 13, 0, tzinfo=timezone.utc)
+    end_date = "2026-11-22"
+    m_dg.resolution_date = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
+    m_kal.resolution_date = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
+    tourn_entry = {
+        "key": "rsm_classic",
+        "name": "The RSM Classic",
+        "slug": "the-rsm-classic",
+        "market_ids": [7601, 7602],
+        "market_sources": ["datagolf", "kalshi"],
+        "golfers": current_golfers[:50],
+        "_all_golfers": current_golfers,
+        "schedule_status": "completed",
+        "start_date": "2026-11-19",
+        "end_date": end_date,
+        "commence_time": commence.isoformat(),
+    }
+
+    async def fake_get_golf(db=None):
+        return {"tournaments": [tourn_entry]}
+
+    eval_candidates = [commence - timedelta(hours=12) + timedelta(hours=4 * k) for k in range(20)]
+    anchor_times = pick_anchor_eval_times(
+        eval_candidates, play_start=commence, count=golf_route.GOLF_TIMELINE_FINISHED_ANCHOR_COUNT
+    )
+    assert len(anchor_times) == 10
+
+    def _prob_for(idx: int, name: str, step: int) -> float:
+        if step == len(anchor_times) - 1:
+            return 0.995 if name == "Marco Winner" else 0.0005
+        if step == 5:
+            if name == "Xander Leader":
+                return 0.35
+            if name == "Zach Contender":
+                return 0.25
+            if name == "Tommy Runnerup":
+                return 0.18
+            if name == "Viktor Mover":
+                return 0.15
+            if name == "Marco Winner":
+                return 0.05
+            return 0.02 / 150
+        if step == 7 and name == "Marco Winner":
+            return 0.55
+        if name == "Marco Winner":
+            return 0.08
+        if name in ("Xander Leader", "Zach Contender", "Tommy Runnerup", "Viktor Mover"):
+            return 0.06
+        return 0.002
+
+    all_readings_by_oid: dict[int, list[SnapshotReading]] = {o.id: [] for o in (*dg_outs, *kal_outs)}
+    for step, ats in enumerate(anchor_times):
+        ts = ats - timedelta(minutes=5)
+        for idx, name in enumerate(names):
+            p = _prob_for(idx, name, step)
+            for o, bk in ((dg_outs[idx], "datagolf"), (kal_outs[idx], "kalshi")):
+                all_readings_by_oid[o.id].append(
+                    SnapshotReading(
+                        outcome_id=o.id,
+                        captured_at=ts,
+                        valid_until=ts + timedelta(hours=36),
+                        probability=p,
+                        yes_bid=max(0.001, p - 0.005) if bk == "kalshi" else None,
+                        yes_ask=min(0.999, p + 0.005) if bk == "kalshi" else None,
+                    )
+                )
+
+    captured: dict = {}
+
+    async def fake_pg_loader(*args, **kwargs):
+        captured["end_cap_dt"] = kwargs.get("end_cap_dt")
+        fn = kwargs.get("finished_select_drawn_fn")
+        assert callable(fn)
+        a_ats_out = kwargs["anchor_eval_ats_out"]
+        a_rds_out = kwargs["anchor_readings_out"]
+        a_ats_out[:] = list(anchor_times)
+        for o in (*dg_outs, *kal_outs):
+            a_rds_out.extend(all_readings_by_oid[o.id])
+        sel_drawn, sel_rest = fn(anchor_times, a_rds_out)
+        captured["sel_drawn"] = list(sel_drawn)
+        captured["sel_rest"] = list(sel_rest)
+        stmt_log = kwargs.get("stmt_log")
+        if stmt_log is not None:
+            stmt_log.append(("latest_capped", 1, 1.5))
+            stmt_log.append(("first", 1, 1.2))
+            stmt_log.append(("probe_anchors", len(a_rds_out), 12.0))
+            stmt_log.append(("range_play", sum(len(all_readings_by_oid[oid]) for oid in sel_drawn), 8.0))
+        drawn_rds = [r for oid in sel_drawn for r in all_readings_by_oid[oid]]
+        return drawn_rds, anchor_times[0] - timedelta(minutes=5)
+
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf)
+    monkeypatch.setattr(golf_route, "_is_postgresql_session", lambda _db: True)
+    monkeypatch.setattr(golf_route, "_load_golf_timeline_snapshots_pg", fake_pg_loader)
+
+    fake_db = _FakeAsyncDB([m_dg, m_kal], [])
+
+    async def override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = override_db
+    caplog.set_level(logging.INFO, logger=golf_route.__name__)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            caplog.clear()
+            r = await ac.get(
+                "/api/golf/tournaments/the-rsm-classic/probability-timeline",
+                params={"top": 5, "range": "full"},
+            )
+            assert r.status_code == 200
+            body = r.json()
+            assert len(captured["sel_drawn"]) == 10
+            assert len(captured["sel_rest"]) == 300
+
+            out_names = [o["name"] for o in body["outcomes"] if o["name"] != "Field"]
+            assert out_names == [
+                "Marco Winner",
+                "Xander Leader",
+                "Zach Contender",
+                "Tommy Runnerup",
+                "Viktor Mover",
+            ]
+            assert len(body["timeline"]) >= 1
+            assert "A.J. Ewart" not in out_names
+            assert "Aaron Wise" not in out_names
+            assert "Adam Hadwin" not in out_names
+
+            built_msgs = [
+                rec.message for rec in caplog.records if "Golf blended timeline built" in rec.message
+            ]
+            assert built_msgs
+            msg = built_msgs[-1]
+            assert "outcomes=10/310" in msg
+            assert "(10)" in msg
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_route_finished_end_date_caps_post_tournament_datagolf_contamination(monkeypatch):
+    # Matches Masters (Apr 6-12) contaminated by subsequent week RBC Heritage snapshots (Apr 16-19).
+    outs = [
+        _outcome("Scottie Scheffler", 0.99, bid=0.99, ask=0.99),
+        _outcome("Rory McIlroy", 0.01, bid=0.01, ask=0.01),
+    ]
+    outs[0].is_winner = True
+    m_dg = _market(7701, "datagolf", "datagolf:pga:masters:win", outs, name="Masters Tournament")
+    m_dg.status = "resolved"
+    m_dg.resolution_date = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    commence = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+    tourn_entry = {
+        "key": "masters",
+        "name": "The Masters",
+        "slug": "the-masters",
+        "market_ids": [7701],
+        "market_sources": ["datagolf"],
+        "golfers": [
+            {"name": "Scottie Scheffler", "probability": 0.99, "won": True},
+            {"name": "Rory McIlroy", "probability": 0.01},
+        ],
+        "_all_golfers": [
+            {"name": "Scottie Scheffler", "probability": 0.99, "won": True},
+            {"name": "Rory McIlroy", "probability": 0.01},
+        ],
+        "schedule_status": "completed",
+        "start_date": "2026-04-09",
+        "end_date": "2026-04-12",
+        "commence_time": commence.isoformat(),
+    }
+
+    end_cap, end_day_start = golf_route._resolve_golf_timeline_end_cap(
+        tourn_entry, [m_dg], commence_dt=commence, is_completed=True
+    )
+    assert end_cap == datetime(2026, 4, 13, 5, 0, tzinfo=timezone.utc)
+    assert end_day_start == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def fake_get_golf(db=None):
+        return {"tournaments": [tourn_entry]}
+
+    valid_snaps = [
+        _snap(outs[0].id, datetime(2026, 4, 10, 14, 0, tzinfo=timezone.utc), 0.45),
+        _snap(outs[1].id, datetime(2026, 4, 10, 14, 0, tzinfo=timezone.utc), 0.55),
+        _snap(outs[0].id, datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc), 0.85),
+        _snap(outs[1].id, datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc), 0.15),
+    ]
+    contam_snaps = [
+        _snap(outs[0].id, datetime(2026, 4, 17, 16, 0, tzinfo=timezone.utc), 0.25),
+        _snap(outs[1].id, datetime(2026, 4, 17, 16, 0, tzinfo=timezone.utc), 0.75),
+    ]
+    seen_kwargs: dict = {}
+
+    async def fake_pg_loader(*args, **kwargs):
+        seen_kwargs["end_cap_dt"] = kwargs.get("end_cap_dt")
+        return [*valid_snaps, *contam_snaps], valid_snaps[0].captured_at
+
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf)
+    monkeypatch.setattr(golf_route, "_is_postgresql_session", lambda _db: True)
+    monkeypatch.setattr(golf_route, "_load_golf_timeline_snapshots_pg", fake_pg_loader)
+
+    fake_db = _FakeAsyncDB([m_dg], [])
+
+    async def override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = override_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r = await ac.get(
+                "/api/golf/tournaments/the-masters/probability-timeline",
+                params={"range": "full"},
+            )
+            assert r.status_code == 200
+            body = r.json()
+            assert seen_kwargs["end_cap_dt"] == end_cap
+            stamps = [datetime.fromisoformat(pt["timestamp"]) for pt in body["timeline"]]
+            assert stamps
+            assert all(ts <= end_cap for ts in stamps)
+            assert not any(ts >= datetime(2026, 4, 14, 0, 0, tzinfo=timezone.utc) for ts in stamps)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_trim_finished_settled_tail_drops_post_victory_flatline_and_preserves_west_coast_finish():
+    end_day_start = datetime(2030, 2, 16, 0, 0, tzinfo=timezone.utc)
+    # West Coast Sunday tournament still live through Monday 01:30Z, settling at 01:30Z, flat through 05:00Z.
+    timeline = [
+        {"timestamp": "2030-02-17T00:45:00+00:00", "outcomes": {"Winner": 0.65, "Runner": 0.35}},
+        {"timestamp": "2030-02-17T01:15:00+00:00", "outcomes": {"Winner": 0.88, "Runner": 0.12}},
+        {"timestamp": "2030-02-17T01:30:00+00:00", "outcomes": {"Winner": 0.995, "Runner": 0.005}},
+        {"timestamp": "2030-02-17T01:45:00+00:00", "outcomes": {"Winner": 0.995, "Runner": 0.005}},
+        {"timestamp": "2030-02-17T03:00:00+00:00", "outcomes": {"Winner": 0.996, "Runner": 0.004}},
+        {"timestamp": "2030-02-17T04:45:00+00:00", "outcomes": {"Winner": 0.996, "Runner": 0.004}},
+    ]
+    trimmed = trim_finished_settled_tail(list(timeline), end_day_start=end_day_start)
+    assert [pt["timestamp"] for pt in trimmed] == [
+        "2030-02-17T00:45:00+00:00",
+        "2030-02-17T01:15:00+00:00",
+        "2030-02-17T01:30:00+00:00",
+    ]
+    # Moving/non-settled final tick before end_day_start is never trimmed.
+    early = [
+        {"timestamp": "2030-02-15T20:00:00+00:00", "outcomes": {"Winner": 0.995, "Runner": 0.005}},
+        {"timestamp": "2030-02-15T20:15:00+00:00", "outcomes": {"Winner": 0.995, "Runner": 0.005}},
+    ]
+    assert trim_finished_settled_tail(list(early), end_day_start=end_day_start) == early
+
+
+def test_small_field_finished_rank_by_peak_ranks_contenders_above_zero_alphabetical():
+    names = ["Winner Pro", "Aaron Alpha", "Ben Beta", "Zach Contender", "Tommy Challenger"]
+    outs = []
+    golfers = []
+    for idx, name in enumerate(names):
+        p = 1.0 if idx == 0 else 0.0
+        o = _outcome(name, p)
+        outs.append(o)
+        golfers.append({"name": name, "probability": p})
+
+    m = _market(7801, "datagolf", "datagolf:pga:small:win", outs, name="Small Test Open")
+    commence = datetime(2030, 7, 10, 12, 0, tzinfo=timezone.utc)
+    entry = {
+        "key": "small_test",
+        "name": "Small Test Open",
+        "market_ids": [7801],
+        "market_sources": ["datagolf"],
+        "golfers": golfers,
+        "_all_golfers": golfers,
+    }
+    snaps = [
+        # Pre-tournament and mid-tournament leaderboards where Zach & Tommy peak cleanly.
+        _snap(outs[0].id, commence + timedelta(hours=1), 0.15),
+        _snap(outs[1].id, commence + timedelta(hours=1), 0.02),
+        _snap(outs[2].id, commence + timedelta(hours=1), 0.03),
+        _snap(outs[3].id, commence + timedelta(hours=1), 0.50),
+        _snap(outs[4].id, commence + timedelta(hours=1), 0.30),
+        # Settled finish
+        _snap(outs[0].id, commence + timedelta(hours=4), 0.995),
+        _snap(outs[1].id, commence + timedelta(hours=4), 0.001),
+        _snap(outs[2].id, commence + timedelta(hours=4), 0.001),
+        _snap(outs[3].id, commence + timedelta(hours=4), 0.002),
+        _snap(outs[4].id, commence + timedelta(hours=4), 0.001),
+    ]
+    evaluator = golf_route.prepare_golf_timeline_evaluator("small_test", [detach_winner_market(m)])
+    payload = build_golf_blended_timeline(
+        "small_test",
+        [detach_winner_market(m)],
+        entry,
+        snaps,
+        evaluate_bucket=evaluator,
+        match_key_fn=golf_route._match_key,
+        top=3,
+        hours=24,
+        full_range=True,
+        commence_time=commence,
+        is_live=False,
+        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+        now=commence + timedelta(hours=5),
+        rank_by_peak=True,
+    )
+    top_names = [o["name"] for o in payload["outcomes"] if o["name"] != "Field"]
+    assert top_names == ["Winner Pro", "Zach Contender", "Tommy Challenger"]
+    assert "Aaron Alpha" not in top_names
+
+
+@pytest.mark.asyncio
+async def test_timeline_slug_name_patterns_and_schedule_espn_skip(monkeypatch):
+    sched_by_key = {
+        "rsm_classic": {"key": "rsm_classic", "name": "The RSM Classic"},
+        "masters": {"key": "masters", "name": "Masters Tournament"},
+        "ryder_cup": {"key": "ryder_cup", "name": "Ryder Cup"},
+    }
+    assert "%rsm%" in golf_route._timeline_slug_name_patterns("the-rsm-classic", sched_by_key)
+    assert "%masters%" in golf_route._timeline_slug_name_patterns("the-masters", sched_by_key)
+    assert "%ryder%" in golf_route._timeline_slug_name_patterns("ryder-cup", sched_by_key)
+    us_pats = golf_route._timeline_slug_name_patterns("us-open", sched_by_key)
+    assert "%u.s. open%" in us_pats and "%uptspt%" in us_pats
+    assert "%open championship%" in golf_route._timeline_slug_name_patterns(
+        "the-open-championship", sched_by_key
+    )
+    assert "%aig%" in golf_route._timeline_slug_name_patterns("aig-womens-open", sched_by_key)
+    # Generic slug with only short (<3 char) or stop words yields [] so lookup_ident fallback runs cleanly.
+    assert golf_route._timeline_slug_name_patterns("fm-championship", sched_by_key) == []
+
+    now = datetime(2031, 8, 15, 12, 0, tzinfo=timezone.utc)
+    dg_sched = [
+        {"key": "masters", "name": "The Masters", "start_date": "2031-04-08", "end_date": "2031-04-11"},
+        {"key": "bmw_championship", "name": "BMW Championship", "start_date": "2031-08-14", "end_date": "2031-08-17"},
+    ]
+    calls = {"full_sched": 0, "dg_sched": 0}
+
+    async def fake_full_sched():
+        calls["full_sched"] += 1
+        return dg_sched
+
+    async def fake_dg_sched():
+        calls["dg_sched"] += 1
+        return dg_sched
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", fake_full_sched)
+    monkeypatch.setattr(golf_route, "_DEFAULT_GET_GOLF_SCHEDULE_REF", fake_full_sched)
+    monkeypatch.setattr(golf_route, "_get_datagolf_schedule", fake_dg_sched)
+    monkeypatch.setattr(golf_route, "_espn_golf_cache", {"data": None, "ts": 0})
+
+    # 1. Historical / distant slug skips cold ESPN fetch.
+    out_hist = await golf_route._get_timeline_golf_schedule("the-masters", now)
+    assert out_hist == dg_sched
+    assert calls["dg_sched"] == 1
+    assert calls["full_sched"] == 0
+
+    # 2. Active-week slug (+/-2d of start..end) calls _get_golf_schedule().
+    out_active = await golf_route._get_timeline_golf_schedule("bmw-championship", now)
+    assert out_active == dg_sched
+    assert calls["full_sched"] == 1
+
+    # 3. Warm ESPN cache always uses _get_golf_schedule() directly.
+    monkeypatch.setattr(golf_route, "_espn_golf_cache", {"data": dg_sched, "ts": time.time()})
+    await golf_route._get_timeline_golf_schedule("the-masters", now)
+    assert calls["full_sched"] == 2
+
 
 
 

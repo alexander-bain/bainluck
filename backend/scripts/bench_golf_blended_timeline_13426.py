@@ -27,7 +27,6 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.routes import golf as golf_route  # noqa: E402
 from app.utils.golf_blended_timeline import (  # noqa: E402
-    GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
     GOLF_TIMELINE_PROBE_BUCKET_CHUNK,
     ClosedBucketEntry,
     SnapshotReading,
@@ -403,7 +402,9 @@ async def run_pg_finished(
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.utils.golf_blended_timeline import (
+        GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
         GOLF_TIMELINE_MAX_BUCKETS,
+        GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
         GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
         resolve_timeline_window_bounds,
     )
@@ -637,15 +638,21 @@ async def run_pg_finished(
             anchor_eval_ats_ex = pick_anchor_eval_times(
                 all_eval_ats,
                 play_start=play_start,
-                count=GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+                count=GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
             )
             min_fresh_floor = cutoff - golf_route.PREGAME_READING_MAX_AGE
+            range_start = max(cutoff, play_start) if play_start is not None else cutoff
             explain_specs = [
                 ("Q1_latest", golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": drawn_ids}),
                 (
+                    "Q1b_latest_capped",
+                    golf_route._TIMELINE_LATEST_CAPPED_SQL.text,
+                    {"outcome_ids": outcome_ids, "end_cap": finish_ts},
+                ),
+                (
                     "Q2_first",
                     golf_route._TIMELINE_FIRST_SQL.text,
-                    {"outcome_ids": drawn_ids, "window_floor": window_floor, "read_anchor": finish_ts},
+                    {"outcome_ids": outcome_ids, "window_floor": window_floor, "read_anchor": finish_ts},
                 ),
             ]
             if pre_eval_ats:
@@ -659,23 +666,24 @@ async def run_pg_finished(
                         "max_rows": 350000,
                     },
                 ))
-            if play_eval_ats:
+            if play_eval_ats and play_start is not None:
                 explain_specs.append((
-                    "Q3_probe_play_1",
-                    golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
+                    "Q3_range_play",
+                    golf_route._TIMELINE_RANGE_PLAY_SQL.text,
                     {
                         "outcome_ids": drawn_ids,
-                        "eval_ats": play_eval_ats[:GOLF_TIMELINE_PROBE_BUCKET_CHUNK],
-                        "min_fresh_floor": min_fresh_floor,
+                        "range_start": range_start,
+                        "range_end": finish_ts,
+                        "step_s": float(GOLF_TIMELINE_PLAY_BUCKET_SECONDS),
                         "max_rows": 350000,
                     },
                 ))
-            if anchor_eval_ats_ex and rest_ids:
+            if anchor_eval_ats_ex:
                 explain_specs.append((
                     "Q4_probe_anchors",
                     golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
                     {
-                        "outcome_ids": rest_ids,
+                        "outcome_ids": outcome_ids,
                         "eval_ats": anchor_eval_ats_ex,
                         "min_fresh_floor": anchor_eval_ats_ex[0] - golf_route.PREGAME_READING_MAX_AGE,
                         "max_rows": 350000,
@@ -730,6 +738,53 @@ async def run_pg_finished(
             anchor_eval_ats: list[datetime] = []
             anchor_readings: list[SnapshotReading] = []
             stats: dict[str, int] = {}
+            selected_drawn_ids: list[int] = list(drawn_ids)
+            precomputed_anchors: list[golf_route._TimelineAnchorSummary] = []
+
+            def _bench_select_finished_drawn(
+                a_ats: list[datetime],
+                a_rds: list[SnapshotReading],
+            ) -> tuple[list[int], list[int]]:
+                nonlocal selected_drawn_ids
+                peak_probs: dict[str, float] = {}
+                golf_route.compute_golf_anchor_summaries(
+                    "synthetic_finished",
+                    detached,
+                    a_ats,
+                    [],
+                    a_rds,
+                    [],
+                    max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                    peak_probs_out=peak_probs,
+                    peak_floor=commence - timedelta(hours=24),
+                )
+                ranked = (
+                    golf_route._rank_golfers_by_peak(golfers_list, peak_probs)
+                    if peak_probs
+                    else golfers_list
+                )
+                sel_d, sel_r = select_drawn_outcome_ids(
+                    detached,
+                    ranked,
+                    top=20,
+                    match_key_fn=golf_route._match_key,
+                    is_team_side_fn=golf_route.is_team_side_name,
+                    canonical_team_fn=golf_route.canonical_team_side_name,
+                    is_prop_outcome_fn=golf_route.is_prop_outcome,
+                )
+                selected_drawn_ids = sel_d or list(drawn_ids)
+                d_set = set(selected_drawn_ids)
+                precomputed_anchors[:] = golf_route.compute_golf_anchor_summaries(
+                    "synthetic_finished",
+                    detached,
+                    a_ats,
+                    [r for r in a_rds if r.outcome_id in d_set],
+                    [r for r in a_rds if r.outcome_id not in d_set],
+                    selected_drawn_ids,
+                    max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                )
+                return selected_drawn_ids, sel_r
+
             t0 = time.perf_counter()
             readings, pg_first_ts = await golf_route._load_golf_timeline_snapshots_pg(
                 db,
@@ -743,28 +798,28 @@ async def run_pg_finished(
                 max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
                 deadline_mono=time.monotonic() + 10.0,
                 is_disconnected=_never_disconnected,
-                drawn_outcome_ids=drawn_ids,
-                anchor_rest_outcome_ids=rest_ids,
                 stmt_log=stmt_log_drawn,
                 anchor_eval_ats_out=anchor_eval_ats,
                 anchor_readings_out=anchor_readings,
+                end_cap_dt=finish_ts,
+                finished_select_drawn_fn=_bench_select_finished_drawn,
             )
             t_sql = time.perf_counter() - t0
             t_py0 = time.perf_counter()
-            anchors = golf_route.compute_golf_anchor_summaries(
+            anchors = precomputed_anchors or golf_route.compute_golf_anchor_summaries(
                 "synthetic_finished",
                 detached,
                 anchor_eval_ats,
                 readings,
                 anchor_readings,
-                drawn_ids,
+                selected_drawn_ids,
                 max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
             )
             evaluator = golf_route.prepare_golf_timeline_evaluator(
                 "synthetic_finished",
                 detached,
                 anchor_summaries=anchors,
-                drawn_outcome_ids=drawn_ids,
+                drawn_outcome_ids=selected_drawn_ids,
             )
             payload = build_golf_blended_timeline(
                 "synthetic_finished",
@@ -784,6 +839,8 @@ async def run_pg_finished(
                 now=now,
                 window_first_snap_at=pg_first_ts,
                 pass_eval_at=True,
+                series_end_cap=finish_ts,
+                rank_by_peak=True,
             )
             t_py = time.perf_counter() - t_py0
 
@@ -866,15 +923,33 @@ async def run_pg_finished(
                 default=0.0,
             )
 
-        index_only_ok = {}
+        index_scan_ok = {}
         for qname, plan in explains.items():
             plan_text = "\n".join(plan)
-            if qname == "Q2_first":
-                index_only_ok[qname] = "Index Only Scan using idx_fos_outcome_captured" in plan_text
+            if qname in ("Q1_latest", "Q1b_latest_capped"):
+                index_scan_ok[qname] = (
+                    "Index Only Scan Backward using idx_fos_outcome_captured" in plan_text
+                )
+            elif qname == "Q2_first":
+                index_scan_ok[qname] = (
+                    "Index Only Scan using idx_fos_outcome_captured" in plan_text
+                )
+            elif qname == "Q3_range_play":
+                index_scan_ok[qname] = (
+                    "Index Only Scan using idx_fos_outcome_captured" in plan_text
+                    and "ix_futures_odds_snapshots_outcome_id" not in plan_text
+                )
             else:
-                index_only_ok[qname] = "Index Only Scan Backward using idx_fos_outcome_captured" in plan_text
+                index_scan_ok[qname] = (
+                    "Index Only Scan Backward using idx_fos_outcome_captured" in plan_text
+                    and "Limit" in plan_text
+                )
         no_captured_at_scan = {
             qname: "ix_futures_odds_snapshots_captured_at" not in "\n".join(plan)
+            for qname, plan in explains.items()
+        }
+        no_seq_scan = {
+            qname: "Seq Scan" not in "\n".join(plan)
             for qname, plan in explains.items()
         }
 
@@ -882,7 +957,7 @@ async def run_pg_finished(
             "case": "pg_finished_156_golfers_3_sources_drawn_20_6d_stale",
             "seed_seconds": seed_s,
             "rows_total_in_table": total_rows,
-            "drawn_outcomes": len(drawn_ids),
+            "drawn_outcomes": len(selected_drawn_ids),
             "eligible_outcomes": len(outcome_ids),
             "anchor_eval_count": len(anchor_eval_ats),
             "anchor_rows_returned": len(anchor_readings),
@@ -904,8 +979,9 @@ async def run_pg_finished(
             "stmts_drawn": golf_route._format_stmt_log(stmt_log_drawn)[1],
             "stmts_oracle": golf_route._format_stmt_log(stmt_log_oracle)[1],
             "peak_tracemalloc_mb": round(peak_bytes / (1024 * 1024), 2),
-            "index_only_backward_ok": index_only_ok,
+            "index_scan_ok": index_scan_ok,
             "no_captured_at_scan": no_captured_at_scan,
+            "no_seq_scan": no_seq_scan,
             "explains": explains,
         }
     finally:
