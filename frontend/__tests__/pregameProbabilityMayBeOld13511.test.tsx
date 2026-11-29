@@ -4,10 +4,12 @@
  * caches scheduled payloads up to 300s and pregame sources poll slowly.
  */
 
+import fs from "fs";
+import path from "path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import {
+import LiveAgeStamp, {
   PREGAME_PRICE_STALE_AFTER_S,
   heroFactIsStale,
   heroStampIsStale,
@@ -104,32 +106,53 @@ const { AnalyticsProvider } = require("@/components/Analytics");
 
 const STATUS_RE = /data-testid="live-connection-status" data-status="([^"]*)"/;
 
-function drawStatus(opts: {
+function drawPageHtml(opts: {
   event?: Record<string, unknown>;
   connected?: boolean;
   status?: string;
   error?: unknown;
-} = {}): string | null {
+  emptyHistory?: boolean;
+} = {}): string {
   streamConnected = opts.connected ?? true;
   streamStatus = opts.status ?? "open";
   eventPayload = pregameEvent(opts.event);
   eventErrorValue = opts.error;
   historyPayload = {
-    history: [
-      { timestamp: offsetIso(-120 * MINUTE), home_probability: 0.77, away_probability: 0.23 },
-      { timestamp: offsetIso(-5 * MINUTE), home_probability: 0.785, away_probability: 0.215 },
-    ],
+    history: opts.emptyHistory
+      ? []
+      : [
+          { timestamp: offsetIso(-120 * MINUTE), home_probability: 0.77, away_probability: 0.23 },
+          { timestamp: offsetIso(-5 * MINUTE), home_probability: 0.785, away_probability: 0.215 },
+        ],
     bookmaker_history: {},
     aggregate_line: [],
   };
-  const html = renderToStaticMarkup(
+  return renderToStaticMarkup(
     React.createElement(
       AnalyticsProvider,
       null,
       React.createElement(EventDetailPage, { params: { id: "14792841" } }),
     ),
   );
-  return html.match(STATUS_RE)?.[1] ?? null;
+}
+
+function drawStatus(opts: {
+  event?: Record<string, unknown>;
+  connected?: boolean;
+  status?: string;
+  error?: unknown;
+  emptyHistory?: boolean;
+} = {}): string | null {
+  return drawPageHtml(opts).match(STATUS_RE)?.[1] ?? null;
+}
+
+function executableSource(filePath: string): string {
+  return fs
+    .readFileSync(filePath, "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .split("\n")
+    .map((line) => line.replace(/(^|\s)\/\/.*$/, "$1"))
+    .join("\n");
 }
 
 describe("#13511 heroFactIsStale / heroStampIsStale pregame boundary", () => {
@@ -154,12 +177,50 @@ describe("#13511 heroFactIsStale / heroStampIsStale pregame boundary", () => {
   });
 });
 
-describe("#13511 game page chart status on pregame scheduled events", () => {
+describe("#13511 LiveAgeStamp header badge pregame presentation and wiring", () => {
+  it("renders fresh green presentation at 5m and stale presentation at 61m when pregame=true", () => {
+    const freshBadge = renderToStaticMarkup(
+      React.createElement(LiveAgeStamp, {
+        updatedAt: offsetIso(-5 * MINUTE),
+        oldestFact: "price",
+        connected: true,
+        showLiveLabel: false,
+        pregame: true,
+      }),
+    );
+    expect(freshBadge).toContain('aria-label="Updated 5m ago."');
+    expect(freshBadge).toContain("bg-emerald-500/15");
+    expect(freshBadge).not.toContain("Waiting for a fresh price");
+    expect(freshBadge).not.toContain("bg-surface-muted");
+
+    const staleBadge = renderToStaticMarkup(
+      React.createElement(LiveAgeStamp, {
+        updatedAt: offsetIso(-61 * MINUTE),
+        oldestFact: "price",
+        connected: true,
+        showLiveLabel: false,
+        pregame: true,
+      }),
+    );
+    expect(staleBadge).toContain("Waiting for a fresh price");
+    expect(staleBadge).toContain("bg-surface-muted");
+    expect(staleBadge).not.toContain("bg-emerald-500/15");
+  });
+
+  it("wires pregame={isHealthyPregame} onto the single <LiveAgeStamp> call in app/events/[id]/page.tsx", () => {
+    const code = executableSource(
+      path.resolve(__dirname, "../app/events/[id]/page.tsx"),
+    );
+    expect(code).toMatch(/<LiveAgeStamp\b[\s\S]*?pregame=\{isHealthyPregame\}/);
+  });
+});
+
+describe("#13511 game page chart status and header badge on pregame scheduled events", () => {
   it("keeps Connected · waiting when a scheduled pregame detail is 5m old within the cache TTL", () => {
     expect(drawStatus()).toBe("Connected · waiting");
   });
 
-  it("still warns Probability may be old pregame once sources exceed 60m", () => {
+  it("warns Probability may be old once pregame sources exceed 60m", () => {
     expect(
       drawStatus({
         event: {
@@ -169,12 +230,52 @@ describe("#13511 game page chart status on pregame scheduled events", () => {
               display_name: "Polymarket",
               type: "market",
               color: "#3b82f6",
-              updated_at: offsetIso(-70 * MINUTE),
+              updated_at: offsetIso(-61 * MINUTE),
             },
           },
         },
       }),
     ).toBe("Probability may be old");
+  });
+
+  it("keeps the strict 120s warning when a scheduled game has passed kickoff (!hasStarted seam)", () => {
+    expect(
+      drawStatus({
+        event: {
+          status: "scheduled",
+          commence_time: offsetIso(-1 * MINUTE),
+        },
+      }),
+    ).toBe("Probability may be old");
+
+    const chartlessHtml = drawPageHtml({
+      event: {
+        status: "scheduled",
+        commence_time: offsetIso(-1 * MINUTE),
+      },
+      emptyHistory: true,
+    });
+    expect(chartlessHtml).toContain("Waiting for a fresh price");
+  });
+
+  it("keeps the strict 120s warning when a game is suspended before kickoff (!isSuspended seam)", () => {
+    expect(
+      drawStatus({
+        event: {
+          status: "suspended",
+          commence_time: offsetIso(102 * MINUTE),
+        },
+      }),
+    ).toBe("Probability may be old");
+
+    const chartlessHtml = drawPageHtml({
+      event: {
+        status: "suspended",
+        commence_time: offsetIso(102 * MINUTE),
+      },
+      emptyHistory: true,
+    });
+    expect(chartlessHtml).toContain("Waiting for a fresh price");
   });
 
   it("keeps the strict 120s warning when the game is live", () => {
