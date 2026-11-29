@@ -262,6 +262,7 @@ from app.utils.feed_cache import (
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
     FEED_PREWARM_SCOPE_KEY,
+    FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY,
     FEED_RESPONSE_STALE_TTL_LIVE_GROUPING_ONLY_SECONDS,
     FEED_RESPONSE_STALE_TTL_LIVE_SECONDS,
     FEED_RESPONSE_STALE_TTL_SECONDS,
@@ -269,6 +270,7 @@ from app.utils.feed_cache import (
     FEED_PAGE_BASE_BUILT_AT_FIELD,
     base_from_last_good,
     build_feed_cache_metadata,
+    build_feed_prewarm_request,
     dumps_feed_cache,
     encode_base_last_good,
     feed_edition_token,
@@ -3935,6 +3937,181 @@ def _split_tag_filter(
     return parsed, static_tags, dynamic_tags
 
 
+FEED_STALE_REFRESH_ENV = "FEED_STALE_REFRESH_ENABLED"
+_FEED_STALE_REFRESH_MAX_CONCURRENT = 2
+_FEED_STALE_REFRESH_LOCK_TTL_SECONDS = 20
+_FEED_STALE_REFRESH_TIMEOUT_SECONDS = 15.0
+_STALE_REFRESH_LOG_MODES = {"discover": "discover", "sports": "sports"}
+_FEED_STALE_REFRESH_INFLIGHT: set[str] = set()
+_FEED_STALE_REFRESH_TASKS: set[asyncio.Task] = set()
+_STALE_REFRESH_SESSION_FACTORY: Any = None
+
+
+def feed_stale_refresh_enabled() -> bool:
+    """Rollback kill-switch for anonymous stale_hit background refresh (#13573)."""
+    raw = os.environ.get(FEED_STALE_REFRESH_ENV, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _is_postgres_async_session(db: Any) -> bool:
+    if not isinstance(db, AsyncSession):
+        return False
+    for candidate in (
+        db,
+        getattr(db, "_session", None),
+        getattr(db, "base", None),
+        getattr(db, "sync_session", None),
+    ):
+        bind = getattr(candidate, "bind", None) if candidate is not None else None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            return True
+    return False
+
+
+def _schedule_anonymous_stale_feed_refresh(
+    cache_key: str,
+    *,
+    request: Request,
+    db: Any,
+    shared_redis: Any,
+    rebuild_kwargs: dict[str, Any],
+) -> bool:
+    """Schedule a bounded singleflight background rebuild behind anonymous
+    ``stale_hit`` / ``page_base_stale_hit`` responses (#13573).
+    """
+    from app.utils import request_cache as _rc
+
+    if not feed_stale_refresh_enabled() or not cache_key:
+        return False
+    if cache_key in _FEED_STALE_REFRESH_INFLIGHT:
+        return False
+    if len(_FEED_STALE_REFRESH_INFLIGHT) >= _FEED_STALE_REFRESH_MAX_CONCURRENT:
+        return False
+
+    session_factory = _STALE_REFRESH_SESSION_FACTORY
+    if session_factory is None:
+        if not _is_postgres_async_session(db):
+            return False
+        from app.services.database import async_session_maker
+
+        session_factory = async_session_maker
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+
+    _FEED_STALE_REFRESH_INFLIGHT.add(cache_key)
+    kw = dict(rebuild_kwargs)
+    tier = "page_base" if cache_key.startswith("feed_cache:pagebase:") else "response"
+    mode_label = _STALE_REFRESH_LOG_MODES.get(
+        str(kw.get("mode") or "discover").strip().lower(), "other"
+    )
+    limit_val = int(kw["limit"])
+    offset_val = int(kw["offset"])
+    has_sport = 1 if kw.get("sport") else 0
+    has_category = 1 if kw.get("category") else 0
+    has_tags = 1 if kw.get("tags") else 0
+    machinery_label = (
+        "1"
+        if str(kw.get("machinery") or "").strip().lower() in {"1", "true", "yes"}
+        else "0"
+    )
+
+    async def _run() -> None:
+        started_at = time.monotonic()
+        outcome = "failed"
+        err_type = "none"
+        try:
+            if shared_redis is not None and callable(getattr(shared_redis, "set", None)):
+                lock_res = await _rc.bounded_redis_call(
+                    lambda: shared_redis.set(
+                        f"{cache_key}:bg_refresh",
+                        "1",
+                        ex=_FEED_STALE_REFRESH_LOCK_TTL_SECONDS,
+                        nx=True,
+                    )
+                )
+                if lock_res.is_failure:
+                    outcome = "failed"
+                    err_type = "redis_lock_error"
+                    return
+                if not lock_res.is_ok or not lock_res.value:
+                    outcome = "lock_held"
+                    return
+
+            bg_request = build_feed_prewarm_request(
+                allow_machinery=machinery_label == "1"
+            )
+            async with session_factory() as bg_db:
+                await asyncio.wait_for(
+                    get_feed(
+                        response=Response(),
+                        request=bg_request,
+                        limit=kw["limit"],
+                        offset=kw["offset"],
+                        sport=kw["sport"],
+                        category=kw["category"],
+                        include_events=kw["include_events"],
+                        include_futures=kw["include_futures"],
+                        my_teams_only=False,
+                        mode=kw["mode"],
+                        tags=kw["tags"],
+                        event_pct=kw["event_pct"],
+                        edition=None,
+                        debug=False,
+                        debug_ground_truth=False,
+                        debug_personalization=False,
+                        exclude_reviewed=False,
+                        reviewer=None,
+                        reviewed_surface=None,
+                        machinery=kw["machinery"],
+                        secret=None,
+                        db=bg_db,
+                        user=None,
+                    ),
+                    timeout=_FEED_STALE_REFRESH_TIMEOUT_SECONDS,
+                )
+            outcome = "rebuilt"
+        except asyncio.TimeoutError:
+            outcome = "timed_out"
+            err_type = "TimeoutError"
+        except Exception as exc:  # noqa: BLE001 — background refresh never escapes
+            outcome = "failed"
+            err_type = type(exc).__name__
+            logger.warning(
+                "Feed stale_hit background refresh failed for %s (%s)",
+                cache_key,
+                err_type,
+            )
+        finally:
+            _FEED_STALE_REFRESH_INFLIGHT.discard(cache_key)
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
+            logger.info(
+                "Feed stale_hit background refresh outcome=%s elapsed_ms=%.1f "
+                "tier=%s mode=%s limit=%d offset=%d sport=%d category=%d tags=%d "
+                "machinery=%s key=%s err_type=%s",
+                outcome,
+                elapsed_ms,
+                tier,
+                mode_label,
+                limit_val,
+                offset_val,
+                has_sport,
+                has_category,
+                has_tags,
+                machinery_label,
+                cache_key,
+                err_type,
+            )
+
+    task = loop.create_task(_run())
+    _FEED_STALE_REFRESH_TASKS.add(task)
+    task.add_done_callback(_FEED_STALE_REFRESH_TASKS.discard)
+    return True
+
+
 @router.get("")
 async def get_feed(
     response: Response,
@@ -4730,10 +4907,15 @@ async def get_feed(
         if isinstance(machinery, (str, int))
         else ""
     )
+    _allow_stale_refresh_machinery = bool(
+        getattr(request, "scope", None)
+        and request.scope.get(FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY)
+    )
     _include_machinery_preview = _machinery_raw == "preview" and not _prewarm_rebuild
-    _include_machinery_feed = (
-        _include_machinery_preview or _machinery_raw in {"1", "true", "yes"}
-    ) and not _prewarm_rebuild
+    _include_machinery_feed = _include_machinery_preview or (
+        _machinery_raw in {"1", "true", "yes"}
+        and (not _prewarm_rebuild or _allow_stale_refresh_machinery)
+    )
     _machinery_cache_mode: bool | str = (
         "preview" if _include_machinery_preview else _include_machinery_feed
     )
@@ -4904,6 +5086,34 @@ async def get_feed(
                             returned=len(payload.get("items") or []),
                         ),
                     )
+                    if (
+                        feed_user is None
+                        and feed_session_id is None
+                        and not _prewarm_rebuild
+                        and not my_teams_only
+                        and not _edition_request
+                        and not _include_machinery_preview
+                        and not debug
+                        and not exclude_reviewed
+                    ):
+                        _schedule_anonymous_stale_feed_refresh(
+                            _cache_key,
+                            request=request,
+                            db=db,
+                            shared_redis=_shared_redis,
+                            rebuild_kwargs={
+                                "limit": limit,
+                                "offset": offset,
+                                "sport": sport,
+                                "category": category,
+                                "include_events": include_events,
+                                "include_futures": include_futures,
+                                "mode": mode,
+                                "tags": tags,
+                                "event_pct": event_pct,
+                                "machinery": machinery,
+                            },
+                        )
                     return await _finish_feed_payload(sanitize_feed_response_images(payload))
             if _fresh.is_failure or _stale.is_failure:
                 # Redis stalled/errored (NOT a clean miss). Serve process-local
@@ -5781,6 +5991,36 @@ async def get_feed(
                         returned=len(_base_page.get("items") or []),
                     ),
                 )
+                if (
+                    _pb_status == "page_base_stale_hit"
+                    and _page_base_key
+                    and feed_user is None
+                    and feed_session_id is None
+                    and not _prewarm_rebuild
+                    and not my_teams_only
+                    and not _edition_request
+                    and not _include_machinery_preview
+                    and not debug
+                    and not exclude_reviewed
+                ):
+                    _schedule_anonymous_stale_feed_refresh(
+                        _page_base_key,
+                        request=request,
+                        db=db,
+                        shared_redis=_shared_redis,
+                        rebuild_kwargs={
+                            "limit": limit,
+                            "offset": 0,
+                            "sport": sport,
+                            "category": category,
+                            "include_events": include_events,
+                            "include_futures": include_futures,
+                            "mode": mode,
+                            "tags": tags,
+                            "event_pct": event_pct,
+                            "machinery": machinery,
+                        },
+                    )
                 return await _finish_feed_payload(sanitize_feed_response_images(_base_page))
 
         # Build team name set once (used by both scoring functions + response).
