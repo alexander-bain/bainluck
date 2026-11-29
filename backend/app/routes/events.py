@@ -27388,25 +27388,38 @@ async def _build_game_markets(
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
 
-    def _append_team_stat_other_market(market, o, prob: float) -> None:
-        tl_opening = (
+    def _append_other_market(
+        market,
+        o,
+        prob: Optional[float],
+        *,
+        market_name: Optional[str] = None,
+        other_market_type: Optional[str] = None,
+        preserve_zero_prob: bool = False,
+    ) -> None:
+        om_opening = (
             round(float(o.opening_probability), 4)
             if o.opening_probability is not None
             else None
         )
-        tl_pm, tl_pm_src = _resolve_pregame_mark_with_source(
-            market, o, True, False, tl_opening, event.commence_time,
+        om_pm, om_pm_src = _resolve_pregame_mark_with_source(
+            market, o, True, False, om_opening, event.commence_time,
         )
         other_markets.append({
-            "market_name": market.name,
+            "market_name": market_name if market_name is not None else market.name,
             "outcome_name": o.name,
             "observed_at": _observed(o),
             "contributor_outcome_ids": [o.id],
-            "probability": round(prob, 4) if prob is not None else None,
-            "pregame_mark": tl_pm,
-            "pregame_mark_source": tl_pm_src,
+            "probability": (
+                round(prob, 4)
+                if (prob is not None if preserve_zero_prob else prob)
+                else None
+            ),
+            "pregame_mark": om_pm,
+            "pregame_mark_source": om_pm_src,
             "source": market.source,
             **_settled_grade_fields(market, o, **_grade_ctx),
+            **({"market_type": other_market_type} if other_market_type else {}),
             "_market_id": market.id,
         })
 
@@ -27705,7 +27718,7 @@ async def _build_game_markets(
                     if prob is None:
                         continue
                     if _is_team_stat_line(market.name, o.name):
-                        _append_team_stat_other_market(market, o, prob)
+                        _append_other_market(market, o, prob, preserve_zero_prob=True)
                         continue
                     tt_opening_over = None
                     if o.opening_probability is not None:
@@ -27867,7 +27880,7 @@ async def _build_game_markets(
                 if prob is None:
                     continue
                 if _is_team_stat_line(market.name, o.name):
-                    _append_team_stat_other_market(market, o, prob)
+                    _append_other_market(market, o, prob, preserve_zero_prob=True)
                     continue
                 pp_name_lower = o.name.lower().strip()
                 is_over = (
@@ -28095,8 +28108,8 @@ async def _build_game_markets(
                 ):
                     continue
                 # Check if outcome looks like a player prop: "PlayerName: N+"
-                if prob is not None and _PLAYER_OUTCOME_RE.match(o.name) and not _is_team_stat_line(market.name, o.name):
-                    threshold = _extract_threshold(o.name)
+                if prob is not None and _PLAYER_OUTCOME_RE.match(o.name):
+                    threshold = None if _is_team_stat_line(market.name, o.name) else _extract_threshold(o.name)
                     if threshold is not None:
                         name_lower = o.name.lower().strip()
                         is_over = (
@@ -28196,34 +28209,20 @@ async def _build_game_markets(
                     continue
                 if _leg_is_a_line_with_no_subject(o.name):
                     continue
-                _om_opening = (
-                    round(float(o.opening_probability), 4)
-                    if o.opening_probability is not None
-                    else None
-                )
-                _om_pm, _om_pm_src = _resolve_pregame_mark_with_source(
-                    market, o, True, False, _om_opening, event.commence_time,
-                )
-                other_markets.append({
-                    # #2127: a BTTS row is served under what it ASKS rather than
-                    # the venue's abbreviation. Every other market keeps its own
-                    # name — this is the one family whose published name is an
-                    # acronym a casual reader cannot expand.
-                    "market_name": (
+                # #2127: a BTTS row is served under what it ASKS rather than
+                # the venue's abbreviation. Every other market keeps its own
+                # name — this is the one family whose published name is an
+                # acronym a casual reader cannot expand.
+                _append_other_market(
+                    market,
+                    o,
+                    prob,
+                    market_name=(
                         _btts_reader_facing_name(market.name)
                         if market_type == "btts" else market.name
                     ),
-                    "outcome_name": o.name,
-                    "observed_at": _observed(o),
-                    "contributor_outcome_ids": [o.id],
-                    "probability": round(prob, 4) if prob else None,
-                    "pregame_mark": _om_pm,
-                    "pregame_mark_source": _om_pm_src,
-                    "source": market.source,
-                    **_settled_grade_fields(market, o, **_grade_ctx),
-                    **({"market_type": other_market_type} if other_market_type else {}),
-                    "_market_id": market.id,
-                })
+                    other_market_type=other_market_type,
+                )
 
     # #12581: preserve the actual admitted quote before any row is averaged,
     # capped or selected. Poll touches are never used as quote observations.
