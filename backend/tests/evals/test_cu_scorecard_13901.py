@@ -509,3 +509,62 @@ def test_scorecard_cannot_tell_and_known_date_rules_via_score_cu_eval_run():
     known_res = score_cu_eval_run(answers[4:], preds[4:], as_of="2026-06-15", dataset="sealed")
     kd_row = next(r for r in known_res["fields"] if r["field"] == "event_date")
     assert kd_row["total"] == {"right": 1, "wrong": 1, "blank": 1, "said_not_known": 1, "total": 4}
+
+
+def test_sealed_scorecard_reports_every_card_and_family_deduped_numbers():
+    """#13900 Item 4: report every card AND each repeated family counted once (queue untouched)."""
+    sealed_path = BACKEND_ROOT / "data" / "evals" / "cu_sealed_300_v1.json"
+    sealed_payload = json.loads(sealed_path.read_text(encoding="utf-8"))
+    markets = sealed_payload["markets"]
+    assert len(markets) == 300
+
+    # Build synthetic answers/predictions across all 300 sealed cards where ONLY
+    # the 26 Argentina relegation cards are wrong on `topic` and everything else is right.
+    answers = []
+    preds = []
+    for m in markets:
+        title = m.get("title") or ""
+        is_arg_rel = "relegated from the 2026 liga profesional (argentina)" in title.lower()
+        answers.append(
+            {
+                "market_id": m["market_id"],
+                "source": m.get("source"),
+                "category": m.get("category"),
+                "title": title,
+                "outcome_names": m.get("outcome_names") or ["Yes", "No"],
+                "answers": {"topic": "sports"},
+            }
+        )
+        preds.append(
+            {
+                "market_id": m["market_id"],
+                "profile": {"topic": "politics" if is_arg_rel else "sports"},
+            }
+        )
+
+    res = score_cu_eval_run(answers, preds, as_of="2026-12-01", dataset="sealed")
+
+    # 1) Every card: 26 wrong out of 300 -> 274/300 right.
+    every = res["every_card"]
+    assert every["market_count"] == 300
+    assert every["decider_totals"]["overall"]["right"] == 274
+    assert every["decider_totals"]["overall"]["wrong"] == 26
+    assert every["decider_totals"]["overall"]["total"] == 300
+    assert every["decider_totals"]["overall"]["accuracy"] == round(274 / 300, 4)
+
+    # 2) Each repeated family counted once: 26 relegation cards -> 1 family;
+    #    27 NHL playoff cards -> 1 family -> 300 - 25 - 26 = 249 families total.
+    fam = res["family_deduped"]
+    assert fam["market_count"] == 300
+    assert fam["family_count"] == 249
+    repeated_counts = {r["family_key"]: r["card_count"] for r in fam["repeated_families"]}
+    assert any(cnt == 26 for cnt in repeated_counts.values())
+    assert any(cnt == 27 for cnt in repeated_counts.values())
+    assert fam["decider_totals"]["overall"]["wrong"] == 1.0
+    assert fam["decider_totals"]["overall"]["right"] == 248.0
+    assert fam["decider_totals"]["overall"]["total"] == 249.0
+    assert fam["decider_totals"]["overall"]["accuracy"] == round(248 / 249, 4)
+
+    table = format_scorecard_table(res)
+    assert "1. Every card (300 cards):" in table
+    assert "2. Each repeated family counted once (249 families across 300 cards):" in table
