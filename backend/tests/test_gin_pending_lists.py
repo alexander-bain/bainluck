@@ -131,8 +131,6 @@ class TestThePool:
             "ix_futures_name_trgm",
             "ix_events_home_trgm",
             "ix_events_away_trgm",
-            "ix_events_home_team_name_trgm",
-            "ix_events_away_team_name_trgm",
             "ix_teams_name_trgm",
         }
 
@@ -205,7 +203,7 @@ class TestTheEventsPass:
             n for n in gpl.FLUSHED_GIN_INDEXES if n in gpl.BACKGROUND_GIN_INDEXES
         )
 
-    def test_the_events_pass_flushes_exactly_its_five_in_order(self, monkeypatch):
+    def test_the_events_pass_flushes_exactly_its_three_in_order(self, monkeypatch):
         session = FakeSession(pages=4)
         _patch_session(monkeypatch, session)
         summary = _run(gpl._flush_events_gin_pending_lists())
@@ -228,7 +226,7 @@ class TestTheEventsPass:
         assert summary["terminal"] == "complete"
 
     @pytest.mark.parametrize("raw", ["0", "false", "off"])
-    def test_the_events_switch_off_hands_all_eight_back_to_background(
+    def test_the_events_switch_off_hands_all_six_back_to_background(
         self, monkeypatch, raw
     ):
         monkeypatch.setenv("EVENTS_GIN_FLUSH_ENABLED", raw)
