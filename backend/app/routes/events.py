@@ -22070,6 +22070,40 @@ def _is_team_stat_market(name: str) -> bool:
     ))
 
 
+_TEAM_POINTS_TOTAL_SUFFIX_RE = re.compile(
+    r"^(?:team\s+total(?:\s+points)?|team\s+points|team\s+score)$",
+    re.IGNORECASE,
+)
+_DST_SUBJECT_RE = re.compile(r"\bD/ST\b", re.IGNORECASE)
+
+
+def _is_team_stat_line(
+    market_name: str,
+    outcome_name: Optional[str] = None,
+) -> bool:
+    """True for team stat lines that must never be filed under ``player_props[]``.
+
+    Covers ``<matchup>: Team <stat>`` markets (e.g. ``Team Receiving Yards``,
+    ``Team Rushing Yards``, ``Team Receiving Touchdowns``, ``Team Field Goals``,
+    ``Team Total Yards``, ``Team Sacks``) while excluding genuine team points
+    totals (``Team Total``, ``Team Points``, ``Team Total Points``), and team
+    defense/special-teams subjects (``NO Saints D/ST``, ``CIN Bengals D/ST``).
+    """
+    name = market_name or ""
+    after_sep: Optional[str] = None
+    if ":" in name:
+        after_sep = name.split(":", 1)[1].strip()
+    else:
+        dash_match = re.search(r"\s[-–—]\s*(.+)$", name)
+        if dash_match:
+            after_sep = dash_match.group(1).strip()
+    if after_sep and after_sep.lower().startswith("team ") and not _TEAM_POINTS_TOTAL_SUFFIX_RE.match(after_sep):
+        return True
+    if (outcome_name and _DST_SUBJECT_RE.search(outcome_name)) or _DST_SUBJECT_RE.search(name):
+        return True
+    return False
+
+
 #: A SCORING RACE: which side reaches a score first, or neither (#5133 defect A).
 #:
 #: Kalshi ships six per NFL game — `KXNFLRACE-26SEP09NESEA-{7,10,14,21,28,35}`,
@@ -27354,6 +27388,28 @@ async def _build_game_markets(
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
 
+    def _append_team_stat_other_market(market, o, prob: float) -> None:
+        tl_opening = (
+            round(float(o.opening_probability), 4)
+            if o.opening_probability is not None
+            else None
+        )
+        tl_pm, tl_pm_src = _resolve_pregame_mark_with_source(
+            market, o, True, False, tl_opening, event.commence_time,
+        )
+        other_markets.append({
+            "market_name": market.name,
+            "outcome_name": o.name,
+            "observed_at": _observed(o),
+            "contributor_outcome_ids": [o.id],
+            "probability": round(prob, 4) if prob is not None else None,
+            "pregame_mark": tl_pm,
+            "pregame_mark_source": tl_pm_src,
+            "source": market.source,
+            **_settled_grade_fields(market, o, **_grade_ctx),
+            "_market_id": market.id,
+        })
+
     for market in markets:
         market_outcomes = outcomes_by_market.get(market.id, [])
 
@@ -27648,6 +27704,9 @@ async def _build_game_markets(
                     # price) — its grade path is `_grade_settled_prop`, not this.
                     if prob is None:
                         continue
+                    if _is_team_stat_line(market.name, o.name):
+                        _append_team_stat_other_market(market, o, prob)
+                        continue
                     tt_opening_over = None
                     if o.opening_probability is not None:
                         tt_op = float(o.opening_probability)
@@ -27806,6 +27865,9 @@ async def _build_game_markets(
                     threshold = market_threshold
                 prob = float(o.current_probability) if o.current_probability is not None else None
                 if prob is None:
+                    continue
+                if _is_team_stat_line(market.name, o.name):
+                    _append_team_stat_other_market(market, o, prob)
                     continue
                 pp_name_lower = o.name.lower().strip()
                 is_over = (
@@ -28033,7 +28095,7 @@ async def _build_game_markets(
                 ):
                     continue
                 # Check if outcome looks like a player prop: "PlayerName: N+"
-                if prob is not None and _PLAYER_OUTCOME_RE.match(o.name):
+                if prob is not None and _PLAYER_OUTCOME_RE.match(o.name) and not _is_team_stat_line(market.name, o.name):
                     threshold = _extract_threshold(o.name)
                     if threshold is not None:
                         name_lower = o.name.lower().strip()
@@ -28089,6 +28151,7 @@ async def _build_game_markets(
                     prob is not None
                     and _PLAYER_PROP_RE.search(market.name)
                     and not _is_team_stat_market(market.name)
+                    and not _is_team_stat_line(market.name, o.name)
                     and not _is_scoring_race_market(market.name)
                     and not _is_kalshi_game_winner_series(market.external_id)
                     and not _is_extra_innings_market(market.name)

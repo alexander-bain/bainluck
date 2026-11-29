@@ -220,15 +220,24 @@ export function parsePropLabel(
   return { player: player.trim(), statistic: statistic.trim(), threshold };
 }
 
+/** Category that collects team stat and team defense/special-teams lines. */
+export const TEAM_LINES_CATEGORY = "Team Lines";
+const TEAM_STAT_MARKET_RE = /(?:^|:\s*|\s[-–—]\s*)team\s+(?!total(?:\s+points)?\s*$|points\s*$|score\s*$)/i;
+
 const CATEGORY_PATTERNS: Array<{ pattern: RegExp; category: string; subtitle: string }> = [
   { pattern: /first\s*(score|td|touchdown|goal|basket)/i, category: "Game Props", subtitle: "scoring & flow" },
   { pattern: /halftime|half\s*time|leader\s*at/i, category: "Game Props", subtitle: "scoring & flow" },
   { pattern: /overtime|OT\b|extra\s*time/i, category: "Game Props", subtitle: "scoring & flow" },
+  { pattern: TEAM_STAT_MARKET_RE, category: TEAM_LINES_CATEGORY, subtitle: "team stat lines" },
   { pattern: /coin\s*toss|gatorade|anthem|color/i, category: "Novelty Props", subtitle: "fun markets" },
   { pattern: /mvp|most\s*valuable/i, category: "MVP", subtitle: "game MVP probability" },
   { pattern: /double\s*double|triple\s*double/i, category: "Player Performance", subtitle: "statistical milestones" },
   { pattern: /both\s*teams?\s*(to\s*)?score/i, category: "Game Props", subtitle: "scoring & flow" },
 ];
+
+function isTeamDefenseOutcome(outcomeName: string | null | undefined): boolean {
+  return /\bD\/ST\b/i.test(outcomeName || "");
+}
 
 /** Unchanged fallback for rows whose label names no statistic. */
 export function categorizeMarketName(name: string): { category: string; subtitle: string } {
@@ -1160,6 +1169,7 @@ export interface MarketSection {
 const CATEGORY_ORDER = [
   "MVP",
   "Game Props",
+  TEAM_LINES_CATEGORY,
   PLAYER_PROPS_CATEGORY,
   "Player Performance",
   "Novelty Props",
@@ -1618,15 +1628,24 @@ export function buildMarketSection(
     // by statistic". Stripping the parent title first leaves `Total Sets O/U
     // 2.5`, which correctly parses as no player prop at all.
     const named = stripCardPrefix(row.market_name, row.outcome_name);
-    const parsed = parsePropLabel(named);
+    const teamLine =
+      TEAM_STAT_MARKET_RE.test(row.market_name || "") ||
+      isTeamDefenseOutcome(row.outcome_name) ||
+      isTeamDefenseOutcome(row.market_name);
+    const parsed = teamLine ? null : parsePropLabel(named);
 
     // `Set 1 Winner: Swiatek vs Zheng` + `Yes` → `Swiatek wins Set 1`. The
     // complementary `No` is dropped rather than renamed: see `scopedWinnerLabel`.
     const scopedWinner = parsed ? null : scopedWinnerLabel(row.market_name, row.outcome_name);
     if (!parsed && !scopedWinner && periodWinnerParts(row.market_name) !== null) continue;
 
-    const title = parsed ? PLAYER_PROPS_CATEGORY : categorizeMarketName(row.market_name || "").category;
-    const subtitle = parsed ? "by statistic" : categorizeMarketName(row.market_name || "").subtitle;
+    const categoryMatch = teamLine
+      ? { category: TEAM_LINES_CATEGORY, subtitle: "team stat lines" }
+      : parsed
+      ? { category: PLAYER_PROPS_CATEGORY, subtitle: "by statistic" }
+      : categorizeMarketName(row.market_name || "");
+    const title = categoryMatch.category;
+    const subtitle = categoryMatch.subtitle;
     // Every period-winner question in a match belongs on ONE card, headed with
     // the matchup. Left keyed on `market_name` they became a stack of one-row
     // cards each headed `Set 1 Winner: Swiatek vs Zheng` above a row reading

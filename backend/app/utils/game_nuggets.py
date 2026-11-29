@@ -1846,11 +1846,33 @@ def _extract_candidates(
         candidates.append(picked_spread)
 
     # 2. players & team-stat props: numeric ladders grouped by (subject, stat) pick 1 rung nearest 50% (or moved)
+    def _is_team_stat_other_row(row_obj: Mapping[str, Any]) -> bool:
+        if str(row_obj.get("typing_refusal") or "").strip().lower() == "team_subject":
+            return True
+        tail = _strip_matchup_prefix(str(row_obj.get("market_name") or ""))
+        if not re.match(r"^team\s+", tail, re.IGNORECASE):
+            return False
+        return not re.fullmatch(
+            r"team\s+(?:total(?:\s+points)?|points|score)",
+            tail.strip(),
+            re.IGNORECASE,
+        )
+
+    def _is_dst_other_row(row_obj: Mapping[str, Any]) -> bool:
+        return bool(
+            re.search(r"\bD/ST\b", str(row_obj.get("outcome_name") or ""), re.IGNORECASE)
+            or re.search(r"\bD/ST\b", str(row_obj.get("market_name") or ""), re.IGNORECASE)
+        )
+
     prop_ladders: dict[tuple[str, str], list[dict[str, Any]]] = {}
     best_binary_props: dict[tuple[str, str], dict[str, Any]] = {}
     team_stat_ladders: dict[tuple[str, str], list[dict[str, Any]]] = {}
     best_binary_team_props: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in game_markets.get("player_props") or ():
+    prop_source_rows = list(game_markets.get("player_props") or ()) + [
+        r for r in (game_markets.get("other") or ())
+        if isinstance(r, Mapping) and _is_team_stat_other_row(r) and not _is_dst_other_row(r)
+    ]
+    for row in prop_source_rows:
         if not isinstance(row, Mapping):
             continue
         if str(row.get("side") or "").lower() == "under":
@@ -1875,6 +1897,10 @@ def _extract_candidates(
             if isinstance(line_field, Mapping)
             else _format_num(raw_thresh)
         )
+        if not raw_line_label:
+            _colon_line = re.search(r":\s*(\d+(?:\.\d+)?\+?)\s*$", str(row.get("outcome_name") or ""))
+            if _colon_line:
+                raw_line_label = _colon_line.group(1).strip()
         line_num_val: Optional[str] = None
         if isinstance(line_field, Mapping) and not isinstance(line_field.get("value"), bool) and isinstance(line_field.get("value"), (int, float)):
             line_num_val = _format_num(line_field.get("value"))
@@ -2516,6 +2542,8 @@ def _extract_candidates(
     best_oddities: dict[str, dict[str, Any]] = {}
     for row in game_markets.get("other") or ():
         if not isinstance(row, Mapping):
+            continue
+        if _is_team_stat_other_row(row) or _is_dst_other_row(row):
             continue
         mname = str(row.get("market_name") or "").strip()
         oname = str(row.get("outcome_name") or "").strip()

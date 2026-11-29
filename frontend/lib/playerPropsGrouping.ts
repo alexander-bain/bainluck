@@ -980,6 +980,23 @@ function groupPlayerPropsTraced(
    * check UX-P056 added to stop an unpriced row creating a zero-rung stat; doing
    * it after a commit would restore the original bug exactly.
    */
+  function isTeamStatOrDefenseLine(
+    marketName: string | null | undefined,
+    outcomeName: string | null | undefined,
+  ): boolean {
+    const m = marketName || "";
+    const colonIdx = m.indexOf(":");
+    let afterSep = colonIdx >= 0 ? m.slice(colonIdx + 1).trim() : "";
+    if (!afterSep) {
+      const dashMatch = m.match(/\s[-–—]\s*(.+)$/);
+      if (dashMatch) afterSep = dashMatch[1].trim();
+    }
+    if (/^team\b/i.test(afterSep)) {
+      return true;
+    }
+    return /\bD\/ST\b/i.test(outcomeName || "") || /\bD\/ST\b/i.test(m);
+  }
+
   function readOtherRow(o: OtherMarketRow): OtherCandidate | null {
     // #6217 — a scoring race ("Pittsburgh vs Cleveland: Race to 21 Points") is a
     // TEAM market and names no player, so it never becomes a card here. Without
@@ -991,6 +1008,7 @@ function groupPlayerPropsTraced(
     // order. The races already have their real home: the Additional Markets
     // race ladder (#1627) reads them with this same predicate.
     if (isScoringRaceMarket(o.market_name)) return null;
+    if (isTeamStatOrDefenseLine(o.market_name, o.outcome_name)) return null;
     const parsed = parsePlayerName(o.market_name || "", o.outcome_name || "");
     if (!parsed || !parsed.player || !parsed.stat) return null;
     const statLower = parsed.stat.toLowerCase();
