@@ -123,6 +123,7 @@ jest.mock("@/lib/api", () => {
 });
 
 import MyStuffPage from "@/app/my-stuff/page";
+import FeedCard from "@/components/FeedCard";
 import TournamentCard from "@/components/TournamentCard";
 
 const PRINCIPAL = "user:item5-viewer";
@@ -525,11 +526,17 @@ describe("My Stuff Item 5 — pin control across every section & 6-pin ceiling",
       const sportWeekSec = findSectionByHeading(mounted.host, /^Your Sports This Week$/);
       const teamsOddsSec = findSectionByHeading(mounted.host, /^Your Teams' Odds$/);
 
-      // Pinned cards stay enabled so user can unpin at 6
-      for (const btn of pinButtonsIn(pinnedSec)) {
+      // Pinned cards stay enabled so user can unpin at 6 (including EventCard183A with pinDisabled=true)
+      const pinnedBtns = pinButtonsIn(pinnedSec);
+      for (const btn of pinnedBtns) {
         expect(btn.disabled).toBe(false);
         expect(btn.getAttribute("title")).toBe("Unpin");
       }
+      act(() => {
+        pinnedBtns[0].click(); // event 1002 in EventCard183A with pinDisabled=true
+      });
+      expect(mockToggleEventPin.mock.calls.map((c) => c[0])).toEqual([1002]);
+      mockToggleEventPin.mockClear();
 
       // Live: [0] is 1002 (pinned -> enabled), [1] is 1001 (unpinned -> disabled Max 6)
       const liveBtns = pinButtonsIn(liveSec);
@@ -632,6 +639,95 @@ describe("My Stuff Item 5 — pin control across every section & 6-pin ceiling",
       });
       expect(onStrokePin).not.toHaveBeenCalled();
       expect(onCupPin).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+      document.body.removeChild(host);
+    }
+  });
+
+  it("selects the pinned market or falls back to the first market on a 3-market tournament FeedCard", () => {
+    const threeMarketTournament: FeedTournamentData = {
+      key: "test-3mkt-open",
+      name: "Three Market Open",
+      slug: "test-3mkt-open",
+      is_major: false,
+      tour: "pga",
+      tour_label: "PGA Tour",
+      commence_time: null,
+      resolution_date: null,
+      start_date: null,
+      end_date: null,
+      venue: "Pebble Beach",
+      location: "CA",
+      schedule_status: "scheduled",
+      source_count: 1,
+      market_ids: [2001, 2002, 2003],
+      golfers: [
+        { name: "Scottie Scheffler", probability: 0.22, rank: 1, movement_24h: 0.01 },
+        { name: "Rory McIlroy", probability: 0.14, rank: 2, movement_24h: -0.01 },
+      ],
+    };
+    const item: FeedItem = {
+      type: "tournament",
+      score: 70,
+      reason: "followed sport",
+      headline: null,
+      data: threeMarketTournament,
+    };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      // Case A: middle market (2002) is pinned -> button shows Unpin and toggles 2002
+      const onTogglePinnedCase = jest.fn();
+      act(() => {
+        root.render(
+          <FeedCard
+            item={item}
+            futuresPinFor={(id) => ({
+              pinned: id === 2002,
+              onToggle: () => onTogglePinnedCase(id),
+              atMax: false,
+              noun: "market",
+            })}
+          />,
+        );
+      });
+      const btnsA = pinButtonsIn(host);
+      expect(btnsA).toHaveLength(1);
+      expect(btnsA[0].getAttribute("aria-pressed")).toBe("true");
+      expect(btnsA[0].getAttribute("title")).toBe("Unpin");
+      act(() => {
+        btnsA[0].click();
+      });
+      expect(onTogglePinnedCase).toHaveBeenCalledTimes(1);
+      expect(onTogglePinnedCase).toHaveBeenCalledWith(2002);
+
+      // Case B: none pinned -> button shows Pin and defaults to first market (2001)
+      const onToggleUnpinnedCase = jest.fn();
+      act(() => {
+        root.render(
+          <FeedCard
+            item={item}
+            futuresPinFor={(id) => ({
+              pinned: false,
+              onToggle: () => onToggleUnpinnedCase(id),
+              atMax: false,
+              noun: "market",
+            })}
+          />,
+        );
+      });
+      const btnsB = pinButtonsIn(host);
+      expect(btnsB).toHaveLength(1);
+      expect(btnsB[0].getAttribute("aria-pressed")).toBe("false");
+      expect(btnsB[0].getAttribute("title")).toBe("Pin");
+      act(() => {
+        btnsB[0].click();
+      });
+      expect(onToggleUnpinnedCase).toHaveBeenCalledTimes(1);
+      expect(onToggleUnpinnedCase).toHaveBeenCalledWith(2001);
     } finally {
       act(() => root.unmount());
       document.body.removeChild(host);
