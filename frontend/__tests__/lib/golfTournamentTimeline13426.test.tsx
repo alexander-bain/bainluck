@@ -222,6 +222,44 @@ describe("#13426 golfTournamentTimeline helpers", () => {
     expect(r2.outcomes[0].name).toBe("Legacy Golfer");
   });
 
+  it("pins the exact 24-hour boundary edge for unfinished freshness (ms-1 fresh, ms stale, ms+1 stale)", () => {
+    const underEdge = sampleBlendedPayload("hero-world-challenge", 0);
+    underEdge.timeline[1].timestamp = new Date(
+      NOW - (UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS - 1000),
+    ).toISOString();
+    expect(
+      isTimelineFreshEnough(
+        timelineResponseToOutcomeHistory(underEdge),
+        UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+        NOW,
+      ),
+    ).toBe(true);
+
+    const exactEdge = sampleBlendedPayload("hero-world-challenge", 0);
+    exactEdge.timeline[1].timestamp = new Date(
+      NOW - UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+    ).toISOString();
+    expect(
+      isTimelineFreshEnough(
+        timelineResponseToOutcomeHistory(exactEdge),
+        UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+        NOW,
+      ),
+    ).toBe(false);
+
+    const pastEdge = sampleBlendedPayload("hero-world-challenge", 0);
+    pastEdge.timeline[1].timestamp = new Date(
+      NOW - (UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS + 1000),
+    ).toISOString();
+    expect(
+      isTimelineFreshEnough(
+        timelineResponseToOutcomeHistory(pastEdge),
+        UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+        NOW,
+      ),
+    ).toBe(false);
+  });
+
   it("rejects >=24h stale timelines for unfinished tournaments while keeping settled timelines and calling onBlendedError", async () => {
     const stalePayload = sampleBlendedPayload("hero-world-challenge", 25);
     const staleOutcomes = timelineResponseToOutcomeHistory(stalePayload);
@@ -439,6 +477,20 @@ describe("#13426 SettledPathChart & RaceToTitleChart & EvolutionView wiring", ()
       <RaceToTitleChart competitors={emptyCompetitors} domain="golf" golfSlug="presidents-cup" hideWhenEmpty />,
     );
     expect(emptyHtml).toBe("");
+
+    // With hideWhenEmpty, loading stays hidden before fallback or blended points resolve.
+    swrState = {
+      key: null,
+      fetcher: null,
+      options: undefined,
+      data: undefined,
+      error: undefined,
+      isLoading: true,
+    };
+    const loadingHtml = renderToStaticMarkup(
+      <RaceToTitleChart competitors={emptyCompetitors} domain="golf" golfSlug="hero-world-challenge" hideWhenEmpty />,
+    );
+    expect(loadingHtml).toBe("");
   });
 
   it("EvolutionView reads blended route on Win stage, enforces 24h guard unless settled, disables retries, and skips blended on Top 5", async () => {
