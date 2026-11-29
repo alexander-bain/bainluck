@@ -1519,44 +1519,25 @@ private struct TradeWatchPairView: View {
                     let playerName = extractTradePlayer(future.marketName)
                     HStack(alignment: isAX ? .top : .center, spacing: 3) {
                         NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-                            if isAX {
-                                HStack(alignment: .top, spacing: 8) {
-                                    PlayerHeadshotView(
-                                        player: future.matchedPlayer,
-                                        name: playerName,
-                                        teamColor: color,
-                                        size: 20
-                                    )
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(playerName)
-                                            .font(.caption2)
-                                            .foregroundStyle(.primary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        if let prob = future.probability {
-                                            Text(formatProbability(prob))
-                                                .font(.caption2)
-                                                .fontWeight(.semibold)
-                                                .monospacedDigit()
-                                                .foregroundStyle(color)
-                                        }
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .contentShape(Rectangle())
-                            } else {
-                                HStack(spacing: 6) {
-                                    PlayerHeadshotView(
-                                        player: future.matchedPlayer,
-                                        name: playerName,
-                                        teamColor: color,
-                                        size: 20
-                                    )
+                            let detailsLayout = isAX
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                                : AnyLayout(HStackLayout(spacing: 6))
+                            HStack(alignment: isAX ? .top : .center, spacing: isAX ? 8 : 6) {
+                                PlayerHeadshotView(
+                                    player: future.matchedPlayer,
+                                    name: playerName,
+                                    teamColor: color,
+                                    size: 20
+                                )
+                                detailsLayout {
                                     Text(playerName)
                                         .font(.caption2)
-                                        .lineLimit(2)
+                                        .lineLimit(isAX ? nil : 2)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .foregroundStyle(.primary)
-                                    Spacer()
+                                    if !isAX {
+                                        Spacer()
+                                    }
                                     if let prob = future.probability {
                                         Text(formatProbability(prob))
                                             .font(.caption2)
@@ -1565,8 +1546,11 @@ private struct TradeWatchPairView: View {
                                             .foregroundStyle(color)
                                     }
                                 }
-                                .contentShape(Rectangle())
+                                if isAX {
+                                    Spacer(minLength: 0)
+                                }
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
@@ -1854,7 +1838,7 @@ private struct ChampionshipCard: View {
     let teamColor: Color
     var teamName: String = ""
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var probSize12312: CGFloat = 28
+    @ScaledMetric(relativeTo: .title) private var heroProb28Size12312: CGFloat = 28
     @ScaledMetric(relativeTo: .caption2) private var rankLabelSize12312: CGFloat = 8
     @ScaledMetric(relativeTo: .title3) private var rankValueSize12312: CGFloat = 20
 
@@ -1887,7 +1871,7 @@ private struct ChampionshipCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(formatProbabilityOrDash(future.probability))
-                                .font(.system(size: probSize12312, weight: .bold, design: .rounded))
+                                .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(teamColor)
                             MovementPill(change: future.probabilityChange24h)
@@ -2050,7 +2034,7 @@ private struct GameCell: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var dateSize12312: CGFloat = 9
     @ScaledMetric(relativeTo: .caption2) private var arrowSize12312: CGFloat = 7
-    @ScaledMetric(relativeTo: .subheadline) private var probSize12312: CGFloat = 13
+    @ScaledMetric(relativeTo: .footnote) private var cellProb13Size12312: CGFloat = 13
 
     private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
 
@@ -2095,7 +2079,7 @@ private struct GameCell: View {
                         }
                         HStack(spacing: 2) {
                             Text(formatProbabilityOrDash(future.probability))
-                                .font(.system(size: probSize12312, weight: .bold, design: .rounded))
+                                .font(.system(size: cellProb13Size12312, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(favored ? teamColor : .secondary)
                             if let change = future.probabilityChange24h, abs(change) >= 0.005 {

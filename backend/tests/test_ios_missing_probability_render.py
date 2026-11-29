@@ -72,12 +72,12 @@ CONVERTED_SITES = [
     (
         "team-futures bar percent, 11pt monospaced",
         "Text(formatProbabilityOrDash(future.probability))\n"
-        "                                    .font(.system(size: 11, weight: .black, design: .monospaced))",
+        "                                    .font(.system(size: caption11Size12312, weight: .black, design: .monospaced))",
     ),
     (
         "28pt team-colour hero",
         "Text(formatProbabilityOrDash(future.probability))\n"
-        "                                .font(.system(size: 28, weight: .bold, design: .rounded))",
+        "                                .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))",
     ),
     (
         "title3 row",
@@ -87,7 +87,7 @@ CONVERTED_SITES = [
     (
         "GameCell 13pt percent",
         "Text(formatProbabilityOrDash(future.probability))\n"
-        "                                .font(.system(size: 13, weight: .bold, design: .rounded))",
+        "                                .font(.system(size: cellProb13Size12312, weight: .bold, design: .rounded))",
     ),
     (
         "StatGauge dial percent",
@@ -107,13 +107,13 @@ GUARDED_PERCENT_RENDERS = [
     (
         "if let prob = future.probability {\n"
         "                                Text(formatProbability(prob))\n"
-        "                                    .font(.system(size: 10, weight: .semibold))"
+        "                                    .font(.system(size: lineTextSize12312, weight: .semibold))"
     ),
     (
         "if let prob = outcome.probability {\n"
-        "                                Text(formatProbability(prob))\n"
-        "                                    .font(.caption)\n"
-        "                                    .fontWeight(.bold)"
+        "                                    Text(formatProbability(prob))\n"
+        "                                        .font(.caption)\n"
+        "                                        .fontWeight(.bold)"
     ),
 ]
 
