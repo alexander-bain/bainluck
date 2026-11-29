@@ -3,6 +3,7 @@
 import { ATLAS_STATE_COPY } from "@/components/atlas/atlasStateCopy";
 import type { GameMarketsResponse } from "@/lib/api";
 import {
+  PERIOD_ROW_SUM_NOTE,
   buildGameLineBrowserRows,
   type NormalizedOutcomeLeg,
 } from "@/lib/gameLineBrowserRows";
@@ -60,10 +61,12 @@ function renderOutcomeStatus(
 export default function GameLineBrowser({
   data,
   status,
+  sport,
   atlasMode = false,
 }: {
   data: GameMarketsResponse;
   status?: string;
+  sport?: string | null;
   atlasMode?: boolean;
 }) {
   const settled = isSettledStatus(status);
@@ -72,10 +75,14 @@ export default function GameLineBrowser({
   const rows = buildGameLineBrowserRows({
     data,
     status,
+    sport,
     now,
     settled,
     live,
   });
+  const notTotal100Keys = new Set(
+    rows.filter((row) => row.notTotal100).map((row) => row.key),
+  );
 
   const items = rows.map((row) => ({
     key: row.key,
@@ -116,7 +123,20 @@ export default function GameLineBrowser({
       <summary className="cursor-pointer min-h-11 text-sm font-semibold">
         Team scoring &amp; period lines
       </summary>
-      <MarketBrowser label="Quoted lines" items={items} />
+      <MarketBrowser
+        label="Quoted lines"
+        items={items}
+        footer={(visible) =>
+          visible.some((item) => notTotal100Keys.has(item.key)) ? (
+            <p
+              data-testid="period-row-sum-note"
+              className="mt-3 text-xs text-text-secondary"
+            >
+              {PERIOD_ROW_SUM_NOTE}
+            </p>
+          ) : null
+        }
+      />
     </details>
   );
 }

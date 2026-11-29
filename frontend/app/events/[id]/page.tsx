@@ -3549,7 +3549,7 @@ export default function EventPage({ params }: EventPageProps) {
       )}
 
       {gameMarkets && !venueVoided && <SectionErrorBoundary label="Team scoring and period lines" resetKey={gameMarkets}>
-        <GameLineBrowser data={gameMarkets} status={event.status} atlasMode={atlasOptIn} />
+        <GameLineBrowser data={gameMarkets} status={event.status} sport={event.sport} atlasMode={atlasOptIn} />
       </SectionErrorBoundary>}
 
       {/* Game Markets — Player Props + Matchups + Special Markets */}

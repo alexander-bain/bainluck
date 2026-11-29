@@ -2,6 +2,10 @@ import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
 import type { GameMarketsResponse } from "@/lib/api";
 import { eventSideForLabel } from "@/lib/otherMarketGroups";
 import { sourceIsStale } from "@/lib/sourceAge";
+import { teamShortNames } from "@/lib/teamShortName";
+
+export const PERIOD_ROW_SUM_NOTE =
+  "Each side is quoted separately, so a row may not add up to 100.";
 
 export type TeamTotalRow = GameMarketsResponse["team_totals"][number];
 export type PeriodMarketRow = GameMarketsResponse["period_markets"][number];
@@ -22,6 +26,21 @@ export interface NormalizedLineRow {
   periodKey: string | null;
   outcomes: NormalizedOutcomeLeg[];
   anyStale: boolean;
+  notTotal100: boolean;
+}
+
+/** True when a multi-outcome probability row has every leg quoted cleanly and its rounded percents do not sum to 100. */
+export function periodRowTotalsNot100(outcomes: NormalizedOutcomeLeg[]): boolean {
+  if (outcomes.length < 2) return false;
+  let sum = 0;
+  for (const leg of outcomes) {
+    if (leg.verdict != null) return false;
+    if (typeof leg.probability !== "number" || !Number.isFinite(leg.probability)) {
+      return false;
+    }
+    sum += Math.round(leg.probability * 100);
+  }
+  return sum !== 100;
 }
 
 const PERIOD_GAME_ORDER: Record<string, number> = {
@@ -280,6 +299,67 @@ interface PeriodWinnerCandidate {
   label: string;
 }
 
+function observedTimestampMs(observedAt: string | null | undefined): number {
+  if (!observedAt) return -Infinity;
+  const parsed = Date.parse(observedAt);
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
+/**
+ * Deterministically choose one market group for a period instead of averaging
+ * across two venues in the browser. Prefers 3-way markets (with Tie), then
+ * usable prices/verdicts, then the most recently observed market group.
+ */
+export function pickPeriodWinnerMarketGroup(
+  groups: PeriodMarketRow[][],
+  {
+    live,
+    settled,
+    now,
+  }: {
+    live: boolean;
+    settled: boolean;
+    now: number;
+  },
+): PeriodMarketRow[] {
+  if (groups.length === 0) return [];
+  const threeWayGroups = groups.filter((g) =>
+    g.some((r) => isTieOutcome(r.outcome_name)),
+  );
+  const candidates = threeWayGroups.length > 0 ? threeWayGroups : groups;
+
+  const scored = candidates.map((group, idx) => {
+    const hasUsable = group.some((r) => {
+      if (outcomeRowVerdict(r, settled) != null) return true;
+      const p = r.probability;
+      return (
+        typeof p === "number" &&
+        Number.isFinite(p) &&
+        !(live && sourceIsStale(r.observed_at, now))
+      );
+    });
+    let latestObservedMs = -Infinity;
+    for (const r of group) {
+      const ms = observedTimestampMs(r.observed_at);
+      if (ms > latestObservedMs) latestObservedMs = ms;
+    }
+    return { group, hasUsable, latestObservedMs, idx };
+  });
+
+  scored.sort((a, b) => {
+    if (a.hasUsable !== b.hasUsable) return a.hasUsable ? -1 : 1;
+    if (a.latestObservedMs !== b.latestObservedMs) {
+      return b.latestObservedMs > a.latestObservedMs ? 1 : -1;
+    }
+    if (a.group.length !== b.group.length) {
+      return b.group.length - a.group.length;
+    }
+    return a.idx - b.idx;
+  });
+
+  return scored[0]?.group ?? [];
+}
+
 /**
  * Build ordered, deduplicated period-winner rows: strictly one row per period
  * in game order (1Q, 2Q, 1H, 3Q, 4Q, 2H, OT), with both teams and Tie on that row.
@@ -288,6 +368,7 @@ function buildPeriodWinnerRows({
   rows,
   homeTeam,
   awayTeam,
+  sport,
   settled,
   live,
   now,
@@ -295,10 +376,16 @@ function buildPeriodWinnerRows({
   rows: PeriodMarketRow[];
   homeTeam?: string | null;
   awayTeam?: string | null;
+  sport?: string | null;
   settled: boolean;
   live: boolean;
   now: number;
 }): NormalizedLineRow[] {
+  const shortNames =
+    homeTeam && awayTeam
+      ? teamShortNames({ name: homeTeam }, { name: awayTeam }, sport)
+      : null;
+
   const byPeriod = new Map<string, PeriodMarketRow[]>();
   for (const row of rows) {
     const pKey = canonicalPeriodKey(row.period, row.market_name);
@@ -322,14 +409,13 @@ function buildPeriodWinnerRows({
     }
 
     const marketGroups = Array.from(bySourceMarket.values());
-    const threeWayGroups = marketGroups.filter((g) =>
-      g.some((r) => isTieOutcome(r.outcome_name)),
-    );
-    // Never blend 2-way Draw-No-Bet quotes with 3-way (Team A / Team B / Tie) markets.
-    const chosenGroups =
-      threeWayGroups.length > 0 ? threeWayGroups : marketGroups;
+    const chosenRows = pickPeriodWinnerMarketGroup(marketGroups, {
+      live,
+      settled,
+      now,
+    });
+    if (chosenRows.length === 0) continue;
 
-    const chosenRows = chosenGroups.flat();
     const legsBySide = new Map<string, PeriodWinnerCandidate[]>();
     let unknownSideIdx = 0;
 
@@ -337,21 +423,26 @@ function buildPeriodWinnerRows({
       const outcome = row.outcome_name.trim();
       let sideKey: string;
       let sortOrder: number;
+      let label: string;
       if (isTieOutcome(outcome)) {
         sideKey = "tie";
         sortOrder = 50;
+        label = "Tie";
       } else {
         const side = expandedSideForLabel(outcome, homeTeam, awayTeam);
         if (side === "away") {
           sideKey = "away";
           sortOrder = 0;
+          label = shortNames?.away || awayTeam?.trim() || outcome;
         } else if (side === "home") {
           sideKey = "home";
           sortOrder = 1;
+          label = shortNames?.home || homeTeam?.trim() || outcome;
         } else {
           sideKey = `other:${outcome.toLowerCase()}`;
           sortOrder = 10 + unknownSideIdx;
           unknownSideIdx += 1;
+          label = outcome;
         }
       }
 
@@ -359,7 +450,7 @@ function buildPeriodWinnerRows({
         leg: row,
         sideKey,
         sortOrder,
-        label: isTieOutcome(outcome) ? "Tie" : outcome,
+        label,
       };
       const existing = legsBySide.get(sideKey);
       if (existing) existing.push(cand);
@@ -370,46 +461,42 @@ function buildPeriodWinnerRows({
       (a, b) => a[1][0].sortOrder - b[1][0].sortOrder,
     );
 
-    const anyAuthoritativeWin = chosenRows.some(
-      (r) => outcomeRowVerdict(r, settled) === "won",
+    const pickedBySide = orderedSides.map(([sideKey, candidates]) => {
+      // If duplicate rows share a side inside one chosen market, take the most recently read row.
+      const sorted = [...candidates].sort((a, b) => {
+        const aMs = observedTimestampMs(a.leg.observed_at);
+        const bMs = observedTimestampMs(b.leg.observed_at);
+        if (aMs !== bMs) return bMs > aMs ? 1 : -1;
+        return 0;
+      });
+      return [sideKey, sorted[0]] as const;
+    });
+
+    const anyAuthoritativeWin = pickedBySide.some(
+      ([, cand]) => outcomeRowVerdict(cand.leg, settled) === "won",
     );
 
     let rowAnyStale = false;
-    const outcomes: NormalizedOutcomeLeg[] = orderedSides.map(
-      ([sideKey, candidates]) => {
-        // Pick fullest clean label for the side.
-        const label = candidates
-          .map((c) => c.label)
-          .sort((a, b) => b.length - a.length)[0];
-
-        let wonCount = 0;
-        let lostCount = 0;
-        const freshProbs: number[] = [];
-        let sawStale = false;
-
-        for (const { leg } of candidates) {
-          const served = outcomeRowVerdict(leg, settled);
-          if (served === "won") wonCount += 1;
-          else if (served === "lost") lostCount += 1;
-
-          const p = leg.probability;
-          if (typeof p === "number" && Number.isFinite(p)) {
-            if (live && sourceIsStale(leg.observed_at, now)) {
-              sawStale = true;
-            } else {
-              freshProbs.push(p);
-            }
-          }
-        }
-
-        const verdict: "won" | "lost" | null =
-          wonCount > 0 ? "won" : lostCount > 0 ? "lost" : null;
-        if (sawStale && verdict == null) rowAnyStale = true;
+    const outcomes: NormalizedOutcomeLeg[] = pickedBySide.map(
+      ([sideKey, { leg, label }]) => {
+        const verdict = outcomeRowVerdict(leg, settled);
+        const rawP = leg.probability;
+        const hasFiniteP = typeof rawP === "number" && Number.isFinite(rawP);
+        const staleRead =
+          verdict == null &&
+          hasFiniteP &&
+          live &&
+          sourceIsStale(leg.observed_at, now);
+        if (staleRead) rowAnyStale = true;
 
         let probability: number | null = null;
-        if (verdict == null && !(live && anyAuthoritativeWin) && freshProbs.length > 0) {
-          probability =
-            freshProbs.reduce((acc, v) => acc + v, 0) / freshProbs.length;
+        if (
+          verdict == null &&
+          !(live && anyAuthoritativeWin) &&
+          hasFiniteP &&
+          !staleRead
+        ) {
+          probability = rawP;
         }
 
         return {
@@ -417,7 +504,7 @@ function buildPeriodWinnerRows({
           label,
           probability,
           verdict,
-          stale: sawStale && verdict == null && probability == null,
+          stale: staleRead && probability == null,
         };
       },
     );
@@ -444,6 +531,7 @@ function buildPeriodWinnerRows({
         periodKey,
         outcomes,
         anyStale: rowAnyStale,
+        notTotal100: periodRowTotalsNot100(outcomes),
       },
     });
   }
@@ -540,6 +628,7 @@ function buildStandardGroupRows({
           },
         ],
         anyStale: stale,
+        notTotal100: false,
       },
     });
   });
@@ -554,12 +643,14 @@ function buildStandardGroupRows({
 export function buildGameLineBrowserRows({
   data,
   status,
+  sport,
   now = Date.now(),
   settled,
   live,
 }: {
   data: GameMarketsResponse;
   status?: string;
+  sport?: string | null;
   now?: number;
   settled: boolean;
   live: boolean;
@@ -586,6 +677,7 @@ export function buildGameLineBrowserRows({
     rows: winnerRowsRaw,
     homeTeam,
     awayTeam,
+    sport,
     settled,
     live,
     now,
