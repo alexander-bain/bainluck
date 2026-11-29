@@ -94,6 +94,7 @@ from app.utils.tennis_live_score import attach_tennis_score, tennis_point_cache_
 from app.utils.futures_market_snapshot import (
     outcome_prints_a_price as _outcome_prints_a_price,
 )
+from app.utils.opening_quote_validity import load_unsupported_opening_ids
 from app.utils.card_projected_pair import (
     LIVE_PROJECTION_KEY,
     attach_card_projected_pair,
@@ -8418,8 +8419,15 @@ def _total_threshold_in_sport_range(
 
 
 _event_detail_cache: dict[int, tuple[float, str, dict]] = {}  # event_id → (timestamp, status, response)
+_event_detail_live_signatures: dict[int, tuple[float, tuple]] = {}  # event_id → (timestamp, price signature)
+_event_detail_live_check_backoff_until: dict[int, float] = {}  # event_id → monotonic/wall backoff deadline
 _EVENT_DETAIL_LIVE_TTL = 30
 _EVENT_DETAIL_DEFAULT_TTL = 300
+_EVENT_DETAIL_LIVE_CHECK_TIMEOUT_S = 0.25
+_EVENT_DETAIL_LIVE_CHECK_BACKOFF_S = 3.0
+_SEARCH_LIVE_REFRESH_TIMEOUT_S = 0.40
+LIVE_FRESHNESS_CHECK_HEADER = "X-Live-Freshness-Check"
+LIVE_SEARCH_REFRESH_HEADER = "X-Live-Search-Refresh"
 #: The ceiling on the settled-row shortcut below — lane1/132.
 #:
 #: A `completed`/`closed` entry used to be served with NO expiry at all, on the
@@ -10612,6 +10620,11 @@ async def search_events(
             # instead of a promise about a callee.
             _record_search_query(_hit, q=q, request=request, current_user=current_user)
             response.headers[SEARCH_CACHE_HEADER] = "hit"
+            # #13514: cached search bodies live up to 180s (or 600s head-warm),
+            # so any live (or past-kickoff scheduled) game card is overlaid from
+            # current DB state while keeping non-live cache hits at 0 DB reads.
+            _hit, _live_refresh_status = await _refresh_live_search_results(db, _hit)
+            response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
             # #9653: publication is live authority, so the hubs this page's games
             # belong to are read on every serve, never from the cached body.
             return await attach_search_collections(db, _hit)
@@ -14336,6 +14349,200 @@ def _publish_shed_search_answer(key: str, payload: dict, ttl: int) -> None:
             _get_rc().setex(key, ttl, json.dumps(payload, default=str))
     except Exception:  # noqa: BLE001 — a cache write never breaks a response
         pass
+
+
+def _search_hit_live_event_ids(results: list, now: datetime) -> list[int]:
+    """Return deduped event IDs in cached search results needing live refresh."""
+    live_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for card in results:
+        if not isinstance(card, dict):
+            continue
+        eid = card.get("id")
+        if not isinstance(eid, int) or isinstance(eid, bool) or eid in seen_ids:
+            continue
+        status = str(card.get("status") or "").lower()
+        needs_refresh = status == "live"
+        if not needs_refresh and status == "scheduled":
+            raw_commence = card.get("commence_time")
+            if isinstance(raw_commence, str) and raw_commence:
+                try:
+                    commence = datetime.fromisoformat(raw_commence.replace("Z", "+00:00"))
+                    if commence.tzinfo is None:
+                        commence = commence.replace(tzinfo=timezone.utc)
+                    if commence <= now:
+                        needs_refresh = True
+                except ValueError:
+                    continue
+        if needs_refresh:
+            seen_ids.add(eid)
+            live_ids.append(eid)
+    return live_ids
+
+
+async def _run_live_search_refresh(
+    db: AsyncSession,
+    payload: dict,
+    results: list,
+    live_ids: list[int],
+    now: datetime,
+) -> dict:
+    live_rows = (
+        await db.execute(
+            select(Event)
+            .options(selectinload(Event.sport))
+            .where(Event.id.in_(live_ids))
+        )
+    ).scalars().all()
+    if not live_rows:
+        return payload
+
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    unified_live = await load_unified_game_reads(
+        db,
+        live_rows,
+        collapse_in_page=False,
+        include_same_league_external=True,
+        include_odds=True,
+        include_live_projections=True,
+        include_recent_projections=True,
+        fold_fn=fold_twin_events,
+        fold_card_fn=folded_card_numbers_batch,
+        odds_query_fn=latest_odds_per_bookmaker_query,
+        fault_tolerant_external=True,
+        fault_tolerant_odds=True,
+        now=now,
+    )
+    gei_percentiles = await _load_gei_percentiles(db)
+    refreshed_events = unified_live.events
+    refreshed_cards: list[dict] = []
+    for ev in refreshed_events:
+        read = unified_live.by_id.get(ev.id)
+        card = _format_event_with_aggregated_odds(
+            ev,
+            read.odds_data if read is not None else None,
+            gei_percentiles,
+            folded_sources=read.folded_sources if read is not None else None,
+            folded_opening=read.folded_opening if read is not None else None,
+            three_way_books=read.three_way_books if read is not None else None,
+        )
+        odds_entry = unified_live.odds_map.get(ev.id)
+        if odds_entry and isinstance(card.get("current_odds"), dict):
+            try:
+                attach_card_projected_pair(
+                    card["current_odds"],
+                    {
+                        LIVE_PROJECTION_KEY: event_live_projection(
+                            odds_entry["all_snapshots"],
+                            ev,
+                            served_status=card.get("status"),
+                            sport_key=loaded_sport_key(ev),
+                        )
+                    },
+                )
+            except Exception:  # noqa: BLE001 — gotcha #42: one row, not the page
+                logger.exception("live search hit projection failed for event %s", ev.id)
+        refreshed_cards.append(card)
+
+    try:
+        await attach_venue_settlement(db, refreshed_events, refreshed_cards, now)
+    except Exception:  # noqa: BLE001
+        logger.warning("live search hit venue settlement attach failed", exc_info=True)
+
+    if any(is_finished_status(c.get("status")) for c in refreshed_cards):
+        try:
+            absorbed_ids = {
+                eid: list(read.absorbed_ids)
+                for eid, read in unified_live.by_id.items()
+                if read.absorbed_ids
+            }
+            await attach_settled_prematch_odds(
+                db,
+                refreshed_events,
+                refreshed_cards,
+                unified_live.folded_card_map,
+                absorbed_ids=absorbed_ids,
+                timeout_ms=card_projection_read_timeout_ms(None),
+                surface="search live hit overlay",
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("live search hit settled prematch attach failed", exc_info=True)
+
+    refreshed_by_id = {
+        c["id"]: c for c in refreshed_cards if isinstance(c.get("id"), int)
+    }
+    if not refreshed_by_id:
+        return payload
+
+    updated_results: list = []
+    for orig in results:
+        eid = orig.get("id") if isinstance(orig, dict) else None
+        fresh_card = (
+            refreshed_by_id.get(eid)
+            if isinstance(eid, int) and not isinstance(eid, bool)
+            else None
+        )
+        if fresh_card is None:
+            updated_results.append(orig)
+            continue
+        merged_card = dict(fresh_card)
+        for preserve_key in ("home_team_data", "away_team_data", "pregame_projection"):
+            if preserve_key in orig and preserve_key not in merged_card:
+                merged_card[preserve_key] = orig[preserve_key]
+        updated_results.append(merged_card)
+    return {**payload, "results": updated_results}
+
+
+async def _refresh_live_search_results(
+    db: Optional[AsyncSession],
+    payload: dict,
+    *,
+    timeout_s: Optional[float] = None,
+) -> tuple[dict, str]:
+    """Refresh live (or past-kickoff scheduled) event cards inside a search hit.
+
+    Bounded by ``timeout_s`` starting before connection acquire; when the limit
+    elapses or DB fails, falls back to the cached payload and reports status
+    for ``X-Live-Search-Refresh``.
+    """
+    import asyncio as _live_freshness_asyncio
+
+    effective_timeout = (
+        _SEARCH_LIVE_REFRESH_TIMEOUT_S if timeout_s is None else timeout_s
+    )
+    if db is None or not isinstance(payload, dict):
+        return payload, "skipped-no-live"
+    results = payload.get("results")
+    if not isinstance(results, list) or not results:
+        return payload, "skipped-no-live"
+
+    now = datetime.now(timezone.utc)
+    live_ids = _search_hit_live_event_ids(results, now)
+    if not live_ids:
+        return payload, "skipped-no-live"
+
+    try:
+        refreshed = await _live_freshness_asyncio.wait_for(
+            _run_live_search_refresh(db, payload, results, live_ids, now),
+            timeout=effective_timeout,
+        )
+        return refreshed, "ran"
+    except _live_freshness_asyncio.TimeoutError:
+        logger.warning(
+            "live search hit overlay timed out after %.0fms for %d live ids; serving cached payload",
+            effective_timeout * 1000,
+            len(live_ids),
+        )
+        try:
+            if hasattr(db, "rollback"):
+                await _live_freshness_asyncio.wait_for(db.rollback(), timeout=0.05)
+        except Exception:  # noqa: BLE001
+            logger.debug("live search hit rollback skipped after timeout", exc_info=True)
+        return payload, "timeout"
+    except Exception:  # noqa: BLE001 — gotcha #42: a cache overlay never drops a hit
+        logger.warning("live search hit overlay failed; serving cached payload", exc_info=True)
+        return payload, "error"
 
 
 # L2-88: extra query synonyms per hub slug so "ufc"→mma, "pga"→golf, etc. resolve
@@ -20451,9 +20658,161 @@ async def _settled_prematch_odds(
     )
 
 
+def _normalize_sig_num(val: object) -> object:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return round(float(val), 8)
+    return val
+
+
+def _live_sources_price_signature(sources: object) -> tuple:
+    """Return an order-independent price signature ignoring timestamp fields."""
+    if not isinstance(sources, dict):
+        return ()
+    items = []
+    for key in sorted(sources.keys(), key=str):
+        entry = sources[key]
+        if isinstance(entry, dict):
+            items.append(
+                (
+                    str(key),
+                    _normalize_sig_num(entry.get("value")),
+                    _normalize_sig_num(entry.get("away_value")),
+                    _normalize_sig_num(entry.get("draw_value")),
+                    _normalize_sig_num(entry.get("three_way_home_value")),
+                )
+            )
+        else:
+            items.append((str(key), _normalize_sig_num(entry), None, None, None))
+    return tuple(items)
+
+
+async def _cached_live_detail_is_stale(
+    db: AsyncSession,
+    cached_resp: dict,
+    *,
+    event_id: int,
+    cached_at: Optional[float] = None,
+    timeout_s: Optional[float] = None,
+) -> tuple[bool, str]:
+    """Return ``(is_stale, check_status)`` for a cached ``live`` detail payload.
+
+    Executes one PK lookup against ``Event.win_probability_sources_rev``,
+    ``Event.status``, and ``Event.win_probability_sources`` bounded by
+    ``timeout_s`` starting before connection acquire. On timeout or error,
+    arms per-worker backoff and serves the cached page without stalling.
+    """
+    import asyncio as _live_freshness_asyncio
+
+    effective_timeout = (
+        _EVENT_DETAIL_LIVE_CHECK_TIMEOUT_S if timeout_s is None else timeout_s
+    )
+    cached_rev = cached_resp.get("blend_fold_revision")
+    if not isinstance(cached_rev, dict) or not cached_rev:
+        return False, "skipped-no-rev"
+    rev_targets: dict[int, int] = {}
+    for raw_id, raw_rev in cached_rev.items():
+        if isinstance(raw_rev, bool) or not isinstance(raw_rev, int):
+            return False, "skipped-no-rev"
+        try:
+            eid = int(raw_id)
+        except (TypeError, ValueError):
+            return False, "skipped-no-rev"
+        if eid <= 0:
+            return False, "skipped-no-rev"
+        rev_targets[eid] = raw_rev
+    if not rev_targets:
+        return False, "skipped-no-rev"
+
+    served_id = cached_resp.get("id")
+    try:
+        async def _query():
+            res = await db.execute(
+                select(
+                    Event.id,
+                    Event.win_probability_sources_rev,
+                    Event.status,
+                    Event.win_probability_sources,
+                ).where(Event.id.in_(list(rev_targets)))
+            )
+            return res.all()
+
+        rows = await _live_freshness_asyncio.wait_for(_query(), timeout=effective_timeout)
+    except _live_freshness_asyncio.TimeoutError:
+        safe_event_id = str(event_id).replace("\r", "").replace("\n", "")
+        logger.warning(
+            "cached live detail check timed out after %.0fms for event %s; serving cached page",
+            effective_timeout * 1000,
+            safe_event_id,
+        )
+        _event_detail_live_check_backoff_until[event_id] = (
+            time.time() + _EVENT_DETAIL_LIVE_CHECK_BACKOFF_S
+        )
+        return False, "timeout"
+    except Exception:  # noqa: BLE001
+        _event_detail_live_check_backoff_until[event_id] = (
+            time.time() + _EVENT_DETAIL_LIVE_CHECK_BACKOFF_S
+        )
+        return False, "error"
+    if not rows:
+        return False, "ran"
+
+    db_state: dict[int, tuple[int, object, object]] = {}
+    for row in rows:
+        try:
+            if len(row) != 4:
+                return False, "skipped-no-rev"
+            rid, r_rev, r_status, r_sources = row
+        except (TypeError, ValueError):
+            return False, "skipped-no-rev"
+        if (
+            not isinstance(rid, int)
+            or isinstance(rid, bool)
+            or not isinstance(r_rev, int)
+            or isinstance(r_rev, bool)
+        ):
+            return False, "skipped-no-rev"
+        db_state[rid] = (r_rev, r_status, r_sources)
+
+    if len(db_state) != len(rev_targets) or set(db_state) != set(rev_targets):
+        return True, "rebuilt"
+
+    moved_ids: list[int] = []
+    for rid, expected_rev in rev_targets.items():
+        actual_rev, actual_status, _actual_sources = db_state[rid]
+        if rid == served_id and actual_status != "live":
+            return True, "rebuilt"
+        if actual_rev != expected_rev:
+            moved_ids.append(rid)
+
+    if not moved_ids:
+        return False, "ran"
+    if len(rev_targets) > 1:
+        return True, "rebuilt"
+
+    only_id = next(iter(rev_targets))
+    r_sources = db_state[only_id][2]
+    sig_entry = _event_detail_live_signatures.get(event_id)
+    if sig_entry is not None and (cached_at is None or sig_entry[0] == cached_at):
+        is_moved = _live_sources_price_signature(r_sources) != sig_entry[1]
+        return is_moved, ("rebuilt" if is_moved else "ran")
+
+    cached_sources = cached_resp.get("win_probability_sources")
+    if isinstance(cached_sources, dict) and isinstance(r_sources, dict):
+        is_moved = _live_sources_price_signature(r_sources) != _live_sources_price_signature(
+            cached_sources
+        )
+        return is_moved, ("rebuilt" if is_moved else "ran")
+    return True, "rebuilt"
+
+
 @router.get("/{event_id}")
 async def get_event(
-    event_id: int, db: AsyncSession = Depends(get_db), fresh: bool = False,
+    event_id: int,
+    db: AsyncSession = Depends(get_db),
+    fresh: bool = False,
+    response: Response = None,
 ):
     """Get event details with aggregated odds from all bookmakers."""
     import time as _time
@@ -20468,8 +20827,32 @@ async def get_event(
         return await _coalesced_fresh_detail(
             event_id, _now, lambda: get_event(event_id, db=db, fresh=True)
         )
+    _cached_entry = None if fresh else _event_detail_cache.get(event_id)
     _cached_resp = None if fresh else _cached_detail_payload(event_id, _now)
     if _cached_resp is not None:
+        if _cached_resp.get("status") != "live":
+            if response is not None:
+                response.headers[LIVE_FRESHNESS_CHECK_HEADER] = "skipped-non-live"
+            return _cached_resp
+        if db is not None and not _detail_fresh_leader.get():
+            if _event_detail_live_check_backoff_until.get(event_id, 0.0) > _now:
+                if response is not None:
+                    response.headers[LIVE_FRESHNESS_CHECK_HEADER] = "skipped-backoff"
+                return _cached_resp
+            is_stale, check_status = await _cached_live_detail_is_stale(
+                db,
+                _cached_resp,
+                event_id=event_id,
+                cached_at=_cached_entry[0] if _cached_entry is not None else None,
+            )
+            if is_stale:
+                if response is not None:
+                    response.headers[LIVE_FRESHNESS_CHECK_HEADER] = "rebuilt"
+                return await _coalesced_fresh_detail(
+                    event_id, _now, lambda: get_event(event_id, db=db, fresh=True)
+                )
+            if response is not None:
+                response.headers[LIVE_FRESHNESS_CHECK_HEADER] = check_status
         return _cached_resp
     request_started_at = datetime.now(timezone.utc)
 
@@ -21326,13 +21709,24 @@ async def get_event(
                     old = _event_detail_cache.get(key)
                     if old is not None and old[0] <= _now:
                         del _event_detail_cache[key]
+                        _event_detail_live_signatures.pop(key, None)
                 return _with_state_read_fresh(response, True)
         _published = _with_state_read_fresh(response, False)
+        _live_sig = (
+            _live_sources_price_signature(event.win_probability_sources)
+            if event.status == "live"
+            else None
+        )
         for _cache_key in {requested_event_id, event_id}:
             if len(_event_detail_cache) >= _EVENT_DETAIL_MAX_SIZE:
                 oldest = min(_event_detail_cache, key=lambda k: _event_detail_cache[k][0])
                 del _event_detail_cache[oldest]
+                _event_detail_live_signatures.pop(oldest, None)
             _event_detail_cache[_cache_key] = (_now, event.status, _published)
+            if _live_sig is not None:
+                _event_detail_live_signatures[_cache_key] = (_now, _live_sig)
+            else:
+                _event_detail_live_signatures.pop(_cache_key, None)
 
     return _with_state_read_fresh(response, True)
 
@@ -27302,6 +27696,15 @@ async def _build_game_markets(
 
     # Build market_id → market lookup
     market_map = {m.id: m for m in markets}
+    _unsupported_opening_ids = await load_unsupported_opening_ids(
+        db, outcomes, market_map
+    )
+
+    def _trusted_opening_prob(outcome) -> Optional[float]:
+        """Return opening_probability iff quote/trade-supported (#13511 Item 3)."""
+        if outcome.id in _unsupported_opening_ids:
+            return None
+        return _stored_number(outcome.opening_probability)
 
     # 5. Classify and group
     #
@@ -27397,9 +27800,10 @@ async def _build_game_markets(
         other_market_type: Optional[str] = None,
         preserve_zero_prob: bool = False,
     ) -> None:
+        om_op = _trusted_opening_prob(o)
         om_opening = (
-            round(float(o.opening_probability), 4)
-            if o.opening_probability is not None
+            round(om_op, 4)
+            if om_op is not None
             else None
         )
         om_pm, om_pm_src = _resolve_pregame_mark_with_source(
@@ -27720,10 +28124,12 @@ async def _build_game_markets(
                     if _is_team_stat_line(market.name, o.name):
                         _append_other_market(market, o, prob, preserve_zero_prob=True)
                         continue
-                    tt_opening_over = None
-                    if o.opening_probability is not None:
-                        tt_op = float(o.opening_probability)
-                        tt_opening_over = round(tt_op if is_over or not is_under else 1.0 - tt_op, 4)
+                    _tt_op = _trusted_opening_prob(o)
+                    tt_opening_over = (
+                        round(_tt_op if is_over or not is_under else 1.0 - _tt_op, 4)
+                        if _tt_op is not None
+                        else None
+                    )
                     tt_pregame_mark, tt_pregame_mark_source = _resolve_pregame_mark_with_source(
                         market, o, is_over, is_under, tt_opening_over,
                         event.commence_time,
@@ -27746,8 +28152,8 @@ async def _build_game_markets(
                         # this leg's own name and needs to know that.
                         "_inverted": bool(is_under and not is_over),
                         "source": market.source,
-                        "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                            if o.opening_probability is not None and o.current_probability is not None else None,
+                        "movement": round(float(o.current_probability) - _tt_op, 4)
+                            if _tt_op is not None and o.current_probability is not None else None,
                         "_market_id": market.id,
                     }
                     pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -27807,9 +28213,10 @@ async def _build_game_markets(
                         market_type, threshold, _gm_sport_prefix
                     )
                 ):
+                    _rescue_op = _trusted_opening_prob(o)
                     _rescue_opening = (
-                        round(float(o.opening_probability), 4)
-                        if o.opening_probability is not None
+                        round(_rescue_op, 4)
+                        if _rescue_op is not None
                         else None
                     )
                     _rescue_pm, _rescue_pm_src = _resolve_pregame_mark_with_source(
@@ -27833,10 +28240,12 @@ async def _build_game_markets(
 
                 _inverted = bool(is_under and not is_over)
                 _market_settled = market.id in markets_with_a_winner
-                _t_opening_over = None
-                if o.opening_probability is not None:
-                    _t_op = float(o.opening_probability)
-                    _t_opening_over = round(_t_op if is_over or not is_under else 1.0 - _t_op, 4)
+                _t_op = _trusted_opening_prob(o)
+                _t_opening_over = (
+                    round(_t_op if is_over or not is_under else 1.0 - _t_op, 4)
+                    if _t_op is not None
+                    else None
+                )
                 _t_pm, _t_pm_src = _resolve_pregame_mark_with_source(
                     market, o, is_over, is_under, _t_opening_over, event.commence_time,
                 )
@@ -27857,8 +28266,8 @@ async def _build_game_markets(
                     "observed_at": _observed(o),
                     "contributor_outcome_ids": [o.id],
                     **_settled_over_verdict(_grade, _inverted, _market_settled),
-                    "movement": round(float(_price) - float(o.opening_probability), 4)
-                        if o.opening_probability is not None and _price is not None else None,
+                    "movement": round(float(_price) - _t_op, 4)
+                        if _t_op is not None and _price is not None else None,
                     "period": market_period,
                     "_market_id": market.id,
                     "_external_id": market.external_id,
@@ -27894,10 +28303,12 @@ async def _build_game_markets(
 
                 # Try to extract player name and stat type from market name
                 # Market names look like "Boston at Atlanta: Trae Young Points"
-                opening_over = None
-                if o.opening_probability is not None:
-                    op = float(o.opening_probability)
-                    opening_over = round(op if is_over or not is_under else 1.0 - op, 4)
+                _pp_op = _trusted_opening_prob(o)
+                opening_over = (
+                    round(_pp_op if is_over or not is_under else 1.0 - _pp_op, 4)
+                    if _pp_op is not None
+                    else None
+                )
 
                 _pp_pm, _pp_pm_src = _resolve_pregame_mark_with_source(
                     market, o, is_over, is_under, opening_over,
@@ -27920,8 +28331,8 @@ async def _build_game_markets(
                     # name beside them.
                     "_inverted": bool(is_under and not is_over),
                     "source": market.source,
-                    "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                        if o.opening_probability is not None and o.current_probability is not None else None,
+                    "movement": round(float(o.current_probability) - _pp_op, 4)
+                        if _pp_op is not None and o.current_probability is not None else None,
                     "_market_id": market.id,
                 }
                 pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -27932,9 +28343,10 @@ async def _build_game_markets(
                 threshold = _extract_threshold(o.name)
                 prob = float(o.current_probability) if o.current_probability is not None else None
                 _score_proved = o.id in _score_proved_ids
+                _sp_op = _trusted_opening_prob(o)
                 _sp_opening = (
-                    round(float(o.opening_probability), 4)
-                    if o.opening_probability is not None
+                    round(_sp_op, 4)
+                    if _sp_op is not None
                     else None
                 )
                 _sp_pm, _sp_pm_src = _resolve_pregame_mark_with_source(
@@ -28002,9 +28414,10 @@ async def _build_game_markets(
             for o in market_outcomes:
                 prob = float(o.current_probability) if o.current_probability is not None else None
                 threshold = _extract_period_threshold(o.name, market_type)
+                _pm_op = _trusted_opening_prob(o)
                 _pm_opening = (
-                    round(float(o.opening_probability), 4)
-                    if o.opening_probability is not None
+                    round(_pm_op, 4)
+                    if _pm_op is not None
                     else None
                 )
                 _pm_val, _pm_src = _resolve_pregame_mark_with_source(
@@ -28120,10 +28533,12 @@ async def _build_game_markets(
                         )
                         is_under = name_lower.startswith("under") or name_lower == "no"
                         over_prob = prob if is_over or not is_under else 1.0 - prob
-                        opening_over = None
-                        if o.opening_probability is not None:
-                            op = float(o.opening_probability)
-                            opening_over = round(op if is_over or not is_under else 1.0 - op, 4)
+                        _r1_op = _trusted_opening_prob(o)
+                        opening_over = (
+                            round(_r1_op if is_over or not is_under else 1.0 - _r1_op, 4)
+                            if _r1_op is not None
+                            else None
+                        )
                         _r1_pm, _r1_pm_src = _resolve_pregame_mark_with_source(
                             market, o, is_over, is_under, opening_over,
                             event.commence_time,
@@ -28139,8 +28554,8 @@ async def _build_game_markets(
                             "pregame_mark": _r1_pm,
                             "pregame_mark_source": _r1_pm_src,
                             "source": market.source,
-                            "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                                if o.opening_probability is not None and o.current_probability is not None else None,
+                            "movement": round(float(o.current_probability) - _r1_op, 4)
+                                if _r1_op is not None and o.current_probability is not None else None,
                             "_market_id": market.id,
                         }
                         pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -28179,10 +28594,12 @@ async def _build_game_markets(
                     )
                     is_under = name_lower.startswith("under") or name_lower == "no"
                     over_prob = prob if is_over or not is_under else 1.0 - prob
-                    opening_over = None
-                    if o.opening_probability is not None:
-                        op = float(o.opening_probability)
-                        opening_over = round(op if is_over or not is_under else 1.0 - op, 4)
+                    _r2_op = _trusted_opening_prob(o)
+                    opening_over = (
+                        round(_r2_op if is_over or not is_under else 1.0 - _r2_op, 4)
+                        if _r2_op is not None
+                        else None
+                    )
                     _r2_pm, _r2_pm_src = _resolve_pregame_mark_with_source(
                         market, o, is_over, is_under, opening_over,
                         event.commence_time,
@@ -28198,8 +28615,8 @@ async def _build_game_markets(
                         "pregame_mark": _r2_pm,
                         "pregame_mark_source": _r2_pm_src,
                         "source": market.source,
-                        "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                            if o.opening_probability is not None and o.current_probability is not None else None,
+                        "movement": round(float(o.current_probability) - _r2_op, 4)
+                            if _r2_op is not None and o.current_probability is not None else None,
                         "_market_id": market.id,
                     }
                     pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
