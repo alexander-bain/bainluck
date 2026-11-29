@@ -84,6 +84,13 @@ import {
 import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, stepShareMessage, uniqueName } from "@/lib/guess/link";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
+import {
+  trackGuessBoardOpen,
+  trackGuessGameFinish,
+  trackGuessGameStart,
+  trackGuessLinkShare,
+  trackGuessStepCardAnswer,
+} from "@/lib/guess/analytics";
 import { clearGame, loadGame, saveGame, type Phase, type SavedGame } from "@/lib/guess/storage";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
@@ -369,12 +376,23 @@ function StepTable({
 }
 
 /** The message to send, with a button to share it and one to copy it. */
-function SharePanel({ message, canShare, testId }: { message: string; canShare: boolean; testId: string }) {
+function SharePanel({
+  message,
+  canShare,
+  testId,
+  onShared,
+}: {
+  message: string;
+  canShare: boolean;
+  testId: string;
+  onShared?: (method: "native_share" | "copy") => void;
+}) {
   const [copied, setCopied] = useState<"" | "yes" | "select">("");
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(message);
       setCopied("yes");
+      onShared?.("copy");
     } catch {
       setCopied("select");
     }
@@ -382,6 +400,7 @@ function SharePanel({ message, canShare, testId }: { message: string; canShare: 
   const share = async () => {
     try {
       await navigator.share({ text: message });
+      onShared?.("native_share");
     } catch {
       // The person closed the share sheet. Nothing to do.
     }
@@ -769,6 +788,10 @@ export default function ChanceGame({
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
   const savedKeysRef = useRef<Set<string>>(new Set());
   const autoSubmittedRef = useRef<string | null>(null);
+  const resultsBoardTrackedRef = useRef(false);
+  const justFinishedRef = useRef(false);
+  const groupCodeRef = useRef<string | null>(initialGroupCode);
+  groupCodeRef.current = groupCode;
 
   const dayLabel = useMemo(() => formatDayLabel(pack.id), [pack.id]);
   const dayPossessive = isToday ? "today's" : `${dayLabel}'s`;
@@ -977,8 +1000,14 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     setSaveStatus("idle");
     setSaveError(null);
+    trackGuessGameStart({
+      guess_day: pack.id,
+      player_count: all.length,
+      has_group: Boolean(groupCode),
+      is_legacy_pack: isLegacyPack,
+    });
     setGame((g) => ({ phase: "play", index: 0, turn: 0, here: all.map((n) => emptyEntry(pack, n, "here")), link: g.link }));
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack]);
+  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack]);
 
   const carryOn = useCallback(() => {
     if (!saved) return;
@@ -1037,6 +1066,17 @@ export default function ChanceGame({
     if (draft === null || !isValidGuess(card, draft)) return;
     const waited = shownAt.current.at === draftAt ? (Date.now() - shownAt.current.time) / 1000 : 0;
     const seconds = Math.max(0, Math.min(MAX_CARD_SECONDS, Math.round(waited * 10) / 10));
+    if (game.turn === game.here.length - 1) {
+      trackGuessStepCardAnswer({
+        guess_day: pack.id,
+        card_index: game.index + 1,
+        step_index: stepOf(pack, game.index) + 1,
+        card_kind: card.kind,
+        seconds_spent: seconds,
+        player_count: game.here.length,
+        is_legacy_pack: isLegacyPack,
+      });
+    }
     setGame((g) => {
       const inStep = stepOf(pack, g.index);
       const here = g.here.map((p, i) =>
@@ -1051,7 +1091,7 @@ export default function ChanceGame({
       if (g.turn < g.here.length - 1) return { ...g, here, turn: g.turn + 1 };
       return { ...g, here, turn: 0, phase: "reveal" };
     });
-  }, [draft, card, draftAt, pack]);
+  }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack]);
 
   const next = useCallback(
     (rating: number) => {
@@ -1071,13 +1111,46 @@ export default function ChanceGame({
   }, [game.phase, pack.cards]);
 
   const leaveRound = useCallback(() => {
+    if (game.index + 1 >= total) {
+      const primary = game.here[0];
+      const scorePoints = primary ? totalPoints(pack, primary) : 0;
+      const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
+      justFinishedRef.current = true;
+      trackGuessGameFinish({
+        guess_day: pack.id,
+        total_cards: total,
+        total_seconds: totalSeconds,
+        score_points: scorePoints,
+        player_count: game.here.length,
+        has_group: Boolean(groupCode),
+        is_legacy_pack: isLegacyPack,
+      });
+    }
     setGame((g) => {
       const here = g.here.map((p, i) => (i === 0 ? { ...p, good: p.good.map((v, c) => v || goodDraft[c] === true) } : p));
       if (g.index + 1 >= total) return { ...g, here, phase: "results" };
       return { ...g, here, index: g.index + 1, phase: "play", turn: 0 };
     });
     window.scrollTo(0, 0);
-  }, [goodDraft, total]);
+  }, [goodDraft, total, game.index, game.here, pack, groupCode, isLegacyPack]);
+
+  useEffect(() => {
+    if (game.phase !== "results") {
+      resultsBoardTrackedRef.current = false;
+      return;
+    }
+    if (resultsBoardTrackedRef.current) return;
+    resultsBoardTrackedRef.current = true;
+    const boardTrigger = justFinishedRef.current ? "after_finish" : "revisit";
+    justFinishedRef.current = false;
+    trackGuessBoardOpen({
+      guess_day: pack.id,
+      board_surface: "results",
+      board_trigger: boardTrigger,
+      has_group: Boolean(groupCodeRef.current),
+      is_legacy_pack: isLegacyPack,
+    });
+  }, [game.phase, pack.id, isLegacyPack]);
 
   const submitFinishedPlayers = useCallback(
     async (code: string, herePlayers: PlayerEntry[]) => {
@@ -1503,8 +1576,18 @@ export default function ChanceGame({
                 className={`${QUIET} w-full`}
                 aria-expanded={showStartBoard}
                 onClick={() => {
-                  if (!showStartBoard) setPublicPage(1);
-                  setShowStartBoard((open) => !open);
+                  const opening = !showStartBoard;
+                  if (opening) {
+                    setPublicPage(1);
+                    trackGuessBoardOpen({
+                      guess_day: pack.id,
+                      board_surface: "start",
+                      board_trigger: "toggle",
+                      has_group: Boolean(groupCode),
+                      is_legacy_pack: isLegacyPack,
+                    });
+                  }
+                  setShowStartBoard(opening);
                 }}
                 data-testid="start-board-toggle"
               >
@@ -1804,7 +1887,20 @@ export default function ChanceGame({
             <details className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary" data-testid="step-share">
               <summary className="min-h-[28px] cursor-pointer font-bold">Send just {info.name} to someone</summary>
               <p className="mt-1 text-text-secondary">They play the same cards and see your answers as they go. You can carry on here either way.</p>
-              <SharePanel message={stepMessage} canShare={canShare} testId="step-share-panel" />
+              <SharePanel
+                message={stepMessage}
+                canShare={canShare}
+                testId="step-share-panel"
+                onShared={(method) =>
+                  trackGuessLinkShare({
+                    guess_day: pack.id,
+                    share_method: method,
+                    share_surface: "step_end",
+                    has_group: Boolean(groupCode),
+                    is_legacy_pack: isLegacyPack,
+                  })
+                }
+              />
             </details>
           )}
         </div>
@@ -2026,7 +2122,20 @@ export default function ChanceGame({
               ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
               : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
           </p>
-          <SharePanel message={message} canShare={canShare} testId="share-panel" />
+          <SharePanel
+            message={message}
+            canShare={canShare}
+            testId="share-panel"
+            onShared={(method) =>
+              trackGuessLinkShare({
+                guess_day: pack.id,
+                share_method: method,
+                share_surface: "results",
+                has_group: Boolean(groupCode),
+                is_legacy_pack: isLegacyPack,
+              })
+            }
+          />
         </section>
 
         {!solo && (

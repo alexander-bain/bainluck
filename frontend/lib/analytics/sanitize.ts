@@ -117,6 +117,11 @@ const EVENT_NAME_REGISTRY: Record<AnalyticsEventName, true> = {
   search_no_results: true,
   follow_team: true,
   pin_item: true,
+  guess_game_start: true,
+  guess_card_answer: true,
+  guess_game_finish: true,
+  guess_board_open: true,
+  guess_link_share: true,
 };
 
 /**
@@ -351,6 +356,22 @@ export const ALLOWED_PARAM_KEYS: ReadonlySet<string> = new Set<string>([
   // feed_card_action / feed_card_impression — canonical market shape.
   'market_type',
   // search_no_results carries only `query` (→ query_hash, above) + results_count.
+  // Daily game /guess funnel steps (#12619 Item 1) — identity-free counts & steps.
+  'guess_day',
+  'player_count',
+  'has_group',
+  'is_legacy_pack',
+  'card_index',
+  'step_index',
+  'card_kind',
+  'seconds_spent',
+  'total_cards',
+  'total_seconds',
+  'score_points',
+  'board_surface',
+  'board_trigger',
+  'share_method',
+  'share_surface',
 ]);
 
 /**
