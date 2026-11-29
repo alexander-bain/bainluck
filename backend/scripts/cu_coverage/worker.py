@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import gzip
 from hashlib import sha256
@@ -16,6 +18,7 @@ from threading import Event
 from time import monotonic
 from typing import Any
 
+from openai import APITimeoutError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,7 +49,6 @@ from .frozen import (
     approved_block,
 )
 
-
 INPUT = text(
     """
     SELECT fm.id, fm.name, fm.source, fm.status, fm.resolution_date,
@@ -74,10 +76,29 @@ OUTPUT_TOKENS = 500
 TASK = "cu_v2"
 MODEL = "gpt-4o-mini"
 RATES = (0.15, 0.60)
+MAX_LEFT_OUT = 10
+MAX_FAILURE_STREAK = 5
 
 
 class PilotStopped(RuntimeError):
     """A planned or protective stop with no additional requests."""
+
+
+class PaidInputChanged(PilotStopped):
+    """The saved paid answer belongs to an earlier market prompt."""
+
+
+class PendingSettlement(PilotStopped):
+    """A provider result is held in memory while its journal row is locked."""
+
+    def __init__(self, save: Callable[[], Awaitable[None]]) -> None:
+        super().__init__("spend journal lock timed out")
+        self.save = save
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    reason: str
 
 
 class CoverageLedger(RedisBudgetLedger):
@@ -110,6 +131,7 @@ def validate_payload(payload: dict) -> None:
     ids = payload["roster_ids"]
     excluded = payload["excluded_sample_ids"]
     recover = payload.get("recover_failed_ids", [])
+    left_out = payload.get("left_out_ids", [])
     if not (
         payload["manifest_sha256"] == ROSTER_SHA256
         and payload["pilot_sha256"] == PILOT_SHA256
@@ -117,6 +139,10 @@ def validate_payload(payload: dict) -> None:
         and approved_block(payload["start"], payload["end"], ids)
         and len(recover) <= budget.MAX_IN_FLIGHT
         and set(recover).issubset(ids)
+        and isinstance(left_out, list)
+        and len(left_out) <= MAX_LEFT_OUT
+        and all(type(market) is int and market > 0 for market in left_out)
+        and len(left_out) == len(set(left_out))
         and len(excluded) == len(set(excluded)) == 50
         and bool(payload["sample_seed"])
         and type(payload.get("use_elevated_cap", False)) is bool
@@ -244,7 +270,7 @@ async def request_profile(
     digest = sha256(prompt.encode()).hexdigest()
     if previous is not None and previous["status"] == "charged":
         if previous["prompt_sha256"] != digest or previous["model"] != model:
-            raise PilotStopped(f"input changed after a paid call for {market_id}")
+            raise PaidInputChanged(f"input changed after a paid call for {market_id}")
         return previous["content"]
     messages = [{"role": "user", "content": prompt}]
     today = datetime.now(timezone.utc).date()
@@ -256,6 +282,7 @@ async def request_profile(
         model,
         digest,
         ceil(cost_upper_bound_usd(model, messages, OUTPUT_TOKENS) * 1_000_000),
+        unanswered_requests=budget.unanswered_requests(previous),
     )
     await journal_write(
         engine,
@@ -267,7 +294,9 @@ async def request_profile(
         use_elevated_cap=payload.get("use_elevated_cap", False),
     )
 
-    async def settle(actual, content=None, *, refused=False, provider_id=None):
+    async def settle(
+        actual, content=None, *, refused=False, provider_id=None, timed_out=False
+    ):
         return await journal_write(
             engine,
             journal_lock,
@@ -278,7 +307,42 @@ async def request_profile(
             content=content,
             refused=refused,
             provider_response_id=provider_id,
+            timed_out=timed_out,
         )
+
+    async def persist_settlement(
+        actual,
+        content,
+        *,
+        provider_id=None,
+        response_model=None,
+        timed_out=False,
+        refused=False,
+    ) -> None:
+        async def save() -> None:
+            totals = await settle(
+                actual,
+                content,
+                provider_id=provider_id,
+                timed_out=timed_out,
+                refused=refused,
+            )
+            if refused:
+                return
+            if (not timed_out and response_model != model) or totals["uncertain"]:
+                raise PilotStopped(f"unreconciled spend at {market_id}")
+            ledger = _get_ledger()
+            if isinstance(ledger, CoverageLedger) and ledger.adjustment_failed.is_set():
+                raise PilotStopped(
+                    "shared spend ledger became unavailable during settlement"
+                )
+
+        try:
+            await save()
+        except DBAPIError as error:
+            if not is_lock_timeout(error):
+                raise
+            raise PendingSettlement(save) from error
 
     try:
         result = await asyncio.to_thread(
@@ -294,7 +358,7 @@ async def request_profile(
         )
     except LLMCallRefused as error:
         # The standard request ledger refused before send.
-        await settle(0, refused=True)
+        await persist_settlement(0, None, refused=True)
         if isinstance(error, LLMBudgetExceeded):
             raise budget.CoverageBudgetStopped(
                 "shared daily budget exhausted"
@@ -302,6 +366,9 @@ async def request_profile(
         raise PilotStopped(
             f"request refused for {market_id}: {type(error).__name__}"
         ) from error
+    except APITimeoutError:
+        await persist_settlement(None, None, timed_out=True)
+        raise
     except BaseException:
         await settle(None)
         raise
@@ -309,14 +376,12 @@ async def request_profile(
     billed = None if result.cost_usd is None else ceil(result.cost_usd * 1_000_000)
     choices = result.response.choices
     content = (choices[0].message.content or "{}") if choices else "{}"
-    totals = await settle(
-        billed, content, provider_id=getattr(result.response, "id", None)
+    await persist_settlement(
+        billed,
+        content,
+        provider_id=getattr(result.response, "id", None),
+        response_model=result.model,
     )
-    if result.model != model or totals["uncertain"]:
-        raise PilotStopped(f"unreconciled spend at {market_id}")
-    ledger = _get_ledger()
-    if isinstance(ledger, CoverageLedger) and ledger.adjustment_failed.is_set():
-        raise PilotStopped("shared spend ledger became unavailable during settlement")
     return content
 
 
@@ -387,12 +452,27 @@ def sample_rank(seed: str, market_id: int) -> str:
     return sha256(f"{seed}:{market_id}".encode()).hexdigest()
 
 
+def is_lock_timeout(error: DBAPIError) -> bool:
+    return getattr(error.orig, "sqlstate", None) == "55P03"
+
+
+async def leave_out(engine, journal_lock, market_id: int, reason: str) -> LeftOut:
+    saved = await journal_write(
+        engine, journal_lock, budget.record_left_out, market_id=market_id, reason=reason
+    )
+    return LeftOut(saved)
+
+
 async def process_market(
     engine, client, payload, market_id: int, journal_lock, examples: list
-) -> str:
+) -> str | LeftOut:
     row, before_image, attempt = await read_market(engine, market_id)
+    if attempt is not None and attempt["status"] == "left_out":
+        return LeftOut(attempt["left_out_reason"])
     if row is None or row["status"] != "open":
         return "market_left_cohort"
+    if budget.unanswered_requests(attempt) >= 2:
+        return await leave_out(engine, journal_lock, market_id, "model retry timed out")
     if before_image is not None:
         if store.profile_hash(row["profile_json"]) != before_image["written_sha256"]:
             return "later_writer"
@@ -418,6 +498,8 @@ async def process_market(
             profile=profile,
             pilot_source=source if sample_candidate else None,
         )
+    if result == "input_changed":
+        raise PaidInputChanged(f"input changed after a paid call for {market_id}")
     if result == "written" and len(examples) < 3:
         examples.append(
             {
@@ -429,6 +511,41 @@ async def process_market(
             }
         )
     return result
+
+
+async def process_with_retry(
+    engine, client, payload, market_id: int, journal_lock, examples
+) -> str | LeftOut:
+    pending = None
+    for number in range(2):
+        try:
+            if pending is not None:
+                await pending()
+                pending = None
+            return await process_market(
+                engine, client, payload, market_id, journal_lock, examples
+            )
+        except APITimeoutError:
+            reason = "model API timed out"
+        except (PaidInputChanged, PendingSettlement) as error:
+            reason = str(error)
+            if isinstance(error, PendingSettlement):
+                pending = error.save
+        except DBAPIError as error:
+            if not is_lock_timeout(error):
+                raise
+            reason = (
+                "spend journal lock timed out"
+                if pending
+                else "PostgreSQL lock timed out"
+            )
+        if number == 0:
+            await asyncio.sleep(0.05)
+
+    # Keep accounting for an answer even when its market is left out.
+    if pending is not None:
+        await pending()
+    return await leave_out(engine, journal_lock, market_id, reason)
 
 
 async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
@@ -450,6 +567,9 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
     counts: Counter[str] = Counter()
     completed = []
     failures = []
+    left_out = []
+    counted_left_out = set(payload.get("left_out_ids", []))
+    consecutive_failures = 0
     examples = []
     ids = payload["roster_ids"]
     first, end = payload["start"], payload["end"]
@@ -458,21 +578,27 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
     pause = None
     journal_lock = asyncio.Lock()
     deadline = monotonic() + 1_800
-    for start in range(first, end, budget.MAX_IN_FLIGHT):
+    while next_index < end and pause is None:
         if monotonic() >= deadline:
             pause = "worker chunk time limit"
             break
-        batch = ids[
-            start - block_start : min(end, start + budget.MAX_IN_FLIGHT) - block_start
-        ]
+        if len(counted_left_out) >= MAX_LEFT_OUT:
+            pause = "ten markets left out"
+            break
+        start = next_index
+        batch_size = min(
+            budget.MAX_IN_FLIGHT,
+            MAX_FAILURE_STREAK - consecutive_failures,
+            MAX_LEFT_OUT - len(counted_left_out),
+        )
+        batch = ids[start - block_start : min(end, start + batch_size) - block_start]
         results = await asyncio.gather(
             *(
-                process_market(engine, client, payload, mid, journal_lock, examples)
+                process_with_retry(engine, client, payload, mid, journal_lock, examples)
                 for mid in batch
             ),
             return_exceptions=True,
         )
-        paused_batch = False
         for mid, result in zip(batch, results, strict=True):
             if isinstance(result, budget.CoverageBudgetStopped) and str(result) in {
                 "coverage daily budget exhausted",
@@ -480,7 +606,6 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
                 "coverage run budget exhausted",
             }:
                 pause = str(result)
-                paused_batch = True
                 continue
             if isinstance(result, BaseException):
                 failure = {"id": mid, "error": type(result).__name__}
@@ -490,11 +615,22 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
                     failure["sqlstate"] = getattr(result.orig, "sqlstate", None)
                 failures.append(failure)
             else:
+                if isinstance(result, LeftOut):
+                    left_out.append({"id": mid, "reason": result.reason})
+                    counted_left_out.add(mid)
+                    consecutive_failures += 1
+                    result = "left_out"
+                else:
+                    consecutive_failures = 0
                 counts[result] += 1
                 completed.append([mid, result])
-        if failures or paused_batch:
+        if failures or pause:
             break
         next_index = start + len(batch)
+        if consecutive_failures >= MAX_FAILURE_STREAK:
+            pause = "five consecutive market failures"
+        elif len(counted_left_out) >= MAX_LEFT_OUT:
+            pause = "ten markets left out"
         if start == first or next_index % 100 == 0:
             print(
                 "COVERAGE_PROGRESS",
@@ -515,6 +651,7 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
         "pause": pause,
         "counts": dict(counts),
         "failures": failures,
+        "left_out": left_out,
         "actual_usd": spent,
         "held_usd": held,
         "retained_usd": totals.get("retained_micros", 0) / 1_000_000,

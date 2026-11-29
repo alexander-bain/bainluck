@@ -41,6 +41,7 @@ class Reservation:
     prompt_sha256: str
     reserved_micros: int
     token: str = field(default_factory=lambda: uuid4().hex)
+    unanswered_requests: int = 0
 
 
 class CoverageBudgetError(RuntimeError):
@@ -57,6 +58,12 @@ class CoverageJournalWriteError(CoverageBudgetError):
 
 def attempt_identity(market_id: int) -> str:
     return f"{RUN_ID}:attempt:{market_id}"
+
+
+def unanswered_requests(attempt: dict[str, Any] | None) -> int:
+    if attempt is None:
+        return 0
+    return attempt.get("unanswered_requests", int(attempt["status"] == "abandoned"))
 
 
 async def _load(db: AsyncSession, identity: str) -> DurableEnvelope | None:
@@ -168,6 +175,8 @@ async def reserve(
             return
         if totals["uncertain"] or totals["in_flight"] >= MAX_IN_FLIGHT:
             raise CoverageBudgetStopped("there is no reconciled provider slot")
+        if unanswered_requests(old.payload if old is not None else None) >= 2:
+            raise CoverageBudgetStopped("the market already used its provider retry")
         if old is not None and old.payload["status"] not in {"refused", "abandoned"}:
             raise CoverageBudgetStopped(
                 f"market {reservation.market_id} already has an attempt"
@@ -209,10 +218,18 @@ async def settle(
     content: str | None = None,
     refused: bool = False,
     provider_response_id: str | None = None,
+    timed_out: bool = False,
 ) -> dict[str, Any]:
-    """Account for a paid answer, or retain its full reservation if uncertain."""
+    """Account for a paid answer, or retain its full reservation on timeout."""
     if refused and (actual_micros != 0 or content is not None):
         raise CoverageBudgetError("a refused request must carry no response")
+    if timed_out and (
+        refused
+        or actual_micros is not None
+        or content is not None
+        or not 0 < reservation.reserved_micros < UNCLEAR_LIMIT_MICROS
+    ):
+        raise CoverageBudgetError("invalid timeout settlement")
     if actual_micros is not None and actual_micros < 0:
         raise CoverageBudgetError("negative billed cost")
     identity = attempt_identity(reservation.market_id)
@@ -220,12 +237,14 @@ async def settle(
     billed = actual_micros
     if (
         actual_micros is None
-        and content is not None
-        and (reservation.reserved_micros < UNCLEAR_LIMIT_MICROS)
+        and (content is not None or timed_out)
+        and reservation.reserved_micros < UNCLEAR_LIMIT_MICROS
     ):
         retained = billed = reservation.reserved_micros
     status = "refused" if refused else "charged"
-    if billed is None:
+    if timed_out:
+        status = "abandoned"
+    elif billed is None:
         status = "uncertain"
     elif billed > reservation.reserved_micros:
         status = "over_reservation"
@@ -237,6 +256,8 @@ async def settle(
         "provider_response_id": provider_response_id,
         "retained_micros": retained,
     }
+    if timed_out:
+        settled["unanswered_requests"] += 1
     async with db.begin():
         record = await _locked_budget(db, manifest_sha256)
         attempt = await _load(db, identity)
@@ -256,6 +277,13 @@ async def settle(
             totals["days"][reservation.utc_day] += delta
             totals["spent_micros"] += billed
             totals["retained_micros"] = totals.get("retained_micros", 0) + retained
+        if timed_out:
+            await _stage(
+                db,
+                f"{identity}:retained:{attempt.generation}",
+                attempt.payload | {"status": "uncertain"},
+                None,
+            )
         await _stage(db, identity, settled, attempt.generation)
         await _stage(db, BUDGET_ID, totals, record.generation)
         return totals
@@ -273,6 +301,8 @@ async def recover_stopped_attempts(
         if record is None:
             raise CoverageBudgetError("the stopped worker's spend journal is missing")
         totals = record.payload
+        if totals["uncertain"] > 3:
+            raise CoverageBudgetStopped("more than three reservations are uncertain")
         unresolved = {"in_flight": 0, "uncertain": 0}
         recovered = []
         for market_id in sorted(set(market_ids)):
@@ -303,12 +333,18 @@ async def recover_stopped_attempts(
             raise CoverageBudgetError(
                 "the stopped worker's receipt misses an open reservation"
             )
+        if sum(amount for _, _, amount in recovered) > UNCLEAR_LIMIT_MICROS:
+            raise CoverageBudgetStopped("unreconciled reservations total more than $1")
         for attempt, audit_identity, amount in recovered:
             await _stage(db, audit_identity, attempt.payload, None)
             await _stage(
                 db,
                 attempt.identity,
-                attempt.payload | {"status": "abandoned"},
+                attempt.payload
+                | {
+                    "status": "abandoned",
+                    "unanswered_requests": unanswered_requests(attempt.payload) + 1,
+                },
                 attempt.generation,
             )
             totals["spent_micros"] += amount
@@ -321,3 +357,23 @@ async def recover_stopped_attempts(
 async def read_attempt(db: AsyncSession, market_id: int) -> dict[str, Any] | None:
     record = await _load(db, attempt_identity(market_id))
     return None if record is None else record.payload
+
+
+async def record_left_out(db: AsyncSession, *, market_id: int, reason: str) -> str:
+    """Keep the skip with its spend history across cursor replay."""
+    async with db.begin():
+        identity = attempt_identity(market_id)
+        record = await _load(db, identity)
+        attempt = record.payload if record is not None else {"market_id": market_id}
+        status = attempt.get("status")
+        if status in {"in_flight", "uncertain", "over_reservation"}:
+            raise CoverageBudgetError("cannot leave out a market with unsettled spend")
+        if status == "left_out":
+            return attempt["left_out_reason"]
+        await _stage(
+            db,
+            identity,
+            attempt | {"status": "left_out", "left_out_reason": reason},
+            record.generation if record is not None else None,
+        )
+        return reason
