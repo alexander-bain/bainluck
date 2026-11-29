@@ -20,7 +20,7 @@ import time
 import weakref
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -266,6 +266,38 @@ def clear_unified_odds_snapshot_cache() -> None:
     """Clear the process-local unified odds snapshot cache (tests)."""
     with _ugr_l1_lock:
         _ugr_l1_cache.clear()
+
+
+# ── Finished-event L1 + Redis L2 external-twin ID cache (#13573) ───────────────
+
+UNIFIED_EXTERNAL_TWINS_CACHE_ENV = "UNIFIED_EXTERNAL_TWINS_CACHE_ENABLED"
+UNIFIED_EXTERNAL_TWINS_CACHE_SHARED_ENV = "UNIFIED_EXTERNAL_TWINS_CACHE_SHARED_ENABLED"
+UNIFIED_EXTERNAL_TWINS_TTL_SECONDS = 1800
+_UNIFIED_EXTERNAL_TWINS_FINISHED_AGE = timedelta(hours=2)
+_UNIFIED_EXTERNAL_TWINS_L1_MAX_ENTRIES = 2048
+_UNIFIED_EXTERNAL_TWINS_L2_PREFIX = "ugr_ext:v1"
+
+_ugr_ext_l1_lock = threading.Lock()
+_ugr_ext_l1_cache: OrderedDict[tuple[int, int, str], tuple[float, list[int]]] = OrderedDict()
+
+
+def clear_unified_external_twins_cache() -> None:
+    """Clear the process-local finished-event external-twin ID cache (tests)."""
+    with _ugr_ext_l1_lock:
+        _ugr_ext_l1_cache.clear()
+
+
+def unified_external_twins_cache_enabled() -> bool:
+    """Rollback kill-switch for finished-event external-twin ID caching. Defaults ON."""
+    return _env_flag_enabled(UNIFIED_EXTERNAL_TWINS_CACHE_ENV)
+
+
+def unified_external_twins_cache_shared_enabled() -> bool:
+    """Rollback switch for Redis L2 external-twin cache. Defaults ON outside pytest."""
+    raw = os.environ.get(UNIFIED_EXTERNAL_TWINS_CACHE_SHARED_ENV)
+    if raw is None:
+        return "PYTEST_CURRENT_TEST" not in os.environ
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _env_flag_enabled(name: str) -> bool:
@@ -627,6 +659,165 @@ async def _ugr_l2_mset(
         logger.debug("unified_game_read L2 mset skipped", exc_info=True)
 
 
+def _event_external_twins_cache_policy(
+    ev: Any, *, clock_now: datetime, ev_count: int
+) -> tuple[str, int] | None:
+    """Return ``(status, ttl_s)`` if ``ev`` is an immutable settled row safe to cache."""
+    if ev_count <= 1 or ev is None:
+        return None
+    eid = getattr(ev, "id", None)
+    if not isinstance(eid, int) or isinstance(eid, bool):
+        return None
+    status = str(getattr(ev, "status", None) or "").strip().lower()
+    if status not in ("completed", "closed"):
+        return None
+    ct = getattr(ev, "commence_time", None)
+    if not isinstance(ct, datetime):
+        return None
+    ct_utc = ct if ct.tzinfo else ct.replace(tzinfo=timezone.utc)
+    now_utc = clock_now if clock_now.tzinfo else clock_now.replace(tzinfo=timezone.utc)
+    if ct_utc > now_utc - _UNIFIED_EXTERNAL_TWINS_FINISHED_AGE:
+        return None
+    return status, UNIFIED_EXTERNAL_TWINS_TTL_SECONDS
+
+
+def _ugr_ext_l1_get(key: tuple[int, int, str]) -> list[int] | None:
+    now_mono = time.monotonic()
+    with _ugr_ext_l1_lock:
+        entry = _ugr_ext_l1_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, twin_ids = entry
+        if now_mono >= expires_at:
+            _ugr_ext_l1_cache.pop(key, None)
+            return None
+        _ugr_ext_l1_cache.move_to_end(key)
+        return list(twin_ids)
+
+
+def _ugr_ext_l1_put(
+    key: tuple[int, int, str], twin_ids: Sequence[int], ttl_s: float
+) -> None:
+    ttl_val = float(ttl_s)
+    if ttl_val <= 0.0:
+        return
+    expires_at = time.monotonic() + ttl_val
+    stored = sorted({int(x) for x in twin_ids})
+    with _ugr_ext_l1_lock:
+        _ugr_ext_l1_cache[key] = (expires_at, stored)
+        _ugr_ext_l1_cache.move_to_end(key)
+        while len(_ugr_ext_l1_cache) > _UNIFIED_EXTERNAL_TWINS_L1_MAX_ENTRIES:
+            _ugr_ext_l1_cache.popitem(last=False)
+
+
+def _ugr_ext_l2_redis_key(eid: int, status: str) -> str:
+    return f"{_UNIFIED_EXTERNAL_TWINS_L2_PREFIX}:{eid}:{status}"
+
+
+async def _ugr_ext_l2_mget(
+    keys: Sequence[tuple[int, int, str]],
+) -> dict[tuple[int, int, str], tuple[list[int], float]]:
+    if not keys or not unified_external_twins_cache_shared_enabled():
+        return {}
+    try:
+        client = _ugr_l2_redis_client()
+        if client is None:
+            return {}
+        redis_keys = [_ugr_ext_l2_redis_key(k[1], k[2]) for k in keys]
+        blobs = await asyncio.to_thread(client.mget, redis_keys)
+    except Exception:
+        logger.debug("unified_game_read ext L2 mget skipped", exc_info=True)
+        return {}
+
+    now_wall = time.time()
+    hits: dict[tuple[int, int, str], tuple[list[int], float]] = {}
+    for key, blob in zip(keys, blobs or []):
+        if not blob:
+            continue
+        try:
+            raw = blob.decode("utf-8") if isinstance(blob, (bytes, bytearray)) else str(blob)
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                continue
+            exp_wall = parsed.get("expires_at")
+            ids_raw = parsed.get("ids")
+            if (
+                isinstance(exp_wall, bool)
+                or not isinstance(exp_wall, (int, float))
+                or not isinstance(ids_raw, list)
+                or not all(isinstance(x, int) and not isinstance(x, bool) for x in ids_raw)
+            ):
+                continue
+            remaining_s = float(exp_wall) - now_wall
+            if remaining_s <= 0.0:
+                continue
+            hits[key] = (list(ids_raw), remaining_s)
+        except Exception:
+            logger.debug("unified_game_read ext L2 decode skipped", exc_info=True)
+    return hits
+
+
+async def _ugr_ext_l2_mset(
+    items: Sequence[tuple[tuple[int, int, str], list[int], int]],
+) -> None:
+    if not items or not unified_external_twins_cache_shared_enabled():
+        return
+    try:
+        client = _ugr_l2_redis_client()
+        if client is None:
+            return
+
+        now_wall = time.time()
+
+        def _write() -> None:
+            pipe = client.pipeline(transaction=False)
+            for key, twin_ids, ttl_s in items:
+                ttl_int = max(1, int(ttl_s))
+                payload = {
+                    "expires_at": now_wall + ttl_int,
+                    "ids": sorted({int(x) for x in twin_ids}),
+                }
+                pipe.set(
+                    _ugr_ext_l2_redis_key(key[1], key[2]),
+                    json.dumps(payload, separators=(",", ":")),
+                    ex=ttl_int,
+                )
+            pipe.execute()
+
+        await asyncio.to_thread(_write)
+    except Exception:
+        logger.debug("unified_game_read ext L2 mset skipped", exc_info=True)
+
+
+async def _fetch_events_by_ids_for_fold(db: Any, event_ids: list[int]) -> list[Any]:
+    if not event_ids:
+        return []
+    stmt = (
+        select(Event)
+        .join(Sport, Event.sport_id == Sport.id)
+        .options(contains_eager(Event.sport))
+        .where(
+            Event.id.in_(event_ids),
+            Event.status.notin_(list(RETIRED_STATUSES)),
+            _pd_mod.not_a_proven_duplicate(),
+        )
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+def _twins_by_event_id_from_fold(fold_res: FoldResult) -> dict[int, list[int]]:
+    clusters: dict[int, set[int]] = {}
+    for lid_raw, sid_raw in (getattr(fold_res, "survivor_of", None) or {}).items():
+        lid, sid = int(lid_raw), int(sid_raw)
+        grp = clusters.setdefault(sid, {sid})
+        grp.add(lid)
+    twins_by_id: dict[int, list[int]] = {}
+    for grp in clusters.values():
+        for mid in grp:
+            twins_by_id[mid] = sorted(x for x in grp if x != mid)
+    return twins_by_id
+
+
 def _positive_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
@@ -709,11 +900,13 @@ async def _fetch_external_candidates_batch(
     *,
     sport_key_fallback: str | None,
     include_same_league_external: bool,
+    exclude_page_ids: set[int] | None = None,
 ) -> tuple[list[Any], bool]:
     """Read untagged catch-all, cross-board, and external same-league twins in O(1) SQL."""
-    page_ids = {int(e.id) for e in events if getattr(e, "id", None) is not None}
-    if not page_ids:
+    event_ids = {int(e.id) for e in events if getattr(e, "id", None) is not None}
+    if not event_ids:
         return [], True
+    page_ids = event_ids | (exclude_page_ids or set())
 
     by_group: dict[tuple[str, bool], list[Any]] = {}
     all_target_keys: set[str] = set()
@@ -789,16 +982,33 @@ async def _fetch_external_candidates_batch(
         ]
         if not commence_times:
             continue
+        aware = any(ct.tzinfo is not None for ct in commence_times)
+        norm_times = [
+            (ct if ct.tzinfo is not None else ct.replace(tzinfo=timezone.utc))
+            if aware
+            else ct
+            for ct in commence_times
+        ]
+        pad_hi = _serve_fold_mod.PAD_BAND[1]
+        midnights = [_serve_fold_mod._utc_day_bounds(ct)[0] for ct in norm_times]
+        min_lo = min(min(norm_times) - pad_hi, min(midnights))
+        max_hi = max(max(norm_times) + pad_hi, max(midnights))
+        bbox_pred = Event.commence_time.between(min_lo, max_hi)
         time_pred = _serve_fold_mod._coalesced_list_time_predicate(commence_times)
-        group_clauses.append(and_(Event.sport_id.in_(sids), time_pred))
+        for sid in sids:
+            group_clauses.append(and_(Event.sport_id == sid, bbox_pred, time_pred))
         if anchored_claim and sk in key_to_sport_id:
+            unique_cts = list({ct for ct in commence_times})
+            day_bounds = [_serve_fold_mod._utc_day_bounds(ct) for ct in set(norm_times)]
             claim_preds = [
                 _serve_fold_mod._same_day_idless_claim_predicate(ct)
-                for ct in {ct for ct in commence_times}
+                for ct in unique_cts
             ]
             group_clauses.append(
                 and_(
                     Event.sport_id == key_to_sport_id[sk],
+                    Event.commence_time >= min(b[0] for b in day_bounds),
+                    Event.commence_time < max(b[1] for b in day_bounds),
                     or_(*claim_preds),
                 )
             )
@@ -818,9 +1028,7 @@ async def _fetch_external_candidates_batch(
         # uses narrow index/bitmap scans per arm instead of collapsing OR() into
         # a multi-week scan (#13573).
         sub_queries = [
-            select(Event.id.label("id"))
-            .join(Sport, Event.sport_id == Sport.id)
-            .where(*base_preds, clause)
+            select(Event.id.label("id")).where(*base_preds, clause)
             for clause in group_clauses
         ]
         cand_cte = union(*sub_queries).limit(batch_cap).cte("ugr_ext_cand")
@@ -971,6 +1179,99 @@ async def _fetch_odds_snapshots_parallel(
     return combined
 
 
+async def _prefetch_page_odds(
+    *,
+    async_engine: AsyncEngine,
+    ev_list: list[Any],
+    initial_page_ids: list[int],
+    clock_now: datetime,
+    bind_token: int,
+    use_odds_cache: bool,
+    default_query_fn: Any,
+) -> tuple[
+    dict[int, list[_CachedOddsSnapshot]] | None,
+    dict[tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]],
+    set[tuple[int, int, str, str]],
+]:
+    """Prefetch L2 cached odds and cold DB odds for page events concurrently with Step 1."""
+    try:
+        ev_by_id = {
+            int(e.id): e for e in ev_list if getattr(e, "id", None) is not None
+        }
+        ev_count = len(ev_list)
+        l2_candidates: list[tuple[int, tuple[int, int, str, str]]] = []
+        db_miss_ids: list[int] = []
+        for qid in initial_page_ids:
+            if use_odds_cache:
+                policy = _event_odds_cache_policy(
+                    ev_by_id.get(qid),
+                    clock_now=clock_now,
+                    ev_count=ev_count,
+                    owner_id=qid,
+                    eid=qid,
+                )
+                if policy is None:
+                    db_miss_ids.append(qid)
+                    continue
+                _ttl_s, ev_status, sig = policy
+                l1_key = (bind_token, qid, ev_status, sig)
+                if _ugr_l1_get(l1_key) is not None:
+                    continue
+                l2_candidates.append((qid, l1_key))
+            else:
+                db_miss_ids.append(qid)
+
+        l2_keys = [k for _, k in l2_candidates]
+        l2_checked_keys = set(l2_keys)
+        l2_hits: dict[
+            tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]
+        ] = {}
+        if l2_candidates:
+            l2_hits = await _ugr_l2_mget(l2_keys)
+            for qid, l1_key in l2_candidates:
+                if l1_key not in l2_hits:
+                    db_miss_ids.append(qid)
+
+        if not db_miss_ids:
+            return {}, l2_hits, l2_checked_keys
+
+        if not parallel_pool_headroom_ok(async_engine, needed=1, reserve=3):
+            return {}, l2_hits, l2_checked_keys
+
+        if (
+            unified_odds_parallel_chunks_enabled()
+            and len(db_miss_ids) >= 16
+            and parallel_pool_headroom_ok(async_engine, needed=2, reserve=3)
+        ):
+            mid = (len(db_miss_ids) + 1) // 2
+            chunks = [db_miss_ids[:mid], db_miss_ids[mid:]]
+        else:
+            chunks = [db_miss_ids]
+
+        async def _fetch_chunk(chunk_ids: list[int]) -> list[_CachedOddsSnapshot]:
+            async with AsyncSession(bind=async_engine, expire_on_commit=False) as extra_db:
+                rows = await _fetch_odds_snapshots(
+                    extra_db, chunk_ids, default_query_fn, single_event=False
+                )
+                return [_CachedOddsSnapshot.from_orm(s) for s in rows]
+
+        chunk_results = await asyncio.gather(*(_fetch_chunk(c) for c in chunks))
+        db_fetched_by_eid: dict[int, list[_CachedOddsSnapshot]] = {
+            qid: [] for qid in db_miss_ids
+        }
+        for chunk_rows in chunk_results:
+            for row in chunk_rows:
+                if row.event_id in db_fetched_by_eid:
+                    db_fetched_by_eid[row.event_id].append(row)
+        return db_fetched_by_eid, l2_hits, l2_checked_keys
+    except Exception:
+        logger.debug(
+            "unified game read: background page odds prefetch skipped",
+            exc_info=True,
+        )
+        return None, {}, set()
+
+
 async def load_unified_game_reads(
     db: Any,
     events: Sequence[Any],
@@ -1021,596 +1322,791 @@ async def load_unified_game_reads(
     odds_resolved = False
     runtime_absorbed_rows: dict[int, list[Any]] = {}
     fold_result = _empty_fold_result(ev_list)
-
-    # 1. External + runtime twin fold
-    if len(ev_list) == 1 and not collapse_in_page and include_same_league_external:
-        ev0 = ev_list[0]
-        try:
-            async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
-                abs_rows, complete = await _serve_fold_mod.serve_fold_absorbed_rows_with_completeness(
-                    db, ev0, keep_page_survivor=True
+    default_query_fn = _default_odds_query_fn()
+    query_fn = odds_query_fn or default_query_fn
+    use_odds_cache = (
+        _is_postgres_session(db)
+        and query_fn is default_query_fn
+        and unified_odds_snapshot_cache_enabled()
+    )
+    page_odds_task: asyncio.Task[
+        tuple[
+            dict[int, list[_CachedOddsSnapshot]] | None,
+            dict[tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]],
+            set[tuple[int, int, str, str]],
+        ]
+    ] | None = None
+    if (
+        include_odds
+        and len(ev_list) > 1
+        and query_fn is default_query_fn
+        and _is_postgres_session(db)
+        and "execute" not in vars(db)
+        and "begin_nested" not in vars(db)
+    ):
+        prefetch_engine = resolve_postgres_async_engine(db)
+        if prefetch_engine is not None:
+            initial_page_ids: list[int] = []
+            seen_init_ids: set[int] = set()
+            for ev in ev_list:
+                eid = getattr(ev, "id", None)
+                if eid is None:
+                    continue
+                ieid = int(eid)
+                if odds_event_id_filter is not None and ieid not in odds_event_id_filter:
+                    continue
+                if ieid not in seen_init_ids:
+                    seen_init_ids.add(ieid)
+                    initial_page_ids.append(ieid)
+            if initial_page_ids:
+                page_odds_task = asyncio.create_task(
+                    _prefetch_page_odds(
+                        async_engine=prefetch_engine,
+                        ev_list=ev_list,
+                        initial_page_ids=initial_page_ids,
+                        clock_now=clock_now,
+                        bind_token=_session_bind_token(db),
+                        use_odds_cache=use_odds_cache,
+                        default_query_fn=default_query_fn,
+                    ),
+                    name="ugr-prefetch-page-odds",
                 )
-            if abs_rows:
-                runtime_absorbed_rows[int(ev0.id)] = abs_rows
-        except Exception:
-            if not fault_tolerant_external:
-                raise
-            logger.exception(
-                "unified game read: external fold failed for event %s",
-                getattr(ev0, "id", None),
-            )
-            complete = False
-    else:
-        extras: list[Any] = []
-        try:
-            async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
-                extras, complete = await _fetch_external_candidates_batch(
-                    db,
-                    ev_list,
-                    sport_key_fallback=sport_key,
-                    include_same_league_external=include_same_league_external,
-                )
-        except Exception:
-            if not fault_tolerant_external:
-                raise
-            logger.exception("unified game read: batch external candidate lookup failed")
-            complete = False
 
-        try:
-            if extras:
-                page_ids = {
-                    int(e.id) for e in ev_list if getattr(e, "id", None) is not None
-                }
-                extra_by_id = {int(r.id): r for r in extras}
-                if collapse_in_page:
-                    inner = fold_fn(ev_list + extras)
-                    fold_result, runtime_absorbed_rows = _absorb_external_without_dropping_page(
-                        ev_list, page_ids, inner, extra_by_id, fold_fn=fold_fn
-                    )
-                    ev_list = list(fold_result.events)
-                else:
-                    # Preserve every requested event slot (e.g. mixed team/container/
-                    # league rails that already chose their cards) while folding extras.
-                    for ev in ev_list:
-                        eid = getattr(ev, "id", None)
-                        if eid is None:
-                            continue
-                        inner = fold_fn([ev, *extras])
-                        _kept, ext_map = _absorb_external_without_dropping_page(
-                            [ev], {int(eid)}, inner, extra_by_id, fold_fn=fold_fn
-                        )
-                        if int(eid) in ext_map:
-                            runtime_absorbed_rows[int(eid)] = ext_map[int(eid)]
-            elif collapse_in_page:
-                fold_result = fold_fn(ev_list)
-                ev_list = list(fold_result.events)
-        except Exception:
-            if not fault_tolerant_external:
-                raise
-            logger.exception("unified game read: twin fold failed; keeping unfolded page")
-
-    if on_stage is not None:
-        on_stage("event_twin_fold")
-
-    if post_fold_filter_fn is not None and ev_list:
-        ev_list = list(await post_fold_filter_fn(ev_list))
-
-    # Build in-page non-flipped loser map alongside external absorbed rows
-    all_page_by_id = {int(e.id): e for e in events if getattr(e, "id", None) is not None}
-    flipped_losers = set(getattr(fold_result, "flipped_loser_ids", None) or ())
-    inpage_absorbed_by_surv: dict[int, list[Any]] = {}
-    for loser_id, surv_id in (getattr(fold_result, "survivor_of", None) or {}).items():
-        if int(loser_id) in all_page_by_id and int(surv_id) != int(loser_id):
-            row = all_page_by_id[int(loser_id)]
-            if int(loser_id) in flipped_losers:
-                setattr(row, "_serve_fold_corner_flipped", True)
-            inpage_absorbed_by_surv.setdefault(int(surv_id), []).append(row)
-
-    # 2. Tagged duplicate fold (batched or with revision)
-    folded_card_map: dict[int, _pd_mod.FoldedCardNumbers] = {}
-    revisions_by_id: dict[int, dict[str, int] | None] = {}
-    combined_absorbed_by_id: dict[int, list[Any]] = {}
-    for ev in ev_list:
-        eid = int(ev.id)
-        seen_a: dict[int, Any] = {}
-        for row in [
-            *inpage_absorbed_by_surv.get(eid, ()),
-            *runtime_absorbed_rows.get(eid, ()),
-        ]:
-            seen_a.setdefault(int(row.id), row)
-        combined_absorbed_by_id[eid] = [seen_a[k] for k in sorted(seen_a)]
-
-    if include_fold_revision:
-        rev_loader = fold_revision_fn or _pd_mod.folded_probability_sources_with_revision
-        for ev in ev_list:
-            eid = int(ev.id)
-            abs_for_ev = combined_absorbed_by_id.get(eid, ())
-            non_flipped_abs = [
-                r for r in abs_for_ev if not _pd_mod.is_corner_flipped_absorbed(r)
-            ]
-            flipped_abs_ids = {
-                int(r.id) for r in abs_for_ev if _pd_mod.is_corner_flipped_absorbed(r)
-            }
+    try:
+        # 1. External + runtime twin fold
+        if len(ev_list) == 1 and not collapse_in_page and include_same_league_external:
+            ev0 = ev_list[0]
             try:
                 async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
-                    sources, rev = await rev_loader(db, ev, abs_for_ev)
+                    abs_rows, complete = await _serve_fold_mod.serve_fold_absorbed_rows_with_completeness(
+                        db, ev0, keep_page_survivor=True
+                    )
+                if abs_rows:
+                    runtime_absorbed_rows[int(ev0.id)] = abs_rows
             except Exception:
                 if not fault_tolerant_external:
                     raise
                 logger.exception(
-                    "unified game read: revision fold failed for event %s; "
-                    "keeping own/runtime sources",
-                    eid,
+                    "unified game read: external fold failed for event %s",
+                    getattr(ev0, "id", None),
                 )
                 complete = False
-                oriented_pairs_fb: list[tuple[int, dict | None]] = []
-                for abs_row in abs_for_ev:
-                    raw_bag = getattr(abs_row, "win_probability_sources", None)
-                    if _pd_mod.is_corner_flipped_absorbed(abs_row) and raw_bag:
-                        ok, turned = _pd_mod.flip_probability_sources(raw_bag)
-                        oriented_bag = turned if ok else None
-                    else:
-                        oriented_bag = raw_bag
-                    oriented_pairs_fb.append((int(abs_row.id), oriented_bag))
-                sources = (
-                    _pd_mod.merge_probability_sources(
-                        getattr(ev, "win_probability_sources", None),
-                        oriented_pairs_fb,
-                        event_status=getattr(ev, "status", None),
-                        now=clock_now,
+        else:
+            extras: list[Any] = []
+            page_ids = {
+                int(e.id) for e in ev_list if getattr(e, "id", None) is not None
+            }
+            use_ext_cache = (
+                collapse_in_page
+                and include_same_league_external
+                and fold_fn is fold_twin_events
+                and _is_postgres_session(db)
+                and unified_external_twins_cache_enabled()
+            )
+            uncached_for_ext = ev_list
+            cached_external_ids: list[int] = []
+            ext_miss_cache_keys: dict[int, tuple[tuple[int, int, str], int]] = {}
+            if use_ext_cache:
+                ext_bind_token = _session_bind_token(db)
+                uncached_for_ext = []
+                cached_ext_id_set: set[int] = set()
+                ext_l2_candidates: list[tuple[Any, int, tuple[int, int, str], int]] = []
+                for ev in ev_list:
+                    policy = _event_external_twins_cache_policy(
+                        ev, clock_now=clock_now, ev_count=len(ev_list)
                     )
-                    if oriented_pairs_fb
-                    else getattr(ev, "win_probability_sources", None)
-                )
-                rev = None
+                    if policy is None:
+                        uncached_for_ext.append(ev)
+                        continue
+                    eid = int(ev.id)
+                    ev_status, ttl_s = policy
+                    ext_key = (ext_bind_token, eid, ev_status)
+                    l1_tids = _ugr_ext_l1_get(ext_key)
+                    if l1_tids is not None:
+                        for tid in l1_tids:
+                            if tid not in page_ids:
+                                cached_ext_id_set.add(tid)
+                    else:
+                        ext_l2_candidates.append((ev, eid, ext_key, ttl_s))
+                if ext_l2_candidates:
+                    ext_l2_hits = await _ugr_ext_l2_mget(
+                        [k for _, _, k, _ in ext_l2_candidates]
+                    )
+                    for ev, eid, ext_key, ttl_s in ext_l2_candidates:
+                        if ext_key in ext_l2_hits:
+                            l2_tids, l2_rem_s = ext_l2_hits[ext_key]
+                            eff_ttl_s = min(float(ttl_s), l2_rem_s)
+                            if eff_ttl_s > 0.0:
+                                _ugr_ext_l1_put(ext_key, l2_tids, eff_ttl_s)
+                            for tid in l2_tids:
+                                if tid not in page_ids:
+                                    cached_ext_id_set.add(tid)
+                        else:
+                            ext_miss_cache_keys[eid] = (ext_key, ttl_s)
+                            uncached_for_ext.append(ev)
+                cached_external_ids = sorted(cached_ext_id_set)
 
-            if include_series_fold_ids:
+            try:
+                async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                    if uncached_for_ext:
+                        extras, complete = await _fetch_external_candidates_batch(
+                            db,
+                            uncached_for_ext,
+                            sport_key_fallback=sport_key,
+                            include_same_league_external=include_same_league_external,
+                            exclude_page_ids=page_ids,
+                        )
+                    else:
+                        extras, complete = [], True
+                    if cached_external_ids:
+                        existing_extra_ids = {
+                            int(r.id) for r in extras if getattr(r, "id", None) is not None
+                        }
+                        need_ext_ids = [
+                            tid
+                            for tid in cached_external_ids
+                            if tid not in existing_extra_ids
+                        ]
+                        if need_ext_ids:
+                            extras.extend(
+                                await _fetch_events_by_ids_for_fold(db, need_ext_ids)
+                            )
+            except Exception:
+                if not fault_tolerant_external:
+                    raise
+                logger.exception("unified game read: batch external candidate lookup failed")
+                complete = False
+
+            fold_for_ext_cache: FoldResult | None = None
+            ext_fold_ok = False
+            try:
+                if extras:
+                    extra_by_id = {int(r.id): r for r in extras}
+                    if collapse_in_page:
+                        inner = fold_fn(ev_list + extras)
+                        fold_for_ext_cache = inner
+                        fold_result, runtime_absorbed_rows = _absorb_external_without_dropping_page(
+                            ev_list, page_ids, inner, extra_by_id, fold_fn=fold_fn
+                        )
+                        ev_list = list(fold_result.events)
+                    else:
+                        # Preserve every requested event slot (e.g. mixed team/container/
+                        # league rails that already chose their cards) while folding extras.
+                        for ev in ev_list:
+                            eid = getattr(ev, "id", None)
+                            if eid is None:
+                                continue
+                            inner = fold_fn([ev, *extras])
+                            _kept, ext_map = _absorb_external_without_dropping_page(
+                                [ev], {int(eid)}, inner, extra_by_id, fold_fn=fold_fn
+                            )
+                            if int(eid) in ext_map:
+                                runtime_absorbed_rows[int(eid)] = ext_map[int(eid)]
+                elif collapse_in_page:
+                    fold_result = fold_fn(ev_list)
+                    fold_for_ext_cache = fold_result
+                    ev_list = list(fold_result.events)
+                ext_fold_ok = True
+            except Exception:
+                if not fault_tolerant_external:
+                    raise
+                logger.exception("unified game read: twin fold failed; keeping unfolded page")
+
+            if (
+                complete
+                and use_ext_cache
+                and ext_miss_cache_keys
+                and ext_fold_ok
+                and fold_for_ext_cache is not None
+            ):
+                twins_map = _twins_by_event_id_from_fold(fold_for_ext_cache)
+                ext_to_l2: list[tuple[tuple[int, int, str], list[int], int]] = []
+                for eid, (ext_key, ttl_s) in ext_miss_cache_keys.items():
+                    tids = twins_map.get(eid, [])
+                    _ugr_ext_l1_put(ext_key, tids, ttl_s)
+                    ext_to_l2.append((ext_key, tids, ttl_s))
+                if ext_to_l2:
+                    await _ugr_ext_l2_mset(ext_to_l2)
+
+        if on_stage is not None:
+            on_stage("event_twin_fold")
+
+        if post_fold_filter_fn is not None and ev_list:
+            ev_list = list(await post_fold_filter_fn(ev_list))
+
+        # Build in-page non-flipped loser map alongside external absorbed rows
+        all_page_by_id = {int(e.id): e for e in events if getattr(e, "id", None) is not None}
+        flipped_losers = set(getattr(fold_result, "flipped_loser_ids", None) or ())
+        inpage_absorbed_by_surv: dict[int, list[Any]] = {}
+        for loser_id, surv_id in (getattr(fold_result, "survivor_of", None) or {}).items():
+            if int(loser_id) in all_page_by_id and int(surv_id) != int(loser_id):
+                row = all_page_by_id[int(loser_id)]
+                if int(loser_id) in flipped_losers:
+                    setattr(row, "_serve_fold_corner_flipped", True)
+                inpage_absorbed_by_surv.setdefault(int(surv_id), []).append(row)
+
+        # 2. Tagged duplicate fold (batched or with revision)
+        folded_card_map: dict[int, _pd_mod.FoldedCardNumbers] = {}
+        revisions_by_id: dict[int, dict[str, int] | None] = {}
+        combined_absorbed_by_id: dict[int, list[Any]] = {}
+        for ev in ev_list:
+            eid = int(ev.id)
+            seen_a: dict[int, Any] = {}
+            for row in [
+                *inpage_absorbed_by_surv.get(eid, ()),
+                *runtime_absorbed_rows.get(eid, ()),
+            ]:
+                seen_a.setdefault(int(row.id), row)
+            combined_absorbed_by_id[eid] = [seen_a[k] for k in sorted(seen_a)]
+
+        if include_fold_revision:
+            rev_loader = fold_revision_fn or _pd_mod.folded_probability_sources_with_revision
+            for ev in ev_list:
+                eid = int(ev.id)
+                abs_for_ev = combined_absorbed_by_id.get(eid, ())
+                non_flipped_abs = [
+                    r for r in abs_for_ev if not _pd_mod.is_corner_flipped_absorbed(r)
+                ]
+                flipped_abs_ids = {
+                    int(r.id) for r in abs_for_ev if _pd_mod.is_corner_flipped_absorbed(r)
+                }
                 try:
                     async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
-                        series_ids = await _pd_mod.folded_series_event_ids(db, eid, non_flipped_abs)
+                        sources, rev = await rev_loader(db, ev, abs_for_ev)
                 except Exception:
                     if not fault_tolerant_external:
                         raise
                     logger.exception(
-                        "unified game read: series fold ids failed for event %s",
+                        "unified game read: revision fold failed for event %s; "
+                        "keeping own/runtime sources",
                         eid,
                     )
                     complete = False
-                    series_ids = [eid, *(int(r.id) for r in non_flipped_abs)]
-                fold_abs_ids = tuple(
-                    int(tid)
-                    for tid in series_ids
-                    if int(tid) != eid and int(tid) not in flipped_abs_ids
-                )
-            else:
-                seen_ids: set[int] = set()
-                fold_abs_list: list[int] = []
-                if isinstance(rev, dict):
-                    for raw_k in rev:
-                        try:
-                            kid = int(raw_k)
-                        except (TypeError, ValueError):
-                            continue
-                        if (
-                            kid != eid
-                            and kid not in flipped_abs_ids
-                            and kid not in seen_ids
-                        ):
-                            seen_ids.add(kid)
-                            fold_abs_list.append(kid)
-                for r in non_flipped_abs:
-                    rid = int(r.id)
-                    if rid != eid and rid not in seen_ids:
-                        seen_ids.add(rid)
-                        fold_abs_list.append(rid)
-                fold_abs_ids = tuple(fold_abs_list)
-
-            sources = _sync_folded_betting_book_count(
-                sources,
-                getattr(ev, "win_probability_sources", None),
-                [getattr(r, "win_probability_sources", None) for r in abs_for_ev],
-            )
-            open_h = getattr(ev, "opening_home_probability", None)
-            open_a = getattr(ev, "opening_away_probability", None)
-            open_pairs = [
-                (
-                    int(r.id),
-                    getattr(r, "opening_home_probability", None),
-                    getattr(r, "opening_away_probability", None),
-                )
-                for r in non_flipped_abs
-            ]
-            merged_opening = (
-                _pd_mod.merge_opening_line(open_h, open_a, open_pairs)
-                if open_pairs
-                else (open_h, open_a)
-            )
-            folded_card_map[eid] = _pd_mod.FoldedCardNumbers(
-                win_probability_sources=sources,
-                opening=merged_opening,
-                absorbed_ids=fold_abs_ids,
-            )
-            revisions_by_id[eid] = rev
-    else:
-        if fold_sources_fn is not None:
-            try:
-                async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
-                    raw_sources_map = await fold_sources_fn(db, ev_list)
-                folded_card_map = {
-                    eid: _pd_mod.FoldedCardNumbers(
-                        win_probability_sources=srcs,
-                        opening=(None, None),
-                        absorbed_ids=(),
+                    oriented_pairs_fb: list[tuple[int, dict | None]] = []
+                    for abs_row in abs_for_ev:
+                        raw_bag = getattr(abs_row, "win_probability_sources", None)
+                        if _pd_mod.is_corner_flipped_absorbed(abs_row) and raw_bag:
+                            ok, turned = _pd_mod.flip_probability_sources(raw_bag)
+                            oriented_bag = turned if ok else None
+                        else:
+                            oriented_bag = raw_bag
+                        oriented_pairs_fb.append((int(abs_row.id), oriented_bag))
+                    sources = (
+                        _pd_mod.merge_probability_sources(
+                            getattr(ev, "win_probability_sources", None),
+                            oriented_pairs_fb,
+                            event_status=getattr(ev, "status", None),
+                            now=clock_now,
+                        )
+                        if oriented_pairs_fb
+                        else getattr(ev, "win_probability_sources", None)
                     )
-                    for eid, srcs in (raw_sources_map or {}).items()
-                }
-            except Exception:
-                if not fault_tolerant_external:
-                    raise
-                logger.exception(
-                    "unified game read: tagged source fold failed; "
-                    "keeping own/runtime sources"
-                )
-                complete = False
-                folded_card_map = {}
-        else:
-            card_loader = fold_card_fn or _pd_mod.folded_card_numbers_batch
-            try:
-                async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
-                    folded_card_map = await card_loader(db, ev_list)
-            except Exception:
-                if not fault_tolerant_external:
-                    raise
-                logger.exception(
-                    "unified game read: tagged card fold failed; "
-                    "keeping own/runtime sources"
-                )
-                complete = False
-                folded_card_map = {}
+                    rev = None
 
-        # Merge tagged sources/opening + oriented runtime absorbed rows identically to get_event
-        updated_card_map: dict[int, _pd_mod.FoldedCardNumbers] = {}
+                if include_series_fold_ids:
+                    try:
+                        async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                            series_ids = await _pd_mod.folded_series_event_ids(db, eid, non_flipped_abs)
+                    except Exception:
+                        if not fault_tolerant_external:
+                            raise
+                        logger.exception(
+                            "unified game read: series fold ids failed for event %s",
+                            eid,
+                        )
+                        complete = False
+                        series_ids = [eid, *(int(r.id) for r in non_flipped_abs)]
+                    fold_abs_ids = tuple(
+                        int(tid)
+                        for tid in series_ids
+                        if int(tid) != eid and int(tid) not in flipped_abs_ids
+                    )
+                else:
+                    seen_ids: set[int] = set()
+                    fold_abs_list: list[int] = []
+                    if isinstance(rev, dict):
+                        for raw_k in rev:
+                            try:
+                                kid = int(raw_k)
+                            except (TypeError, ValueError):
+                                continue
+                            if (
+                                kid != eid
+                                and kid not in flipped_abs_ids
+                                and kid not in seen_ids
+                            ):
+                                seen_ids.add(kid)
+                                fold_abs_list.append(kid)
+                    for r in non_flipped_abs:
+                        rid = int(r.id)
+                        if rid != eid and rid not in seen_ids:
+                            seen_ids.add(rid)
+                            fold_abs_list.append(rid)
+                    fold_abs_ids = tuple(fold_abs_list)
+
+                sources = _sync_folded_betting_book_count(
+                    sources,
+                    getattr(ev, "win_probability_sources", None),
+                    [getattr(r, "win_probability_sources", None) for r in abs_for_ev],
+                )
+                open_h = getattr(ev, "opening_home_probability", None)
+                open_a = getattr(ev, "opening_away_probability", None)
+                open_pairs = [
+                    (
+                        int(r.id),
+                        getattr(r, "opening_home_probability", None),
+                        getattr(r, "opening_away_probability", None),
+                    )
+                    for r in non_flipped_abs
+                ]
+                merged_opening = (
+                    _pd_mod.merge_opening_line(open_h, open_a, open_pairs)
+                    if open_pairs
+                    else (open_h, open_a)
+                )
+                folded_card_map[eid] = _pd_mod.FoldedCardNumbers(
+                    win_probability_sources=sources,
+                    opening=merged_opening,
+                    absorbed_ids=fold_abs_ids,
+                )
+                revisions_by_id[eid] = rev
+        else:
+            if fold_sources_fn is not None:
+                try:
+                    async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                        raw_sources_map = await fold_sources_fn(db, ev_list)
+                    folded_card_map = {
+                        eid: _pd_mod.FoldedCardNumbers(
+                            win_probability_sources=srcs,
+                            opening=(None, None),
+                            absorbed_ids=(),
+                        )
+                        for eid, srcs in (raw_sources_map or {}).items()
+                    }
+                except Exception:
+                    if not fault_tolerant_external:
+                        raise
+                    logger.exception(
+                        "unified game read: tagged source fold failed; "
+                        "keeping own/runtime sources"
+                    )
+                    complete = False
+                    folded_card_map = {}
+            else:
+                card_loader = fold_card_fn or _pd_mod.folded_card_numbers_batch
+                try:
+                    async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_external):
+                        folded_card_map = await card_loader(db, ev_list)
+                except Exception:
+                    if not fault_tolerant_external:
+                        raise
+                    logger.exception(
+                        "unified game read: tagged card fold failed; "
+                        "keeping own/runtime sources"
+                    )
+                    complete = False
+                    folded_card_map = {}
+
+            # Merge tagged sources/opening + oriented runtime absorbed rows identically to get_event
+            updated_card_map: dict[int, _pd_mod.FoldedCardNumbers] = {}
+            for ev in ev_list:
+                eid = int(ev.id)
+                own_sources = getattr(ev, "win_probability_sources", None)
+                card = folded_card_map.get(eid)
+                base_sources = (
+                    card.win_probability_sources
+                    if card is not None and card.win_probability_sources is not None
+                    else own_sources
+                )
+                base_opening = (
+                    card.opening
+                    if card is not None
+                    else (
+                        getattr(ev, "opening_home_probability", None),
+                        getattr(ev, "opening_away_probability", None),
+                    )
+                )
+                if base_opening == (None, None) and (
+                    getattr(ev, "opening_home_probability", None) is not None
+                    or getattr(ev, "opening_away_probability", None) is not None
+                ):
+                    base_opening = (
+                        getattr(ev, "opening_home_probability", None),
+                        getattr(ev, "opening_away_probability", None),
+                    )
+                base_absorbed_ids = list((card.absorbed_ids if card is not None else ()) or ())
+
+                absorbed_for_ev = combined_absorbed_by_id.get(eid, ())
+                oriented_pairs: list[tuple[int, dict | None]] = []
+                opening_pairs: list[tuple[int, object, object]] = []
+                twin_bags: list[dict | None] = []
+                seen_abs_ids = set(base_absorbed_ids)
+
+                for abs_row in absorbed_for_ev:
+                    aid = int(abs_row.id)
+                    raw_bag = getattr(abs_row, "win_probability_sources", None)
+                    flipped = _pd_mod.is_corner_flipped_absorbed(abs_row)
+                    if flipped and raw_bag:
+                        ok, turned = _pd_mod.flip_probability_sources(raw_bag)
+                        oriented_bag = turned if ok else None
+                    else:
+                        oriented_bag = raw_bag
+                    oriented_pairs.append((aid, oriented_bag))
+                    twin_bags.append(oriented_bag)
+                    if not flipped:
+                        opening_pairs.append(
+                            (
+                                aid,
+                                getattr(abs_row, "opening_home_probability", None),
+                                getattr(abs_row, "opening_away_probability", None),
+                            )
+                        )
+                        if aid not in seen_abs_ids:
+                            base_absorbed_ids.append(aid)
+                            seen_abs_ids.add(aid)
+
+                merged_sources = (
+                    _pd_mod.merge_probability_sources(
+                        base_sources,
+                        oriented_pairs,
+                        event_status=getattr(ev, "status", None),
+                        now=clock_now,
+                    )
+                    if oriented_pairs
+                    else (dict(base_sources) if isinstance(base_sources, dict) else base_sources)
+                )
+                merged_sources = _sync_folded_betting_book_count(
+                    merged_sources, own_sources, twin_bags
+                )
+                merged_opening = (
+                    _pd_mod.merge_opening_line(base_opening[0], base_opening[1], opening_pairs)
+                    if opening_pairs
+                    else base_opening
+                )
+                updated_card_map[eid] = _pd_mod.FoldedCardNumbers(
+                    win_probability_sources=merged_sources,
+                    opening=merged_opening,
+                    absorbed_ids=tuple(base_absorbed_ids),
+                )
+            folded_card_map = updated_card_map
+
+        # 3. Same-orientation absorbed IDs + unified sportsbook snapshot read
+        owner_by_event_id: dict[int, int] = {}
+        odds_query_ids: list[int] = []
+        same_orient_ids_by_ev: dict[int, tuple[int, ...]] = {}
+
         for ev in ev_list:
             eid = int(ev.id)
-            own_sources = getattr(ev, "win_probability_sources", None)
             card = folded_card_map.get(eid)
-            base_sources = (
-                card.win_probability_sources
-                if card is not None and card.win_probability_sources is not None
-                else own_sources
-            )
-            base_opening = (
-                card.opening
-                if card is not None
-                else (
-                    getattr(ev, "opening_home_probability", None),
-                    getattr(ev, "opening_away_probability", None),
-                )
-            )
-            if base_opening == (None, None) and (
-                getattr(ev, "opening_home_probability", None) is not None
-                or getattr(ev, "opening_away_probability", None) is not None
-            ):
-                base_opening = (
-                    getattr(ev, "opening_home_probability", None),
-                    getattr(ev, "opening_away_probability", None),
-                )
-            base_absorbed_ids = list((card.absorbed_ids if card is not None else ()) or ())
+            abs_ids: list[int] = []
+            seen_tids: set[int] = set()
+            for tid in (card.absorbed_ids if card is not None else ()) or ():
+                itid = int(tid)
+                if itid != eid and itid not in seen_tids:
+                    seen_tids.add(itid)
+                    abs_ids.append(itid)
+            if not include_series_fold_ids:
+                for row in combined_absorbed_by_id.get(eid, ()):
+                    if not _pd_mod.is_corner_flipped_absorbed(row):
+                        itid = int(row.id)
+                        if itid != eid and itid not in seen_tids:
+                            seen_tids.add(itid)
+                            abs_ids.append(itid)
+            same_orient_ids_by_ev[eid] = tuple(abs_ids)
 
-            absorbed_for_ev = combined_absorbed_by_id.get(eid, ())
-            oriented_pairs: list[tuple[int, dict | None]] = []
-            opening_pairs: list[tuple[int, object, object]] = []
-            twin_bags: list[dict | None] = []
-            seen_abs_ids = set(base_absorbed_ids)
+            if not include_odds:
+                continue
+            if odds_event_id_filter is not None and eid not in odds_event_id_filter:
+                continue
+            if eid not in owner_by_event_id:
+                owner_by_event_id[eid] = eid
+                odds_query_ids.append(eid)
+            for tid in abs_ids:
+                if tid not in owner_by_event_id:
+                    owner_by_event_id[tid] = eid
+                    odds_query_ids.append(tid)
 
-            for abs_row in absorbed_for_ev:
-                aid = int(abs_row.id)
-                raw_bag = getattr(abs_row, "win_probability_sources", None)
-                flipped = _pd_mod.is_corner_flipped_absorbed(abs_row)
-                if flipped and raw_bag:
-                    ok, turned = _pd_mod.flip_probability_sources(raw_bag)
-                    oriented_bag = turned if ok else None
-                else:
-                    oriented_bag = raw_bag
-                oriented_pairs.append((aid, oriented_bag))
-                twin_bags.append(oriented_bag)
-                if not flipped:
-                    opening_pairs.append(
+        raw_snapshots_by_owner: dict[int, list[Any]] = {}
+        latest_snaps_by_owner: dict[int, list[Any]] = {}
+        odds_map: dict[int, dict[str, Any]] = {}
+
+        if on_folded_map_ready is not None:
+            on_folded_map_ready(ev_list, folded_card_map, same_orient_ids_by_ev)
+
+        _apply_live_line_projection = None
+        _event_state_clock = None
+        if include_live_projections:
+            from app.utils.live_line_clock import (
+                apply_live_line_projection as _apply_live_line_projection,
+                event_state_clock as _event_state_clock,
+            )
+
+        if include_odds:
+            with _stage_ctx("bookmaker_odds"):
+                prefetched_db_by_eid: dict[int, list[_CachedOddsSnapshot]] | None = None
+                prefetched_l2_hits: dict[
+                    tuple[int, int, str, str], tuple[list[_CachedOddsSnapshot], float]
+                ] = {}
+                prefetched_l2_checked: set[tuple[int, int, str, str]] = set()
+                if page_odds_task is not None:
+                    try:
                         (
-                            aid,
-                            getattr(abs_row, "opening_home_probability", None),
-                            getattr(abs_row, "opening_away_probability", None),
+                            prefetched_db_by_eid,
+                            prefetched_l2_hits,
+                            prefetched_l2_checked,
+                        ) = await page_odds_task
+                    except Exception:
+                        logger.debug(
+                            "unified game read: background page odds wait failed",
+                            exc_info=True,
                         )
-                    )
-                    if aid not in seen_abs_ids:
-                        base_absorbed_ids.append(aid)
-                        seen_abs_ids.add(aid)
+                        prefetched_db_by_eid = None
+                        prefetched_l2_hits = {}
+                        prefetched_l2_checked = set()
 
-            merged_sources = (
-                _pd_mod.merge_probability_sources(
-                    base_sources,
-                    oriented_pairs,
-                    event_status=getattr(ev, "status", None),
-                    now=clock_now,
-                )
-                if oriented_pairs
-                else (dict(base_sources) if isinstance(base_sources, dict) else base_sources)
-            )
-            merged_sources = _sync_folded_betting_book_count(
-                merged_sources, own_sources, twin_bags
-            )
-            merged_opening = (
-                _pd_mod.merge_opening_line(base_opening[0], base_opening[1], opening_pairs)
-                if opening_pairs
-                else base_opening
-            )
-            updated_card_map[eid] = _pd_mod.FoldedCardNumbers(
-                win_probability_sources=merged_sources,
-                opening=merged_opening,
-                absorbed_ids=tuple(base_absorbed_ids),
-            )
-        folded_card_map = updated_card_map
-
-    # 3. Same-orientation absorbed IDs + unified sportsbook snapshot read
-    owner_by_event_id: dict[int, int] = {}
-    odds_query_ids: list[int] = []
-    same_orient_ids_by_ev: dict[int, tuple[int, ...]] = {}
-
-    for ev in ev_list:
-        eid = int(ev.id)
-        card = folded_card_map.get(eid)
-        abs_ids: list[int] = []
-        seen_tids: set[int] = set()
-        for tid in (card.absorbed_ids if card is not None else ()) or ():
-            itid = int(tid)
-            if itid != eid and itid not in seen_tids:
-                seen_tids.add(itid)
-                abs_ids.append(itid)
-        if not include_series_fold_ids:
-            for row in combined_absorbed_by_id.get(eid, ()):
-                if not _pd_mod.is_corner_flipped_absorbed(row):
-                    itid = int(row.id)
-                    if itid != eid and itid not in seen_tids:
-                        seen_tids.add(itid)
-                        abs_ids.append(itid)
-        same_orient_ids_by_ev[eid] = tuple(abs_ids)
-
-        if not include_odds:
-            continue
-        if odds_event_id_filter is not None and eid not in odds_event_id_filter:
-            continue
-        if eid not in owner_by_event_id:
-            owner_by_event_id[eid] = eid
-            odds_query_ids.append(eid)
-        for tid in abs_ids:
-            if tid not in owner_by_event_id:
-                owner_by_event_id[tid] = eid
-                odds_query_ids.append(tid)
-
-    raw_snapshots_by_owner: dict[int, list[Any]] = {}
-    latest_snaps_by_owner: dict[int, list[Any]] = {}
-    odds_map: dict[int, dict[str, Any]] = {}
-
-    if on_folded_map_ready is not None:
-        on_folded_map_ready(ev_list, folded_card_map, same_orient_ids_by_ev)
-
-    _apply_live_line_projection = None
-    _event_state_clock = None
-    if include_live_projections:
-        from app.utils.live_line_clock import (
-            apply_live_line_projection as _apply_live_line_projection,
-            event_state_clock as _event_state_clock,
-        )
-
-    if include_odds:
-        with _stage_ctx("bookmaker_odds"):
-            if odds_query_ids:
-                default_query_fn = _default_odds_query_fn()
-                query_fn = odds_query_fn or default_query_fn
-                use_odds_cache = (
-                    _is_postgres_session(db)
-                    and query_fn is default_query_fn
-                    and unified_odds_snapshot_cache_enabled()
-                )
-                cached_snapshots: list[Any] = []
-                miss_cache_keys: dict[int, tuple[tuple[int, int, str, str], int]] = {}
-                uncached_ids: list[int] = []
-                if use_odds_cache:
-                    ev_by_id_pre = {
-                        int(e.id): e for e in ev_list if getattr(e, "id", None) is not None
-                    }
-                    bind_token = _session_bind_token(db)
-                    l2_candidates: list[tuple[int, tuple[int, int, str, str], int]] = []
-                    for qid in odds_query_ids:
-                        policy = _event_odds_cache_policy(
-                            ev_by_id_pre.get(qid),
-                            clock_now=clock_now,
-                            ev_count=len(ev_list),
-                            owner_id=owner_by_event_id.get(qid),
-                            eid=qid,
-                        )
-                        if policy is None:
-                            uncached_ids.append(qid)
-                            continue
-                        ttl_s, ev_status, sig = policy
-                        l1_key = (bind_token, qid, ev_status, sig)
-                        hit = _ugr_l1_get(l1_key)
-                        if hit is not None:
-                            cached_snapshots.extend(hit)
-                        else:
-                            l2_candidates.append((qid, l1_key, ttl_s))
-                    if l2_candidates:
-                        l2_hits = await _ugr_l2_mget([k for _, k, _ in l2_candidates])
-                        for qid, l1_key, ttl_s in l2_candidates:
-                            if l1_key in l2_hits:
-                                l2_rows, l2_remaining_s = l2_hits[l1_key]
+                if odds_query_ids:
+                    cached_snapshots: list[Any] = []
+                    miss_cache_keys: dict[int, tuple[tuple[int, int, str, str], int]] = {}
+                    prefetched_cache_writes: dict[
+                        int, tuple[tuple[int, int, str, str], int, list[_CachedOddsSnapshot]]
+                    ] = {}
+                    uncached_ids: list[int] = []
+                    if use_odds_cache:
+                        ev_by_id_pre = {
+                            int(e.id): e for e in ev_list if getattr(e, "id", None) is not None
+                        }
+                        bind_token = _session_bind_token(db)
+                        l2_candidates: list[tuple[int, tuple[int, int, str, str], int]] = []
+                        for qid in odds_query_ids:
+                            policy = _event_odds_cache_policy(
+                                ev_by_id_pre.get(qid),
+                                clock_now=clock_now,
+                                ev_count=len(ev_list),
+                                owner_id=owner_by_event_id.get(qid),
+                                eid=qid,
+                            )
+                            if policy is None:
+                                if (
+                                    prefetched_db_by_eid is not None
+                                    and qid in prefetched_db_by_eid
+                                ):
+                                    cached_snapshots.extend(prefetched_db_by_eid[qid])
+                                else:
+                                    uncached_ids.append(qid)
+                                continue
+                            ttl_s, ev_status, sig = policy
+                            l1_key = (bind_token, qid, ev_status, sig)
+                            hit = _ugr_l1_get(l1_key)
+                            if hit is not None:
+                                cached_snapshots.extend(hit)
+                            elif l1_key in prefetched_l2_hits:
+                                l2_rows, l2_remaining_s = prefetched_l2_hits[l1_key]
                                 effective_ttl_s = min(float(ttl_s), l2_remaining_s)
                                 if effective_ttl_s > 0.0:
                                     _ugr_l1_put(l1_key, l2_rows, effective_ttl_s)
                                 cached_snapshots.extend(l2_rows)
-                            else:
+                            elif (
+                                prefetched_db_by_eid is not None
+                                and qid in prefetched_db_by_eid
+                            ):
+                                pf_rows = prefetched_db_by_eid[qid]
+                                cached_snapshots.extend(pf_rows)
+                                prefetched_cache_writes[qid] = (l1_key, ttl_s, pf_rows)
+                            elif l1_key in prefetched_l2_checked:
                                 miss_cache_keys[qid] = (l1_key, ttl_s)
                                 uncached_ids.append(qid)
-                else:
-                    uncached_ids = list(odds_query_ids)
-
-                fetched_snapshots: list[Any] = []
-                fetch_ok = True
-                if uncached_ids:
-                    _parallel_engine = (
-                        resolve_postgres_async_engine(db)
-                        if (
-                            unified_odds_parallel_chunks_enabled()
-                            and query_fn is default_query_fn
-                            and len(ev_list) > 1
-                            and len(uncached_ids) >= 12
-                        )
-                        else None
-                    )
-                    try:
-                        async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_odds):
-                            if _parallel_engine is not None:
-                                fetched_snapshots = await _fetch_odds_snapshots_parallel(
-                                    db,
-                                    uncached_ids,
-                                    query_fn,
-                                    async_engine=_parallel_engine,
-                                )
                             else:
-                                fetched_snapshots = await _fetch_odds_snapshots(
-                                    db,
-                                    uncached_ids,
-                                    query_fn,
-                                    single_event=(len(ev_list) == 1),
-                                )
-                    except Exception:
-                        if not fault_tolerant_odds:
-                            raise
-                        logger.exception("unified game read: odds snapshot lookup failed")
-                        fetched_snapshots = []
-                        fetch_ok = False
-                        odds_complete = False
+                                l2_candidates.append((qid, l1_key, ttl_s))
+                        if l2_candidates:
+                            l2_hits = await _ugr_l2_mget([k for _, k, _ in l2_candidates])
+                            for qid, l1_key, ttl_s in l2_candidates:
+                                if l1_key in l2_hits:
+                                    l2_rows, l2_remaining_s = l2_hits[l1_key]
+                                    effective_ttl_s = min(float(ttl_s), l2_remaining_s)
+                                    if effective_ttl_s > 0.0:
+                                        _ugr_l1_put(l1_key, l2_rows, effective_ttl_s)
+                                    cached_snapshots.extend(l2_rows)
+                                else:
+                                    miss_cache_keys[qid] = (l1_key, ttl_s)
+                                    uncached_ids.append(qid)
+                    else:
+                        for qid in odds_query_ids:
+                            if (
+                                prefetched_db_by_eid is not None
+                                and qid in prefetched_db_by_eid
+                            ):
+                                cached_snapshots.extend(prefetched_db_by_eid[qid])
+                            else:
+                                uncached_ids.append(qid)
 
-                if fetch_ok:
-                    odds_resolved = True
-                    if use_odds_cache and miss_cache_keys:
-                        fetched_by_eid: dict[int, list[_CachedOddsSnapshot]] = {}
-                        for snap in fetched_snapshots:
+                    fetched_snapshots: list[Any] = []
+                    fetch_ok = True
+                    if uncached_ids:
+                        _parallel_engine = (
+                            resolve_postgres_async_engine(db)
+                            if (
+                                unified_odds_parallel_chunks_enabled()
+                                and query_fn is default_query_fn
+                                and len(ev_list) > 1
+                                and len(uncached_ids) >= 12
+                            )
+                            else None
+                        )
+                        try:
+                            async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_odds):
+                                if _parallel_engine is not None:
+                                    fetched_snapshots = await _fetch_odds_snapshots_parallel(
+                                        db,
+                                        uncached_ids,
+                                        query_fn,
+                                        async_engine=_parallel_engine,
+                                    )
+                                else:
+                                    fetched_snapshots = await _fetch_odds_snapshots(
+                                        db,
+                                        uncached_ids,
+                                        query_fn,
+                                        single_event=(len(ev_list) == 1),
+                                    )
+                        except Exception:
+                            if not fault_tolerant_odds:
+                                raise
+                            logger.exception("unified game read: odds snapshot lookup failed")
+                            fetched_snapshots = []
+                            fetch_ok = False
+                            odds_complete = False
+
+                    to_l2: list[
+                        tuple[tuple[int, int, str, str], list[_CachedOddsSnapshot], int]
+                    ] = []
+                    if use_odds_cache and prefetched_cache_writes:
+                        for _qid, (l1_key, ttl_s, pf_rows) in prefetched_cache_writes.items():
+                            _ugr_l1_put(l1_key, pf_rows, ttl_s)
+                            to_l2.append((l1_key, pf_rows, ttl_s))
+
+                    if fetch_ok:
+                        odds_resolved = True
+                        if use_odds_cache and miss_cache_keys:
+                            fetched_by_eid: dict[int, list[_CachedOddsSnapshot]] = {}
+                            for snap in fetched_snapshots:
+                                seid = getattr(snap, "event_id", None)
+                                if isinstance(seid, int) and seid in miss_cache_keys:
+                                    cached_snap = (
+                                        snap
+                                        if isinstance(snap, _CachedOddsSnapshot)
+                                        else _CachedOddsSnapshot.from_orm(snap)
+                                    )
+                                    fetched_by_eid.setdefault(seid, []).append(cached_snap)
+                            for qid, (l1_key, ttl_s) in miss_cache_keys.items():
+                                rows_for_q = fetched_by_eid.get(qid, [])
+                                _ugr_l1_put(l1_key, rows_for_q, ttl_s)
+                                to_l2.append((l1_key, rows_for_q, ttl_s))
+
+                    if to_l2:
+                        await _ugr_l2_mset(to_l2)
+
+                    raw_snapshots = (
+                        [*cached_snapshots, *fetched_snapshots]
+                        if cached_snapshots
+                        else fetched_snapshots
+                    )
+
+                    if on_stage is not None:
+                        on_stage("event_odds_query")
+
+                    if len(ev_list) == 1:
+                        eid0 = int(ev_list[0].id)
+                        if raw_snapshots:
+                            raw_snapshots_by_owner[eid0] = list(raw_snapshots)
+                            deduped = _pd_mod.latest_snapshot_for_each_bookmaker(
+                                raw_snapshots, eid0
+                            )
+                            if deduped:
+                                latest_snaps_by_owner[eid0] = deduped
+                    else:
+                        for snap in raw_snapshots:
                             seid = getattr(snap, "event_id", None)
-                            if isinstance(seid, int) and seid in miss_cache_keys:
-                                cached_snap = (
-                                    snap
-                                    if isinstance(snap, _CachedOddsSnapshot)
-                                    else _CachedOddsSnapshot.from_orm(snap)
-                                )
-                                fetched_by_eid.setdefault(seid, []).append(cached_snap)
-                        to_l2: list[
-                            tuple[tuple[int, int, str, str], list[_CachedOddsSnapshot], int]
-                        ] = []
-                        for qid, (l1_key, ttl_s) in miss_cache_keys.items():
-                            rows_for_q = fetched_by_eid.get(qid, [])
-                            _ugr_l1_put(l1_key, rows_for_q, ttl_s)
-                            to_l2.append((l1_key, rows_for_q, ttl_s))
-                        if to_l2:
-                            await _ugr_l2_mset(to_l2)
+                            if seid is None:
+                                continue
+                            owner = owner_by_event_id.get(int(seid))
+                            if owner is not None:
+                                raw_snapshots_by_owner.setdefault(owner, []).append(snap)
 
-                raw_snapshots = (
-                    [*cached_snapshots, *fetched_snapshots]
-                    if cached_snapshots
-                    else fetched_snapshots
-                )
-
-                if on_stage is not None:
-                    on_stage("event_odds_query")
-
-                if len(ev_list) == 1:
-                    eid0 = int(ev_list[0].id)
-                    if raw_snapshots:
-                        raw_snapshots_by_owner[eid0] = list(raw_snapshots)
-                        deduped = _pd_mod.latest_snapshot_for_each_bookmaker(
-                            raw_snapshots, eid0
+                        latest_snaps_by_owner = _pd_mod.group_latest_snapshots_by_event(
+                            raw_snapshots, owner_by_event_id
                         )
-                        if deduped:
-                            latest_snaps_by_owner[eid0] = deduped
+
+                    ev_by_id = {int(e.id): e for e in ev_list}
+                    for owner_id, snaps in latest_snaps_by_owner.items():
+                        ev = ev_by_id.get(owner_id)
+                        filtered_snaps = filter_stale_bookmaker_snapshots(
+                            snaps,
+                            event_status=(ev.status if ev is not None else "scheduled"),
+                            commence_time=(ev.commence_time if ev is not None else None),
+                        )
+                        reversed_bks = detect_reversed_bookmakers(filtered_snaps)
+                        agg_snaps = (
+                            [s for s in filtered_snaps if s.bookmaker not in reversed_bks]
+                            if reversed_bks
+                            else filtered_snaps
+                        )
+                        if not agg_snaps:
+                            agg_snaps = filtered_snaps
+                        aggregated = aggregate_bookmaker_odds(agg_snaps)
+                        if (
+                            include_live_projections
+                            and ev is not None
+                            and _apply_live_line_projection is not None
+                            and _event_state_clock is not None
+                        ):
+                            card = folded_card_map.get(owner_id)
+                            bag_for_clock = (
+                                card.win_probability_sources
+                                if card is not None and card.win_probability_sources is not None
+                                else getattr(ev, "win_probability_sources", None)
+                            )
+                            aggregated = _apply_live_line_projection(
+                                aggregated,
+                                agg_snaps,
+                                now=clock_now,
+                                state_changed_at=_event_state_clock(ev, bag_for_clock),
+                            )
+                        latest_time = max(
+                            (
+                                s.captured_at
+                                for s in filtered_snaps
+                                if getattr(s, "captured_at", None)
+                            ),
+                            default=None,
+                        )
+                        odds_map[owner_id] = {
+                            "snapshots": filtered_snaps,
+                            "all_snapshots": snaps,
+                            "aggregated": aggregated,
+                            "captured_at": latest_time,
+                        }
                 else:
-                    for snap in raw_snapshots:
-                        seid = getattr(snap, "event_id", None)
-                        if seid is None:
-                            continue
-                        owner = owner_by_event_id.get(int(seid))
-                        if owner is not None:
-                            raw_snapshots_by_owner.setdefault(owner, []).append(snap)
+                    odds_resolved = True
+                    if on_stage is not None and ev_list:
+                        on_stage("event_odds_query")
 
-                    latest_snaps_by_owner = _pd_mod.group_latest_snapshots_by_event(
-                        raw_snapshots, owner_by_event_id
-                    )
-
-                ev_by_id = {int(e.id): e for e in ev_list}
-                for owner_id, snaps in latest_snaps_by_owner.items():
-                    ev = ev_by_id.get(owner_id)
-                    filtered_snaps = filter_stale_bookmaker_snapshots(
-                        snaps,
-                        event_status=(ev.status if ev is not None else "scheduled"),
-                        commence_time=(ev.commence_time if ev is not None else None),
-                    )
-                    reversed_bks = detect_reversed_bookmakers(filtered_snaps)
-                    agg_snaps = (
-                        [s for s in filtered_snaps if s.bookmaker not in reversed_bks]
-                        if reversed_bks
-                        else filtered_snaps
-                    )
-                    if not agg_snaps:
-                        agg_snaps = filtered_snaps
-                    aggregated = aggregate_bookmaker_odds(agg_snaps)
-                    if (
-                        include_live_projections
-                        and ev is not None
-                        and _apply_live_line_projection is not None
-                        and _event_state_clock is not None
-                    ):
-                        card = folded_card_map.get(owner_id)
-                        bag_for_clock = (
-                            card.win_probability_sources
-                            if card is not None and card.win_probability_sources is not None
-                            else getattr(ev, "win_probability_sources", None)
+            if include_recent_projections:
+                with _stage_ctx("recent_lines"):
+                    if odds_map:
+                        from app.utils.recent_line_readings import (
+                            apply_recent_line_projections,
                         )
-                        aggregated = _apply_live_line_projection(
-                            aggregated,
-                            agg_snaps,
-                            now=clock_now,
-                            state_changed_at=_event_state_clock(ev, bag_for_clock),
-                        )
-                    latest_time = max(
-                        (
-                            s.captured_at
-                            for s in filtered_snaps
-                            if getattr(s, "captured_at", None)
-                        ),
-                        default=None,
-                    )
-                    odds_map[owner_id] = {
-                        "snapshots": filtered_snaps,
-                        "all_snapshots": snaps,
-                        "aggregated": aggregated,
-                        "captured_at": latest_time,
-                    }
-            else:
-                odds_resolved = True
-                if on_stage is not None and ev_list:
-                    on_stage("event_odds_query")
 
-        if include_recent_projections:
-            with _stage_ctx("recent_lines"):
-                if odds_map:
-                    from app.utils.recent_line_readings import (
-                        apply_recent_line_projections,
-                    )
-
-                    proj_events = [e for e in ev_list if int(e.id) in odds_map]
-                    if proj_events:
-                        await apply_recent_line_projections(db, proj_events, odds_map)
-    elif on_stage is not None and ev_list:
-        on_stage("event_odds_query")
+                        proj_events = [e for e in ev_list if int(e.id) in odds_map]
+                        if proj_events:
+                            await apply_recent_line_projections(db, proj_events, odds_map)
+        elif on_stage is not None and ev_list:
+            on_stage("event_odds_query")
+    finally:
+        if page_odds_task is not None and not page_odds_task.done():
+            page_odds_task.cancel()
+            with suppress(BaseException):
+                await page_odds_task
 
     if on_stage is not None:
         on_stage("event_odds_aggregate")

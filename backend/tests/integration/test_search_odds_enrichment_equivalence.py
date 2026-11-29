@@ -1269,3 +1269,104 @@ async def test_pg_13573_parallel_futures_timeout_marks_degraded(pg_maker_13573, 
             fm_max=fm_base + 50,
             team_ids=[9_135_731, 9_135_732, 9_135_733, 9_135_734],
         )
+
+
+async def test_pg_13573_overlapped_ugr_odds_and_ugr_ext_cache_equivalence(pg_maker_13573, monkeypatch):
+    """Real PG parity: overlapped page_odds_task + ugr_ext:v1 + per-sport UNION
+    produces the exact same folded sources, absorbed rows, and odds as uncached baseline."""
+    from sqlalchemy.orm import selectinload
+
+    from app.utils import unified_game_read as ugr_mod
+
+    engine, maker = pg_maker_13573
+    now, sport_ids, team_ids, ev_base, fm_base = await _seed_13573(maker)
+    sport_2_id = 9_135_732
+    ext_ev_id = ev_base + 30
+    try:
+        async with maker() as s:
+            s.add(Sport(id=sport_2_id, key="basketball_other", name="Basketball Other S13573", active=True))
+            # Catch-all twin on settled event ev_base + 0 (same teams & start time, untagged)
+            settled0 = (await s.execute(select(Event).where(Event.id == ev_base))).scalar_one()
+            s.add(
+                Event(
+                    id=ext_ev_id,
+                    sport_id=sport_2_id,
+                    home_team_name="TestLakers 13573",
+                    away_team_name="TestCeltics 13573",
+                    commence_time=settled0.commence_time,
+                    commence_time_source="kalshi",
+                    status="completed",
+                    home_score=110,
+                    away_score=102,
+                    win_probability_sources={"kalshi": 0.64},
+                    external_id="s13573_ext_catchall_30",
+                )
+            )
+            await s.commit()
+
+        # 1. Baseline: no L1/L2 odds cache, no ext twin cache
+        ugr_mod.clear_unified_odds_snapshot_cache()
+        ugr_mod.clear_unified_external_twins_cache()
+        monkeypatch.setenv(ugr_mod.UNIFIED_ODDS_SNAPSHOT_CACHE_ENV, "0")
+        monkeypatch.setenv(ugr_mod.UNIFIED_EXTERNAL_TWINS_CACHE_ENV, "0")
+        async with maker() as db:
+            rows = (
+                await db.execute(
+                    select(Event)
+                    .options(selectinload(Event.sport))
+                    .where(Event.id.between(ev_base, ev_base + 3))
+                    .order_by(Event.id)
+                )
+            ).scalars().all()
+            baseline = await ugr_mod.load_unified_game_reads(db, rows, now=now)
+
+        # 2. Overlapped prefetch + ugr_ext warm write
+        ugr_mod.clear_unified_odds_snapshot_cache()
+        ugr_mod.clear_unified_external_twins_cache()
+        monkeypatch.setenv(ugr_mod.UNIFIED_ODDS_SNAPSHOT_CACHE_ENV, "1")
+        monkeypatch.setenv(ugr_mod.UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV, "0")
+        monkeypatch.setenv(ugr_mod.UNIFIED_EXTERNAL_TWINS_CACHE_ENV, "1")
+        monkeypatch.setenv(ugr_mod.UNIFIED_EXTERNAL_TWINS_CACHE_SHARED_ENV, "0")
+        async with maker() as db:
+            rows = (
+                await db.execute(
+                    select(Event)
+                    .options(selectinload(Event.sport))
+                    .where(Event.id.between(ev_base, ev_base + 3))
+                    .order_by(Event.id)
+                )
+            ).scalars().all()
+            warmed = await ugr_mod.load_unified_game_reads(db, rows, now=now)
+
+        # 3. Cached second read with partial overlap [ev_base, ev_base+4] hits ugr_ext for ev_base
+        async with maker() as db:
+            rows_partial = (
+                await db.execute(
+                    select(Event)
+                    .options(selectinload(Event.sport))
+                    .where(Event.id.in_([ev_base, ev_base + 4]))
+                    .order_by(Event.id)
+                )
+            ).scalars().all()
+            cached = await ugr_mod.load_unified_game_reads(db, rows_partial, now=now)
+
+        for eid in (ev_base, ev_base + 1, ev_base + 2, ev_base + 3):
+            assert warmed.by_id[eid].folded_sources == baseline.by_id[eid].folded_sources
+            assert warmed.by_id[eid].odds_data["aggregated"] == baseline.by_id[eid].odds_data["aggregated"]
+            assert [int(r.id) for r in warmed.by_id[eid].absorbed_rows] == [
+                int(r.id) for r in baseline.by_id[eid].absorbed_rows
+            ]
+
+        assert cached.by_id[ev_base].folded_sources == baseline.by_id[ev_base].folded_sources
+        assert [int(r.id) for r in cached.by_id[ev_base].absorbed_rows] == [ext_ev_id]
+        assert cached.by_id[ev_base].odds_data["aggregated"] == baseline.by_id[ev_base].odds_data["aggregated"]
+    finally:
+        await _cleanup_pg_fixture_13573(
+            maker,
+            sport_ids=[9_135_731, 9_135_732],
+            ev_min=ev_base,
+            ev_max=ev_base + 50,
+            fm_min=fm_base,
+            fm_max=fm_base + 50,
+            team_ids=[9_135_731, 9_135_732, 9_135_733, 9_135_734],
+        )

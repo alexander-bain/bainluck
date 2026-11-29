@@ -57,6 +57,7 @@ from app.utils.container_corrections import (
     PUBLICATION_COLUMN,
     READ_PUBLISHED,
     REVISION_COLUMN,
+    _schema_for_published_read,
     correction_schema_present,
 )
 from app.utils.container_presentation import (
@@ -68,6 +69,7 @@ from app.utils.container_presentation import (
 )
 
 logger = logging.getLogger(__name__)
+_ORIG_CORRECTION_SCHEMA_PRESENT = correction_schema_present
 
 #: The card's ``type``. Search results and feed items both key on ``type``, so
 #: a consumer that does not know this value skips it exactly as it skips any
@@ -266,6 +268,49 @@ def collection_query_tokens(query: str) -> tuple[str, ...]:
     return tuple(re.findall(r"[^\W\d_]+|\d+", query.lower()))
 
 
+_SCHEDULE_MONTH_ABBRS: tuple[str, ...] = (
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
+)
+
+
+def _split_title_query_patterns(
+    tokens: tuple[str, ...],
+) -> tuple[list[str], list[str], bool]:
+    """Split title regex patterns into ``(all_patterns, name_only_patterns, all_name_only)``.
+
+    ``schedule_part``/``events`` only contributes 3-letter English month names
+    (``Mon``) and numeric day/year tokens (``FMDD``, ``YYYY``). Any token that
+    is neither decimal nor a prefix of a 3-letter month abbreviation can only
+    match in ``c.name`` / ``c.slug`` (#13573).
+    """
+    all_patterns: list[str] = []
+    name_only_patterns: list[str] = []
+    for token in tokens:
+        pat = ("(^|[^[:digit:]])" if token.isdecimal() else "(^|[^[:alpha:]])") + token
+        all_patterns.append(pat)
+        if not (
+            token.isdecimal()
+            or any(month.startswith(token) for month in _SCHEDULE_MONTH_ABBRS)
+        ):
+            name_only_patterns.append(pat)
+    return (
+        all_patterns,
+        name_only_patterns,
+        bool(all_patterns) and len(name_only_patterns) == len(all_patterns),
+    )
+
+
 def _discovery_sql(
     *,
     by_slug: bool,
@@ -277,6 +322,8 @@ def _discovery_sql(
     by_sport: bool = False,
     by_markets: bool = False,
     brief: bool = False,
+    has_name_only_patterns: bool = False,
+    all_tokens_name_only: bool = False,
 ) -> str:
     """One aggregate statement. Filters are composed from fixed fragments only;
     every value is a bind parameter (gotcha #45)."""
@@ -287,39 +334,50 @@ def _discovery_sql(
     if not by_query:
         hub_filters.append("c.slug ~ :slug_pattern")
     if title_only:
-        hub_filters.append(
-            "(concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:query_patterns) "
-            "OR EXISTS (SELECT 1 FROM containers schedule_part "
-            "JOIN event_edges schedule_edge ON schedule_edge.parent_type = 'container' "
-            "AND schedule_edge.parent_id = schedule_part.id AND schedule_edge.kind = 'contains' "
-            "AND schedule_edge.child_type = 'event' "
-            "LEFT JOIN events schedule_event ON schedule_event.id = schedule_edge.child_id "
-            "WHERE (schedule_part.id = c.id OR schedule_part.parent_container_id = c.id) "
-            f"AND schedule_part.{PUBLICATION_COLUMN} <> 'withdrawn' "
-            "HAVING COUNT(DISTINCT schedule_edge.child_id) = "
-            "COUNT(DISTINCT schedule_event.id) FILTER (WHERE schedule_event.commence_time IS NOT NULL) "
-            "AND concat_ws(' ', c.name, replace(c.slug, '-', ' '), "
-            "to_char(MIN(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY'), "
-            "to_char(MAX(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY')) "
-            "~* ALL(:query_patterns)))"
-        )
+        if all_tokens_name_only:
+            hub_filters.append(
+                "concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:query_patterns)"
+            )
+        else:
+            if has_name_only_patterns:
+                hub_filters.append(
+                    "concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:name_only_patterns)"
+                )
+            hub_filters.append(
+                "(concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:query_patterns) "
+                "OR EXISTS (SELECT 1 FROM containers schedule_part "
+                "JOIN event_edges schedule_edge ON schedule_edge.parent_type = 'container' "
+                "AND schedule_edge.parent_id = schedule_part.id AND schedule_edge.kind = 'contains' "
+                "AND schedule_edge.child_type = 'event' "
+                "LEFT JOIN events schedule_event ON schedule_event.id = schedule_edge.child_id "
+                "WHERE (schedule_part.id = c.id OR schedule_part.parent_container_id = c.id) "
+                f"AND schedule_part.{PUBLICATION_COLUMN} <> 'withdrawn' "
+                "HAVING COUNT(DISTINCT schedule_edge.child_id) = "
+                "COUNT(DISTINCT schedule_event.id) FILTER (WHERE schedule_event.commence_time IS NOT NULL) "
+                "AND concat_ws(' ', c.name, replace(c.slug, '-', ' '), "
+                "to_char(MIN(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY'), "
+                "to_char(MAX(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY')) "
+                "~* ALL(:query_patterns)))"
+            )
     if (by_events or by_markets) and not title_only:
-        member_preds = []
+        member_arms = []
         if by_events:
-            member_preds.append(
+            member_arms.append(
+                "SELECT DISTINCT COALESCE(member_part.parent_container_id, member_part.id) "
+                "FROM event_edges member_edge JOIN containers member_part ON member_part.id=member_edge.parent_id "
+                "WHERE member_edge.parent_type='container' AND member_edge.kind='contains' "
+                f"AND member_part.{PUBLICATION_COLUMN}<>'withdrawn' AND "
                 "(member_edge.child_type = 'event' AND member_edge.child_id = ANY(:event_ids))"
             )
         if by_markets:
-            member_preds.append(
+            member_arms.append(
+                "SELECT DISTINCT COALESCE(member_part.parent_container_id, member_part.id) "
+                "FROM event_edges member_edge JOIN containers member_part ON member_part.id=member_edge.parent_id "
+                "WHERE member_edge.parent_type='container' AND member_edge.kind='contains' "
+                f"AND member_part.{PUBLICATION_COLUMN}<>'withdrawn' AND "
                 "(member_edge.child_type = 'market' AND member_edge.child_id = ANY(:market_ids))"
             )
-        hub_filters.append(
-            "c.id = ANY(ARRAY(SELECT DISTINCT COALESCE(member_part.parent_container_id, member_part.id) "
-            "FROM event_edges member_edge JOIN containers member_part ON member_part.id=member_edge.parent_id "
-            "WHERE member_edge.parent_type='container' AND member_edge.kind='contains' "
-            f"AND member_part.{PUBLICATION_COLUMN}<>'withdrawn' AND "
-            f"({' OR '.join(member_preds)})))"
-        )
+        hub_filters.append(f"c.id = ANY(ARRAY({' UNION '.join(member_arms)}))")
     if by_slug:
         hub_filters.append("c.slug = ANY(:slugs)")
     if by_prefix:
@@ -654,7 +712,10 @@ async def discover_collections(
     ):
         return read
 
-    schema = await correction_schema_present(session)
+    if correction_schema_present is _ORIG_CORRECTION_SCHEMA_PRESENT:
+        schema = await _schema_for_published_read(session)
+    else:
+        schema = await correction_schema_present(session)
     if not schema.columns:
         read.reason = REASON_SCHEMA_ABSENT
         return read
@@ -663,11 +724,16 @@ async def discover_collections(
         "slug_pattern": DISCOVERABLE_SLUG_PATTERN,
         "limit": MAX_COLLECTIONS if tokens else limit,
     }
+    has_name_only_patterns = False
+    all_tokens_name_only = False
     if tokens:
-        params["query_patterns"] = [
-            ("(^|[^[:digit:]])" if token.isdecimal() else "(^|[^[:alpha:]])") + token
-            for token in tokens
-        ]
+        all_patterns, name_only_patterns, all_tokens_name_only = (
+            _split_title_query_patterns(tokens)
+        )
+        params["query_patterns"] = all_patterns
+        has_name_only_patterns = bool(name_only_patterns)
+        if has_name_only_patterns and not all_tokens_name_only:
+            params["name_only_patterns"] = name_only_patterns
     if sport_key:
         params["sport_key"] = sport_key
     if slug_list is not None:
@@ -694,7 +760,16 @@ async def discover_collections(
     if tokens:
         rows = (
             await session.execute(
-                text(_discovery_sql(**filters, title_only=True, brief=brief)), params
+                text(
+                    _discovery_sql(
+                        **filters,
+                        title_only=True,
+                        brief=brief,
+                        has_name_only_patterns=has_name_only_patterns,
+                        all_tokens_name_only=all_tokens_name_only,
+                    )
+                ),
+                params,
             )
         ).fetchall()
     if brief:
@@ -726,7 +801,14 @@ async def discover_collections(
             # The second read rechecks publication before returning full cards.
             rows = (
                 await session.execute(
-                    text(_discovery_sql(**{**filters, "by_slug": True}, title_only=True)),
+                    text(
+                        _discovery_sql(
+                            **{**filters, "by_slug": True},
+                            title_only=True,
+                            has_name_only_patterns=has_name_only_patterns,
+                            all_tokens_name_only=all_tokens_name_only,
+                        )
+                    ),
                     {**params, "slugs": [heading["slug"] for heading in headings]},
                 )
             ).fetchall()
