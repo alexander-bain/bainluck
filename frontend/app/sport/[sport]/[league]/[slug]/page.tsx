@@ -4,7 +4,10 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { fetchGolfTournament, fetchGolfLeaderboard, fetchSportHierarchyDetail, fetchFuturesHistory, fetchGolfTournamentProbabilityTimeline, formatProbability } from "@/lib/api";
-import { timelineResponseToFuturesHistory } from "@/lib/golfTournamentTimeline";
+import {
+  timelineResponseToFuturesHistory,
+  UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+} from "@/lib/golfTournamentTimeline";
 import type {
   GolfTournamentDetailResponse,
   GolfGolfer,
@@ -30,6 +33,8 @@ function EvolutionViewWithFallback({
   tournamentStart,
   tournamentEnd,
   golfTournamentSlug,
+  golfTournamentSettled = false,
+  sectionTitle,
 }: {
   marketIds: number[];
   marketName: string;
@@ -38,6 +43,8 @@ function EvolutionViewWithFallback({
   tournamentStart?: string | null;
   tournamentEnd?: string | null;
   golfTournamentSlug?: string | null;
+  golfTournamentSettled?: boolean;
+  sectionTitle?: string;
 }) {
   const [blendedStatus, setBlendedStatus] = useState<"checking" | "ready" | "fallback">(
     golfTournamentSlug ? "checking" : "fallback",
@@ -63,30 +70,47 @@ function EvolutionViewWithFallback({
     })
       .then((res) => {
         if (!cancelled) {
-          setBlendedStatus(timelineResponseToFuturesHistory(res) ? "ready" : "fallback");
+          const converted = timelineResponseToFuturesHistory(res, undefined, {
+            maxAgeMs: golfTournamentSettled ? undefined : UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+          });
+          setBlendedStatus(converted ? "ready" : "fallback");
         }
       })
       .catch(() => {
         if (!cancelled) setBlendedStatus("fallback");
       });
     return () => { cancelled = true; };
-  }, [golfTournamentSlug]);
+  }, [golfTournamentSlug, golfTournamentSettled]);
 
   if (golfTournamentSlug && blendedStatus === "checking") {
-    return <div className="h-64 bg-surface-elevated rounded-xl border border-surface-border animate-pulse" />;
+    if (marketIds.length === 0) return null;
+    return (
+      <section>
+        {sectionTitle && (
+          <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">{sectionTitle}</h2>
+        )}
+        <div className="h-64 bg-surface-elevated rounded-xl border border-surface-border animate-pulse" />
+      </section>
+    );
   }
 
   if (golfTournamentSlug && blendedStatus === "ready") {
     return (
-      <EvolutionView
-        marketId={marketIds[0] ?? 0}
-        marketName={marketName}
-        defaultTopN={defaultTopN}
-        hours={hours}
-        tournamentStart={tournamentStart ?? null}
-        tournamentEnd={tournamentEnd ?? null}
-        golfTournamentSlug={golfTournamentSlug}
-      />
+      <section>
+        {sectionTitle && (
+          <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">{sectionTitle}</h2>
+        )}
+        <EvolutionView
+          marketId={marketIds[0] ?? 0}
+          marketName={marketName}
+          defaultTopN={defaultTopN}
+          hours={hours}
+          tournamentStart={tournamentStart ?? null}
+          tournamentEnd={tournamentEnd ?? null}
+          golfTournamentSlug={golfTournamentSlug}
+          golfTournamentSettled={golfTournamentSettled}
+        />
+      </section>
     );
   }
 
@@ -102,6 +126,7 @@ function EvolutionViewWithFallback({
       hours={hours}
       tournamentStart={tournamentStart}
       tournamentEnd={tournamentEnd}
+      sectionTitle={sectionTitle}
       onEmpty={() => {
         if (currentIndex + 1 < marketIds.length) {
           setCurrentIndex(currentIndex + 1);
@@ -118,6 +143,7 @@ function EvolutionViewWithCallback({
   hours,
   tournamentStart,
   tournamentEnd,
+  sectionTitle,
   onEmpty,
 }: {
   marketId: number;
@@ -126,6 +152,7 @@ function EvolutionViewWithCallback({
   hours: number;
   tournamentStart?: string | null;
   tournamentEnd?: string | null;
+  sectionTitle?: string;
   onEmpty: () => void;
 }) {
   const [hasData, setHasData] = useState<boolean | null>(null);
@@ -153,19 +180,31 @@ function EvolutionViewWithCallback({
   }, [marketId, hours]);
 
   if (hasData === null) {
-    return <div className="h-64 bg-surface-elevated rounded-xl border border-surface-border animate-pulse" />;
+    return (
+      <section>
+        {sectionTitle && (
+          <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">{sectionTitle}</h2>
+        )}
+        <div className="h-64 bg-surface-elevated rounded-xl border border-surface-border animate-pulse" />
+      </section>
+    );
   }
   if (!hasData) return null;
 
   return (
-    <EvolutionView
-      marketId={marketId}
-      marketName={marketName}
-      defaultTopN={defaultTopN}
-      hours={hours}
-      tournamentStart={tournamentStart ?? null}
-      tournamentEnd={tournamentEnd ?? null}
-    />
+    <section>
+      {sectionTitle && (
+        <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">{sectionTitle}</h2>
+      )}
+      <EvolutionView
+        marketId={marketId}
+        marketName={marketName}
+        defaultTopN={defaultTopN}
+        hours={hours}
+        tournamentStart={tournamentStart ?? null}
+        tournamentEnd={tournamentEnd ?? null}
+      />
+    </section>
   );
 }
 
@@ -557,6 +596,10 @@ export default function SportEventDetailPage() {
   const isLive = t.start_date && t.end_date &&
     new Date() >= new Date(t.start_date) &&
     new Date() <= new Date(new Date(t.end_date).getTime() + 24 * 3600_000);
+  const isCompleted = Boolean(
+    t.schedule_status === "completed" ||
+      (t.end_date && new Date() > new Date(new Date(t.end_date).getTime() + 86_400_000)),
+  );
 
   return (
     <div className="min-h-screen">
@@ -610,18 +653,17 @@ export default function SportEventDetailPage() {
 
         {/* Evolution Chart */}
         {(allMarketIds.length > 0 || sportSlug === "golf") && (
-          <section>
-            <h2 className="text-xs font-medium text-text-secondary uppercase tracking-wide mb-4">Odds Movement</h2>
-            <EvolutionViewWithFallback
-              marketIds={allMarketIds}
-              marketName={t.name}
-              defaultTopN={10}
-              hours={168}
-              tournamentStart={t.start_date}
-              tournamentEnd={t.end_date}
-              golfTournamentSlug={sportSlug === "golf" ? slug : undefined}
-            />
-          </section>
+          <EvolutionViewWithFallback
+            marketIds={allMarketIds}
+            marketName={t.name}
+            defaultTopN={10}
+            hours={168}
+            tournamentStart={t.start_date}
+            tournamentEnd={t.end_date}
+            golfTournamentSlug={sportSlug === "golf" ? slug : undefined}
+            golfTournamentSettled={isCompleted}
+            sectionTitle="Odds Movement"
+          />
         )}
 
         {/* Unified leaderboard + odds — DataGolf in-play field is the source of

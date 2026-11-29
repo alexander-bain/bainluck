@@ -95,7 +95,7 @@ export default function SettledPathChart({
       }
       return fetchFallback();
     },
-    { revalidateOnFocus: false },
+    { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false },
   );
 
   const [range, setRange] = useState<ChartRangeKey>("all");

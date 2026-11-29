@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { EvolutionView } from "@/components/EvolutionView";
 import { fetchFuturesHistory, fetchGolfTournamentProbabilityTimeline } from "@/lib/api";
-import { timelineResponseToFuturesHistory } from "@/lib/golfTournamentTimeline";
+import {
+  timelineResponseToFuturesHistory,
+  UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+} from "@/lib/golfTournamentTimeline";
 import { isDrawableHistory, winnerChartCandidates } from "@/lib/golfWinnerChart";
 
 // ============================================================================
@@ -18,6 +21,7 @@ export function EvolutionViewWithFallback({
   defaultTopN,
   hours,
   golfTournamentSlug,
+  golfTournamentSettled = false,
 }: {
   marketIds: number[];
   marketNames?: string[];
@@ -25,6 +29,7 @@ export function EvolutionViewWithFallback({
   defaultTopN: number;
   hours: number;
   golfTournamentSlug?: string | null;
+  golfTournamentSettled?: boolean;
 }) {
   // #6243: walk only the Winner questions (the heading says "Win Probability"),
   // and advance on the chart's own drawability test — see `lib/golfWinnerChart.ts`.
@@ -57,7 +62,10 @@ export function EvolutionViewWithFallback({
     })
       .then((res) => {
         if (cancelled) return;
-        setBlendedStatus(timelineResponseToFuturesHistory(res) ? "ready" : "fallback");
+        const converted = timelineResponseToFuturesHistory(res, undefined, {
+          maxAgeMs: golfTournamentSettled ? undefined : UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+        });
+        setBlendedStatus(converted ? "ready" : "fallback");
       })
       .catch(() => {
         if (!cancelled) setBlendedStatus("fallback");
@@ -65,7 +73,7 @@ export function EvolutionViewWithFallback({
     return () => {
       cancelled = true;
     };
-  }, [golfTournamentSlug]);
+  }, [golfTournamentSlug, golfTournamentSettled]);
 
   if (candidates.length === 0 && !golfTournamentSlug) return null;
 
@@ -87,6 +95,7 @@ export function EvolutionViewWithFallback({
         defaultTopN={defaultTopN}
         hours={hours}
         golfTournamentSlug={golfTournamentSlug}
+        golfTournamentSettled={golfTournamentSettled}
       />
     );
   }

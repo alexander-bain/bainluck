@@ -6,6 +6,9 @@ import type {
   ProbabilityTimelineResponse,
 } from "@/lib/types";
 
+/** Maximum age of the latest point before an unfinished tournament timeline hides (#13963). */
+export const UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS = 24 * 3_600_000;
+
 /** Normalize a golfer / team name so timeline rows align with concept competitors. */
 export function normalizeGolferNameKey(name: string): string {
   return name
@@ -118,14 +121,41 @@ export function hasDrawableTimelineOutcomes(outcomes: FuturesOutcomeHistory[]): 
   return false;
 }
 
-/** Convert a blended tournament timeline payload to FuturesHistoryResponse, or null when un-drawable. */
+/** Latest finite timestamp (ms) among all plotted points, or null if none. */
+export function latestTimelinePointMs(outcomes: FuturesOutcomeHistory[]): number | null {
+  let latest: number | null = null;
+  for (const outcome of outcomes) {
+    for (const p of outcome.history) {
+      if (typeof p.probability !== "number" || !Number.isFinite(p.probability)) continue;
+      const t = new Date(p.timestamp).getTime();
+      if (Number.isNaN(t)) continue;
+      if (latest === null || t > latest) latest = t;
+    }
+  }
+  return latest;
+}
+
+/** True iff no maxAgeMs gate applies, or the latest finite point is strictly newer than maxAgeMs. */
+export function isTimelineFreshEnough(
+  outcomes: FuturesOutcomeHistory[],
+  maxAgeMs?: number | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (maxAgeMs == null || maxAgeMs <= 0) return true;
+  const latest = latestTimelinePointMs(outcomes);
+  return latest !== null && nowMs - latest < maxAgeMs;
+}
+
+/** Convert a blended tournament timeline payload to FuturesHistoryResponse, or null when un-drawable or too old. */
 export function timelineResponseToFuturesHistory(
   res: ProbabilityTimelineResponse | null | undefined,
   competitors?: EventConceptCompetitor[],
+  options?: { maxAgeMs?: number | null; nowMs?: number },
 ): FuturesHistoryResponse | null {
   if (!res || !Array.isArray(res.timeline) || res.timeline.length === 0) return null;
   const outcomes = timelineResponseToOutcomeHistory(res, competitors);
   if (!hasDrawableTimelineOutcomes(outcomes)) return null;
+  if (!isTimelineFreshEnough(outcomes, options?.maxAgeMs, options?.nowMs)) return null;
   return {
     market_id: res.market_id,
     market_name: res.market_name,
@@ -136,13 +166,16 @@ export function timelineResponseToFuturesHistory(
   };
 }
 
-/** Read the blended tournament timeline first, falling back ONLY on error or empty/un-drawable points. */
+/** Read the blended tournament timeline first, falling back ONLY on error or empty/stale/un-drawable points. */
 export async function fetchGolfTournamentHistoryWithFallback({
   slug,
   top = 20,
   hours = 168,
   range = "full",
   competitors,
+  maxAgeMs,
+  nowMs,
+  onBlendedError,
   fallback,
 }: {
   slug: string;
@@ -150,14 +183,18 @@ export async function fetchGolfTournamentHistoryWithFallback({
   hours?: number;
   range?: "full";
   competitors?: EventConceptCompetitor[];
+  maxAgeMs?: number | null;
+  nowMs?: number;
+  onBlendedError?: () => void;
   fallback: () => Promise<FuturesHistoryResponse>;
 }): Promise<FuturesHistoryResponse> {
   try {
     const res = await fetchGolfTournamentProbabilityTimeline(slug, { top, hours, range });
-    const converted = timelineResponseToFuturesHistory(res, competitors);
+    const converted = timelineResponseToFuturesHistory(res, competitors, { maxAgeMs, nowMs });
     if (converted) return converted;
   } catch {
     // Route failed or timed out — fall through to single-market history.
+    onBlendedError?.();
   }
   return fallback();
 }

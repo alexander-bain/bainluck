@@ -5,7 +5,10 @@ import useSWR from "swr";
 import { FuturesChart } from "@/components/FuturesChart";
 import { EvolutionLeaderboard } from "@/components/EvolutionLeaderboard";
 import { fetchFuturesHistory, fetchMultiMarketHistory, fetchFuturesMarket } from "@/lib/api";
-import { fetchGolfTournamentHistoryWithFallback } from "@/lib/golfTournamentTimeline";
+import {
+  fetchGolfTournamentHistoryWithFallback,
+  UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+} from "@/lib/golfTournamentTimeline";
 import { fieldIsOneQuestion } from "@/lib/combinedLinePolicy";
 import { historyRangeDataAttributes, historyRangeOption, servedPartialHistory } from "@/lib/historyRange";
 import { PartialHistoryCaption } from "@/components/PartialHistoryCaption";
@@ -101,6 +104,8 @@ interface EvolutionViewProps {
   tournamentEnd?: string | null;
   /** Golf tournament slug — uses blended `/probability-timeline` on Win stage (#13426). */
   golfTournamentSlug?: string | null;
+  /** Settled golf tournaments preserve timelines older than 24h (#13963). */
+  golfTournamentSettled?: boolean;
 }
 
 export function EvolutionView({
@@ -115,6 +120,7 @@ export function EvolutionView({
   tournamentStart,
   tournamentEnd,
   golfTournamentSlug,
+  golfTournamentSettled = false,
 }: EvolutionViewProps) {
   // Tournament mode: enabled once the event has started, useful during the
   // event when the 7-day view becomes cluttered. Replaces "7d" in the picker.
@@ -219,8 +225,15 @@ export function EvolutionView({
 
   const fullRange = historyRangeOption(timeRange);
 
+  const [blendedFailedSlug, setBlendedFailedSlug] = useState<string | null>(null);
+  const [failedCacheKey, setFailedCacheKey] = useState<string | null>(null);
+
+  const blendedStopped =
+    !!golfTournamentSlug && blendedFailedSlug === golfTournamentSlug;
   const useGolfBlended =
-    !!golfTournamentSlug && (!positionOptions || selectedPosition === "win");
+    !!golfTournamentSlug &&
+    !blendedStopped &&
+    (!positionOptions || selectedPosition === "win");
 
   // Use multi-market aggregation when multiple source market IDs are available.
   // Cache key includes all IDs so switching positions invalidates correctly.
@@ -243,12 +256,21 @@ export function EvolutionView({
           top: 20,
           hours: 168,
           range: "full",
+          maxAgeMs: golfTournamentSettled ? undefined : UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+          onBlendedError: () => setBlendedFailedSlug(golfTournamentSlug),
           fallback: fetchFallback,
         });
       }
       return fetchFallback();
     },
-    { refreshInterval: 60_000, keepPreviousData: true }
+    {
+      refreshInterval: failedCacheKey === cacheKey ? 0 : 60_000,
+      keepPreviousData: true,
+      shouldRetryOnError: false,
+      revalidateOnFocus: !useGolfBlended,
+      revalidateOnReconnect: !useGolfBlended,
+      onError: () => setFailedCacheKey(cacheKey),
+    }
   );
 
   const checkCurrentPrices =

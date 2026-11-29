@@ -27,8 +27,10 @@ import { competitorsToOutcomeHistory } from "@/lib/eventConceptDisplay";
 import {
   filterOutcomeHistoryByHours,
   hasDrawableTimelineOutcomes,
+  isTimelineFreshEnough,
   normalizeGolferNameKey,
   timelineResponseToOutcomeHistory,
+  UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
 } from "@/lib/golfTournamentTimeline";
 import { FuturesChart } from "@/components/FuturesChart";
 import { golfRoundMarkers } from "@/lib/golfRounds";
@@ -177,6 +179,9 @@ export default function RaceToTitleChart({
   );
 
   const useGolfBlended = domain === "golf" && !!golfSlug;
+  const [blendedFailedSlug, setBlendedFailedSlug] = useState<string | null>(null);
+  const blendedStopped = !!golfSlug && blendedFailedSlug === golfSlug;
+
   const {
     data: blendedTimeline,
     error: blendedError,
@@ -189,8 +194,22 @@ export default function RaceToTitleChart({
         hours: 168,
         range: "full",
       }),
-    { revalidateOnFocus: false, refreshInterval: 60_000 },
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      shouldRetryOnError: false,
+      refreshInterval: blendedStopped ? 0 : 60_000,
+      onError: () => {
+        if (golfSlug) setBlendedFailedSlug(golfSlug);
+      },
+    },
   );
+
+  useEffect(() => {
+    if (blendedError && golfSlug) {
+      setBlendedFailedSlug(golfSlug);
+    }
+  }, [blendedError, golfSlug]);
 
   const unwindowedBlended = useMemo(
     () =>
@@ -199,11 +218,13 @@ export default function RaceToTitleChart({
         : [],
     [useGolfBlended, blendedError, blendedTimeline, competitors],
   );
-  const hasBlended = hasDrawableTimelineOutcomes(unwindowedBlended);
+  const hasBlended =
+    hasDrawableTimelineOutcomes(unwindowedBlended) &&
+    isTimelineFreshEnough(unwindowedBlended, UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS);
 
   // Built from the envelope's per-competitor history; the range switch filters
   // points client-side (no refetch). Used for non-golf concepts and as fallback
-  // when `/api/golf/tournaments/{slug}/probability-timeline` errors or is empty.
+  // when `/api/golf/tournaments/{slug}/probability-timeline` errors, is empty, or is stale.
   const fallbackOutcomes: FuturesOutcomeHistory[] = useMemo(
     () => competitorsToOutcomeHistory(competitors, hours),
     [competitors, hours],
@@ -239,7 +260,7 @@ export default function RaceToTitleChart({
     onHasHistoryChange?.(hasHistory);
   }, [hasHistory, onHasHistoryChange]);
 
-  if (hideWhenEmpty && !isLoading && !hasHistory) return null;
+  if (hideWhenEmpty && !hasHistory) return null;
 
   return (
     <section id="race" className="bg-surface-card rounded-card shadow-card p-6">

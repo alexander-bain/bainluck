@@ -4,7 +4,10 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { fetchGolfTournament, fetchGolfLeaderboard, fetchFuturesHistory, fetchGolfTournamentProbabilityTimeline, formatProbability } from "@/lib/api";
-import { timelineResponseToFuturesHistory } from "@/lib/golfTournamentTimeline";
+import {
+  timelineResponseToFuturesHistory,
+  UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+} from "@/lib/golfTournamentTimeline";
 import type {
   GolfTournamentDetailResponse,
   GolfGolfer,
@@ -30,6 +33,7 @@ function EvolutionViewWithFallback({
   tournamentStart,
   tournamentEnd,
   golfTournamentSlug,
+  golfTournamentSettled = false,
 }: {
   marketIds: number[];
   marketName: string;
@@ -38,6 +42,7 @@ function EvolutionViewWithFallback({
   tournamentStart?: string | null;
   tournamentEnd?: string | null;
   golfTournamentSlug?: string | null;
+  golfTournamentSettled?: boolean;
 }) {
   const [blendedStatus, setBlendedStatus] = useState<"checking" | "ready" | "fallback">(
     golfTournamentSlug ? "checking" : "fallback",
@@ -63,7 +68,10 @@ function EvolutionViewWithFallback({
     })
       .then((res) => {
         if (!cancelled) {
-          setBlendedStatus(timelineResponseToFuturesHistory(res) ? "ready" : "fallback");
+          const converted = timelineResponseToFuturesHistory(res, undefined, {
+            maxAgeMs: golfTournamentSettled ? undefined : UNFINISHED_GOLF_TIMELINE_MAX_AGE_MS,
+          });
+          setBlendedStatus(converted ? "ready" : "fallback");
         }
       })
       .catch(() => {
@@ -72,23 +80,31 @@ function EvolutionViewWithFallback({
     return () => {
       cancelled = true;
     };
-  }, [golfTournamentSlug]);
+  }, [golfTournamentSlug, golfTournamentSettled]);
 
   if (golfTournamentSlug && blendedStatus === "checking") {
-    return <div className="h-64 bg-gray-50 rounded-xl border border-gray-200 animate-pulse" />;
+    if (marketIds.length === 0) return null;
+    return (
+      <section>
+        <div className="h-64 bg-gray-50 rounded-xl border border-gray-200 animate-pulse" />
+      </section>
+    );
   }
 
   if (golfTournamentSlug && blendedStatus === "ready") {
     return (
-      <EvolutionView
-        marketId={marketIds[0] ?? 0}
-        marketName={marketName}
-        defaultTopN={defaultTopN}
-        hours={hours}
-        tournamentStart={tournamentStart}
-        tournamentEnd={tournamentEnd}
-        golfTournamentSlug={golfTournamentSlug}
-      />
+      <section>
+        <EvolutionView
+          marketId={marketIds[0] ?? 0}
+          marketName={marketName}
+          defaultTopN={defaultTopN}
+          hours={hours}
+          tournamentStart={tournamentStart}
+          tournamentEnd={tournamentEnd}
+          golfTournamentSlug={golfTournamentSlug}
+          golfTournamentSettled={golfTournamentSettled}
+        />
+      </section>
     );
   }
 
@@ -157,19 +173,25 @@ function EvolutionViewWithCallback({
   }, [marketId, hours]);
 
   if (hasData === null) {
-    return <div className="h-64 bg-gray-50 rounded-xl border border-gray-200 animate-pulse" />;
+    return (
+      <section>
+        <div className="h-64 bg-gray-50 rounded-xl border border-gray-200 animate-pulse" />
+      </section>
+    );
   }
   if (!hasData) return null;
 
   return (
-    <EvolutionView
-      marketId={marketId}
-      marketName={marketName}
-      defaultTopN={defaultTopN}
-      hours={hours}
-      tournamentStart={tournamentStart}
-      tournamentEnd={tournamentEnd}
-    />
+    <section>
+      <EvolutionView
+        marketId={marketId}
+        marketName={marketName}
+        defaultTopN={defaultTopN}
+        hours={hours}
+        tournamentStart={tournamentStart}
+        tournamentEnd={tournamentEnd}
+      />
+    </section>
   );
 }
 
@@ -545,21 +567,21 @@ export default function GolfTournamentPage() {
               tournamentStart={tournament.start_date}
               tournamentEnd={tournament.end_date}
               golfTournamentSlug={slug}
+              golfTournamentSettled={Boolean(isCompleted)}
             />
           </section>
         )}
         {positionOptions.length === 0 && (evolutionMarketIds.length > 0 || !!slug) && (
-          <section>
-            <EvolutionViewWithFallback
-              marketIds={evolutionMarketIds}
-              marketName={`${tournament.name} - Winner`}
-              defaultTopN={8}
-              hours={evolutionHours}
-              tournamentStart={tournament.start_date}
-              tournamentEnd={tournament.end_date}
-              golfTournamentSlug={slug}
-            />
-          </section>
+          <EvolutionViewWithFallback
+            marketIds={evolutionMarketIds}
+            marketName={`${tournament.name} - Winner`}
+            defaultTopN={8}
+            hours={evolutionHours}
+            tournamentStart={tournament.start_date}
+            tournamentEnd={tournament.end_date}
+            golfTournamentSlug={slug}
+            golfTournamentSettled={Boolean(isCompleted)}
+          />
         )}
 
         {/* Bubble Watch — Rounds 1-2 only */}
