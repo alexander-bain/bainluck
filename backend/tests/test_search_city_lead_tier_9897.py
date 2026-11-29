@@ -1,21 +1,31 @@
-"""#9897 — a bare city names no one club, so #8738's lead key stops sinking NFL games.
+"""#9897 & #13992 (ruling 479: B) — bare-city lead tier helper contracts.
 
 `chicago` on production 2026-09-30: the card (Blackhawks, Bulls, Cubs, Sky, White
 Sox) carried the alias `Chicago` on every row and the Bears carried only `Bears`,
 so the lead tier was five sports and Jets @ Bears this Sunday sat under Bulls
-games in late October. The route arm, with an in-rig strawman, is
-`tests/integration/test_search_city_lead_tier_pg_9897.py`. These pin the helper.
+games in late October.
+
+Why changed for #13992 (ruling 479: B): even with NFL in the lead tier, small-college
+live games (`Boston Terriers @ Bryant`, `Chicago State`, `Loyola Chicago`) still beat
+a city's upcoming Celtics/Bruins/Blackhawks/Bulls slate inside 48 hours because
+`status_order` sorted every live game above every scheduled game. `_city_lead_tier_order_key`
+promotes marquee lead-tier games within 48h above non-lead live on bare-city searches
+while keeping explicit schools and `texas` unchanged. The route arm is
+`tests/integration/test_search_city_lead_tier_pg_9897.py`. These pin the helpers.
 """
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from app.routes.events import (
     _alias_restates_name_prefix,
-    _team_card_keyed,
+    _city_lead_tier_order_key,
     _team_card_lead_sport_keys,
 )
+from app.utils.event_rails import live_scheduled_settled_order
 
 
 def _team(tid, name, sport_key, aliases, team_rank=0.2):
@@ -101,3 +111,87 @@ def test_a_school_named_like_its_state_still_leads_alone():
 ])
 def test_what_counts_as_restating_the_name(alias, name, expected):
     assert _alias_restates_name_prefix(alias, name) is expected
+
+
+BOSTON_WITH_SCHOOLS = [
+    _team(1, "Boston Celtics", "basketball_nba", ["Celtics", "Boston"]),
+    _team(2, "Boston Bruins", "icehockey_nhl", ["Bruins", "Boston"]),
+    _team(3, "Boston Red Sox", "baseball_mlb", ["Red Sox", "Boston"]),
+    _team(4, "Boston College Eagles", "americanfootball_ncaaf", ["Boston College"]),
+    _team(5, "Boston University Terriers", "basketball_wncaab", ["Boston", "Boston U"]),
+]
+
+BOSTON_PRO_ONLY = BOSTON_WITH_SCHOOLS[:3]
+
+TEXAS_ROWS = [
+    _team(10742, "Texas Rangers", "baseball_mlb", ["Rangers", "Texas"]),
+    _team(834, "Texas Longhorns", "americanfootball_ncaaf", ["Longhorns", "Texas"]),
+    _team(14125, "Texas Tech Red Raiders", "americanfootball_ncaaf", ["Red Raiders"]),
+]
+
+GIANTS_ROWS = [
+    _team(200, "New York Giants", "americanfootball_nfl", ["Giants", "NY Giants"]),
+    _team(201, "San Francisco Giants", "baseball_mlb", ["Giants", "SF Giants"]),
+]
+
+CHICAGO_WITH_SCHOOLS = [
+    *CHICAGO,
+    _team(900, "Chicago State Cougars", "basketball_wncaab", ["Chicago State"]),
+    _team(901, "Loyola Chicago Ramblers", "basketball_wncaab", ["Loyola Chicago"]),
+]
+
+
+def _compile_pg(expr) -> str:
+    return str(
+        expr.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "rows,query,expected_sports",
+    [
+        (BOSTON_WITH_SCHOOLS, "boston", ("baseball_mlb", "basketball_nba", "icehockey_nhl")),
+        # Even if no small-college row appears in the early `teams` window,
+        # bare city searches must still arm the 48h major-league tier.
+        (BOSTON_PRO_ONLY, "boston", ("baseball_mlb", "basketball_nba", "icehockey_nhl")),
+        (CHICAGO_WITH_SCHOOLS, "chicago", ("americanfootball_nfl", "baseball_mlb", "basketball_nba", "basketball_wnba", "icehockey_nhl")),
+        (LOS_ANGELES, "los angeles", ("americanfootball_nfl", "baseball_mlb", "basketball_nba", "icehockey_nhl")),
+    ],
+)
+def test_city_lead_48h_key_arms_for_bare_cities(rows, query, expected_sports):
+    """Ruling 479: B (#13992): bare city queries arm the 5-bucket 48h CASE."""
+    fixed_now = datetime(2025, 1, 15, 21, 0, tzinfo=timezone.utc)
+    expr = _city_lead_tier_order_key(
+        rows, query, live_scheduled_settled_order(fixed_now), fixed_now
+    )
+    assert expr is not None
+    sql = _compile_pg(expr)
+    for sport_key in expected_sports:
+        assert sport_key in sql, sql
+    assert "2025-01-17 21:00:00" in sql
+    for bucket in ("THEN 0", "THEN 1", "THEN 2", "THEN 3", "ELSE 4"):
+        assert bucket in sql, sql
+
+
+@pytest.mark.parametrize(
+    "rows,query",
+    [
+        (BOSTON_WITH_SCHOOLS, "boston college"),
+        (BOSTON_WITH_SCHOOLS, "boston university"),
+        (CHICAGO_WITH_SCHOOLS, "chicago state"),
+        (CHICAGO_WITH_SCHOOLS, "bulls"),
+        (TEXAS_ROWS, "texas"),
+        (GIANTS_ROWS, "giants"),
+        (BOSTON_WITH_SCHOOLS, "bos"),
+    ],
+)
+def test_city_lead_48h_key_disarms_for_schools_clubs_and_texas(rows, query):
+    """Explicit schools, single clubs, shared nicknames, partial tokens, and
+    `texas` (#9897) keep today's status-first ordering untouched (`None`)."""
+    fixed_now = datetime(2025, 1, 15, 21, 0, tzinfo=timezone.utc)
+    expr = _city_lead_tier_order_key(
+        rows, query, live_scheduled_settled_order(fixed_now), fixed_now
+    )
+    assert expr is None, (query, expr)

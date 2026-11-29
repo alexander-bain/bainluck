@@ -1,6 +1,15 @@
-"""#9897 — `chicago` puts this Sunday's Bears game with the week's games, proved
-through the route on real Postgres.
+"""#9897 & #13992 (ruling 479: B) — city lead-tier contracts proved through the
+route on real Postgres.
 
+Why changed for #13992 (ruling 479: B): bare city queries now also rank lead-tier
+major-league games starting within 48 hours ahead of live non-lead/small-college
+games (`live lead-tier -> lead-tier <= 48h -> other live -> today's finished -> rest`),
+so live college basketball games (`Boston Terriers`, `Chicago State`, `Loyola Chicago`)
+no longer push Celtics/Bruins/Blackhawks/Bulls games inside two days down the list,
+while explicit school queries (`"boston college"`, `"chicago state"`) and `"texas"`
+keep today's status-first order.
+
+Original #9897 record:
 Production 2026-09-30 17:4xZ, `/api/events/search?q=chicago` at 390px: the TEAMS
 card read Blackhawks, Bulls, Cubs, Sky, White Sox — no Bears — and Jets @ Bears
 (Sun, FOX) was the 8th game, under Celtics v Bulls on Oct 30. `los angeles` put
@@ -215,3 +224,155 @@ async def test_with_the_city_alias_counted_the_bears_sink_again(maker, search, m
 
     games = _games_in_order(await search("chicago"))
     assert games.index(BULLS_GAME) < games.index(BEARS_GAME), games
+
+
+async def _seed_boston_and_controls(session):
+    """Seed Boston pro + school clubs, Chicago State/Loyola, and Texas controls
+    with observed live games (`home_score`/`away_score` populated so
+    `started_live_and_observed` yields `status_order == 0`)."""
+    from app.models.models import Event, Sport, Team
+
+    now = datetime.now(timezone.utc)
+    sport_keys = [
+        "basketball_nba",
+        "icehockey_nhl",
+        "baseball_mlb",
+        "americanfootball_nfl",
+        "americanfootball_ncaaf",
+        "basketball_wncaab",
+        "basketball_other",
+    ]
+    sports = {}
+    for key in sport_keys:
+        sports[key] = Sport(key=key, name=key)
+    session.add_all(sports.values())
+    await session.flush()
+
+    teams = [
+        ("basketball_nba", "Boston Celtics", ["Celtics", "Boston"]),
+        ("icehockey_nhl", "Boston Bruins", ["Bruins", "Boston"]),
+        ("baseball_mlb", "Boston Red Sox", ["Red Sox", "Boston"]),
+        ("americanfootball_ncaaf", "Boston College Eagles", ["Boston College"]),
+        ("basketball_wncaab", "Boston University Terriers", ["Boston", "Boston U"]),
+        ("icehockey_nhl", "Chicago Blackhawks", ["Blackhawks", "Chicago"]),
+        ("basketball_nba", "Chicago Bulls", ["Bulls", "Chicago"]),
+        ("americanfootball_nfl", "Chicago Bears", ["Bears"]),
+        ("baseball_mlb", "Chicago Cubs", ["Cubs", "Chicago"]),
+        ("basketball_wncaab", "Chicago State Cougars", ["Chicago State"]),
+        ("basketball_wncaab", "Loyola Chicago Ramblers", ["Loyola Chicago"]),
+        ("baseball_mlb", "Texas Rangers", ["Rangers", "Texas"]),
+        ("americanfootball_ncaaf", "Texas Longhorns", ["Longhorns", "Texas"]),
+        ("basketball_wncaab", "Texas Tech Red Raiders", ["Red Raiders"]),
+    ]
+    for key, name, aliases in teams:
+        session.add(Team(sport_id=sports[key].id, name=name, alternate_names=aliases))
+
+    def _ev(key, away, home, offset, status, live_obs=False):
+        return Event(
+            sport_id=sports[key].id,
+            away_team_name=away,
+            home_team_name=home,
+            commence_time=now + offset,
+            status=status,
+            home_score=42 if live_obs else None,
+            away_score=40 if live_obs else None,
+            event_tags=["provenance:source:espn"],
+        )
+
+    session.add_all([
+        # Boston (mix of live pro, live WNCAAB, <=48h pro, today's completed, >48h pro/college)
+        _ev("basketball_nba", "Boston Celtics", "San Antonio Spurs", timedelta(hours=-1), "live", live_obs=True),
+        _ev("basketball_wncaab", "Boston Terriers", "Bryant Bulldogs", timedelta(minutes=-45), "live", live_obs=True),
+        _ev("icehockey_nhl", "Vancouver Canucks", "Boston Bruins", timedelta(hours=2), "scheduled"),
+        _ev("basketball_nba", "Boston Celtics", "Dallas Mavericks", timedelta(hours=30), "scheduled"),
+        _ev("icehockey_nhl", "Boston Bruins", "Montreal Canadiens", timedelta(hours=-4), "completed"),
+        _ev("basketball_nba", "Boston Celtics", "Orlando Magic", timedelta(hours=72), "scheduled"),
+        _ev("basketball_other", "Fordham Rams", "Boston Terriers", timedelta(hours=24), "scheduled"),
+        # Boston College explicit control
+        _ev("americanfootball_ncaaf", "Boston College Eagles", "Duke Blue Devils", timedelta(minutes=-50), "live", live_obs=True),
+        _ev("americanfootball_ncaaf", "Syracuse Orange", "Boston College Eagles", timedelta(hours=20), "scheduled"),
+        # Chicago
+        _ev("icehockey_nhl", "Minnesota Wild", "Chicago Blackhawks", timedelta(hours=-1), "live", live_obs=True),
+        _ev("basketball_wncaab", "Chicago State Cougars", "Indiana State Sycamores", timedelta(minutes=-40), "live", live_obs=True),
+        _ev("basketball_wncaab", "Valparaiso Beacons", "Loyola Chicago Ramblers", timedelta(minutes=-35), "live", live_obs=True),
+        _ev("icehockey_nhl", "Chicago Blackhawks", "Winnipeg Jets", timedelta(hours=27), "scheduled"),
+        _ev("basketball_nba", "New York Knicks", "Chicago Bulls", timedelta(hours=40), "scheduled"),
+        _ev("americanfootball_nfl", "Jacksonville Jaguars", "Chicago Bears", timedelta(hours=96), "scheduled"),
+        # Chicago State explicit control
+        _ev("basketball_wncaab", "Chicago State Cougars", "Drake Bulldogs", timedelta(hours=18), "scheduled"),
+        # Texas control (#9897 single lead club)
+        _ev("americanfootball_ncaaf", "Texas Longhorns", "Georgia Bulldogs", timedelta(minutes=-45), "live", live_obs=True),
+        _ev("baseball_mlb", "Texas Rangers", "Houston Astros", timedelta(hours=2), "scheduled"),
+    ])
+    await session.commit()
+
+
+async def test_boston_48h_lead_tier_beats_live_small_college(maker, search):
+    """#13992 (ruling 479: B): Boston Celtics & Bruins <= 48h rank above live Boston Terriers."""
+    async with maker() as session:
+        await _seed_boston_and_controls(session)
+
+    games = _games_in_order(await search("boston"))
+    assert games[:7] == [
+        "Boston Celtics @ San Antonio Spurs",
+        "Vancouver Canucks @ Boston Bruins",
+        "Boston Celtics @ Dallas Mavericks",
+        "Boston College Eagles @ Duke Blue Devils",
+        "Boston Terriers @ Bryant Bulldogs",
+        "Boston Bruins @ Montreal Canadiens",
+        "Boston Celtics @ Orlando Magic",
+    ], games
+    assert games[7:] == [
+        "Syracuse Orange @ Boston College Eagles",
+        "Fordham Rams @ Boston Terriers",
+    ], games
+
+
+async def test_boston_strawman_without_48h_key_puts_terriers_above_bruins(maker, search, monkeypatch):
+    """Strawman: disarm `_city_lead_tier_order_key` and live Boston Terriers jumps
+    ahead of tonight's Bruins game again."""
+    from app.routes import events as ev
+
+    monkeypatch.setattr(ev, "_city_lead_tier_order_key", lambda *args, **kwargs: None)
+    async with maker() as session:
+        await _seed_boston_and_controls(session)
+
+    games = _games_in_order(await search("boston"))
+    assert games.index("Boston Terriers @ Bryant Bulldogs") < games.index("Vancouver Canucks @ Boston Bruins"), games
+
+
+async def test_chicago_48h_blackhawks_and_bulls_beat_live_college(maker, search):
+    """#13992 (ruling 479: B): Blackhawks +27h & Bulls +40h rank above live WNCAAB."""
+    async with maker() as session:
+        await _seed_boston_and_controls(session)
+
+    games = _games_in_order(await search("chicago"))
+    assert games[:5] == [
+        "Minnesota Wild @ Chicago Blackhawks",
+        "Chicago Blackhawks @ Winnipeg Jets",
+        "New York Knicks @ Chicago Bulls",
+        "Chicago State Cougars @ Indiana State Sycamores",
+        "Valparaiso Beacons @ Loyola Chicago Ramblers",
+    ], games
+    assert games.index("Jacksonville Jaguars @ Chicago Bears") == 5, games
+
+
+async def test_explicit_schools_and_texas_keep_status_first_order(maker, search):
+    """Explicit school searches and `texas` (#9897) keep today's status-first order."""
+    async with maker() as session:
+        await _seed_boston_and_controls(session)
+
+    bc = _games_in_order(await search("boston college"))
+    assert bc == [
+        "Boston College Eagles @ Duke Blue Devils",
+        "Syracuse Orange @ Boston College Eagles",
+    ], bc
+
+    cs = _games_in_order(await search("chicago state"))
+    assert cs[0] == "Chicago State Cougars @ Indiana State Sycamores", cs
+
+    tx = _games_in_order(await search("texas"))
+    assert tx == [
+        "Texas Longhorns @ Georgia Bulldogs",
+        "Texas Rangers @ Houston Astros",
+    ], tx
