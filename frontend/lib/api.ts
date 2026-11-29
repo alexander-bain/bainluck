@@ -7,6 +7,7 @@ import type { DiscoverPriceCards } from "@/lib/discover/priceRefresh";
 import type { TournamentPayload } from "@/lib/tournament";
 import type { ClosedPeriodRow } from "@/lib/marketMapUtils";
 import type { HistoryRangeRequest } from "@/lib/historyRange";
+import type { GameNuggetItem, KindCountEntry } from "@/lib/ranking/gameNuggetsSession";
 import type {
   SourceMark,
   EventsResponse,
@@ -1285,6 +1286,33 @@ export async function fetchRelatedFutures(
 ): Promise<RelatedFuturesResponse> {
   return apiFetch<RelatedFuturesResponse>(
     `/api/events/${eventId}/related-futures`
+  );
+}
+
+export interface EventNuggetsResponse {
+  event_id: number;
+  home_team: string;
+  away_team: string;
+  sport: string | null;
+  sport_name?: string | null;
+  status: string | null;
+  commence_time: string | null;
+  nuggets: GameNuggetItem[];
+  first_eight_kinds: number;
+  everything_map: KindCountEntry[];
+  excluded_counts?: Record<string, number>;
+  generated_at?: string | null;
+}
+
+/**
+ * Fetch ranked below-the-charts highlights and category jump counts for a game.
+ */
+export async function fetchEventNuggets(
+  eventId: number,
+  limit = 12,
+): Promise<EventNuggetsResponse> {
+  return apiFetch<EventNuggetsResponse>(
+    `/api/events/${eventId}/nuggets?limit=${limit}`,
   );
 }
 
