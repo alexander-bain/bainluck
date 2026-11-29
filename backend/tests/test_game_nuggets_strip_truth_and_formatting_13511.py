@@ -237,6 +237,15 @@ def test_everything_map_counts_match_opened_sections():
                     "last_updated": _fresh_ts(),
                 },
                 {
+                    # "No" futures outcomes do not open in Stakes
+                    "market_id": 5002,
+                    "outcome_id": 6002,
+                    "clean_label": "Miss Playoffs",
+                    "outcome_name": "No",
+                    "probability": 0.86,
+                    "last_updated": _fresh_ts(),
+                },
+                {
                     # Own game market leaked into related_futures must not be counted
                     "market_id": 4001,
                     "outcome_id": 9999,
@@ -252,7 +261,9 @@ def test_everything_map_counts_match_opened_sections():
                 "name": "Milwaukee Bucks",
                 "stages": [
                     {"key": "playoffs", "label": "Make Playoffs", "probability": 0.85, "state": "live"},
-                    {"key": "in_season", "label": "In-Season Cup", "probability": 1.0, "state": "won"},
+                    # Valid (0, 1) probabilities here pin the state in {"won", "eliminated"} exclusion.
+                    {"key": "in_season", "label": "In-Season Cup", "probability": 0.98, "state": "won"},
+                    {"key": "conference", "label": "Conference Finals", "probability": 0.04, "state": "eliminated"},
                 ],
             }
         },
@@ -482,11 +493,7 @@ def test_finished_games_return_no_highlights_and_excluded_from_deck():
     assert 'Event.status.in_(["live", "in_progress", "scheduled"])' in deck_src
 
 
-@pytest.mark.asyncio
-async def test_nuggets_skip_opening_validity_and_do_not_publish_shared_game_markets_cache(monkeypatch):
-    game_nuggets_cache.clear_l1()
-    events_route._game_markets_cache.clear()
-
+def _setup_nba_game_route_fixture(monkeypatch, *, extra_unpriced: bool = False):
     ev = SimpleNamespace(
         id=15350888,
         status="scheduled",
@@ -558,7 +565,34 @@ async def test_nuggets_skip_opening_validity_and_do_not_publish_shared_game_mark
         team=None,
         team_id=None,
     )
-    market.outcomes = [outcome]
+    outcomes = [outcome]
+    if extra_unpriced:
+        outcomes.append(
+            SimpleNamespace(
+                id=8002,
+                market_id=7001,
+                name="Under 220.5",
+                external_id="UNDER",
+                current_probability=None,
+                current_american_odds=None,
+                current_yes_bid=None,
+                current_yes_ask=None,
+                opening_probability=None,
+                opening_american_odds=None,
+                opening_captured_at=None,
+                rank=2,
+                rank_change_24h=None,
+                probability_change_24h=None,
+                is_winner=None,
+                resolution_source=None,
+                last_updated=NOW - timedelta(minutes=15),
+                price_changed_at=None,
+                market=market,
+                team=None,
+                team_id=None,
+            )
+        )
+    market.outcomes = outcomes
 
     async def _fake_exec(stmt, *args, **kwargs):
         sql = str(stmt).lower()
@@ -570,8 +604,8 @@ async def test_nuggets_skip_opening_validity_and_do_not_publish_shared_game_mark
             res.scalars = lambda: SimpleNamespace(all=lambda: [market])
             res.all = lambda: []
         elif "from futures_outcomes" in sql:
-            res.scalars = lambda: SimpleNamespace(all=lambda: [outcome])
-            res.all = lambda: [outcome]
+            res.scalars = lambda: SimpleNamespace(all=lambda: list(outcomes))
+            res.all = lambda: list(outcomes)
         else:
             res.scalars = lambda: SimpleNamespace(all=lambda: [])
             res.all = lambda: []
@@ -579,13 +613,26 @@ async def test_nuggets_skip_opening_validity_and_do_not_publish_shared_game_mark
 
     fake_db = SimpleNamespace(execute=AsyncMock(side_effect=_fake_exec))
     validity_spy = AsyncMock(return_value={8001})
+    observed_calls: list[list[int]] = []
+
+    async def _observed_spy(_db, outcome_ids):
+        observed_calls.append(list(outcome_ids))
+        return {oid: NOW for oid in outcome_ids}
 
     monkeypatch.setattr(redis_state, "get_redis_client", lambda *a, **kw: SimpleNamespace(get=lambda k: None, setex=lambda *a: True))
     monkeypatch.setattr(events_route, "resolve_served_event", AsyncMock(return_value=SimpleNamespace(event=ev, event_id=15350888)))
     monkeypatch.setattr(events_route, "_load_fast_nugget_stakes", AsyncMock(return_value={"home_team_futures": [], "away_team_futures": []}))
     monkeypatch.setattr(events_route, "_load_nuggets_team_progression", AsyncMock(return_value={}))
     monkeypatch.setattr(events_route, "load_unsupported_opening_ids", validity_spy)
-    monkeypatch.setattr("app.utils.latest_observation.load_latest_observed_at", AsyncMock(return_value={8001: NOW}))
+    monkeypatch.setattr("app.utils.latest_observation.load_latest_observed_at", _observed_spy)
+    return fake_db, validity_spy, observed_calls
+
+
+@pytest.mark.asyncio
+async def test_nuggets_skip_opening_validity_and_do_not_publish_shared_game_markets_cache(monkeypatch):
+    game_nuggets_cache.clear_l1()
+    events_route._game_markets_cache.clear()
+    fake_db, validity_spy, _observed_calls = _setup_nba_game_route_fixture(monkeypatch)
 
     nug_res = await events_route.build_event_nuggets(15350888, fake_db, use_cache=False, now=NOW)
     assert nug_res["event_id"] == 15350888
@@ -598,6 +645,30 @@ async def test_nuggets_skip_opening_validity_and_do_not_publish_shared_game_mark
     assert validity_spy.await_count == 1
     assert 15350888 in events_route._game_markets_cache
     assert gm_res["event_id"] == 15350888
+
+
+@pytest.mark.asyncio
+async def test_reader_game_markets_loads_observed_at_for_unpriced_outcomes_while_nuggets_skips(monkeypatch):
+    game_nuggets_cache.clear_l1()
+    events_route._game_markets_cache.clear()
+    fake_db, _validity_spy, observed_calls = _setup_nba_game_route_fixture(monkeypatch, extra_unpriced=True)
+
+    await events_route.build_event_nuggets(15350888, fake_db, use_cache=False, now=NOW)
+    assert observed_calls == [[8001]]
+
+    await events_route.get_game_markets(15350888, db=fake_db, fresh=True, response=None)
+    assert observed_calls == [[8001], [8001, 8002]]
+
+
+class _CountingSqliteDb:
+    def __init__(self, conn):
+        self._conn = conn
+        self.bind = conn.engine
+        self.calls = 0
+
+    async def execute(self, stmt, *args, **kwargs):
+        self.calls += 1
+        return self._conn.execute(stmt, *args, **kwargs)
 
 
 @pytest.mark.asyncio
@@ -637,18 +708,6 @@ async def test_opening_quote_validity_sqlite_engine_l1_cache_avoids_repeat_sql()
         )
         s.commit()
 
-    calls = 0
-
-    class _CountingSqliteDb:
-        def __init__(self, conn):
-            self._conn = conn
-            self.bind = conn.engine
-
-        async def execute(self, stmt, *args, **kwargs):
-            nonlocal calls
-            calls += 1
-            return self._conn.execute(stmt, *args, **kwargs)
-
     with engine.connect() as conn:
         db = _CountingSqliteDb(conn)
         outcome = SimpleNamespace(
@@ -661,18 +720,18 @@ async def test_opening_quote_validity_sqlite_engine_l1_cache_avoids_repeat_sql()
 
         first = await load_unsupported_opening_ids(db, [outcome], {7001: market})
         assert first == {9501}
-        assert calls > 0
-        first_calls = calls
+        assert db.calls > 0
+        first_calls = db.calls
 
         # Same immutable (outcome_id, opening_captured_at, opening_probability) hits L1 with 0 SQL queries
         second = await load_unsupported_opening_ids(db, [outcome], {7001: market})
         assert second == {9501}
-        assert calls == first_calls
+        assert db.calls == first_calls
 
         clear_opening_validity_cache()
         third = await load_unsupported_opening_ids(db, [outcome], {7001: market})
         assert third == {9501}
-        assert calls == first_calls * 2
+        assert db.calls == first_calls * 2
 
 
 def test_opening_quote_validity_recognizes_real_async_session_bind():
@@ -704,3 +763,135 @@ def test_build_game_markets_collapses_kalshi_prefixes_and_stakes_uses_sql_prefil
     assert "_or_group_minimal_patterns" in fast_stakes_src
     assert "_escape_like" in fast_stakes_src
     assert "FuturesOutcome.current_yes_bid" in fast_stakes_src
+
+
+@pytest.mark.asyncio
+async def test_opening_quote_validity_changed_opening_bypasses_stale_cache():
+    from sqlalchemy.orm import Session
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+
+    clear_opening_validity_cache()
+    engine = sa.create_engine("sqlite:///:memory:")
+    FuturesOutcome.__table__.create(engine)
+    FuturesOddsSnapshot.__table__.create(engine)
+
+    t_cap = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    t_cap_2 = t_cap + timedelta(minutes=10)
+    with Session(engine) as s:
+        s.execute(
+            sa.insert(FuturesOutcome).values(
+                [
+                    {
+                        "id": 9501,
+                        "market_id": 7001,
+                        "external_id": "KX-9501",
+                        "name": "Player: 3+",
+                        "current_probability": 0.50,
+                        "opening_probability": Decimal("0.4950"),
+                        "opening_captured_at": t_cap,
+                    },
+                    {
+                        "id": 9502,
+                        "market_id": 7001,
+                        "external_id": "KX-9502",
+                        "name": "Player: 4+",
+                        "current_probability": 0.52,
+                        "opening_probability": Decimal("0.2500"),
+                        "opening_captured_at": t_cap,
+                    },
+                ]
+            )
+        )
+        s.execute(
+            sa.insert(FuturesOddsSnapshot).values(
+                [
+                    {
+                        "id": 1,
+                        "outcome_id": 9501,
+                        "bookmaker": "kalshi",
+                        "probability": Decimal("0.4950"),
+                        "yes_bid": Decimal("0.0000"),
+                        "yes_ask": Decimal("0.9900"),
+                        "last_price": None,
+                        "captured_at": t_cap,
+                    },
+                    {
+                        "id": 2,
+                        "outcome_id": 9502,
+                        "bookmaker": "kalshi",
+                        "probability": Decimal("0.5200"),
+                        "yes_bid": Decimal("0.5000"),
+                        "yes_ask": Decimal("0.5400"),
+                        "last_price": None,
+                        "captured_at": t_cap,
+                    },
+                ]
+            )
+        )
+        s.commit()
+
+    market = SimpleNamespace(id=7001, source="kalshi", market_metadata=None)
+
+    with engine.connect() as conn:
+        db = _CountingSqliteDb(conn)
+
+        # Case A: changed opening_probability at the same opening_captured_at misses L1
+        out_9502_bad = SimpleNamespace(
+            id=9502,
+            market_id=7001,
+            opening_probability=Decimal("0.2500"),
+            opening_captured_at=t_cap,
+        )
+        assert await load_unsupported_opening_ids(db, [out_9502_bad], {7001: market}) == {9502}
+        calls_after_a1 = db.calls
+        assert calls_after_a1 > 0
+
+        out_9502_good = SimpleNamespace(
+            id=9502,
+            market_id=7001,
+            opening_probability=Decimal("0.5200"),
+            opening_captured_at=t_cap,
+        )
+        assert await load_unsupported_opening_ids(db, [out_9502_good], {7001: market}) == set()
+        assert db.calls > calls_after_a1
+
+        # Case B: changed opening_captured_at + opening_probability misses L1 and reads new snapshot
+        out_9501_old = SimpleNamespace(
+            id=9501,
+            market_id=7001,
+            opening_probability=Decimal("0.4950"),
+            opening_captured_at=t_cap,
+        )
+        assert await load_unsupported_opening_ids(db, [out_9501_old], {7001: market}) == {9501}
+        assert db.calls > calls_after_a1
+
+    with Session(engine) as s:
+        s.execute(
+            sa.insert(FuturesOddsSnapshot).values(
+                id=3,
+                outcome_id=9501,
+                bookmaker="kalshi",
+                probability=Decimal("0.5200"),
+                yes_bid=Decimal("0.5000"),
+                yes_ask=Decimal("0.5400"),
+                last_price=None,
+                captured_at=t_cap_2,
+            )
+        )
+        s.execute(
+            sa.update(FuturesOutcome)
+            .where(FuturesOutcome.id == 9501)
+            .values(opening_captured_at=t_cap_2, opening_probability=Decimal("0.5200"))
+        )
+        s.commit()
+
+    with engine.connect() as conn:
+        db2 = _CountingSqliteDb(conn)
+        out_9501_new = SimpleNamespace(
+            id=9501,
+            market_id=7001,
+            opening_probability=Decimal("0.5200"),
+            opening_captured_at=t_cap_2,
+        )
+        assert await load_unsupported_opening_ids(db2, [out_9501_new], {7001: market}) == set()
+        assert db2.calls > 0

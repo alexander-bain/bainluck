@@ -344,6 +344,7 @@ async def load_unsupported_opening_ids(
     untimed_ids: list[int] = []
 
     bind_info = _real_bind_info(db) if _opening_validity_cache_enabled() else None
+    now_utc = datetime.now(timezone.utc)
 
     for outcome in outcomes:
         oid = getattr(outcome, "id", None)
@@ -364,14 +365,16 @@ async def load_unsupported_opening_ids(
         cap_dt = _coerce_utc_dt(cap_raw)
         if cap_dt is not None:
             opening_by_id[oid] = op
-            cache_meta_by_id[oid] = (cap_dt.isoformat(), f"{op:.6f}")
+            # Only cache closed [t - 1s, t + 2s) snapshot windows (timed and >= 5s old).
+            if (now_utc - cap_dt) >= timedelta(seconds=5):
+                cache_meta_by_id[oid] = (cap_dt.isoformat(), f"{op:.6f}")
             timed_ids.append(oid)
         elif cap_raw is None:
             # Explicit NULL (never captured timestamp): only untimed outcomes are
             # checked against earliest snapshot when provenance matches. MagicMock
             # attributes are neither datetime nor None and are intentionally skipped.
+            # Untimed lookups skip L1/L2 caching because an earliest snapshot may still arrive.
             opening_by_id[oid] = op
-            cache_meta_by_id[oid] = ("none", f"{op:.6f}")
             untimed_ids.append(oid)
 
     if not timed_ids and not untimed_ids:
@@ -385,7 +388,14 @@ async def load_unsupported_opening_ids(
 
         for is_timed, id_list in ((True, timed_ids), (False, untimed_ids)):
             for oid in id_list:
-                cap_iso, prob_str = cache_meta_by_id[oid]
+                meta = cache_meta_by_id.get(oid)
+                if meta is None:
+                    if is_timed:
+                        miss_timed_ids.append(oid)
+                    else:
+                        miss_untimed_ids.append(oid)
+                    continue
+                cap_iso, prob_str = meta
                 l1_val = _l1_get((bind_id, oid, cap_iso, prob_str))
                 if l1_val is not None:
                     if l1_val:

@@ -27534,7 +27534,6 @@ async def _build_game_markets(
                     # #12633: New England/Miami also names an MLS fixture.
                     # Parent rescue needs the same sport evidence as unlinked markets.
                     sport_filter,
-                    status_filter,
                     or_(*home_conditions),
                     or_(*away_conditions),
                     FuturesMarket.commence_time.isnot(None),
@@ -27675,31 +27674,30 @@ async def _build_game_markets(
         load_latest_observed_at,
     )
 
-    if event_is_finished or not outcomes:
-        observed_ids = [o.id for o in outcomes]
-    else:
+    if skip_opening_validity and not event_is_finished and outcomes:
         observed_ids = []
         for o in outcomes:
             if o.current_probability is None:
                 continue
-            if skip_opening_validity:
-                if (getattr(o, "name", None) or "").strip().lower() == "no":
-                    continue
-                bid = getattr(o, "current_yes_bid", None)
-                ask = getattr(o, "current_yes_ask", None)
-                if (
-                    isinstance(bid, (int, float, Decimal))
-                    and isinstance(ask, (int, float, Decimal))
-                    and not isinstance(bid, bool)
-                    and not isinstance(ask, bool)
-                    and float(bid) <= 0.0
-                    and float(ask) >= 0.99
-                ):
-                    continue
+            if (getattr(o, "name", None) or "").strip().lower() == "no":
+                continue
+            bid = getattr(o, "current_yes_bid", None)
+            ask = getattr(o, "current_yes_ask", None)
+            if (
+                isinstance(bid, (int, float, Decimal))
+                and isinstance(ask, (int, float, Decimal))
+                and not isinstance(bid, bool)
+                and not isinstance(ask, bool)
+                and float(bid) <= 0.0
+                and float(ask) >= 0.99
+            ):
+                continue
             observed_ids.append(o.id)
         if not observed_ids:
             # Preserve #4970 positional mock DB contract when every mock outcome lacks a price.
             observed_ids = [o.id for o in outcomes]
+    else:
+        observed_ids = [o.id for o in outcomes]
 
     _observed_at_by_outcome = await load_latest_observed_at(
         db, observed_ids
