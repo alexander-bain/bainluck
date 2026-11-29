@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -616,9 +617,16 @@ def test_plain_text_launch_uses_the_frozen_roster_and_saved_retry():
     )
 
 
-def test_plain_text_launch_rejects_a_market_outside_the_frozen_roster():
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--start", "3020", "--left-out", "9999999999999"],
+        ["--start", "51668"],
+    ],
+)
+def test_plain_text_launch_rejects_values_outside_the_frozen_roster(argv):
     with pytest.raises(SystemExit) as refusal:
-        worker.parse_launch(["--start", "3020", "--left-out", "9999999999999"], None)
+        worker.parse_launch(argv, None)
     assert refusal.value.code == 2
 
 
@@ -741,6 +749,7 @@ async def test_whole_roster_stops_at_deadline_or_money_pause(monkeypatch, pause)
 async def test_time_limit_releases_reservation_before_sending(
     journal, market_block, monkeypatch
 ):
+    assert worker.ROSTER_SECONDS == 23 * 60 * 60
     t = 0
     original = budget.reserve
 
@@ -800,3 +809,100 @@ async def test_halfway_progress_includes_market_and_reason(monkeypatch, capsys):
     assert progress[0]["cursor"] == 25834
     assert progress[0]["left_out_ids"] == sorted([182, skipped])
     assert progress[0]["left_out"] == [{"id": skipped, "reason": "test timeout"}]
+
+
+@pytest.mark.parametrize("unsettled", ["in_flight", "uncertain"])
+async def test_unsettled_spend_blocks_the_next_roster_block(monkeypatch, unsettled):
+    first, roster = worker.parse_launch(["--start", "50000"], None)
+    starts = []
+    monkeypatch.setattr(worker, "monotonic", lambda: 0)
+    monkeypatch.setattr(worker, "require_approved_source", lambda: None)
+
+    async def run_block(payload, _engine, _client, **_kwargs):
+        starts.append(payload["start"])
+        return block_report(payload) | {unsettled: 1}
+
+    monkeypatch.setattr(worker, "run_chunk", run_block)
+    report = await worker.run_roster(
+        first, roster, object(), object(), stop_at=10, verify_lock=lock_is_held
+    )
+
+    assert starts == [50000]
+    assert report["next_index"] == 51000
+    assert report[unsettled] == 1
+
+
+async def test_later_block_writes_only_sample_candidates_with_source(
+    market_block, monkeypatch
+):
+    roster = {
+        "roster_ids": [5, 6, 1, 2, 3, 4],
+        "sample_seed": "fixture",
+        "excluded_sample_ids": list(range(101, 151)),
+        "sample_ids_at_resume": [5, 6],
+        "resume_cursor": 2,
+        "failed_ids_at_resume": [],
+    }
+    block_hashes = tuple(
+        hashlib.sha256(f"{first}\n{second}\n".encode()).hexdigest()
+        for first, second in [(5, 6), (1, 2), (3, 4)]
+    )
+    monkeypatch.setattr(frozen, "BASELINE_COUNT", 6)
+    monkeypatch.setattr(frozen, "BLOCK_SIZE", 2)
+    monkeypatch.setattr(frozen, "BLOCK_SHA256", block_hashes)
+    monkeypatch.setattr(worker, "BASELINE_COUNT", 6)
+    monkeypatch.setattr(worker, "BLOCK_SIZE", 2)
+    monkeypatch.setattr(worker, "SAMPLE_SIZE", 2)
+    monkeypatch.setattr(worker, "monotonic", lambda: 0)
+    monkeypatch.setattr(worker, "require_approved_source", lambda: None)
+    ranks = {1: "10", 2: "90", 3: "30", 4: "05", 5: "20", 6: "40"}
+    monkeypatch.setattr(
+        worker, "sample_rank", lambda _seed, market_id: ranks[market_id]
+    )
+
+    sources = {}
+    write_profile = store.write_profile
+
+    async def capture_source(db, market_id, **kwargs):
+        sources[market_id] = kwargs["pilot_source"]
+        return await write_profile(db, market_id, **kwargs)
+
+    cutoffs = []
+    run_chunk = worker.run_chunk
+
+    async def record_cutoff(payload, engine, client, **kwargs):
+        cutoffs.append(payload["sample_cutoff"])
+        return await run_chunk(payload, engine, client, **kwargs)
+
+    monkeypatch.setattr(store, "write_profile", capture_source)
+    monkeypatch.setattr(worker, "run_chunk", record_cutoff)
+    first = worker.roster_block(roster, 2, [], "40")
+    report = await worker.run_roster(
+        first, roster, object(), object(), stop_at=10, verify_lock=lock_is_held
+    )
+
+    assert cutoffs == ["40", "20"]
+    assert report["counts"] == {"written": 4}
+    assert sources == {1: {}, 2: None, 3: None, 4: {}}
+
+
+def test_bundled_roster_checksum_refuses_a_changed_byte(tmp_path, monkeypatch):
+    original = Path(frozen.__file__).with_name("frozen_roster.json").read_bytes()
+    prefix = b'"sample_seed": "'
+    index = original.index(prefix) + len(prefix)
+    byte = b"0" if original[index : index + 1] != b"0" else b"1"
+    changed = original[:index] + byte + original[index + 1 :]
+    assert json.loads(changed)["roster_ids"] == json.loads(original)["roster_ids"]
+    (tmp_path / "frozen_roster.json").write_bytes(changed)
+    monkeypatch.setattr(frozen, "__file__", str(tmp_path / "frozen.py"))
+
+    with pytest.raises(ValueError, match="bundled coverage roster checksum differs"):
+        frozen.load_roster()
+
+
+async def test_left_out_market_is_skipped_before_it_is_read(market_block):
+    report = await market_block.run(1, 2, left_out_ids=[1])
+
+    assert market_block.reads == {2: 1}
+    assert market_block.calls == {2: 1}
+    assert report["left_out"] == [{"id": 1, "reason": "previously left out"}]
