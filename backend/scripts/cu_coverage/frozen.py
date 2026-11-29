@@ -1,10 +1,15 @@
 """Commitments to the frozen #1809 roster, in processing order."""
 
 from hashlib import sha256
-
+import json
+from pathlib import Path
 
 BASELINE_COUNT = 51668
 BLOCK_SIZE = 1000
+SAMPLE_SIZE = 100
+BUNDLED_ROSTER_SHA256 = (
+    "d3563218c4d6bc0d9898d1dcda8f484c7307bc8375496c0244497f2813b8c38f"
+)
 ROSTER_SHA256 = "92bb80666823022dcce462bf314be8db35db3290450e8b3f9c6e0bae7d93e0de"
 PILOT_SHA256 = "e82281548b26d24322492d957bdfbcc9545d162e13272a569a7b7ccb6ebe1316"
 PROMPT_SHA256 = "7da7754aa8137743dc7e06fff32e96106b977cfb1e7f97ab95509ee7a29c96b5"
@@ -81,3 +86,14 @@ def approved_block(start: int, end: int, ids: list[int]) -> bool:
         return False
     actual = sha256("".join(f"{market_id}\n" for market_id in ids).encode()).hexdigest()
     return actual == BLOCK_SHA256[index]
+
+
+def load_roster() -> dict:
+    """Load the immutable roster and sampling inputs shipped with this run."""
+    raw = Path(__file__).with_name("frozen_roster.json").read_bytes()
+    if sha256(raw).hexdigest() != BUNDLED_ROSTER_SHA256:
+        raise ValueError("bundled coverage roster checksum differs")
+    roster = json.loads(raw)
+    if len(roster["roster_ids"]) != BASELINE_COUNT:
+        raise ValueError("bundled coverage roster length differs")
+    return roster

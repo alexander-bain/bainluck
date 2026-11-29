@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 from collections import Counter
@@ -13,6 +14,7 @@ from hashlib import sha256
 import json
 from math import ceil
 import os
+import sys
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -41,12 +43,15 @@ from app.tasks.task_checkpoint import release_overlap_lock, try_acquire_overlap_
 
 from . import budget, store
 from .frozen import (
+    BASELINE_COUNT,
     BLOCK_SIZE,
     PILOT_SHA256,
     PROMPT_SHA256,
     ROSTER_SHA256,
+    SAMPLE_SIZE,
     SOURCE_SHA256,
     approved_block,
+    load_roster,
 )
 
 INPUT = text(
@@ -78,10 +83,20 @@ MODEL = "gpt-4o-mini"
 RATES = (0.15, 0.60)
 MAX_LEFT_OUT = 10
 MAX_FAILURE_STREAK = 5
+ROSTER_SECONDS = 23 * 60 * 60
+HALFWAY_CURSOR = BASELINE_COUNT // 2
 
 
 class PilotStopped(RuntimeError):
     """A planned or protective stop with no additional requests."""
+
+
+class RosterTimeLimit(PilotStopped):
+    """Wait for already-sent requests once the one-off has reached its time limit."""
+
+
+class MarketStatementTimeout(PilotStopped):
+    """A read or write for this market reached its statement limit."""
 
 
 class PaidInputChanged(PilotStopped):
@@ -132,6 +147,7 @@ def validate_payload(payload: dict) -> None:
     excluded = payload["excluded_sample_ids"]
     recover = payload.get("recover_failed_ids", [])
     left_out = payload.get("left_out_ids", [])
+    retry_once = payload.get("retry_once_ids", [])
     if not (
         payload["manifest_sha256"] == ROSTER_SHA256
         and payload["pilot_sha256"] == PILOT_SHA256
@@ -143,6 +159,10 @@ def validate_payload(payload: dict) -> None:
         and len(left_out) <= MAX_LEFT_OUT
         and all(type(market) is int and market > 0 for market in left_out)
         and len(left_out) == len(set(left_out))
+        and isinstance(retry_once, list)
+        and len(retry_once) <= budget.MAX_IN_FLIGHT
+        and all(type(market) is int for market in retry_once)
+        and set(retry_once).issubset(ids)
         and len(excluded) == len(set(excluded)) == 50
         and bool(payload["sample_seed"])
         and type(payload.get("use_elevated_cap", False)) is bool
@@ -264,7 +284,15 @@ async def journal_write(engine, journal_lock, operation, **kwargs):
 
 
 async def request_profile(
-    engine, client, payload, market_id, prompt, previous, journal_lock
+    engine,
+    client,
+    payload,
+    market_id,
+    prompt,
+    previous,
+    journal_lock,
+    *,
+    stop_at: float | None = None,
 ) -> str:
     model = payload["model"]
     digest = sha256(prompt.encode()).hexdigest()
@@ -272,6 +300,8 @@ async def request_profile(
         if previous["prompt_sha256"] != digest or previous["model"] != model:
             raise PaidInputChanged(f"input changed after a paid call for {market_id}")
         return previous["content"]
+    if stop_at is not None and monotonic() >= stop_at:
+        raise RosterTimeLimit("23-hour time limit")
     messages = [{"role": "user", "content": prompt}]
     today = datetime.now(timezone.utc).date()
     if resolve_model(TASK, today=today) != model:
@@ -343,6 +373,10 @@ async def request_profile(
             if not is_lock_timeout(error):
                 raise
             raise PendingSettlement(save) from error
+
+    if stop_at is not None and monotonic() >= stop_at:
+        await persist_settlement(0, None, refused=True)
+        raise RosterTimeLimit("23-hour time limit")
 
     try:
         result = await asyncio.to_thread(
@@ -464,9 +498,20 @@ async def leave_out(engine, journal_lock, market_id: int, reason: str) -> LeftOu
 
 
 async def process_market(
-    engine, client, payload, market_id: int, journal_lock, examples: list
+    engine,
+    client,
+    payload,
+    market_id: int,
+    journal_lock,
+    examples: list,
+    stop_at: float | None = None,
 ) -> str | LeftOut:
-    row, before_image, attempt = await read_market(engine, market_id)
+    try:
+        row, before_image, attempt = await read_market(engine, market_id)
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", None) == "57014":
+            raise MarketStatementTimeout("market read statement timed out") from error
+        raise
     if attempt is not None and attempt["status"] == "left_out":
         return LeftOut(attempt["left_out_reason"])
     if row is None or row["status"] != "open":
@@ -479,7 +524,14 @@ async def process_market(
         return "already_written"
     prompt, probabilities, source, event_facts = market_prompt(row)
     content = await request_profile(
-        engine, client, payload, market_id, prompt, attempt, journal_lock
+        engine,
+        client,
+        payload,
+        market_id,
+        prompt,
+        attempt,
+        journal_lock,
+        stop_at=stop_at,
     )
     profile = await build_profile(
         engine, row, content, probabilities, payload["model"], source, event_facts
@@ -488,16 +540,21 @@ async def process_market(
     sample_candidate = market_id not in payload["excluded_sample_ids"] and (
         cutoff is None or sample_rank(payload["sample_seed"], market_id) <= cutoff
     )
-    async with get_task_session(engine=engine) as db:
-        result = await store.write_profile(
-            db,
-            market_id,
-            expected_source=row["source"],
-            expected_title=row["name"],
-            expected_profile_json=row["profile_json"],
-            profile=profile,
-            pilot_source=source if sample_candidate else None,
-        )
+    try:
+        async with get_task_session(engine=engine) as db:
+            result = await store.write_profile(
+                db,
+                market_id,
+                expected_source=row["source"],
+                expected_title=row["name"],
+                expected_profile_json=row["profile_json"],
+                profile=profile,
+                pilot_source=source if sample_candidate else None,
+            )
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", None) == "57014":
+            raise MarketStatementTimeout("market write statement timed out") from error
+        raise
     if result == "input_changed":
         raise PaidInputChanged(f"input changed after a paid call for {market_id}")
     if result == "written" and len(examples) < 3:
@@ -514,20 +571,31 @@ async def process_market(
 
 
 async def process_with_retry(
-    engine, client, payload, market_id: int, journal_lock, examples
+    engine,
+    client,
+    payload,
+    market_id: int,
+    journal_lock,
+    examples,
+    stop_at: float | None = None,
 ) -> str | LeftOut:
+    if market_id in payload.get("left_out_ids", ()):
+        return LeftOut("previously left out")
     pending = None
-    for number in range(2):
+    attempts = 1 if market_id in payload.get("retry_once_ids", ()) else 2
+    for number in range(attempts):
         try:
             if pending is not None:
                 await pending()
                 pending = None
+            if stop_at is not None and monotonic() >= stop_at:
+                raise RosterTimeLimit("23-hour time limit")
             return await process_market(
-                engine, client, payload, market_id, journal_lock, examples
+                engine, client, payload, market_id, journal_lock, examples, stop_at
             )
         except APITimeoutError:
             reason = "model API timed out"
-        except (PaidInputChanged, PendingSettlement) as error:
+        except (PaidInputChanged, PendingSettlement, MarketStatementTimeout) as error:
             reason = str(error)
             if isinstance(error, PendingSettlement):
                 pending = error.save
@@ -539,7 +607,7 @@ async def process_with_retry(
                 if pending
                 else "PostgreSQL lock timed out"
             )
-        if number == 0:
+        if number + 1 < attempts:
             await asyncio.sleep(0.05)
 
     # Keep accounting for an answer even when its market is left out.
@@ -548,7 +616,15 @@ async def process_with_retry(
     return await leave_out(engine, journal_lock, market_id, reason)
 
 
-async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
+async def run_chunk(
+    payload: dict,
+    engine,
+    client,
+    *,
+    stop_at: float | None = None,
+    initial_failure_streak: int = 0,
+    report_progress: bool = True,
+) -> dict[str, Any]:
     manifest = payload["manifest_sha256"]
     if payload.get("recover_failed_ids"):
         async with get_task_session(engine=engine) as db:
@@ -569,7 +645,7 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
     failures = []
     left_out = []
     counted_left_out = set(payload.get("left_out_ids", []))
-    consecutive_failures = 0
+    consecutive_failures = initial_failure_streak
     examples = []
     ids = payload["roster_ids"]
     first, end = payload["start"], payload["end"]
@@ -577,10 +653,11 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
     next_index = first
     pause = None
     journal_lock = asyncio.Lock()
-    deadline = monotonic() + 1_800
+    deadline = monotonic() + 1_800 if stop_at is None else stop_at
+    time_pause = "worker chunk time limit" if stop_at is None else "23-hour time limit"
     while next_index < end and pause is None:
         if monotonic() >= deadline:
-            pause = "worker chunk time limit"
+            pause = time_pause
             break
         if len(counted_left_out) >= MAX_LEFT_OUT:
             pause = "ten markets left out"
@@ -594,12 +671,17 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
         batch = ids[start - block_start : min(end, start + batch_size) - block_start]
         results = await asyncio.gather(
             *(
-                process_with_retry(engine, client, payload, mid, journal_lock, examples)
+                process_with_retry(
+                    engine, client, payload, mid, journal_lock, examples, stop_at
+                )
                 for mid in batch
             ),
             return_exceptions=True,
         )
         for mid, result in zip(batch, results, strict=True):
+            if isinstance(result, RosterTimeLimit):
+                pause = str(result)
+                continue
             if isinstance(result, budget.CoverageBudgetStopped) and str(result) in {
                 "coverage daily budget exhausted",
                 "shared daily budget exhausted",
@@ -631,7 +713,7 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
             pause = "five consecutive market failures"
         elif len(counted_left_out) >= MAX_LEFT_OUT:
             pause = "ten markets left out"
-        if start == first or next_index % 100 == 0:
+        if report_progress and (start == first or next_index % 100 == 0):
             print(
                 "COVERAGE_PROGRESS",
                 json.dumps({"cursor": next_index, "counts": dict(counts)}),
@@ -652,6 +734,7 @@ async def run_chunk(payload: dict, engine, client) -> dict[str, Any]:
         "counts": dict(counts),
         "failures": failures,
         "left_out": left_out,
+        "consecutive_failures": consecutive_failures,
         "actual_usd": spent,
         "held_usd": held,
         "retained_usd": totals.get("retained_micros", 0) / 1_000_000,
@@ -671,7 +754,172 @@ def emit(kind: str, data: dict) -> None:
     print("CU1809_" + kind, json.dumps(data, ensure_ascii=True), flush=True)
 
 
-async def main(payload: dict) -> None:
+def roster_block(
+    roster: dict, start: int, left_out_ids: list[int], sample_cutoff: str | None
+) -> dict:
+    block_start = start // BLOCK_SIZE * BLOCK_SIZE
+    block_end = min(block_start + BLOCK_SIZE, BASELINE_COUNT)
+    end = HALFWAY_CURSOR if start < HALFWAY_CURSOR < block_end else block_end
+    return {
+        "manifest_sha256": ROSTER_SHA256,
+        "pilot_sha256": PILOT_SHA256,
+        "model": MODEL,
+        "roster_ids": roster["roster_ids"][block_start:block_end],
+        "start": start,
+        "end": end,
+        "sample_seed": roster["sample_seed"],
+        "excluded_sample_ids": roster["excluded_sample_ids"],
+        "sample_cutoff": sample_cutoff,
+        "left_out_ids": left_out_ids,
+        "retry_once_ids": (
+            roster["failed_ids_at_resume"] if start == roster["resume_cursor"] else []
+        ),
+        "use_elevated_cap": True,
+    }
+
+
+def emit_rows(completed: list, *, offset: int = 0) -> None:
+    for index in range(0, len(completed), 100):
+        emit(
+            "WRITER_ROWS",
+            {"start": offset + index, "rows": completed[index : index + 100]},
+        )
+
+
+async def run_roster(
+    payload: dict,
+    roster: dict,
+    engine,
+    client,
+    *,
+    stop_at: float,
+    verify_lock: Callable[[], Awaitable[bool]],
+) -> dict[str, Any]:
+    counts: Counter[str] = Counter()
+    rows_reported = 0
+    left_out = {}
+    left_out_ids = set(payload["left_out_ids"])
+    sample = {
+        sample_rank(payload["sample_seed"], mid)
+        for mid in roster["sample_ids_at_resume"]
+    }
+    excluded = set(roster["excluded_sample_ids"])
+    failure_streak = 0
+    examples = []
+    while True:
+        validate_payload(payload)
+        result = await run_chunk(
+            payload,
+            engine,
+            client,
+            stop_at=stop_at,
+            initial_failure_streak=failure_streak,
+            report_progress=False,
+        )
+        completed = result.pop("completed")
+        emit_rows(completed, offset=rows_reported)
+        rows_reported += len(completed)
+        counts.update(result["counts"])
+        for row in result["left_out"]:
+            left_out.setdefault(row["id"], row)
+            left_out_ids.add(row["id"])
+        examples.extend(result["examples"][: 3 - len(examples)])
+        cursor = result["next_index"]
+        if cursor == payload["end"] and (
+            cursor % BLOCK_SIZE == 0 or cursor == HALFWAY_CURSOR
+        ):
+            print(
+                "COVERAGE_PROGRESS",
+                json.dumps(
+                    {
+                        "cursor": cursor,
+                        "counts": dict(counts),
+                        "all_in_usd": round(
+                            result["actual_usd"]
+                            + budget.PRIOR_SPEND_MICROS / 1_000_000,
+                            6,
+                        ),
+                        "in_flight": result["in_flight"],
+                        "uncertain": result["uncertain"],
+                        "left_out_ids": sorted(left_out_ids),
+                        "left_out": list(left_out.values()),
+                    }
+                ),
+                flush=True,
+            )
+        if (
+            result["pause"]
+            or result["failures"]
+            or result["uncertain"]
+            or result["in_flight"]
+            or cursor == BASELINE_COUNT
+        ):
+            break
+        if cursor != payload["end"]:
+            raise PilotStopped("coverage block stopped without an exit reason")
+        if monotonic() >= stop_at:
+            result["pause"] = "23-hour time limit"
+            break
+        if not await verify_lock():
+            result["pause"] = "coverage worker lock connection changed"
+            break
+        sample.update(
+            sample_rank(payload["sample_seed"], mid)
+            for mid, status in completed
+            if mid not in excluded
+            and status in {"written", "already_written", "later_writer"}
+        )
+        sample = set(sorted(sample)[:SAMPLE_SIZE])
+        cutoff = max(sample) if len(sample) == SAMPLE_SIZE else None
+        failure_streak = result["consecutive_failures"]
+        payload = roster_block(roster, cursor, sorted(left_out_ids), cutoff)
+
+    return result | {
+        "counts": dict(counts),
+        "left_out": list(left_out.values()),
+        "left_out_ids": sorted(left_out_ids),
+        "examples": examples,
+        "rows_reported": rows_reported,
+    }
+
+
+def parse_launch(argv: list[str], packed_chunk: str | None) -> tuple[dict, dict | None]:
+    if packed_chunk is not None:
+        if argv:
+            raise PilotStopped("select one coverage launch format")
+        raw = gzip.decompress(base64.b64decode(packed_chunk, validate=True))
+        return json.loads(raw), None
+
+    parser = argparse.ArgumentParser(description="Run the frozen #1809 coverage roster")
+    parser.add_argument("--start", required=True, type=int, help="next roster cursor")
+    parser.add_argument(
+        "--left-out",
+        type=int,
+        nargs="*",
+        default=[],
+        help="market IDs already left out",
+    )
+    args = parser.parse_args(argv)
+    roster = load_roster()
+    if not 0 <= args.start < BASELINE_COUNT:
+        parser.error("the start cursor must be inside the frozen roster")
+    if (
+        len(args.left_out) > MAX_LEFT_OUT
+        or len(args.left_out) != len(set(args.left_out))
+        or not set(args.left_out).issubset(roster["roster_ids"])
+    ):
+        parser.error(
+            "left-out market IDs must be distinct members of the frozen roster"
+        )
+    cutoff = max(
+        sample_rank(roster["sample_seed"], mid)
+        for mid in roster["sample_ids_at_resume"]
+    )
+    return roster_block(roster, args.start, args.left_out, cutoff), roster
+
+
+async def main(payload: dict, *, roster: dict | None = None) -> None:
+    started = monotonic()
     if not os.getenv("DYNO", "").startswith("run.") or os.getenv("HEAVY_APP") != "1":
         raise PilotStopped("coverage writes need a heavy worker one-off")
     validate_payload(payload)
@@ -681,7 +929,6 @@ async def main(payload: dict) -> None:
     if client is None:
         raise PilotStopped("the worker has no configured completion client")
     engine = _get_task_engine(statement_timeout_ms=5_000, lock_timeout_ms=250)
-    started = monotonic()
     try:
         async with engine.connect() as connection, AsyncSession(
             bind=connection
@@ -689,32 +936,56 @@ async def main(payload: dict) -> None:
             if not await try_acquire_overlap_lock(session, store.RUN_ID):
                 raise PilotStopped("another coverage chunk owns the run lock")
             try:
+                locked_backend = (
+                    await session.scalar(text("SELECT pg_backend_pid()"))
+                    if roster is not None
+                    else None
+                )
                 await session.commit()
+
+                async def verify_lock() -> bool:
+                    try:
+                        current_backend = await session.scalar(
+                            text("SELECT pg_backend_pid()")
+                        )
+                        await session.commit()
+                    except DBAPIError:
+                        return False
+                    return current_backend == locked_backend
+
                 emit(
                     "WRITER_START",
                     {
                         "commit": os.getenv("GIT_COMMIT")
                         or os.getenv("HEROKU_SLUG_COMMIT"),
                         "start": payload["start"],
-                        "end": payload["end"],
+                        "end": payload["end"] if roster is None else BASELINE_COUNT,
                         "manifest_sha256": ROSTER_SHA256,
                         "model": MODEL,
                     },
                 )
-                result = await run_chunk(payload, engine, client)
+                if roster is None:
+                    result = await run_chunk(payload, engine, client)
+                else:
+                    result = await run_roster(
+                        payload,
+                        roster,
+                        engine,
+                        client,
+                        stop_at=started + ROSTER_SECONDS,
+                        verify_lock=verify_lock,
+                    )
             finally:
                 await release_overlap_lock(session, store.RUN_ID)
-        completed = result.pop("completed")
-        for index in range(0, len(completed), 100):
-            emit(
-                "WRITER_ROWS", {"start": index, "rows": completed[index : index + 100]}
-            )
+        if roster is None:
+            completed = result.pop("completed")
+            emit_rows(completed)
+            result["rows_reported"] = len(completed)
         emit(
             "WRITER_STOP",
             result
             | {
                 "active_seconds": round(monotonic() - started, 2),
-                "rows_reported": len(completed),
             },
         )
         if result["failures"] or result["uncertain"] or result["in_flight"]:
@@ -725,10 +996,10 @@ async def main(payload: dict) -> None:
 
 if __name__ == "__main__":
     try:
-        raw = gzip.decompress(
-            base64.b64decode(os.environ.pop("CU1809_CHUNK"), validate=True)
+        payload, roster = parse_launch(
+            sys.argv[1:], os.environ.pop("CU1809_CHUNK", None)
         )
-        asyncio.run(main(json.loads(raw)))
+        asyncio.run(main(payload, roster=roster))
     except PilotStopped as error:
         print("CU1809_WRITER_REASON", str(error), flush=True)
         raise SystemExit(1) from None
