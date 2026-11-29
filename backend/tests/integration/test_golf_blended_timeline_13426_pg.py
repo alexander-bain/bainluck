@@ -1438,6 +1438,7 @@ async def test_pg_fast_tournament_resolver_prefers_winner_markets_and_resolves_o
                 "lookup_schedule",
                 "lookup_ident_narrow",
                 "lookup_markets",
+                "reconcile_winner",
             ]
 
         async with session_factory() as db:
@@ -1460,6 +1461,7 @@ async def test_pg_fast_tournament_resolver_prefers_winner_markets_and_resolves_o
                 "lookup_schedule",
                 "lookup_ident",
                 "lookup_markets",
+                "reconcile_winner",
             ]
 
         monkeypatch.setattr(
@@ -1488,6 +1490,7 @@ async def test_pg_fast_tournament_resolver_prefers_winner_markets_and_resolves_o
                 "lookup_ident_narrow",
                 "lookup_ident",
                 "lookup_markets",
+                "reconcile_winner",
             ]
 
 
@@ -2099,4 +2102,351 @@ async def test_pg_finished_winner_threshold_tie_promotion_and_lookback():
             assert by_name_3["True Near Winner"]["probability"] == 1.0
             assert by_name_3["True Near Winner"]["is_winner"] is True
             assert "Too Old Entrant" not in by_name_3
+
+
+async def test_pg_fast_timeline_legend_recovers_finished_winner_from_in_window_readings(
+    monkeypatch,
+):
+    """End-to-end PG route test: chart legend uses recovered winner and Field=0.0 across Branch A, Branch B, and multi-source finished tournaments without mutating stored DB rows."""
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+    from app.services import get_db
+    from app.utils.golf_blended_timeline import reset_timeline_cache_for_tests
+
+    fake_schedule = [
+        {
+            "key": "masters",
+            "name": "Masters Tournament",
+            "start_date": "2027-04-08",
+            "end_date": "2027-04-11",
+            "status": "upcoming",
+            "venue": "Augusta National",
+        },
+        {
+            "key": "the_players",
+            "name": "THE PLAYERS Championship",
+            "start_date": "2027-03-11",
+            "end_date": "2027-03-14",
+            "status": "upcoming",
+            "venue": "TPC Sawgrass",
+        },
+        {
+            "key": "rbc_heritage",
+            "name": "RBC Heritage",
+            "start_date": "2026-04-16",
+            "end_date": "2026-04-19",
+            "status": "completed",
+            "venue": "Harbour Town",
+        },
+    ]
+
+    async def _fake_sched():
+        return fake_schedule
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", _fake_sched)
+    monkeypatch.setattr(golf_route, "_get_datagolf_schedule", _fake_sched)
+
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as session_factory:
+        # Case 1 (Masters shape): 60 entrants so drawn-only/peak selection runs,
+        # Matt Fitzpatrick overwritten at 1.0 on Apr 19, Rory McIlroy 1.0 on Apr 14 17:26Z.
+        masters_start = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+        masters_res = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+        masters_pre = datetime(2026, 4, 11, 20, 0, tzinfo=timezone.utc)
+        masters_win = datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc)
+        masters_post = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+
+        masters_names = [
+            "Aaron Wise",
+            "Ben Griffin",
+            "Brian Harman",
+            "Cameron Young",
+            "Jon Rahm",
+            "Ludvig Aberg",
+            "Matt Fitzpatrick",
+            "Rory McIlroy",
+            "Sam Burns",
+            "Scottie Scheffler",
+            *[f"Field Entrant {i:02d}" for i in range(1, 51)],
+        ]
+        m1_id = 8101
+        m1_oid_by_name = {name: 81_000 + idx for idx, name in enumerate(masters_names)}
+        m1 = FuturesMarket(
+            id=m1_id,
+            source="datagolf",
+            external_id="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+            llm_sport_category="golf",
+            status="resolved",
+            mutually_exclusive=True,
+            market_type="field",
+            commence_time=masters_start,
+            resolution_date=masters_res,
+            settled_at=masters_post,
+            market_metadata={"leaderboard_updated_at": masters_post.isoformat()},
+            outcomes=[
+                FuturesOutcome(
+                    id=m1_oid_by_name[name],
+                    external_id=f"dg:m:{idx}",
+                    name=name,
+                    current_probability=1.0 if name == "Matt Fitzpatrick" else 0.0,
+                    opening_probability=0.04,
+                    is_winner=(name == "Matt Fitzpatrick"),
+                    resolution_source="leaderboard",
+                )
+                for idx, name in enumerate(masters_names)
+            ],
+        )
+
+        # Case 2 (Players shape): contaminated DataGolf market (0 in-window snapshots, stored Fitzpatrick)
+        # paired with clean resolved Kalshi market naming Cameron Young.
+        players_start = datetime(2026, 3, 12, 12, 0, tzinfo=timezone.utc)
+        players_res = datetime(2026, 3, 15, 0, 0, tzinfo=timezone.utc)
+        players_pre = datetime(2026, 3, 15, 18, 0, tzinfo=timezone.utc)
+        players_post = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+        players_names = [
+            "Cameron Young",
+            "Matt Fitzpatrick",
+            "Scottie Scheffler",
+            "Rory McIlroy",
+            *[f"Sawgrass Player {i:02d}" for i in range(1, 17)],
+        ]
+        m2_dg = FuturesMarket(
+            id=8201,
+            source="datagolf",
+            external_id="datagolf:pga:11:win",
+            name="THE PLAYERS Championship - Winner",
+            llm_sport_category="golf",
+            status="resolved",
+            mutually_exclusive=True,
+            market_type="field",
+            commence_time=players_start,
+            resolution_date=players_res,
+            settled_at=players_post,
+            outcomes=[
+                FuturesOutcome(
+                    id=82_100 + idx,
+                    external_id=f"dg:p:{idx}",
+                    name=name,
+                    current_probability=1.0 if name == "Matt Fitzpatrick" else 0.0,
+                    is_winner=(name == "Matt Fitzpatrick"),
+                    resolution_source="leaderboard",
+                )
+                for idx, name in enumerate(players_names)
+            ],
+        )
+        m2_kal = FuturesMarket(
+            id=8202,
+            source="kalshi",
+            external_id="KXPGATOUR-TPC26",
+            name="THE PLAYERS Championship Winner",
+            llm_sport_category="golf",
+            status="resolved",
+            mutually_exclusive=True,
+            market_type="field",
+            commence_time=players_start,
+            resolution_date=players_res,
+            settled_at=datetime(2026, 3, 15, 22, 30, tzinfo=timezone.utc),
+            outcomes=[
+                FuturesOutcome(
+                    id=82_200 + idx,
+                    external_id=f"kal:p:{idx}",
+                    name=name,
+                    current_probability=0.995 if name == "Cameron Young" else 0.001,
+                    current_yes_bid=0.99 if name == "Cameron Young" else 0.0,
+                    current_yes_ask=1.0 if name == "Cameron Young" else 0.01,
+                    is_winner=(name == "Cameron Young"),
+                    resolution_source="api_settlement",
+                )
+                for idx, name in enumerate(players_names)
+            ],
+        )
+
+        # Case 3 (Branch A recently-resolved shape): RBC Heritage within 7d of `now` override.
+        rbc_start = datetime(2026, 4, 16, 12, 0, tzinfo=timezone.utc)
+        rbc_res = datetime(2026, 4, 19, 0, 0, tzinfo=timezone.utc)
+        rbc_win = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+        rbc_post = datetime(2026, 4, 26, 22, 22, tzinfo=timezone.utc)
+        rbc_names = ["Matt Fitzpatrick", "Rory McIlroy", "Wrong Later Champ", "Justin Thomas"]
+        m3 = FuturesMarket(
+            id=8301,
+            source="datagolf",
+            external_id="datagolf:pga:12:win",
+            name="RBC Heritage - Winner",
+            llm_sport_category="golf",
+            status="resolved",
+            mutually_exclusive=True,
+            market_type="field",
+            commence_time=rbc_start,
+            resolution_date=rbc_res,
+            settled_at=rbc_post,
+            outcomes=[
+                FuturesOutcome(
+                    id=83_000 + idx,
+                    external_id=f"dg:r:{idx}",
+                    name=name,
+                    current_probability=1.0 if name == "Wrong Later Champ" else 0.0,
+                    is_winner=(name == "Wrong Later Champ"),
+                    resolution_source="leaderboard",
+                )
+                for idx, name in enumerate(rbc_names)
+            ],
+        )
+
+        snap_rows: list[dict] = []
+        # Masters snapshots: mid-round prices + Rory 1.0 inside Apr 14 17:26Z + Fitzpatrick 1.0 post-end Apr 19
+        for name in masters_names:
+            oid = m1_oid_by_name[name]
+            mid_p = (
+                0.32
+                if name == "Rory McIlroy"
+                else (
+                    0.30
+                    if name == "Cameron Young"
+                    else (
+                        0.14
+                        if name == "Sam Burns"
+                        else (0.12 if name == "Scottie Scheffler" else (0.04 if name == "Matt Fitzpatrick" else 0.08 / 55))
+                    )
+                )
+            )
+            win_p = 1.0 if name == "Rory McIlroy" else 0.0
+            post_p = 1.0 if name == "Matt Fitzpatrick" else 0.0
+            snap_rows.extend([
+                {
+                    "outcome_id": oid,
+                    "bookmaker": "datagolf_model",
+                    "probability": mid_p,
+                    "captured_at": masters_pre,
+                    "valid_until": masters_pre + timedelta(hours=24),
+                },
+                {
+                    "outcome_id": oid,
+                    "bookmaker": "datagolf_model",
+                    "probability": win_p,
+                    "captured_at": masters_win,
+                    "valid_until": masters_win + timedelta(hours=4),
+                },
+                {
+                    "outcome_id": oid,
+                    "bookmaker": "datagolf_model",
+                    "probability": post_p,
+                    "captured_at": masters_post,
+                    "valid_until": masters_post + timedelta(hours=4),
+                },
+            ])
+
+        # Players Kalshi snapshots (DataGolf intentionally has 0 pre-end snapshots)
+        for idx, name in enumerate(players_names):
+            oid = 82_200 + idx
+            p_win = 0.995 if name == "Cameron Young" else 0.001
+            snap_rows.append(
+                {
+                    "outcome_id": oid,
+                    "bookmaker": "kalshi",
+                    "probability": p_win,
+                    "yes_bid": 0.99 if name == "Cameron Young" else 0.0,
+                    "yes_ask": 1.0 if name == "Cameron Young" else 0.01,
+                    "captured_at": players_pre,
+                    "valid_until": players_pre + timedelta(hours=12),
+                }
+            )
+            snap_rows.append(
+                {
+                    "outcome_id": 82_100 + idx,
+                    "bookmaker": "datagolf_model",
+                    "probability": 1.0 if name == "Matt Fitzpatrick" else 0.0,
+                    "captured_at": players_post,
+                    "valid_until": players_post + timedelta(hours=4),
+                }
+            )
+
+        # RBC Heritage snapshots (within 7d when evaluated via _resolve_timeline_tournament_fast)
+        for idx, name in enumerate(rbc_names):
+            oid = 83_000 + idx
+            snap_rows.extend([
+                {
+                    "outcome_id": oid,
+                    "bookmaker": "datagolf_model",
+                    "probability": 1.0 if name == "Matt Fitzpatrick" else 0.0,
+                    "captured_at": rbc_win,
+                    "valid_until": rbc_win + timedelta(hours=4),
+                },
+                {
+                    "outcome_id": oid,
+                    "bookmaker": "datagolf_model",
+                    "probability": 1.0 if name == "Wrong Later Champ" else 0.0,
+                    "captured_at": rbc_post,
+                    "valid_until": rbc_post + timedelta(hours=4),
+                },
+            ])
+
+        async with session_factory() as db:
+            db.add_all([m1, m2_dg, m2_kal, m3])
+            await db.flush()
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), snap_rows)
+            await db.commit()
+
+        async def _override_db():
+            async with session_factory() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = _override_db
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+                for top_n in (4, 20):
+                    reset_timeline_cache_for_tests()
+                    r_m = await ac.get(
+                        "/api/golf/tournaments/the-masters/probability-timeline",
+                        params={"top": top_n, "hours": 168, "range": "full"},
+                    )
+                    assert r_m.status_code == 200
+                    body_m = r_m.json()
+                    out_m = {o["name"]: o["current_probability"] for o in body_m["outcomes"]}
+                    assert out_m.get("Rory McIlroy") == 1.0, out_m
+                    assert out_m.get("Field") == 0.0, out_m
+                    assert out_m.get("Matt Fitzpatrick", 0.0) == 0.0, out_m
+
+                reset_timeline_cache_for_tests()
+                r_p = await ac.get(
+                    "/api/golf/tournaments/the-players-championship/probability-timeline",
+                    params={"top": 20, "hours": 168, "range": "full"},
+                )
+                assert r_p.status_code == 200
+                body_p = r_p.json()
+                out_p = {o["name"]: o["current_probability"] for o in body_p["outcomes"]}
+                assert out_p.get("Cameron Young") == 1.0, out_p
+                assert out_p.get("Field", 0.0) == 0.0, out_p
+                assert out_p.get("Matt Fitzpatrick", 0.0) == 0.0, out_p
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+
+        # Verify Branch A (recent resolved) and verify DB stored rows remain untouched.
+        async with session_factory() as db:
+            async def _never_disc():
+                return False
+
+            tourn_rbc, _, from_comp_rbc = await golf_route._resolve_timeline_tournament_fast(
+                "rbc-heritage",
+                db,
+                now=datetime(2026, 4, 20, 12, 0, tzinfo=timezone.utc),
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disc,
+                stmt_log=[],
+                active_stmt={},
+            )
+            assert tourn_rbc is not None
+            assert from_comp_rbc is False
+            assert tourn_rbc["champion"] == "Matt Fitzpatrick"
+            rbc_by_name = {g["name"]: g for g in tourn_rbc["_all_golfers"]}
+            assert rbc_by_name["Matt Fitzpatrick"]["probability"] == 1.0
+            assert rbc_by_name["Wrong Later Champ"]["probability"] == 0.0
+
+            stored_fitz = (
+                await db.execute(
+                    select(FuturesOutcome.is_winner).where(
+                        FuturesOutcome.id == m1_oid_by_name["Matt Fitzpatrick"]
+                    )
+                )
+            ).scalar_one()
+            assert stored_fitz is True
 

@@ -2195,7 +2195,7 @@ def test_golf_timeline_budget_and_threshold_constants_pinned():
     assert golf_route.GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
     assert GOLF_TIMELINE_FINISHED_ANCHOR_COUNT == 10
     assert GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS == 36
-    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v4:")
+    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v5:")
 
 
 @pytest.mark.asyncio
@@ -2845,6 +2845,423 @@ async def test_timeline_slug_name_patterns_and_schedule_espn_skip(monkeypatch):
     monkeypatch.setattr(golf_route, "_espn_golf_cache", {"data": dg_sched, "ts": time.time()})
     await golf_route._get_timeline_golf_schedule("the-masters", now)
     assert calls["full_sched"] == 2
+
+
+@pytest.mark.asyncio
+async def test_route_small_finished_field_ranks_by_peak_on_both_builder_paths(monkeypatch):
+    """Pin #13975: rank_by_peak=is_completed holds on both small-field and drawn-only paths."""
+    commence = datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc)
+
+    # Path A: small finished field (6 golfers <= 45 outcomes), non-PG full-field path.
+    small_names = [
+        "Marco Winner",
+        "Aaron Alpha",
+        "Ben Beta",
+        "Chris Gamma",
+        "Zach Contender",
+        "Tommy Challenger",
+    ]
+    small_outs = []
+    small_golfers = []
+    for idx, name in enumerate(small_names):
+        p = 1.0 if idx == 0 else 0.0
+        o = _outcome(name, p)
+        if idx == 0:
+            o.is_winner = True
+        small_outs.append(o)
+        small_golfers.append({"name": name, "probability": p, "won": idx == 0})
+    m_small = _market(7901, "datagolf", "datagolf:pga:smallpin:win", small_outs, name="Small Pin Winner")
+    m_small.status = "resolved"
+    m_small.commence_time = commence
+    m_small.resolution_date = datetime(2026, 7, 13, 0, 0, tzinfo=timezone.utc)
+
+    small_snaps = []
+    for oid, peak_p in (
+        (small_outs[0].id, 0.12),
+        (small_outs[1].id, 0.02),
+        (small_outs[2].id, 0.03),
+        (small_outs[3].id, 0.04),
+        (small_outs[4].id, 0.50),
+        (small_outs[5].id, 0.29),
+    ):
+        small_snaps.append(
+            SimpleNamespace(
+                outcome_id=oid,
+                captured_at=commence + timedelta(hours=2),
+                valid_until=commence + timedelta(hours=12),
+                probability=peak_p,
+                yes_bid=None,
+                yes_ask=None,
+            )
+        )
+    for idx, o in enumerate(small_outs):
+        small_snaps.append(
+            SimpleNamespace(
+                outcome_id=o.id,
+                captured_at=commence + timedelta(hours=4),
+                valid_until=commence + timedelta(hours=12),
+                probability=0.995 if idx == 0 else 0.001,
+                yes_bid=None,
+                yes_ask=None,
+            )
+        )
+
+    small_entry = {
+        "key": "small_pin",
+        "name": "Small Pin Open",
+        "slug": "small-pin-open",
+        "market_ids": [7901],
+        "market_sources": ["datagolf"],
+        "schedule_status": "completed",
+        "start_date": "2026-07-10",
+        "end_date": "2026-07-13",
+        "commence_time": commence.isoformat(),
+        "golfers": small_golfers,
+        "_all_golfers": small_golfers,
+    }
+
+    async def fake_get_golf_small(db=None):
+        return {"tournaments": [small_entry]}
+
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf_small)
+    monkeypatch.setattr(golf_route, "_is_postgresql_session", lambda _db: False)
+    fake_db_small = _FakeAsyncDB([m_small], small_snaps)
+
+    async def override_db_small():
+        yield fake_db_small
+
+    app.dependency_overrides[get_db] = override_db_small
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r_small = await ac.get(
+                "/api/golf/tournaments/small-pin-open/probability-timeline",
+                params={"top": 3, "range": "full"},
+            )
+            assert r_small.status_code == 200
+            names_small = [
+                o["name"] for o in r_small.json()["outcomes"] if o["name"] != "Field"
+            ]
+            assert names_small == ["Marco Winner", "Zach Contender", "Tommy Challenger"]
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    # Path B: small finished golfer count (24 golfers) with 2 sources (48 outcomes > 45),
+    # hitting the drawn-only `rank_by_peak=is_completed` builder branch when a surge peaks
+    # between anchor instants.
+    dual_names = [
+        "Marco Winner",
+        "Aaron Alpha",
+        "Zach Contender",
+        "Ben Beta",
+        *[f"Other Player {i:02d}" for i in range(1, 21)],
+    ]
+    dg_outs = []
+    kal_outs = []
+    dual_golfers = []
+    for idx, name in enumerate(dual_names):
+        p = 1.0 if idx == 0 else 0.0
+        o_d = _outcome(name, p)
+        o_k = _outcome(name, p, bid=p, ask=p)
+        if idx == 0:
+            o_d.is_winner = True
+            o_k.is_winner = True
+        dg_outs.append(o_d)
+        kal_outs.append(o_k)
+        dual_golfers.append({"name": name, "probability": p, "won": idx == 0})
+    m_dual_dg = _market(7902, "datagolf", "datagolf:pga:dualpin:win", dg_outs, name="Dual Pin Winner")
+    m_dual_kal = _market(7903, "kalshi", "KXDUALPIN-30", kal_outs, name="Dual Pin Winner")
+    m_dual_dg.status = "resolved"
+    m_dual_kal.status = "resolved"
+    m_dual_dg.resolution_date = datetime(2026, 7, 13, 0, 0, tzinfo=timezone.utc)
+    m_dual_kal.resolution_date = datetime(2026, 7, 13, 0, 0, tzinfo=timezone.utc)
+
+    dual_entry = {
+        "key": "dual_pin",
+        "name": "Dual Pin Open",
+        "slug": "dual-pin-open",
+        "market_ids": [7902, 7903],
+        "market_sources": ["datagolf", "kalshi"],
+        "schedule_status": "completed",
+        "start_date": "2026-07-10",
+        "end_date": "2026-07-13",
+        "commence_time": commence.isoformat(),
+        "golfers": dual_golfers,
+        "_all_golfers": dual_golfers,
+    }
+
+    async def fake_get_golf_dual(db=None):
+        return {"tournaments": [dual_entry]}
+
+    eval_candidates = [commence - timedelta(hours=8) + timedelta(hours=4 * k) for k in range(18)]
+    anchor_times = pick_anchor_eval_times(
+        eval_candidates, play_start=commence, count=golf_route.GOLF_TIMELINE_FINISHED_ANCHOR_COUNT
+    )
+    anchor_rds = []
+    for step, ats in enumerate(anchor_times):
+        ts = ats - timedelta(minutes=5)
+        for idx, name in enumerate(dual_names):
+            if step == len(anchor_times) - 1:
+                p = 0.99 if name == "Marco Winner" else 0.01 / 23
+            elif step == 4:
+                if name == "Aaron Alpha":
+                    p = 0.24
+                elif name == "Zach Contender":
+                    p = 0.19
+                elif name == "Marco Winner":
+                    p = 0.10
+                else:
+                    p = 0.47 / 21
+            else:
+                p = 0.04 if idx < 4 else 0.84 / 20
+            for o in (dg_outs[idx], kal_outs[idx]):
+                anchor_rds.append(
+                    SnapshotReading(
+                        outcome_id=o.id,
+                        captured_at=ts,
+                        valid_until=ts + timedelta(hours=36),
+                        probability=p,
+                        yes_bid=max(0.001, p - 0.005) if o is kal_outs[idx] else None,
+                        yes_ask=min(0.999, p + 0.005) if o is kal_outs[idx] else None,
+                    )
+                )
+
+    surge_ts = anchor_times[5] + timedelta(minutes=30)
+    if surge_ts >= anchor_times[6]:
+        surge_ts = anchor_times[4] + timedelta(minutes=30)
+    surge_rds = []
+    for idx, name in enumerate(dual_names):
+        if name == "Zach Contender":
+            p = 0.55
+        elif name == "Aaron Alpha":
+            p = 0.14
+        elif name == "Marco Winner":
+            p = 0.12
+        else:
+            p = 0.19 / 21
+        for o in (dg_outs[idx], kal_outs[idx]):
+            surge_rds.append(
+                SnapshotReading(
+                    outcome_id=o.id,
+                    captured_at=surge_ts,
+                    valid_until=surge_ts + timedelta(hours=36),
+                    probability=p,
+                    yes_bid=max(0.001, p - 0.005) if o is kal_outs[idx] else None,
+                    yes_ask=min(0.999, p + 0.005) if o is kal_outs[idx] else None,
+                )
+            )
+
+    all_dual_rds = [*anchor_rds, *surge_rds]
+
+    async def fake_pg_loader_dual(*args, **kwargs):
+        fn = kwargs["finished_select_drawn_fn"]
+        a_ats_out = kwargs["anchor_eval_ats_out"]
+        a_rds_out = kwargs["anchor_readings_out"]
+        a_ats_out[:] = list(anchor_times)
+        a_rds_out.extend(anchor_rds)
+        sel_drawn, _sel_rest = fn(anchor_times, a_rds_out)
+        drawn_set = set(sel_drawn)
+        return [r for r in all_dual_rds if r.outcome_id in drawn_set], anchor_times[0] - timedelta(minutes=5)
+
+    reset_timeline_cache_for_tests()
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf_dual)
+    monkeypatch.setattr(golf_route, "_is_postgresql_session", lambda _db: True)
+    monkeypatch.setattr(golf_route, "_load_golf_timeline_snapshots_pg", fake_pg_loader_dual)
+    fake_db_dual = _FakeAsyncDB([m_dual_dg, m_dual_kal], [])
+
+    async def override_db_dual():
+        yield fake_db_dual
+
+    app.dependency_overrides[get_db] = override_db_dual
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r_dual = await ac.get(
+                "/api/golf/tournaments/dual-pin-open/probability-timeline",
+                params={"top": 3, "range": "full"},
+            )
+            assert r_dual.status_code == 200
+            names_dual = [
+                o["name"] for o in r_dual.json()["outcomes"] if o["name"] != "Field"
+            ]
+            assert names_dual == ["Marco Winner", "Zach Contender", "Aaron Alpha"]
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_fast_resolver_reconciles_finished_winner_in_both_completed_and_recent_paths(monkeypatch):
+    """_resolve_timeline_tournament_fast reconciles contaminated winners in both Branch A and Branch B without touching DB rows."""
+    rory_id, matt_id, scott_id = 9101, 9102, 9103
+    o_rory = SimpleNamespace(
+        id=rory_id,
+        market_id=9100,
+        external_id="dg:rory",
+        name="Rory McIlroy",
+        current_probability=0.0,
+        opening_probability=0.065,
+        calibration_probability=0.0,
+        current_american_odds=None,
+        is_winner=False,
+        resolution_source="leaderboard",
+        probability_change_24h=None,
+    )
+    o_matt = SimpleNamespace(
+        id=matt_id,
+        market_id=9100,
+        external_id="dg:matt",
+        name="Matt Fitzpatrick",
+        current_probability=1.0,
+        opening_probability=0.043,
+        calibration_probability=1.0,
+        current_american_odds=None,
+        is_winner=True,
+        resolution_source="leaderboard",
+        probability_change_24h=None,
+    )
+    o_scott = SimpleNamespace(
+        id=scott_id,
+        market_id=9100,
+        external_id="dg:scott",
+        name="Scottie Scheffler",
+        current_probability=0.0,
+        opening_probability=0.118,
+        calibration_probability=0.0,
+        current_american_odds=None,
+        is_winner=False,
+        resolution_source="leaderboard",
+        probability_change_24h=None,
+    )
+    m_masters = SimpleNamespace(
+        id=9100,
+        name="Masters Tournament - Winner",
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        status="resolved",
+        mutually_exclusive=True,
+        market_type="field",
+        commence_time=datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc),
+        resolution_date=datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc),
+        settled_at=datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc),
+        market_metadata={"leaderboard_updated_at": "2026-04-19T22:22:00+00:00"},
+        outcomes=[o_matt, o_scott, o_rory],
+    )
+
+    # Next-year schedule row must NOT clobber the 2026 Masters edition in Branch B.
+    async def fake_schedule():
+        return [
+            {
+                "key": "masters",
+                "name": "Masters Tournament",
+                "start_date": "2027-04-08",
+                "end_date": "2027-04-11",
+                "status": "upcoming",
+                "venue": "Augusta National",
+            }
+        ]
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", fake_schedule)
+
+    in_win_ts = datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc)
+    post_end_ts = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+
+    async def fake_winner_probes(db, outcome_ids, bookmaker, end_window):
+        assert bookmaker == "datagolf_model"
+        assert end_window == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+        return {
+            matt_id: (in_win_ts, 0.0, post_end_ts, 1.0),
+        }
+
+    async def fake_pre_end_readings(db, outcome_ids, bookmaker, end_window):
+        assert bookmaker == "datagolf_model"
+        assert end_window == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+        return {
+            rory_id: (in_win_ts, 1.0),
+            matt_id: (in_win_ts, 0.0),
+            scott_id: (in_win_ts, 0.0),
+        }
+
+    monkeypatch.setattr(golf_route, "_fetch_winner_snapshot_probes", fake_winner_probes)
+    monkeypatch.setattr(golf_route, "_fetch_pre_end_readings", fake_pre_end_readings)
+
+    class _IdentRes:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return self._items
+
+        def scalars(self):
+            return self
+
+        def unique(self):
+            return self
+
+    class _ResolverFakeDB:
+        async def execute(self, stmt, *args, **kwargs):
+            sql = str(stmt)
+            if "SET LOCAL statement_timeout" in sql:
+                return _IdentRes([])
+            if "FROM futures_markets" in sql and "outcomes" not in sql:
+                return _IdentRes([m_masters])
+            return _IdentRes([m_masters])
+
+    async def _never_disconnected():
+        return False
+
+    # Branch B: completed (>7d after settled_at/resolution_date)
+    stmt_b: list = []
+    tourn_b, preloaded_b, from_comp_b = await golf_route._resolve_timeline_tournament_fast(
+        "the-masters",
+        _ResolverFakeDB(),
+        now=datetime(2026, 11, 29, 20, 0, tzinfo=timezone.utc),
+        deadline_mono=time.monotonic() + 10.0,
+        is_disconnected=_never_disconnected,
+        stmt_log=stmt_b,
+        active_stmt={},
+    )
+    assert tourn_b is not None
+    assert from_comp_b is True
+    assert tourn_b["champion"] == "Rory McIlroy"
+    by_name_b = {g["name"]: g for g in tourn_b["_all_golfers"]}
+    assert by_name_b["Rory McIlroy"]["probability"] == 1.0
+    assert by_name_b["Rory McIlroy"]["is_winner"] is True
+    assert by_name_b["Matt Fitzpatrick"]["probability"] == 0.0
+    assert by_name_b["Matt Fitzpatrick"]["is_winner"] is False
+    # Stored ORM row remains untouched
+    assert o_matt.is_winner is True
+    assert preloaded_b[9100] is m_masters
+
+    # Branch A: within open/recent 1-day post-end window with matching current-year schedule
+    async def fake_current_schedule():
+        return [
+            {
+                "key": "masters",
+                "name": "Masters Tournament",
+                "start_date": "2026-04-09",
+                "end_date": "2026-04-12",
+                "status": "completed",
+                "venue": "Augusta National",
+            }
+        ]
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", fake_current_schedule)
+    stmt_a: list = []
+    tourn_a, _, from_comp_a = await golf_route._resolve_timeline_tournament_fast(
+        "the-masters",
+        _ResolverFakeDB(),
+        now=datetime(2026, 4, 13, 12, 0, tzinfo=timezone.utc),
+        deadline_mono=time.monotonic() + 10.0,
+        is_disconnected=_never_disconnected,
+        stmt_log=stmt_a,
+        active_stmt={},
+    )
+    assert tourn_a is not None
+    assert from_comp_a is False
+    assert tourn_a["champion"] == "Rory McIlroy"
+    by_name_a = {g["name"]: g for g in tourn_a["_all_golfers"]}
+    assert by_name_a["Rory McIlroy"]["probability"] == 1.0
+    assert by_name_a["Matt Fitzpatrick"]["probability"] == 0.0
+    assert o_matt.is_winner is True
+
 
 
 
