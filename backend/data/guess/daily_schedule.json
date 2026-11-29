@@ -542,16 +542,16 @@
             "id": "e5",
             "kind": "side",
             "topic": "Sports",
-            "emoji": "🤼",
+            "emoji": "☘️",
             "extras": [
-              "🏆",
-              "📹"
+              "🏀",
+              "🏆"
             ],
-            "prompt": "Logan Paul holds a WWE championship belt at some point in 2026",
-            "short": "Logan Paul wins WWE gold",
-            "context": "Logan Paul started on YouTube and wrestles in WWE now. The year has about a month left.",
+            "prompt": "The Boston Celtics reach the NBA Cup championship game",
+            "short": "Celtics reach the Cup final",
+            "context": "Boston got in as the East wild card. It plays at top-seeded Detroit on December 5, then needs one more win.",
             "source": {
-              "market_id": 58945765,
+              "market_id": 70159083,
               "outcome_name": "Yes"
             }
           }
@@ -691,18 +691,18 @@
             "id": "h1",
             "kind": "chance",
             "topic": "Sports",
-            "emoji": "🐅",
+            "emoji": "📺",
             "extras": [
-              "⛳",
-              "📅"
+              "🐐",
+              "🏈"
             ],
-            "prompt": "Tiger Woods plays a PGA Tour event before the year ends",
-            "short": "Tiger plays this year",
-            "context": "The year has about a month left, and the PGA Tour is nearly done until January.",
-            "roastHigh": "{n} said {g}%. {n} {has} not looked at a calendar. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} right that it is close to zero. The world says {w}%.",
+            "prompt": "Tom Brady appears in a commercial during the next Super Bowl",
+            "short": "Brady in a Super Bowl ad",
+            "context": "Brady was in a Super Bowl commercial last February, with Ben Affleck. The next game is in February.",
+            "roastHigh": "{n} said {g}%. {n} think{s} Brady never says no to a camera. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {has} not watched many commercials lately. The world says {w}%.",
             "source": {
-              "market_id": 16631596,
+              "market_id": 70244993,
               "outcome_name": "Yes"
             }
           },
