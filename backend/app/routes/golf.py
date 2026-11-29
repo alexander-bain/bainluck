@@ -5839,6 +5839,8 @@ def _resolve_golf_timeline_commence_dt(
     if sched_l == "upcoming" and not is_completed:
         if start_dt is not None and start_dt > now:
             return start_dt
+        if comm_dt is not None and comm_dt <= now:
+            return None
 
     if start_dt is not None:
         if comm_dt is not None and comm_dt.date() == start_dt.date():
@@ -6821,7 +6823,8 @@ async def _resolve_timeline_tournament_fast(
                         try:
                             tourn_by_commence.append((datetime.fromisoformat(ct_str), t["key"]))
                         except (ValueError, TypeError):
-                            pass
+                            # Skip malformed commence_time strings when indexing H2H fallback dates.
+                            continue
                 h2h_by_tourn: dict[str, list[dict]] = defaultdict(list)
                 for hm in h2h_raw:
                     tk = _route_h2h_to_tournament(hm, golfer_to_tourns, tourn_by_commence, schedule)
@@ -7558,6 +7561,7 @@ async def get_golf_tournament_probability_timeline(
         )
         cb_copy = get_closed_bucket_cache(cb_key) if cb_key is not None else None
         build_stats: dict[str, int] = {}
+        anchor_divisor_totals: list[float] = []
 
         stage = "python_build"
         if await _is_disconnected():
@@ -7585,6 +7589,9 @@ async def get_golf_tournament_probability_timeline(
                     max_reading_age=PREGAME_READING_MAX_AGE,
                 )
                 if anchors:
+                    anchor_divisor_totals[:] = [
+                        float(a.total_divisor_mass) for a in anchors
+                    ]
                     evaluator_drawn = prepare_golf_timeline_evaluator(
                         tk,
                         mkts,
@@ -7685,10 +7692,16 @@ async def get_golf_tournament_probability_timeline(
             put_closed_bucket_cache(cb_key, cb_copy)
         sql_ms = sum(float(ms) for _, _, ms in stmt_log)
         _, stmts_str = _format_stmt_log(stmt_log)
+        anchor_total_str = (
+            f"{min(anchor_divisor_totals):.4f}..{max(anchor_divisor_totals):.4f}"
+            f"({len(anchor_divisor_totals)})"
+            if anchor_divisor_totals
+            else "none"
+        )
         logger.info(
             "Golf blended timeline built slug=%s range=%s hours=%d completed=%s "
             "outcomes=%d/%d buckets=%d points=%d bucket_s=%s evaluated=%d reused=%d "
-            "rows=%d sql_ms=%.1f elapsed_ms=%.1f total_ms=%.1f stmts=%s",
+            "rows=%d sql_ms=%.1f elapsed_ms=%.1f total_ms=%.1f anchor_total=%s stmts=%s",
             safe_slug,
             safe_range,
             hours,
@@ -7704,6 +7717,7 @@ async def get_golf_tournament_probability_timeline(
             sql_ms,
             elapsed_ms,
             (time.monotonic() - req_t0) * 1000.0,
+            anchor_total_str,
             stmts_str,
         )
         return payload, is_live, is_completed

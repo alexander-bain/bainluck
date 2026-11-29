@@ -202,6 +202,7 @@ async def _vacuum_analyze_current_schema(db: AsyncSession) -> None:
     """Run ``VACUUM ANALYZE futures_odds_snapshots`` outside any SA transaction."""
     assert DB_URL
     schema_name = (await db.execute(text("SELECT current_schema()"))).scalar_one()
+    await db.commit()
     v_conn = await asyncpg.connect(_raw_pg_url(DB_URL))
     try:
         schema_q = str(schema_name).replace('"', '""')
@@ -217,6 +218,7 @@ async def _seed_rows(
 ) -> None:
     if not rows:
         return
+    await db.execute(text("SET LOCAL synchronous_commit = on"))
     await db.execute(
         text(
             """
@@ -1087,12 +1089,15 @@ async def test_pg_large_field_drawn_only_and_anchors_match_oracle_with_sunday_su
                 anchor_readings_out=anchor_readings,
             )
 
+    assert len(all_ids) > golf_route.GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT
     stmt_names = [s[0] for s in stmt_log]
     assert "latest" in stmt_names
     assert "first" in stmt_names
     assert "probe_anchors" in stmt_names
     assert any(n.startswith("probe_play") for n in stmt_names)
-    assert len(anchor_eval_ats) <= GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT
+    assert len(anchor_eval_ats) == GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
+    assert drawn_readings and {r.outcome_id for r in drawn_readings}.issubset(set(drawn_ids))
+    assert anchor_readings and {r.outcome_id for r in anchor_readings}.issubset(set(rest_ids))
 
     eval_oracle = golf_route.prepare_golf_timeline_evaluator("rsm_classic", markets)
     res_oracle = build_golf_blended_timeline(
@@ -1171,12 +1176,22 @@ async def test_pg_ryder_cup_excludes_captain_markets_and_uses_start_date():
 
     m_win = _market(4201, "kalshi", "KXRYDER-27", [winner_eu, winner_us, winner_tie], name="2027 Ryder Cup Winner")
     m_cap = _market(4202, "kalshi", "KXRYDERCAP-27", [cap_us_1, cap_us_2], name="U.S. Team Captain at 2027 Ryder Cup")
-    for o in m_win.outcomes + m_cap.outcomes:
-        o.market_id = 4201 if o.id < 8010 else 4202
+    side_1 = _outcome(8021, "Scottie Scheffler", 0.35)
+    side_2 = _outcome(8022, "Rory McIlroy", 0.35)
+    side_3 = _outcome(8023, "Jon Rahm", 0.30)
+    m_side = _market(4203, "kalshi", "KXRYDERLEAD-27", [side_1, side_2, side_3], name="2027 Ryder Cup Top Point Scorer")
+    assert golf_route._NON_WINNER_MARKET_RE.search(m_side.name) is None
+    for o in m_win.outcomes:
+        o.market_id = 4201
+    for o in m_cap.outcomes:
+        o.market_id = 4202
+    for o in m_side.outcomes:
+        o.market_id = 4203
     m_win.status = "open"
     m_cap.status = "open"
+    m_side.status = "open"
 
-    detached = [detach_winner_market(m_win), detach_winner_market(m_cap)]
+    detached = [detach_winner_market(m_win), detach_winner_market(m_cap), detach_winner_market(m_side)]
     active = golf_route._active_timeline_markets("ryder_cup", detached)
     eligible_ids = [int(o.id) for m in active for o in m.outcomes]
     assert set(eligible_ids) == {8001, 8002, 8003}

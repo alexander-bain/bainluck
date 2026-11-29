@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,7 @@ from app.utils import request_cache
 from app.utils.golf_blended_timeline import (
     GOLF_TIMELINE_CACHE_TTL_COMPLETED_S,
     GOLF_TIMELINE_CACHE_TTL_IDLE_S,
+    GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
     GOLF_TIMELINE_FULL_MAX_DAYS,
     GOLF_TIMELINE_FULL_MAX_HOURS,
     GOLF_TIMELINE_MAX_BUCKETS,
@@ -34,6 +36,7 @@ from app.utils.golf_blended_timeline import (
     detach_winner_market,
     get_or_build_cached_timeline,
     history_fetch_floor,
+    pick_anchor_eval_times,
     plan_probe_eval_times,
     reset_timeline_cache_for_tests,
     resolve_timeline_window_bounds,
@@ -1768,6 +1771,39 @@ def test_resolve_golf_timeline_commence_dt_ignores_stale_listing_date():
     )
     assert resolved == datetime(2027, 9, 17, 0, 0, tzinfo=timezone.utc)
 
+    # Upcoming tournament without start_date ignores an older market listing commence_time.
+    upcoming_no_start = {
+        "start_date": None,
+        "commence_time": "2026-08-28T00:00:00+00:00",
+        "schedule_status": "upcoming",
+    }
+    assert (
+        golf_route._resolve_golf_timeline_commence_dt(
+            upcoming_no_start, now=now, is_completed=False
+        )
+        is None
+    )
+
+    # Upcoming tournament with future start_date returns future start_date even with stale listing date.
+    upcoming_future = {
+        "start_date": "2027-09-17",
+        "commence_time": "2026-08-28T00:00:00+00:00",
+        "schedule_status": "upcoming",
+    }
+    assert golf_route._resolve_golf_timeline_commence_dt(
+        upcoming_future, now=now, is_completed=False
+    ) == datetime(2027, 9, 17, 0, 0, tzinfo=timezone.utc)
+
+    # Upcoming tournament on tee-off day preserves later tee-off commence_time.
+    upcoming_today = {
+        "start_date": "2026-11-28",
+        "commence_time": "2026-11-28T23:00:00+00:00",
+        "schedule_status": "upcoming",
+    }
+    assert golf_route._resolve_golf_timeline_commence_dt(
+        upcoming_today, now=now, is_completed=False
+    ) == datetime(2026, 11, 28, 23, 0, tzinfo=timezone.utc)
+
     # Same-day tee-off preserves sub-day commence_time.
     masters = {
         "start_date": "2026-04-09",
@@ -1802,9 +1838,26 @@ def test_active_timeline_markets_excludes_ryder_cup_captain_and_props():
         [_outcome("Yes", 0.25), _outcome("No", 0.75)],
         name="Ryder Cup Individual Binary",
     )
+    m_side = _market(
+        7004,
+        "kalshi",
+        "KXRYDERLEAD-27",
+        [
+            _outcome("Scottie Scheffler", 0.35),
+            _outcome("Rory McIlroy", 0.35),
+            _outcome("Jon Rahm", 0.30),
+        ],
+        name="2027 Ryder Cup Top Point Scorer",
+    )
+    assert golf_route._NON_WINNER_MARKET_RE.search(m_side.name) is None
     active = golf_route._active_timeline_markets(
         "ryder_cup",
-        [detach_winner_market(m_team), detach_winner_market(m_cap), detach_winner_market(m_bin)],
+        [
+            detach_winner_market(m_team),
+            detach_winner_market(m_cap),
+            detach_winner_market(m_bin),
+            detach_winner_market(m_side),
+        ],
     )
     assert [m.id for m in active] == [7001]
 
@@ -2037,6 +2090,7 @@ async def test_route_logs_per_statement_telemetry_on_built_aborted_and_timeout(m
             built_msgs = [r.message for r in caplog.records if "Golf blended timeline built" in r.message]
             assert built_msgs
             assert "sql_ms=" in built_msgs[-1]
+            assert "anchor_total=none" in built_msgs[-1]
             assert "stmts=load_markets:1/" in built_msgs[-1]
             assert ",latest:1/4.2ms,first:1/3.1ms,probe_play:3/7.5ms" in built_msgs[-1]
 
@@ -2129,5 +2183,260 @@ def test_select_drawn_outcome_ids_initial_matching_is_strict():
         "Player 099 Lastname",
         "Scottie Scheffler",
     }
+
+
+def test_golf_timeline_budget_and_threshold_constants_pinned():
+    assert golf_route.GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS == 5000
+    assert golf_route.GOLF_TIMELINE_BUILD_BUDGET_S == 10.0
+    assert golf_route.GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT == 45
+    assert golf_route.GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
+
+
+@pytest.mark.asyncio
+async def test_route_ryder_cup_filters_non_team_winner_markets_and_ignores_stale_listing_date(
+    monkeypatch,
+):
+    m_team = _market(
+        7401,
+        "kalshi",
+        "KXRYDER-27",
+        [_outcome("Team Europe", 0.56), _outcome("Team USA", 0.40), _outcome("Tie", 0.04)],
+        name="2027 Ryder Cup Winner",
+    )
+    m_cap = _market(
+        7402,
+        "kalshi",
+        "KXRYDERCAP-27",
+        [_outcome("Tiger Woods", 0.60), _outcome("Webb Simpson", 0.40)],
+        name="U.S. Team Captain at 2027 Ryder Cup",
+    )
+    m_side = _market(
+        7403,
+        "kalshi",
+        "KXRYDERLEAD-27",
+        [
+            _outcome("Scottie Scheffler", 0.35),
+            _outcome("Rory McIlroy", 0.35),
+            _outcome("Jon Rahm", 0.30),
+        ],
+        name="2027 Ryder Cup Top Point Scorer",
+    )
+    assert golf_route._NON_WINNER_MARKET_RE.search(m_side.name) is None
+
+    tourn_entry = golf_route._build_one_tournament("ryder_cup", [m_team], {})
+    assert tourn_entry is not None
+    tourn_entry["slug"] = "ryder-cup"
+    tourn_entry["market_ids"] = [m_team.id, m_cap.id, m_side.id]
+    tourn_entry["schedule_status"] = "upcoming"
+    tourn_entry["start_date"] = None
+    tourn_entry["commence_time"] = "2026-08-28T00:00:00+00:00"
+
+    async def fake_get_golf(db=None):
+        return {"tournaments": [tourn_entry]}
+
+    now = datetime.now(timezone.utc)
+    team_snaps = [
+        SnapshotReading(
+            o.id,
+            now - timedelta(minutes=15),
+            now + timedelta(hours=2),
+            o.current_probability,
+            o.current_yes_bid,
+            o.current_yes_ask,
+        )
+        for o in m_team.outcomes
+    ]
+    captured: dict = {}
+
+    async def fake_pg_loader(*args, **kwargs):
+        captured["outcome_ids"] = list(kwargs["outcome_ids"])
+        captured["commence_dt"] = kwargs["commence_dt"]
+        stmt_log = kwargs.get("stmt_log")
+        if stmt_log is not None:
+            stmt_log.append(("first", 1, 2.0))
+            stmt_log.append(("probe_pre", len(team_snaps), 4.0))
+        return team_snaps, team_snaps[0].captured_at
+
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf)
+    monkeypatch.setattr(golf_route, "_is_postgresql_session", lambda _db: True)
+    monkeypatch.setattr(golf_route, "_load_golf_timeline_snapshots_pg", fake_pg_loader)
+
+    fake_db = _FakeAsyncDB([m_team, m_cap, m_side], [])
+
+    async def override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = override_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r = await ac.get("/api/golf/tournaments/ryder-cup/probability-timeline?range=full")
+            assert r.status_code == 200
+            body = r.json()
+            assert len(body["timeline"]) >= 1
+            assert set(captured["outcome_ids"]) == {o.id for o in m_team.outcomes}
+            assert captured["commence_dt"] is None
+            first_outcomes = body["timeline"][0]["outcomes"]
+            assert "Team Europe" in first_outcomes or "Team USA" in first_outcomes
+            assert "Scottie Scheffler" not in first_outcomes
+            assert "Tiger Woods" not in first_outcomes
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_route_large_155_golfer_field_probes_only_drawn_outcomes_and_six_anchors(
+    monkeypatch, caplog
+):
+    weights = [1.0 / ((i + 1) ** 0.85) for i in range(155)]
+    tot_w = sum(weights)
+    dg_outs = []
+    kal_outs = []
+    current_golfers = []
+    for i in range(155):
+        name = f"Golfer Field {i + 1:03d}"
+        end_p = 0.78 if i == 0 else (0.12 if i == 1 else (0.04 if i == 2 else 0.06 / 152))
+        dg_outs.append(_outcome(name, round(end_p, 6)))
+        kal_outs.append(
+            _outcome(
+                name,
+                round(end_p, 6),
+                bid=round(max(0.01, end_p - 0.01), 4),
+                ask=round(min(0.99, end_p + 0.01), 4),
+            )
+        )
+        current_golfers.append({"name": name, "probability": round(end_p, 6)})
+
+    m_dg = _market(7501, "datagolf", "datagolf:pga:rsm:win", dg_outs, name="The RSM Classic Winner")
+    m_kal = _market(7502, "kalshi", "KXRSM-26", kal_outs, name="The RSM Classic Winner")
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    commence = now - timedelta(days=5)
+
+    tourn_entry = {
+        "key": "rsm_classic",
+        "name": "The RSM Classic",
+        "slug": "the-rsm-classic",
+        "market_ids": [7501, 7502],
+        "market_sources": ["datagolf", "kalshi"],
+        "golfers": current_golfers[:50],
+        "_all_golfers": current_golfers,
+        "schedule_status": "completed",
+        "start_date": commence.date().isoformat(),
+        "commence_time": commence.isoformat(),
+    }
+
+    async def fake_get_golf(db=None):
+        return {"tournaments": [tourn_entry]}
+
+    drawn_ids_expected, rest_ids_expected = select_drawn_outcome_ids(
+        [detach_winner_market(m_dg), detach_winner_market(m_kal)],
+        current_golfers,
+        top=20,
+        match_key_fn=golf_route._match_key,
+        is_team_side_fn=golf_route.is_team_side_name,
+        canonical_team_fn=golf_route.canonical_team_side_name,
+        is_prop_outcome_fn=golf_route.is_prop_outcome,
+    )
+    drawn_set = set(drawn_ids_expected)
+
+    eval_candidates = [commence - timedelta(hours=24) + timedelta(hours=2 * k) for k in range(52)]
+    anchor_times = pick_anchor_eval_times(
+        eval_candidates, play_start=commence, count=GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT
+    )
+    assert len(anchor_times) == 6
+
+    early_ts = anchor_times[0] - timedelta(minutes=10)
+    mid_ts = commence - timedelta(minutes=10)
+    late_ts = anchor_times[-1] - timedelta(minutes=10)
+
+    drawn_readings: list[SnapshotReading] = []
+    rest_readings: list[SnapshotReading] = []
+    for ts, tail_scale in ((early_ts, 1.12), (mid_ts, 0.95), (late_ts, 0.25)):
+        frac = 0.0 if ts == early_ts else (0.4 if ts == mid_ts else 1.0)
+        for i in range(155):
+            base_p = weights[i] / tot_w
+            p = (
+                round(base_p * (1.0 - frac) + (0.78 if i == 0 else (0.12 if i == 1 else 0.04)) * frac, 6)
+                if i < 3
+                else round(max(0.0005, base_p * tail_scale), 6)
+            )
+            for out, bk in ((dg_outs[i], "datagolf"), (kal_outs[i], "kalshi")):
+                p_bk = round(min(0.95, p * (1.03 if bk == "kalshi" else 1.0)), 6)
+                snap = SnapshotReading(
+                    outcome_id=out.id,
+                    captured_at=ts,
+                    valid_until=ts + timedelta(hours=36),
+                    probability=p_bk,
+                    yes_bid=round(max(0.01, p_bk - 0.01), 4) if bk == "kalshi" else None,
+                    yes_ask=round(min(0.99, p_bk + 0.01), 4) if bk == "kalshi" else None,
+                )
+                if out.id in drawn_set:
+                    drawn_readings.append(snap)
+                else:
+                    rest_readings.append(snap)
+
+    captured: dict = {}
+
+    async def fake_pg_loader(*args, **kwargs):
+        captured["outcome_ids"] = list(kwargs["outcome_ids"])
+        captured["drawn_outcome_ids"] = kwargs.get("drawn_outcome_ids")
+        captured["anchor_rest_outcome_ids"] = kwargs.get("anchor_rest_outcome_ids")
+        a_ats_out = kwargs.get("anchor_eval_ats_out")
+        a_rds_out = kwargs.get("anchor_readings_out")
+        if a_ats_out is not None and a_rds_out is not None:
+            a_ats_out[:] = list(anchor_times)
+            a_rds_out.extend(rest_readings)
+        captured["anchor_eval_ats_out"] = list(a_ats_out or [])
+        stmt_log = kwargs.get("stmt_log")
+        if stmt_log is not None:
+            stmt_log.append(("latest", 1, 2.0))
+            stmt_log.append(("first", 1, 2.0))
+            stmt_log.append(("probe_play", len(drawn_readings), 5.0))
+            stmt_log.append(("probe_anchors", len(rest_readings), 6.0))
+        if kwargs.get("drawn_outcome_ids") is None:
+            return [*drawn_readings, *rest_readings], early_ts
+        return list(drawn_readings), early_ts
+
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf)
+    monkeypatch.setattr(golf_route, "_is_postgresql_session", lambda _db: True)
+    monkeypatch.setattr(golf_route, "_load_golf_timeline_snapshots_pg", fake_pg_loader)
+
+    fake_db = _FakeAsyncDB([m_dg, m_kal], [])
+
+    async def override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = override_db
+    caplog.set_level(logging.INFO, logger=golf_route.__name__)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            caplog.clear()
+            r = await ac.get(
+                "/api/golf/tournaments/the-rsm-classic/probability-timeline",
+                params={"top": 20, "range": "full"},
+            )
+            assert r.status_code == 200
+            body = r.json()
+            assert len(body["timeline"]) >= 1
+            assert len(captured["outcome_ids"]) == 310
+            assert captured["drawn_outcome_ids"] is not None
+            assert len(captured["drawn_outcome_ids"]) == len(drawn_ids_expected) == 40
+            assert captured["anchor_rest_outcome_ids"] is not None
+            assert len(captured["anchor_rest_outcome_ids"]) == len(rest_ids_expected) == 270
+            assert len(captured["anchor_eval_ats_out"]) == 6
+
+            built_msgs = [
+                rec.message
+                for rec in caplog.records
+                if "Golf blended timeline built" in rec.message
+            ]
+            assert built_msgs
+            msg = built_msgs[-1]
+            assert "outcomes=40/310" in msg
+            m_anc = re.search(r"anchor_total=(\d+\.\d+)\.\.(\d+\.\d+)\(6\)", msg)
+            assert m_anc is not None, msg
+            assert 0.95 <= float(m_anc.group(1)) < float(m_anc.group(2)) <= 1.50
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
 
 
