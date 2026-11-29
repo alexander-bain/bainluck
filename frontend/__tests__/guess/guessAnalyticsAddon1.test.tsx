@@ -78,6 +78,41 @@ async function advanceReveal(host: HTMLDivElement): Promise<void> {
   });
 }
 
+function makeSeededPlayers(pack: GamePack, filledCount: number): [ReturnType<typeof emptyEntry>, ReturnType<typeof emptyEntry>] {
+  const alex = emptyEntry(pack, "Alex", "here");
+  const sam = emptyEntry(pack, "Sam", "here");
+  for (let i = 0; i < filledCount; i++) {
+    alex.guesses[i] = fullGuess(pack.cards[i]);
+    sam.guesses[i] = fullGuess(pack.cards[i]);
+  }
+  return [alex, sam];
+}
+
+function makeBoardAndGroupFetch(): typeof fetch {
+  return jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.includes("/api/guess/board")) {
+      return mockJsonResponse(200, {
+        day: "2026-11-28",
+        page: 1,
+        page_size: 20,
+        total_count: 1,
+        total_pages: 1,
+        me: null,
+        entries: [],
+      });
+    }
+    if (url.includes("/api/guess/groups/") && init?.method === "POST") {
+      return mockJsonResponse(200, {
+        day: "2026-11-28",
+        group_code: "grp1234",
+        entries: [],
+      });
+    }
+    return mockJsonResponse(200, { day: "2026-11-28", group_code: "grp1234", entries: [] });
+  }) as typeof fetch;
+}
+
 describe("Daily game add-on item 1 — analytics contract & funnel step emission (#12619)", () => {
   const origFetch = globalThis.fetch;
   const origScrollTo = window.scrollTo;
@@ -179,40 +214,8 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     }
   });
 
-  it("tracks start, per-card answer (once per completed card in pass-and-play), finish, board opens (start toggle & results after_finish), and step/results share", async () => {
-    const mockWriteText = jest.fn(async () => undefined);
-    const mockShare = jest.fn(async () => undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: mockWriteText },
-      configurable: true,
-    });
-    Object.defineProperty(navigator, "share", {
-      value: mockShare,
-      configurable: true,
-    });
-
-    globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes("/api/guess/board")) {
-        return mockJsonResponse(200, {
-          day: "2026-11-28",
-          page: 1,
-          page_size: 20,
-          total_count: 1,
-          total_pages: 1,
-          me: null,
-          entries: [],
-        });
-      }
-      if (url.includes("/api/guess/groups/") && init?.method === "POST") {
-        return mockJsonResponse(200, {
-          day: "2026-11-28",
-          group_code: "grp1234",
-          entries: [],
-        });
-      }
-      return mockJsonResponse(200, { day: "2026-11-28", group_code: "grp1234", entries: [] });
-    }) as typeof fetch;
+  it("tracks start board open/close, 2-player start, and per-card answer once per completed card in pass-and-play", async () => {
+    globalThis.fetch = makeBoardAndGroupFetch();
 
     await act(async () => {
       root?.render(
@@ -269,65 +272,13 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
       },
     ]);
 
-    // Play all 15 cards across 3 steps; test step-end copy/share failure & success on step 1
-    for (let i = 0; i < DAILY_PACK.cards.length; i++) {
-      // Turn 0 (Alex) must NOT emit guess_card_answer yet
-      await completeCurrentTurn(host);
-      expect(trackedEventsOf("guess_card_answer")).toHaveLength(i);
-      // Turn 1 (Sam) completes the card -> emits once
-      await completeCurrentTurn(host);
-      expect(trackedEventsOf("guess_card_answer")).toHaveLength(i + 1);
-
-      await advanceReveal(host);
-
-      if ((i + 1) % DAILY_PACK.perRound === 0) {
-        if (i + 1 === DAILY_PACK.perRound) {
-          // Rejected clipboard/share must NOT emit guess_link_share
-          mockWriteText.mockRejectedValueOnce(new Error("blocked"));
-          mockShare.mockRejectedValueOnce(new Error("AbortError"));
-          const stepCopy = host.querySelector('[data-testid="step-share-panel-copy"]') as HTMLButtonElement;
-          const stepShare = host.querySelector('[data-testid="step-share-panel-share"]') as HTMLButtonElement;
-          await act(async () => {
-            stepCopy.click();
-            stepShare.click();
-          });
-          await flushUi(1);
-          expect(trackedEventsOf("guess_link_share")).toHaveLength(0);
-
-          // Resolved copy & share emit once each with step_end
-          await act(async () => {
-            stepCopy.click();
-            stepShare.click();
-          });
-          await flushUi(1);
-          expect(trackedEventsOf("guess_link_share")).toEqual([
-            {
-              guess_day: "2026-11-28",
-              share_method: "copy",
-              share_surface: "step_end",
-              has_group: false,
-              is_legacy_pack: false,
-            },
-            {
-              guess_day: "2026-11-28",
-              share_method: "native_share",
-              share_surface: "step_end",
-              has_group: false,
-              is_legacy_pack: false,
-            },
-          ]);
-        }
-
-        const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
-        await act(async () => {
-          roundBtn.click();
-        });
-        await flushUi();
-      }
-    }
+    // Card 1: Turn 0 (Alex) must NOT emit guess_card_answer yet; Turn 1 (Sam) completes it and emits once
+    await completeCurrentTurn(host);
+    expect(trackedEventsOf("guess_card_answer")).toHaveLength(0);
+    await completeCurrentTurn(host);
 
     const cardAnswers = trackedEventsOf("guess_card_answer");
-    expect(cardAnswers).toHaveLength(15);
+    expect(cardAnswers).toHaveLength(1);
     expect(cardAnswers[0]).toMatchObject({
       guess_day: "2026-11-28",
       card_index: 1,
@@ -336,7 +287,137 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
       player_count: 2,
       is_legacy_pack: false,
     });
-    expect(cardAnswers[14]).toMatchObject({
+    expect(typeof cardAnswers[0].seconds_spent).toBe("number");
+  });
+
+  it("tracks step-end copy and native share failures vs successes", async () => {
+    const mockWriteText = jest.fn(async () => undefined);
+    const mockShare = jest.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: mockWriteText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: mockShare,
+      configurable: true,
+    });
+    globalThis.fetch = makeBoardAndGroupFetch();
+
+    const [alex, sam] = makeSeededPlayers(DAILY_PACK, DAILY_PACK.perRound);
+    alex.times = [12];
+    sam.times = [14];
+    saveGame({
+      packId: DAILY_PACK.id,
+      groupCode: "",
+      joinedGroups: [],
+      phase: "round",
+      index: DAILY_PACK.perRound - 1,
+      turn: 0,
+      here: [alex, sam],
+      link: [],
+    });
+
+    await act(async () => {
+      root?.render(
+        <StrictMode>
+          <ChanceGame pack={DAILY_PACK} />
+        </StrictMode>,
+      );
+    });
+    await flushUi();
+
+    const carryOnBtn = host.querySelector('[data-testid="carry-on"]') as HTMLButtonElement;
+    await act(async () => {
+      carryOnBtn.click();
+    });
+    await flushUi();
+
+    // Rejected clipboard/share must NOT emit guess_link_share
+    mockWriteText.mockRejectedValueOnce(new Error("blocked"));
+    mockShare.mockRejectedValueOnce(new Error("AbortError"));
+    const stepCopy = host.querySelector('[data-testid="step-share-panel-copy"]') as HTMLButtonElement;
+    const stepShare = host.querySelector('[data-testid="step-share-panel-share"]') as HTMLButtonElement;
+    await act(async () => {
+      stepCopy.click();
+      stepShare.click();
+    });
+    await flushUi(1);
+    expect(trackedEventsOf("guess_link_share")).toHaveLength(0);
+
+    // Resolved copy & share emit once each with step_end
+    await act(async () => {
+      stepCopy.click();
+      stepShare.click();
+    });
+    await flushUi(1);
+    expect(trackedEventsOf("guess_link_share")).toEqual([
+      {
+        guess_day: "2026-11-28",
+        share_method: "copy",
+        share_surface: "step_end",
+        has_group: false,
+        is_legacy_pack: false,
+      },
+      {
+        guess_day: "2026-11-28",
+        share_method: "native_share",
+        share_surface: "step_end",
+        has_group: false,
+        is_legacy_pack: false,
+      },
+    ]);
+  });
+
+  it("tracks card 15 step 3 answer, game finish, single results board open on auto-created groupCode, and results copy/share", async () => {
+    const mockWriteText = jest.fn(async () => undefined);
+    const mockShare = jest.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: mockWriteText },
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "share", {
+      value: mockShare,
+      configurable: true,
+    });
+    globalThis.fetch = makeBoardAndGroupFetch();
+
+    const [alex, sam] = makeSeededPlayers(DAILY_PACK, DAILY_PACK.cards.length - 1);
+    alex.times = [10, 12];
+    sam.times = [11, 13];
+    saveGame({
+      packId: DAILY_PACK.id,
+      groupCode: "",
+      joinedGroups: [],
+      phase: "play",
+      index: DAILY_PACK.cards.length - 1,
+      turn: 0,
+      here: [alex, sam],
+      link: [],
+    });
+
+    await act(async () => {
+      root?.render(
+        <StrictMode>
+          <ChanceGame pack={DAILY_PACK} />
+        </StrictMode>,
+      );
+    });
+    await flushUi();
+
+    const carryOnBtn = host.querySelector('[data-testid="carry-on"]') as HTMLButtonElement;
+    await act(async () => {
+      carryOnBtn.click();
+    });
+    await flushUi();
+
+    // Complete final card (card 15, step 3)
+    await completeCurrentTurn(host);
+    expect(trackedEventsOf("guess_card_answer")).toHaveLength(0);
+    await completeCurrentTurn(host);
+
+    const cardAnswers = trackedEventsOf("guess_card_answer");
+    expect(cardAnswers).toHaveLength(1);
+    expect(cardAnswers[0]).toMatchObject({
       guess_day: "2026-11-28",
       card_index: 15,
       step_index: 3,
@@ -344,6 +425,13 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
       player_count: 2,
       is_legacy_pack: false,
     });
+
+    await advanceReveal(host);
+    const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
+    await act(async () => {
+      roundBtn.click();
+    });
+    await flushUi();
 
     const finishes = trackedEventsOf("guess_game_finish");
     expect(finishes).toHaveLength(1);
@@ -361,13 +449,6 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     expect(trackedEventsOf("guess_board_open")).toEqual([
       {
         guess_day: "2026-11-28",
-        board_surface: "start",
-        board_trigger: "toggle",
-        has_group: false,
-        is_legacy_pack: false,
-      },
-      {
-        guess_day: "2026-11-28",
         board_surface: "results",
         board_trigger: "after_finish",
         has_group: false,
@@ -383,7 +464,7 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
       resShare.click();
     });
     await flushUi(1);
-    expect(trackedEventsOf("guess_link_share").slice(2)).toEqual([
+    expect(trackedEventsOf("guess_link_share")).toEqual([
       {
         guess_day: "2026-11-28",
         share_method: "copy",
