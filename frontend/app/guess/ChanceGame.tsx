@@ -1588,7 +1588,7 @@ export default function ChanceGame({
             <p className="mt-2 text-sm text-text-secondary" data-testid="name-board-notice">
               {isLegacyPack
                 ? "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
-                : `One name to play alone. Add more to pass one phone around. Your name and score go on ${dayPossessive} public board for 30 days. A nickname is fine.`}
+                : `One name to play alone. Add more to pass one phone around. Your name and score stay on ${dayPossessive} public board. A nickname is fine.`}
             </p>
             {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
               <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
