@@ -26931,6 +26931,11 @@ async def get_game_markets(
         # No running loop to refresh behind us — fall through and build, rather
         # than serve stale with nothing coming to replace it.
 
+    if _nuggets_skip_opening_validity.get():
+        response, _, _ = await _build_game_markets(
+            event_id, db, skip_opening_validity=True
+        )
+        return response
     response, source_status, market_ids = await _build_game_markets(event_id, db)
     return await _publish_game_markets(
         event_id, source_status, response, market_ids, db
@@ -27323,9 +27328,17 @@ def _game_player_identity_index(
     return index
 
 
+_nuggets_skip_opening_validity: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_nuggets_skip_opening_validity",
+    default=False,
+)
+
+
 async def _build_game_markets(
     event_id: int,
     db: AsyncSession,
+    *,
+    skip_opening_validity: bool = False,
 ) -> tuple[dict, str, list]:
     """Build the payload from scratch. Returns `(response, status, market_ids)`.
 
@@ -27479,10 +27492,25 @@ async def _build_game_markets(
             # Moneylines ("Winner?") may not get category="game_prop" but DO have
             # game-level tickers like KXMLBGAME, KXNBAGAME, etc.
             from app.utils.sport_keys import KALSHI_TICKER_TO_SPORT_KEY
+            sport_prefixes = sorted(
+                {
+                    p
+                    for p, sk in KALSHI_TICKER_TO_SPORT_KEY.items()
+                    if sk == sport_key
+                },
+                key=len,
+            )
+            minimal_prefixes: list[str] = []
+            for p in sport_prefixes:
+                p_low = p.lower()
+                if not any(
+                    "%" not in q and "_" not in q and p_low.startswith(q.lower())
+                    for q in minimal_prefixes
+                ):
+                    minimal_prefixes.append(p)
             game_ticker_conditions = [
                 FuturesMarket.external_id.ilike(f"{prefix}%")
-                for prefix in KALSHI_TICKER_TO_SPORT_KEY
-                if KALSHI_TICKER_TO_SPORT_KEY[prefix] == sport_key
+                for prefix in minimal_prefixes
             ]
             category_or_ticker = [FuturesMarket.category == "game_prop"]
             if game_ticker_conditions:
@@ -27506,6 +27534,7 @@ async def _build_game_markets(
                     # #12633: New England/Miami also names an MLS fixture.
                     # Parent rescue needs the same sport evidence as unlinked markets.
                     sport_filter,
+                    status_filter,
                     or_(*home_conditions),
                     or_(*away_conditions),
                     FuturesMarket.commence_time.isnot(None),
@@ -27646,8 +27675,34 @@ async def _build_game_markets(
         load_latest_observed_at,
     )
 
+    if event_is_finished or not outcomes:
+        observed_ids = [o.id for o in outcomes]
+    else:
+        observed_ids = []
+        for o in outcomes:
+            if o.current_probability is None:
+                continue
+            if skip_opening_validity:
+                if (getattr(o, "name", None) or "").strip().lower() == "no":
+                    continue
+                bid = getattr(o, "current_yes_bid", None)
+                ask = getattr(o, "current_yes_ask", None)
+                if (
+                    isinstance(bid, (int, float, Decimal))
+                    and isinstance(ask, (int, float, Decimal))
+                    and not isinstance(bid, bool)
+                    and not isinstance(ask, bool)
+                    and float(bid) <= 0.0
+                    and float(ask) >= 0.99
+                ):
+                    continue
+            observed_ids.append(o.id)
+        if not observed_ids:
+            # Preserve #4970 positional mock DB contract when every mock outcome lacks a price.
+            observed_ids = [o.id for o in outcomes]
+
     _observed_at_by_outcome = await load_latest_observed_at(
-        db, [o.id for o in outcomes]
+        db, observed_ids
     )
 
     def _observed(outcome) -> Optional[str]:
@@ -27662,9 +27717,12 @@ async def _build_game_markets(
 
     # Build market_id → market lookup
     market_map = {m.id: m for m in markets}
-    _unsupported_opening_ids = await load_unsupported_opening_ids(
-        db, outcomes, market_map
-    )
+    if skip_opening_validity:
+        _unsupported_opening_ids = set()
+    else:
+        _unsupported_opening_ids = await load_unsupported_opening_ids(
+            db, outcomes, market_map
+        )
 
     def _trusted_opening_prob(outcome) -> Optional[float]:
         """Return opening_probability iff quote/trade-supported (#13511 Item 3)."""
@@ -32923,17 +32981,6 @@ async def _load_fast_nugget_stakes(
     market_by_id = {int(m["id"]): m for m in season_markets}
     season_mids = list(market_by_id.keys())
 
-    outcomes = (
-        await db.execute(
-            select(FuturesOutcome).where(
-                FuturesOutcome.market_id.in_(season_mids),
-                FuturesOutcome.current_probability.isnot(None),
-            )
-        )
-    ).scalars().all()
-    if not outcomes:
-        return empty
-
     ht = by_tid.get(event.home_team_id) if getattr(event, "home_team_id", None) else None
     at = by_tid.get(event.away_team_id) if getattr(event, "away_team_id", None) else None
     home_team_pat, home_all_pat, home_players = _collect_side_match_terms(
@@ -32945,6 +32992,58 @@ async def _load_fast_nugget_stakes(
     player_meta = {**home_players, **away_players}
     home_tid = getattr(event, "home_team_id", None)
     away_tid = getattr(event, "away_team_id", None)
+
+    yes_mids = [
+        mid
+        for mid, mkt in market_by_id.items()
+        if any_pattern_matches_token(mkt["name"], home_team_pat)
+        or any_pattern_matches_token(mkt["name"], away_team_pat)
+    ]
+    match_clauses = []
+    side_tids = [
+        int(t)
+        for t in (home_tid, away_tid)
+        if isinstance(t, int) and not isinstance(t, bool)
+    ]
+    if side_tids:
+        match_clauses.append(FuturesOutcome.team_id.in_(side_tids))
+    if yes_mids:
+        match_clauses.append(
+            and_(
+                FuturesOutcome.market_id.in_(yes_mids),
+                func.lower(FuturesOutcome.name) == "yes",
+            )
+        )
+    name_patterns = _or_group_minimal_patterns(home_all_pat + away_all_pat)
+    for pat in name_patterns:
+        match_clauses.append(
+            FuturesOutcome.name.ilike(f"%{_escape_like(pat)}%", escape="\\")
+        )
+
+    if not match_clauses:
+        return empty
+
+    outcomes = (
+        await db.execute(
+            select(
+                FuturesOutcome.id,
+                FuturesOutcome.market_id,
+                FuturesOutcome.name,
+                FuturesOutcome.team_id,
+                FuturesOutcome.current_probability,
+                FuturesOutcome.current_yes_bid,
+                FuturesOutcome.current_yes_ask,
+                FuturesOutcome.probability_change_24h,
+                FuturesOutcome.last_updated,
+            ).where(
+                FuturesOutcome.market_id.in_(season_mids),
+                FuturesOutcome.current_probability.isnot(None),
+                or_(*match_clauses),
+            )
+        )
+    ).all()
+    if not outcomes:
+        return empty
 
     home_entries: list[dict[str, Any]] = []
     away_entries: list[dict[str, Any]] = []
@@ -33147,6 +33246,31 @@ async def _build_event_nuggets_inner(
         if cached is not None:
             return cached
 
+    sport_key = event.sport.key if getattr(event, "sport", None) else None
+    if is_final:
+        event_info = {
+            "event_id": resolved_id,
+            "home_team": event.home_team_name,
+            "away_team": event.away_team_name,
+            "home_logo": None,
+            "away_logo": None,
+            "sport": sport_key,
+            "sport_name": reader_league_name(event.sport),
+            "status": status_str,
+            "commence_time": event.commence_time.isoformat() if event.commence_time else None,
+        }
+        full_payload = rank_game_nuggets(
+            event_info=event_info,
+            game_markets={},
+            related_futures={},
+            team_progression={},
+            limit=NUGGET_DEFAULT_LIMIT,
+            now=clock_now,
+        )
+        if use_cache:
+            game_nuggets_cache.write(resolved_id, full_payload, is_final=True)
+        return game_nuggets_cache.slice_nuggets_payload(full_payload, clamped_limit)
+
     home_logo: Optional[str] = None
     away_logo: Optional[str] = None
     by_tid: dict[int, Team] = {}
@@ -33174,9 +33298,9 @@ async def _build_event_nuggets_inner(
             )
 
     safe_event_id = getattr(event, "id", None)
-    sport_key = event.sport.key if getattr(event, "sport", None) else None
     build_complete = True
 
+    _skip_token = _nuggets_skip_opening_validity.set(True)
     try:
         game_markets = await get_game_markets(resolved_id, db=db, fresh=False, response=None)
     except HTTPException as exc:
@@ -33192,6 +33316,8 @@ async def _build_event_nuggets_inner(
         logger.warning("nuggets: game_markets read failed for event %s", safe_event_id, exc_info=True)
         game_markets = {}
         build_complete = False
+    finally:
+        _nuggets_skip_opening_validity.reset(_skip_token)
 
     try:
         related_futures = await _load_fast_nugget_stakes(

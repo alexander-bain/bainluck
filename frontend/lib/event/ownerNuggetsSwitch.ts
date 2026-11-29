@@ -118,14 +118,15 @@ export function formatNuggetMovement(
   const claimLower = (nugget.claim || "").toLowerCase();
   if (
     claimLower.includes("since pregame") ||
-    claimLower.includes("in 24h")
+    claimLower.includes("in 24h") ||
+    claimLower.includes("in 24 hours")
   ) {
     return null;
   }
   const absDelta = Math.abs(Math.round(delta));
   if (absDelta === 0) return null;
   const sign = delta > 0 ? "+" : "-";
-  const unit = absDelta === 1 ? "point" : "points";
+  const unit = absDelta === 1 ? "percentage point" : "percentage points";
   const windowLabel =
     nugget.change_since === "pregame" ? "since pregame" : "in 24h";
   return `${sign}${absDelta} ${unit} ${windowLabel}`;

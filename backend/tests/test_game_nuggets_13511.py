@@ -390,7 +390,7 @@ def test_pregame_ignores_opening_probability_and_uses_plain_claims_only() -> Non
     mvp = next(n for n in pre_res["nuggets"] if n["source_market_id"] == 6002)
     assert mvp["change_points"] == 6  # from probability_change_24h, never opening_probability=0.50
     assert mvp["change_since"] == "24h"
-    assert "Moved +6 points in 24h" in mvp["rank_reason"]
+    assert "Moved +6 percentage points in 24h" in mvp["rank_reason"]
 
     # Once game is live: game's own markets use pregame_mark ONLY when pregame_mark_source == "kickoff_pin"
     live_res = rank_game_nuggets(
@@ -402,12 +402,12 @@ def test_pregame_ignores_opening_probability_and_uses_plain_claims_only() -> Non
         now=NOW,
     )
     total_live = next(n for n in live_res["nuggets"] if n["source_market_id"] == 1099)
-    assert total_live["claim"] == "54 or more total points, up 8 points since pregame"
+    assert total_live["claim"] == "54 or more total points, up 8 percentage points since pregame"
     assert total_live["form"] == "pregame_vs_now"
     assert total_live["change_since"] == "pregame"
     assert total_live["pregame_percent"] == 44
     assert total_live["pregame_mark_source"] == "kickoff_pin"
-    assert "Moved +8 points since pregame" in total_live["rank_reason"]
+    assert "Moved +8 percentage points since pregame" in total_live["rank_reason"]
     mvp_live = next(n for n in live_res["nuggets"] if n["source_market_id"] == 6002)
     assert mvp_live["form"] == "history_line"
     assert mvp_live["change_since"] == "24h"
@@ -498,13 +498,15 @@ def test_number_parity_matches_source_surfaces_and_sparse_sport_never_pads() -> 
         source_probs.setdefault(("related_futures", row["market_id"]), []).append(float(row["probability"]))
     prog_probs = {s["probability"] for t in (tp["home_team"], tp["away_team"]) for s in t["stages"]}
 
+    from app.utils.graded_card import rendered_percent
+
     for n in res["nuggets"]:
         if n["source_surface"] == "team_progression":
             assert n["probability"] in prog_probs
         else:
             candidates = source_probs[(n["source_surface"], n["source_market_id"])]
             assert any(n["probability"] == pytest.approx(cp) for cp in candidates)
-        assert n["percent"] == int(round(n["probability"] * 100.0))
+        assert n["percent"] == rendered_percent(n["probability"])
 
     # Sparse EuroLeague fixture with 1 valid total only: never pads!
     sparse = rank_game_nuggets(
@@ -1257,8 +1259,8 @@ def test_round_four_bengals_commanders_fixture_middle_of_ladder_and_named_templa
         now=NOW,
     )
     moved_claims = [n["claim"] for n in moved_res["nuggets"]]
-    assert "68 or more total points, up 12 points since pregame" in moved_claims
-    assert "Jayden Daniels throws 3 or more passing touchdowns, up 7 points in 24 hours" in moved_claims
+    assert "68 or more total points, up 12 percentage points since pregame" in moved_claims
+    assert "Jayden Daniels throws 3 or more passing touchdowns, up 7 percentage points in 24 hours" in moved_claims
     assert all(match_claim_template(c) is not None for c in moved_claims)
 
     # Real-data TD edge cases: drop team-first-TD, keep highest-probability 1st TD scorer only,
