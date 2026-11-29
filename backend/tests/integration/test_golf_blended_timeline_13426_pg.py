@@ -32,14 +32,20 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.models.models import Base, FuturesMarket, FuturesOutcome
 from app.routes import golf as golf_route
 from app.utils.golf_blended_timeline import (
+    GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
     GOLF_TIMELINE_MAX_BUCKETS,
     GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
+    GOLF_TIMELINE_PROBE_BUCKET_CHUNK,
     GolfTimelineAbortedError,
     SnapshotReading,
     build_golf_blended_timeline,
+    detach_winner_market,
+    plan_probe_eval_times,
     resolve_timeline_window_bounds,
+    select_drawn_outcome_ids,
 )
 from scripts.bench_golf_blended_timeline_13426 import BENCH_SCHEMA, run_pg_finished
 
@@ -99,40 +105,42 @@ def _market(mid: int, source: str, ext_id: str, outcomes: list, *, name: str = "
 
 
 @asynccontextmanager
-async def _isolated_pg_schema():
+async def _isolated_pg_schema(*, prob_not_null: bool = True, include_market_tables: bool = False):
     assert DB_URL
     sa_url = _sa_asyncpg_url(DB_URL)
     raw_url = _raw_pg_url(DB_URL)
     schema = f"golf_tl_13426_{uuid.uuid4().hex[:12]}"
+    prob_col = "NUMERIC(7,6) NOT NULL" if prob_not_null else "NUMERIC(7,6) NULL"
 
     conn = await asyncpg.connect(raw_url)
     try:
         await conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         await conn.execute(f"CREATE SCHEMA {schema}")
-        await conn.execute(f"SET search_path TO {schema}")
-        await conn.execute(
-            """
-            CREATE TABLE futures_odds_snapshots (
-                id SERIAL PRIMARY KEY,
-                outcome_id INTEGER NOT NULL,
-                bookmaker VARCHAR(50) NOT NULL,
-                probability NUMERIC(7,6) NULL,
-                american_odds INTEGER NULL,
-                yes_bid NUMERIC(5,4) NULL,
-                yes_ask NUMERIC(5,4) NULL,
-                last_price NUMERIC(5,4) NULL,
-                captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                reading_count INTEGER NOT NULL DEFAULT 1,
-                valid_until TIMESTAMPTZ NULL
+        if not include_market_tables:
+            await conn.execute(f"SET search_path TO {schema}")
+            await conn.execute(
+                f"""
+                CREATE TABLE futures_odds_snapshots (
+                    id SERIAL PRIMARY KEY,
+                    outcome_id INTEGER NOT NULL,
+                    bookmaker VARCHAR(50) NOT NULL,
+                    probability {prob_col},
+                    american_odds INTEGER NULL,
+                    yes_bid NUMERIC(5,4) NULL,
+                    yes_ask NUMERIC(5,4) NULL,
+                    last_price NUMERIC(5,4) NULL,
+                    captured_at TIMESTAMPTZ NULL DEFAULT now(),
+                    reading_count INTEGER NOT NULL DEFAULT 1,
+                    valid_until TIMESTAMPTZ NULL
+                )
+                """
             )
-            """
-        )
-        await conn.execute(
-            "CREATE INDEX idx_fos_outcome_captured ON futures_odds_snapshots (outcome_id, captured_at)"
-        )
-        await conn.execute(
-            "CREATE INDEX ix_futures_odds_snapshots_captured_at ON futures_odds_snapshots (captured_at)"
-        )
+            await conn.execute(
+                "CREATE INDEX idx_fos_outcome_captured ON futures_odds_snapshots (outcome_id, captured_at)"
+            )
+            await conn.execute(
+                "CREATE INDEX ix_futures_odds_snapshots_captured_at ON futures_odds_snapshots (captured_at)"
+            )
     finally:
         await conn.close()
 
@@ -142,6 +150,42 @@ async def _isolated_pg_schema():
         max_overflow=0,
         connect_args={"server_settings": {"search_path": schema}},
     )
+    if include_market_tables:
+        needed_tables = [
+            Base.metadata.tables[t]
+            for t in (
+                "sports",
+                "venues",
+                "events",
+                "teams",
+                "futures_markets",
+                "futures_outcomes",
+                "futures_odds_snapshots",
+            )
+        ]
+        async with engine.begin() as sa_conn:
+            await sa_conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(sync_conn, tables=needed_tables)
+            )
+            await sa_conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_fos_outcome_captured "
+                    "ON futures_odds_snapshots (outcome_id, captured_at)"
+                )
+            )
+            await sa_conn.execute(
+                text(
+                    "ALTER TABLE futures_odds_snapshots "
+                    "ALTER COLUMN captured_at DROP NOT NULL"
+                )
+            )
+            if not prob_not_null:
+                await sa_conn.execute(
+                    text(
+                        "ALTER TABLE futures_odds_snapshots "
+                        "ALTER COLUMN probability DROP NOT NULL"
+                    )
+                )
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     try:
         yield session_factory
@@ -154,9 +198,27 @@ async def _isolated_pg_schema():
             await drop_conn.close()
 
 
-async def _seed_rows(db: AsyncSession, rows: list[tuple[int, str, float | None, float | None, float | None, datetime, datetime | None]]) -> None:
+async def _vacuum_analyze_current_schema(db: AsyncSession) -> None:
+    """Run ``VACUUM ANALYZE futures_odds_snapshots`` outside any SA transaction."""
+    assert DB_URL
+    schema_name = (await db.execute(text("SELECT current_schema()"))).scalar_one()
+    await db.commit()
+    v_conn = await asyncpg.connect(_raw_pg_url(DB_URL))
+    try:
+        schema_q = str(schema_name).replace('"', '""')
+        await v_conn.execute(f'SET search_path TO "{schema_q}"')
+        await v_conn.execute("VACUUM ANALYZE futures_odds_snapshots")
+    finally:
+        await v_conn.close()
+
+
+async def _seed_rows(
+    db: AsyncSession,
+    rows: list[tuple[int, str, float | None, float | None, float | None, datetime | None, datetime | None]],
+) -> None:
     if not rows:
         return
+    await db.execute(text("SET LOCAL synchronous_commit = on"))
     await db.execute(
         text(
             """
@@ -213,7 +275,7 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
     cutoff = finish - timedelta(hours=hours)
     carry_in_floor = cutoff - golf_route.PREGAME_READING_MAX_AGE
 
-    seed_tuples: list[tuple[int, str, float | None, float | None, float | None, datetime, datetime | None]] = []
+    seed_tuples: list[tuple[int, str, float | None, float | None, float | None, datetime | None, datetime | None]] = []
     raw_readings: list[SnapshotReading] = []
 
     def _add(oid: int, bk: str, ts: datetime, prob: float | None, valid_until: datetime | None) -> None:
@@ -226,8 +288,8 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
     all_outs = [(o, "datagolf") for o in dg_outs] + [(o, "kalshi") for o in kal_outs]
     base_probs = [p for _, p in names] * 2
 
-    # Valid carry-in straddling carry_in_floor + newer NULL-probability row before cutoff for outcome 0;
-    # expired carry-in before carry_in_floor for outcome 1.
+    # Valid carry-in straddling carry_in_floor for outcome 0 + production-shape
+    # nullable captured_at decoy row; expired carry-in before carry_in_floor for outcome 1.
     _add(
         all_outs[0][0].id,
         "datagolf",
@@ -235,12 +297,8 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
         0.37,
         carry_in_floor + timedelta(minutes=3),
     )
-    _add(
-        all_outs[0][0].id,
-        "datagolf",
-        cutoff - timedelta(minutes=20),
-        None,
-        cutoff + timedelta(hours=4),
+    seed_tuples.append(
+        (all_outs[0][0].id, "datagolf", 0.50, None, None, None, cutoff + timedelta(hours=4))
     )
     _add(
         all_outs[1][0].id,
@@ -276,6 +334,8 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
     ]
     for ts in boundary_stamps:
         for idx, (out, bk) in enumerate(all_outs):
+            if idx == 0 and ts == cutoff:
+                continue
             if idx == 1 and ts < cutoff + timedelta(hours=6):
                 continue
             p = round(min(0.85, max(0.02, base_probs[idx] + rng.uniform(-0.02, 0.02))), 4)
@@ -289,12 +349,12 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
             _add(out.id, bk, t, p, t + timedelta(hours=2))
             t += timedelta(minutes=rng.randint(1, 5))
         _add(out.id, bk, finish, base_probs[idx], finish + timedelta(hours=2))
-        # Post-finish NULL row must not move read_anchor or enter timeline
-        _add(out.id, bk, finish + timedelta(minutes=5), None, finish + timedelta(hours=2))
+        # Production nullable captured_at decoy must not poison LATEST DESC order or enter timeline
+        seed_tuples.append((out.id, bk, base_probs[idx], None, None, None, finish + timedelta(hours=2)))
 
     pre_decoy_base = commence - timedelta(days=15)
     post_decoy_base = finish + timedelta(minutes=10)
-    decoy_rows: list[tuple[int, str, float | None, float | None, float | None, datetime, datetime | None]] = [
+    decoy_rows: list[tuple[int, str, float | None, float | None, float | None, datetime | None, datetime | None]] = [
         (
             99999,
             "kalshi",
@@ -318,19 +378,19 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
         for gs in range(1, 10001)
     ]
 
-    async with _isolated_pg_schema() as session_factory:
+    async with _isolated_pg_schema(prob_not_null=True) as session_factory:
         async with session_factory() as db:
             await _seed_rows(db, seed_tuples + decoy_rows)
             await db.commit()
 
         async with session_factory() as db:
-            await db.execute(text("ANALYZE futures_odds_snapshots"))
+            await _vacuum_analyze_current_schema(db)
             outcome_ids = [o.id for o, _ in all_outs]
             window_floor = finish - timedelta(hours=hours)
             first_in_win = min(
                 s.captured_at for s in raw_readings if window_floor <= s.captured_at <= finish
             )
-            calc_cutoff, _ah, play_start, calc_play_boundary, pre_step, _us = (
+            calc_cutoff, _ah, play_start, calc_play_boundary, pre_step, unstarted_step = (
                 resolve_timeline_window_bounds(
                     first_in_win,
                     finish,
@@ -346,50 +406,64 @@ async def test_pg_seeded_random_equivalence_boundaries_and_index_plans():
             assert play_start == commence
             assert pre_step > 900
 
+            pre_eval_ats, play_eval_ats = plan_probe_eval_times(
+                calc_cutoff,
+                finish,
+                play_start=play_start,
+                play_boundary=calc_play_boundary,
+                pre_step=pre_step,
+                unstarted_step=unstarted_step,
+                max_buckets=GOLF_TIMELINE_MAX_BUCKETS,
+                first_snap_at=first_in_win,
+            )
+            min_fresh_floor = calc_cutoff - golf_route.PREGAME_READING_MAX_AGE
             explain_queries = [
-                (golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": outcome_ids}),
+                ("Q1_latest", golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": outcome_ids}),
                 (
+                    "Q2_first",
                     golf_route._TIMELINE_FIRST_SQL.text,
                     {"outcome_ids": outcome_ids, "window_floor": window_floor, "read_anchor": finish},
                 ),
                 (
-                    golf_route._TIMELINE_CARRY_IN_SQL.text,
+                    "Q3_probe_pre",
+                    golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
                     {
                         "outcome_ids": outcome_ids,
-                        "cutoff": calc_cutoff,
-                        "carry_in_floor": calc_cutoff - golf_route.PREGAME_READING_MAX_AGE,
-                    },
-                ),
-                (
-                    golf_route._TIMELINE_BUCKETED_LT_SQL.text,
-                    {
-                        "outcome_ids": outcome_ids,
-                        "win_start": calc_cutoff,
-                        "win_end": calc_play_boundary,
-                        "step_s": int(pre_step),
+                        "eval_ats": pre_eval_ats[:GOLF_TIMELINE_PROBE_BUCKET_CHUNK],
+                        "min_fresh_floor": min_fresh_floor,
                         "max_rows": 100000,
                     },
                 ),
                 (
-                    golf_route._TIMELINE_BUCKETED_LE_SQL.text,
+                    "Q3_probe_play",
+                    golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
                     {
                         "outcome_ids": outcome_ids,
-                        "win_start": play_start,
-                        "win_end": finish,
-                        "step_s": 900,
+                        "eval_ats": play_eval_ats[:GOLF_TIMELINE_PROBE_BUCKET_CHUNK],
+                        "min_fresh_floor": min_fresh_floor,
                         "max_rows": 100000,
                     },
                 ),
             ]
-            for sql_str, params in explain_queries:
+            for qname, sql_str, params in explain_queries:
                 plan_lines = [
                     r[0]
-                    for r in (await db.execute(text(f"EXPLAIN {sql_str}"), params)).all()
+                    for r in (await db.execute(text(f"EXPLAIN (ANALYZE, BUFFERS) {sql_str}"), params)).all()
                 ]
                 plan_text = "\n".join(plan_lines)
                 assert "idx_fos_outcome_captured" in plan_text, plan_text
                 assert "Seq Scan" not in plan_text, plan_text
-                assert "ix_futures_odds_snapshots_captured_at" not in plan_text, plan_text
+                if qname == "Q1_latest":
+                    assert "Index Only Scan Backward using idx_fos_outcome_captured" in plan_text, plan_text
+                    assert "ix_futures_odds_snapshots_captured_at" not in plan_text, plan_text
+                elif qname == "Q2_first":
+                    assert "Index Only Scan using idx_fos_outcome_captured" in plan_text, plan_text
+                    assert "ix_futures_odds_snapshots_captured_at" not in plan_text, plan_text
+                else:
+                    probed_plan_text = plan_text.split("\n  ->  Nested Loop", 1)[0]
+                    assert "Index Only Scan Backward using idx_fos_outcome_captured" in probed_plan_text, plan_text
+                    assert "Heap Fetches: 0" in probed_plan_text, plan_text
+                    assert "ix_futures_odds_snapshots_captured_at" not in probed_plan_text, plan_text
 
             async def _never_disconnected() -> bool:
                 return False
@@ -494,16 +568,16 @@ async def test_pg_loader_aborts_on_row_budget_exceeded(monkeypatch):
 
 
 async def test_pg_carry_in_refuses_expired_and_null_probability_rows():
-    """Carry-in keeps valid rows under newer NULLs and drops expired rows strictly before carry_in_floor."""
+    """Carry-in drops expired rows and NULL captured_at decoys, and outer filter never emits NULL probability."""
     commence = datetime(2031, 5, 8, 12, 0, tzinfo=timezone.utc)
     finish = commence + timedelta(hours=4)
     cutoff = finish - timedelta(hours=24)
     carry_in_floor = cutoff - golf_route.PREGAME_READING_MAX_AGE
 
-    rows = [
-        # Outcome 401: valid carry-in + newer pre-cutoff NULL probability + later in-window row
+    prod_rows: list[tuple[int, str, float | None, float | None, float | None, datetime | None, datetime | None]] = [
+        # Outcome 401: valid carry-in straddling carry_in_floor + NULL captured_at decoy + in-window row
         (401, "datagolf", 0.51, None, None, cutoff - timedelta(hours=50), carry_in_floor + timedelta(minutes=5)),
-        (401, "datagolf", None, None, None, cutoff - timedelta(hours=1), cutoff + timedelta(hours=1)),
+        (401, "datagolf", 0.99, None, None, None, cutoff + timedelta(hours=1)),
         (401, "datagolf", 0.55, None, None, finish, finish + timedelta(hours=1)),
         # Outcome 402: expired carry-in + later in-window row
         (402, "datagolf", 0.31, None, None, cutoff - timedelta(hours=60), carry_in_floor - timedelta(minutes=5)),
@@ -513,9 +587,9 @@ async def test_pg_carry_in_refuses_expired_and_null_probability_rows():
         (403, "datagolf", 0.15, None, None, finish, finish + timedelta(hours=1)),
     ]
 
-    async with _isolated_pg_schema() as session_factory:
+    async with _isolated_pg_schema(prob_not_null=True) as session_factory:
         async with session_factory() as db:
-            await _seed_rows(db, rows)
+            await _seed_rows(db, prod_rows)
             await db.commit()
 
         async with session_factory() as db:
@@ -542,6 +616,35 @@ async def test_pg_carry_in_refuses_expired_and_null_probability_rows():
     assert len(pre_401) == 1
     assert pre_401[0].probability == pytest.approx(0.51, abs=1e-6)
     assert pre_402 == []
+
+    # Verify outer deduped heap fetch refuses NULL-probability rows even if DDL permits NULLs.
+    nullable_rows: list[tuple[int, str, float | None, float | None, float | None, datetime | None, datetime | None]] = [
+        (404, "datagolf", None, None, None, cutoff - timedelta(hours=1), cutoff + timedelta(hours=1)),
+        (404, "datagolf", 0.44, None, None, finish, finish + timedelta(hours=1)),
+    ]
+    async with _isolated_pg_schema(prob_not_null=False) as session_factory:
+        async with session_factory() as db:
+            await _seed_rows(db, nullable_rows)
+            await db.commit()
+
+        async with session_factory() as db:
+            async def _never_disconnected_2() -> bool:
+                return False
+
+            readings_null, _ = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=[404],
+                now=finish + timedelta(hours=1),
+                is_completed=True,
+                hours=24,
+                full_range=False,
+                commence_dt=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disconnected_2,
+            )
+    assert [r.probability for r in readings_null] == [pytest.approx(0.44, abs=1e-6)]
 
 
 async def test_pg_window_boundaries_are_half_open_on_pre_tee_and_tee():
@@ -807,3 +910,490 @@ async def test_pg_finished_benchmark_isolates_schema_and_refuses_non_empty_event
             await admin_conn.execute(f'DROP DATABASE IF EXISTS "{guard_db}" WITH (FORCE)')
         finally:
             await admin_conn.close()
+
+
+async def test_pg_production_not_null_index_only_backward_and_null_captured_at():
+    """On production schema (`probability NOT NULL`, `captured_at NULL`, VACUUM ANALYZE), probes use Index Only Scan Backward and LATEST skips NULL captured_at."""
+    commence = datetime(2031, 6, 12, 12, 0, tzinfo=timezone.utc)
+    finish = commence + timedelta(hours=6)
+    oids = [701, 702, 703]
+    rows: list[tuple[int, str, float | None, float | None, float | None, datetime | None, datetime | None]] = []
+    t = commence - timedelta(hours=24)
+    while t <= finish:
+        for oid in oids:
+            rows.append((oid, "datagolf", 0.30, None, None, t, t + timedelta(hours=4)))
+        t += timedelta(minutes=30)
+
+    assert DB_URL
+    async with _isolated_pg_schema(prob_not_null=True) as session_factory:
+        async with session_factory() as db:
+            await _seed_rows(
+                db,
+                rows + [(701, "datagolf", 0.50, None, None, None, None)],
+            )
+            await db.commit()
+
+        async with session_factory() as db:
+            await _vacuum_analyze_current_schema(db)
+
+            max_ts = (
+                await db.execute(golf_route._TIMELINE_LATEST_SQL, {"outcome_ids": oids})
+            ).scalar_one_or_none()
+            assert max_ts == finish
+
+            eval_ats = [commence + timedelta(minutes=15 * i) for i in range(1, 17)]
+            plan_lines = [
+                r[0]
+                for r in (
+                    await db.execute(
+                        text(f"EXPLAIN (ANALYZE, BUFFERS) {golf_route._TIMELINE_PROBE_BUCKETS_SQL.text}"),
+                        {
+                            "outcome_ids": oids,
+                            "eval_ats": eval_ats,
+                            "min_fresh_floor": commence - golf_route.PREGAME_READING_MAX_AGE,
+                            "max_rows": 10000,
+                        },
+                    )
+                ).all()
+            ]
+            plan_text = "\n".join(plan_lines)
+            probed_plan_text = plan_text.split("\n  ->  Nested Loop", 1)[0]
+            assert "Index Only Scan Backward using idx_fos_outcome_captured" in probed_plan_text, plan_text
+            assert "Heap Fetches: 0" in probed_plan_text, plan_text
+            assert "Seq Scan" not in probed_plan_text, plan_text
+
+
+async def test_pg_large_field_drawn_only_and_anchors_match_oracle_with_sunday_surge():
+    """155-golfer multi-source tournament uses drawn+anchor probes accurately even during a Sunday leader surge."""
+    rng = random.Random(134260)
+    dg_outs = []
+    kal_outs = []
+    base_weights = [1.0 / ((i + 1) ** 0.85) for i in range(155)]
+    tot_w = sum(base_weights)
+    current_golfers = []
+    for i in range(155):
+        name = f"Golfer Test {i + 1:03d}"
+        end_p = round(
+            0.78 if i == 0 else (0.12 if i == 1 else (0.04 if i == 2 else 0.06 / 152)),
+            6,
+        )
+        dg_outs.append(_outcome(1000 + i, name, end_p))
+        kal_outs.append(_outcome(2000 + i, name, end_p, bid=round(max(0.01, end_p - 0.01), 4), ask=round(min(0.99, end_p + 0.01), 4)))
+        current_golfers.append({
+            "name": name,
+            "probability": end_p,
+            "rendered_percent": round(end_p * 100),
+            "rank": i + 1,
+        })
+
+    m_dg = _market(4101, "datagolf", "datagolf:pga:rsm:win", dg_outs, name="The RSM Classic Winner")
+    m_kal = _market(4102, "kalshi", "KXRSM-26", kal_outs, name="The RSM Classic Winner")
+    markets = [detach_winner_market(m_dg), detach_winner_market(m_kal)]
+    plain_entry = {
+        "key": "rsm_classic",
+        "name": "The RSM Classic",
+        "market_ids": [4101, 4102],
+        "market_sources": ["datagolf", "kalshi"],
+        "golfers": current_golfers[:50],
+        "_all_golfers": current_golfers,
+    }
+
+    commence = datetime(2031, 11, 19, 13, 0, tzinfo=timezone.utc)
+    finish = commence + timedelta(days=3, hours=8)
+    now = finish + timedelta(days=5)
+    seed_rows: list[tuple[int, str, float | None, float | None, float | None, datetime, datetime | None]] = []
+
+    def _prob_at(idx: int, frac: float, bk: str) -> float:
+        p0 = base_weights[idx] / tot_w
+        if idx == 0:
+            p = p0 * (1.0 - frac) + 0.78 * frac
+        elif idx == 1:
+            p = p0 * (1.0 - frac) + 0.12 * frac
+        elif idx == 2:
+            p = p0 * (1.0 - frac) + 0.04 * frac
+        elif idx < 20:
+            p = max(0.002, p0 * (1.0 - 0.8 * frac))
+        else:
+            p = max(0.0005, p0 * (1.0 - 0.92 * frac))
+        jitter = rng.uniform(-0.0005, 0.0005)
+        out_p = round(min(0.95, max(0.0005, p + jitter)), 6)
+        return round(out_p * 1.03, 6) if bk == "kalshi" else out_p
+
+    timestamps = [commence - timedelta(hours=48 - 4 * i) for i in range(12)]
+    timestamps += [commence + timedelta(hours=i) for i in range(81)]
+    total_span = (finish - timestamps[0]).total_seconds()
+    for ts in timestamps:
+        frac = min(1.0, max(0.0, (ts - timestamps[0]).total_seconds() / total_span))
+        for i in range(155):
+            for out, bk in ((dg_outs[i], "datagolf"), (kal_outs[i], "kalshi")):
+                p = _prob_at(i, frac, bk)
+                bid = round(max(0.01, p - 0.01), 4) if bk == "kalshi" else None
+                ask = round(min(0.99, p + 0.01), 4) if bk == "kalshi" else None
+                seed_rows.append((out.id, bk, p, bid, ask, ts, ts + timedelta(hours=6)))
+
+    drawn_ids, rest_ids = select_drawn_outcome_ids(
+        markets,
+        current_golfers,
+        top=20,
+        match_key_fn=golf_route._match_key,
+        is_team_side_fn=golf_route.is_team_side_name,
+        canonical_team_fn=golf_route.canonical_team_side_name,
+        is_prop_outcome_fn=golf_route.is_prop_outcome,
+    )
+    all_ids = [o.id for m in markets for o in m.outcomes]
+    assert len(drawn_ids) == 40
+    assert len(rest_ids) == 270
+
+    async with _isolated_pg_schema(prob_not_null=True) as session_factory:
+        async with session_factory() as db:
+            await _seed_rows(db, seed_rows)
+            await db.commit()
+
+        async with session_factory() as db:
+            async def _never_disconnected() -> bool:
+                return False
+
+            oracle_readings, oracle_first = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=all_ids,
+                now=now,
+                is_completed=True,
+                hours=168,
+                full_range=True,
+                commence_dt=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 20.0,
+                is_disconnected=_never_disconnected,
+            )
+
+            stmt_log: list[tuple[str, int | str, float]] = []
+            anchor_eval_ats: list[datetime] = []
+            anchor_readings: list[SnapshotReading] = []
+            drawn_readings, drawn_first = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=all_ids,
+                now=now,
+                is_completed=True,
+                hours=168,
+                full_range=True,
+                commence_dt=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 20.0,
+                is_disconnected=_never_disconnected,
+                drawn_outcome_ids=drawn_ids,
+                anchor_rest_outcome_ids=rest_ids,
+                stmt_log=stmt_log,
+                anchor_eval_ats_out=anchor_eval_ats,
+                anchor_readings_out=anchor_readings,
+            )
+
+    assert len(all_ids) > golf_route.GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT
+    stmt_names = [s[0] for s in stmt_log]
+    assert "latest" in stmt_names
+    assert "first" in stmt_names
+    assert "probe_anchors" in stmt_names
+    assert any(n.startswith("probe_play") for n in stmt_names)
+    assert len(anchor_eval_ats) == GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
+    assert drawn_readings and {r.outcome_id for r in drawn_readings}.issubset(set(drawn_ids))
+    assert anchor_readings and {r.outcome_id for r in anchor_readings}.issubset(set(rest_ids))
+
+    eval_oracle = golf_route.prepare_golf_timeline_evaluator("rsm_classic", markets)
+    res_oracle = build_golf_blended_timeline(
+        "rsm_classic",
+        markets,
+        plain_entry,
+        oracle_readings,
+        evaluate_bucket=eval_oracle,
+        match_key_fn=golf_route._match_key,
+        top=20,
+        hours=168,
+        full_range=True,
+        commence_time=commence,
+        is_live=False,
+        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+        now=now,
+        window_first_snap_at=oracle_first,
+    )
+
+    anchors = golf_route.compute_golf_anchor_summaries(
+        "rsm_classic",
+        markets,
+        anchor_eval_ats,
+        drawn_readings,
+        anchor_readings,
+        drawn_ids,
+        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+    )
+    assert anchors
+    eval_drawn = golf_route.prepare_golf_timeline_evaluator(
+        "rsm_classic",
+        markets,
+        anchor_summaries=anchors,
+        drawn_outcome_ids=drawn_ids,
+    )
+    res_drawn = build_golf_blended_timeline(
+        "rsm_classic",
+        markets,
+        plain_entry,
+        drawn_readings,
+        evaluate_bucket=eval_drawn,
+        match_key_fn=golf_route._match_key,
+        top=20,
+        hours=168,
+        full_range=True,
+        commence_time=commence,
+        is_live=False,
+        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+        now=now,
+        window_first_snap_at=drawn_first,
+        pass_eval_at=True,
+    )
+
+    assert len(res_drawn["timeline"]) == len(res_oracle["timeline"])
+    by_ts_or = {pt["timestamp"]: pt["outcomes"] for pt in res_oracle["timeline"]}
+    max_delta = 0.0
+    for pt in res_drawn["timeline"]:
+        om_or = by_ts_or[pt["timestamp"]]
+        om_dr = pt["outcomes"]
+        for k in set(om_or) | set(om_dr):
+            max_delta = max(max_delta, abs(float(om_or.get(k, 0.0)) - float(om_dr.get(k, 0.0))))
+    assert max_delta <= 0.015
+    last_or = res_oracle["timeline"][-1]["outcomes"]
+    last_dr = res_drawn["timeline"][-1]["outcomes"]
+    for k in set(last_or) | set(last_dr):
+        assert abs(float(last_or.get(k, 0.0)) - float(last_dr.get(k, 0.0))) < 1e-6
+
+
+async def test_pg_ryder_cup_excludes_captain_markets_and_uses_start_date():
+    """Ryder Cup excludes Captain markets before SQL and treats 2027 start_date as unstarted even with stale 2026 commence_time."""
+    winner_eu = _outcome(8001, "Team Europe", 0.56)
+    winner_us = _outcome(8002, "Team USA", 0.40)
+    winner_tie = _outcome(8003, "Tie", 0.04)
+    cap_us_1 = _outcome(8011, "Tiger Woods", 0.60)
+    cap_us_2 = _outcome(8012, "Webb Simpson", 0.40)
+
+    m_win = _market(4201, "kalshi", "KXRYDER-27", [winner_eu, winner_us, winner_tie], name="2027 Ryder Cup Winner")
+    m_cap = _market(4202, "kalshi", "KXRYDERCAP-27", [cap_us_1, cap_us_2], name="U.S. Team Captain at 2027 Ryder Cup")
+    side_1 = _outcome(8021, "Scottie Scheffler", 0.35)
+    side_2 = _outcome(8022, "Rory McIlroy", 0.35)
+    side_3 = _outcome(8023, "Jon Rahm", 0.30)
+    m_side = _market(4203, "kalshi", "KXRYDERLEAD-27", [side_1, side_2, side_3], name="2027 Ryder Cup Top Point Scorer")
+    assert golf_route._NON_WINNER_MARKET_RE.search(m_side.name) is None
+    for o in m_win.outcomes:
+        o.market_id = 4201
+    for o in m_cap.outcomes:
+        o.market_id = 4202
+    for o in m_side.outcomes:
+        o.market_id = 4203
+    m_win.status = "open"
+    m_cap.status = "open"
+    m_side.status = "open"
+
+    detached = [detach_winner_market(m_win), detach_winner_market(m_cap), detach_winner_market(m_side)]
+    active = golf_route._active_timeline_markets("ryder_cup", detached)
+    eligible_ids = [int(o.id) for m in active for o in m.outcomes]
+    assert set(eligible_ids) == {8001, 8002, 8003}
+
+    now = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
+    tourn_meta = {
+        "key": "ryder_cup",
+        "start_date": "2027-09-17",
+        "commence_time": "2026-08-28T00:00:00+00:00",
+        "schedule_status": None,
+    }
+    commence_dt = golf_route._resolve_golf_timeline_commence_dt(
+        tourn_meta, now=now, is_completed=False
+    )
+    assert commence_dt is not None
+    assert commence_dt > now
+
+    rows = [
+        (oid, "kalshi", p, None, None, now - timedelta(days=6 - d), now + timedelta(days=1))
+        for d in range(7)
+        for oid, p in ((8001, 0.56), (8002, 0.40), (8003, 0.04))
+    ] + [
+        (8011, "kalshi", 0.60, None, None, now - timedelta(hours=1), now + timedelta(days=1)),
+    ]
+
+    async with _isolated_pg_schema(prob_not_null=True) as session_factory:
+        async with session_factory() as db:
+            await _seed_rows(db, rows)
+            await db.commit()
+
+        async with session_factory() as db:
+            async def _never_disconnected() -> bool:
+                return False
+
+            pg_readings, pg_first = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=eligible_ids,
+                now=now,
+                is_completed=False,
+                hours=168,
+                full_range=True,
+                commence_dt=commence_dt,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disconnected,
+            )
+
+    assert all(r.outcome_id in {8001, 8002, 8003} for r in pg_readings)
+    plain_entry = {
+        "key": "ryder_cup",
+        "name": "Ryder Cup",
+        "market_ids": [4201],
+        "market_sources": ["kalshi"],
+        "golfers": [
+            {"name": "Team Europe", "probability": 0.56, "rendered_percent": 56},
+            {"name": "Team USA", "probability": 0.40, "rendered_percent": 40},
+        ],
+        "_all_golfers": [
+            {"name": "Team Europe", "probability": 0.56, "rendered_percent": 56},
+            {"name": "Team USA", "probability": 0.40, "rendered_percent": 40},
+            {"name": "Tie", "probability": 0.04, "rendered_percent": 4},
+        ],
+    }
+    res = build_golf_blended_timeline(
+        "ryder_cup",
+        active,
+        plain_entry,
+        pg_readings,
+        evaluate_bucket=golf_route.prepare_golf_timeline_evaluator("ryder_cup", active),
+        match_key_fn=golf_route._match_key,
+        top=20,
+        hours=168,
+        full_range=True,
+        commence_time=commence_dt,
+        is_live=False,
+        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+        now=now,
+        window_first_snap_at=pg_first,
+    )
+    assert res["timeline"]
+    assert all("Tiger Woods" not in pt["outcomes"] for pt in res["timeline"])
+
+
+async def test_pg_fast_tournament_resolver_prefers_winner_markets_and_resolves_open_and_completed(monkeypatch):
+    """`_resolve_timeline_tournament_fast` resolves open and completed tournaments via winner-only lookup without loading prop/top-N markets."""
+    now = datetime(2026, 11, 28, 20, 0, tzinfo=timezone.utc)
+    fake_schedule = [
+        {
+            "key": "masters",
+            "name": "The Masters",
+            "start_date": "2027-04-08",
+            "end_date": "2027-04-11",
+            "status": "upcoming",
+            "venue": "Augusta National",
+        },
+        {
+            "key": "rsm_classic",
+            "name": "The RSM Classic",
+            "start_date": "2026-11-19",
+            "end_date": "2026-11-22",
+            "status": "completed",
+            "venue": "Sea Island",
+        },
+    ]
+
+    async def _fake_schedule():
+        return fake_schedule
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", _fake_schedule)
+
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as session_factory:
+        async with session_factory() as db:
+            m_masters_win = FuturesMarket(
+                id=5001,
+                source="kalshi",
+                external_id="KXMASTERS-27",
+                name="2027 Masters Winner",
+                llm_sport_category="golf",
+                status="open",
+                mutually_exclusive=True,
+                outcomes=[
+                    FuturesOutcome(id=50011, external_id="m1", name="Scottie Scheffler", current_probability=0.22),
+                    FuturesOutcome(id=50012, external_id="m2", name="Rory McIlroy", current_probability=0.14),
+                    FuturesOutcome(id=50013, external_id="m3", name="Xander Schauffele", current_probability=0.10),
+                    FuturesOutcome(id=50014, external_id="m4", name="Ludvig Aberg", current_probability=0.08),
+                ],
+            )
+            m_masters_top5 = FuturesMarket(
+                id=5002,
+                source="kalshi",
+                external_id="KXMASTERST5-27",
+                name="The Masters Top 5 Finishers",
+                llm_sport_category="golf",
+                status="open",
+                mutually_exclusive=False,
+                outcomes=[
+                    FuturesOutcome(id=50021, external_id="t1", name="Scottie Scheffler", current_probability=0.55),
+                ],
+            )
+            m_rsm_win = FuturesMarket(
+                id=5003,
+                source="kalshi",
+                external_id="KXPGATOUR-RSM26",
+                name="The RSM Classic Winner",
+                llm_sport_category="golf",
+                status="resolved",
+                mutually_exclusive=True,
+                resolution_date=datetime(2026, 11, 22, 22, 0, tzinfo=timezone.utc),
+                outcomes=[
+                    FuturesOutcome(id=50031, external_id="r1", name="Maverick McNealy", current_probability=0.99, is_winner=True),
+                    FuturesOutcome(id=50032, external_id="r2", name="Luke Clanton", current_probability=0.01, is_winner=False),
+                ],
+            )
+            m_rsm_cut = FuturesMarket(
+                id=5004,
+                source="kalshi",
+                external_id="KXPGATOUR-RSMCUT26",
+                name="The RSM Classic Make Cut",
+                llm_sport_category="golf",
+                status="closed",
+                mutually_exclusive=False,
+                outcomes=[
+                    FuturesOutcome(id=50041, external_id="c1", name="Maverick McNealy", current_probability=0.75),
+                ],
+            )
+            db.add_all([m_masters_win, m_masters_top5, m_rsm_win, m_rsm_cut])
+            await db.commit()
+
+        async def _never_disconnected() -> bool:
+            return False
+
+        async with session_factory() as db:
+            stmt_open: list[tuple[str, int | str, float]] = []
+            active_open: dict = {}
+            tourn_open, preloaded_open, comp_open = await golf_route._resolve_timeline_tournament_fast(
+                "the-masters",
+                db,
+                now=now,
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disconnected,
+                stmt_log=stmt_open,
+                active_stmt=active_open,
+            )
+            assert tourn_open is not None
+            assert comp_open is False
+            assert set(preloaded_open.keys()) == {5001}
+            assert [s[0] for s in stmt_open] == ["set_timeout", "lookup_ident", "lookup_schedule", "lookup_markets"]
+
+        async with session_factory() as db:
+            stmt_closed: list[tuple[str, int | str, float]] = []
+            active_closed: dict = {}
+            tourn_closed, preloaded_closed, comp_closed = await golf_route._resolve_timeline_tournament_fast(
+                "the-rsm-classic",
+                db,
+                now=now + timedelta(days=30),
+                deadline_mono=time.monotonic() + 10.0,
+                is_disconnected=_never_disconnected,
+                stmt_log=stmt_closed,
+                active_stmt=active_closed,
+            )
+            assert tourn_closed is not None
+            assert comp_closed is True
+            assert set(preloaded_closed.keys()) == {5003}
+            assert [s[0] for s in stmt_closed] == ["set_timeout", "lookup_ident", "lookup_schedule", "lookup_markets"]
