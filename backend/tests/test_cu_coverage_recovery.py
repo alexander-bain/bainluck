@@ -527,3 +527,245 @@ async def test_stopped_worker_recovery_respects_reservation_limits(
 
     totals = journal.entries[budget.BUDGET_ID].payload
     assert (totals["uncertain"], totals["spent_micros"]) == (count, 0)
+
+
+@pytest.mark.parametrize("operation", ["read", "write"])
+@pytest.mark.parametrize("timeouts", [1, 2])
+async def test_market_statement_timeout_retries_once(
+    journal, market_block, monkeypatch, operation, timeouts
+):
+    class StatementTimeout(Exception):
+        sqlstate = "57014"
+
+    attempts = 0
+    original = worker.read_market if operation == "read" else store.write_profile
+
+    async def slow_operation(context, market_id, *args, **kwargs):
+        nonlocal attempts
+        if market_id == 1:
+            attempts += 1
+            if attempts <= timeouts:
+                raise DBAPIError("market statement", {}, StatementTimeout())
+        return await original(context, market_id, *args, **kwargs)
+
+    if operation == "read":
+        monkeypatch.setattr(worker, "read_market", slow_operation)
+    else:
+        monkeypatch.setattr(store, "write_profile", slow_operation)
+
+    report = await market_block.run(1, 2, 3, 4, 5)
+
+    assert attempts == 2
+    assert report["next_index"] == 5
+    assert report["failures"] == []
+    assert market_block.calls[5] == 1
+    assert market_block.calls[1] == (0 if operation == "read" and timeouts == 2 else 1)
+    assert report["in_flight"] == report["uncertain"] == 0
+    if timeouts == 1:
+        assert report["left_out"] == []
+        assert report["counts"] == {"written": 5}
+    else:
+        assert report["left_out"] == [
+            {"id": 1, "reason": f"market {operation} statement timed out"}
+        ]
+        assert report["counts"] == {"left_out": 1, "written": 4}
+        assert 1 not in journal.undo
+
+
+async def test_saved_failed_market_has_one_attempt_in_the_new_launch(
+    market_block, monkeypatch
+):
+    class StatementTimeout(Exception):
+        sqlstate = "57014"
+
+    original = worker.read_market
+    attempts = 0
+
+    async def slow_read(engine, market_id):
+        nonlocal attempts
+        if market_id == 1:
+            attempts += 1
+            raise DBAPIError("market read", {}, StatementTimeout())
+        return await original(engine, market_id)
+
+    monkeypatch.setattr(worker, "read_market", slow_read)
+    report = await market_block.run(1, 2, retry_once_ids=[1])
+
+    assert attempts == 1
+    assert market_block.calls == {2: 1}
+    assert report["next_index"] == 2
+    assert report["left_out"] == [
+        {"id": 1, "reason": "market read statement timed out"}
+    ]
+
+
+def test_plain_text_launch_uses_the_frozen_roster_and_saved_retry():
+    block, roster = worker.parse_launch(["--start", "3020", "--left-out", "182"], None)
+
+    assert roster is not None
+    assert len(roster["roster_ids"]) == 51668
+    assert len(set(roster["roster_ids"])) == 51668
+    assert (block["start"], block["end"]) == (3020, 4000)
+    assert block["roster_ids"] == roster["roster_ids"][3000:4000]
+    assert frozen.approved_block(3020, 4000, block["roster_ids"])
+    assert block["use_elevated_cap"] is True
+    assert block["left_out_ids"] == [182]
+    assert block["retry_once_ids"] == [108481]
+    assert block["sample_cutoff"] == (
+        "09b7d2fb9635b0477d5db1b1ed5571b2b4999037b03bd28b93a53bde91b27463"
+    )
+
+
+def test_plain_text_launch_rejects_a_market_outside_the_frozen_roster():
+    with pytest.raises(SystemExit) as refusal:
+        worker.parse_launch(["--start", "3020", "--left-out", "9999999999999"], None)
+    assert refusal.value.code == 2
+
+
+def block_report(payload, *, skip=None, pause=None, cursor=None):
+    start = payload["start"]
+    cursor = payload["end"] if cursor is None else cursor
+    offset = start % frozen.BLOCK_SIZE
+    ids = payload["roster_ids"][offset : offset + cursor - start]
+    completed = [[mid, "left_out" if mid == skip else "written"] for mid in ids]
+    return {
+        "next_index": cursor,
+        "completed": completed,
+        "pause": pause,
+        "counts": dict(Counter(status for _, status in completed)),
+        "failures": [],
+        "left_out": (
+            [{"id": skip, "reason": "test timeout"}] if skip is not None else []
+        ),
+        "consecutive_failures": int(skip is not None),
+        "actual_usd": 0.75,
+        "held_usd": 0.75,
+        "in_flight": 0,
+        "uncertain": 0,
+        "examples": [],
+    }
+
+
+async def lock_is_held():
+    return True
+
+
+async def test_one_launch_verifies_blocks_and_carries_forward_skips(
+    monkeypatch, capsys
+):
+    first, roster = worker.parse_launch(["--start", "50000", "--left-out", "182"], None)
+    skipped = first["roster_ids"][-1]
+    calls = []
+    monkeypatch.setattr(worker, "monotonic", lambda: 0)
+    monkeypatch.setattr(worker, "require_approved_source", lambda: None)
+
+    async def run_block(payload, _engine, _client, **kwargs):
+        calls.append((payload, kwargs))
+        return block_report(payload, skip=skipped if len(calls) == 1 else None)
+
+    monkeypatch.setattr(worker, "run_chunk", run_block)
+    report = await worker.run_roster(
+        first, roster, object(), object(), stop_at=10, verify_lock=lock_is_held
+    )
+
+    assert [(p["start"], p["end"]) for p, _ in calls] == [
+        (50000, 51000),
+        (51000, 51668),
+    ]
+    assert calls[1][0]["left_out_ids"] == sorted([182, skipped])
+    assert calls[1][1] == {
+        "stop_at": 10,
+        "initial_failure_streak": 1,
+        "report_progress": False,
+    }
+    assert report["next_index"] == 51668
+    assert report["counts"] == {"written": 1667, "left_out": 1}
+    assert report["left_out"] == [{"id": skipped, "reason": "test timeout"}]
+    assert report["rows_reported"] == 1668
+    lines = capsys.readouterr().out.splitlines()
+    progress = [
+        json.loads(line.split(" ", 1)[1])
+        for line in lines
+        if line.startswith("COVERAGE_PROGRESS ")
+    ]
+    assert len(progress) == 1 and progress[0]["cursor"] == 51000
+    assert progress[0]["all_in_usd"] == 1.227413
+    rows = [
+        json.loads(line.split(" ", 1)[1])
+        for line in lines
+        if line.startswith("CU1809_WRITER_ROWS ")
+    ]
+    assert [row["start"] for row in rows] == list(range(0, 1668, 100))
+
+
+async def test_runner_rejects_a_changed_later_block(monkeypatch):
+    first, roster = worker.parse_launch(["--start", "50000"], None)
+    starts = []
+    monkeypatch.setattr(worker, "monotonic", lambda: 0)
+    monkeypatch.setattr(worker, "require_approved_source", lambda: None)
+
+    async def run_block(payload, _engine, _client, **_kwargs):
+        starts.append(payload["start"])
+        roster["roster_ids"][51000] = 100000000000
+        return block_report(payload)
+
+    monkeypatch.setattr(worker, "run_chunk", run_block)
+    with pytest.raises(worker.PilotStopped, match="frozen coverage roster"):
+        await worker.run_roster(
+            first, roster, object(), object(), stop_at=10, verify_lock=lock_is_held
+        )
+    assert starts == [50000]
+
+
+@pytest.mark.parametrize("pause", [None, "coverage daily budget exhausted"])
+async def test_whole_roster_stops_at_deadline_or_money_pause(monkeypatch, pause):
+    first, roster = worker.parse_launch(["--start", "50000"], None)
+    starts = []
+    monkeypatch.setattr(worker, "monotonic", lambda: 11)
+    monkeypatch.setattr(worker, "require_approved_source", lambda: None)
+
+    async def run_block(payload, _engine, _client, **_kwargs):
+        starts.append(payload["start"])
+        return block_report(payload, pause=pause, cursor=50000 if pause else None)
+
+    monkeypatch.setattr(worker, "run_chunk", run_block)
+    report = await worker.run_roster(
+        first, roster, object(), object(), stop_at=10, verify_lock=lock_is_held
+    )
+
+    assert starts == [50000]
+    assert report["pause"] == (pause or "23-hour time limit")
+    assert report["next_index"] == (50000 if pause else 51000)
+
+
+async def test_time_limit_releases_reservation_before_sending(
+    journal, market_block, monkeypatch
+):
+    t = 0
+    original = budget.reserve
+
+    async def reserve(db, **kwargs):
+        nonlocal t
+        await original(db, **kwargs)
+        t = 11
+
+    monkeypatch.setattr(budget, "reserve", reserve)
+    monkeypatch.setattr(worker, "monotonic", lambda: t)
+    payload = {
+        "manifest_sha256": frozen.ROSTER_SHA256,
+        "pilot_sha256": frozen.PILOT_SHA256,
+        "model": worker.MODEL,
+        "start": 0,
+        "end": 1,
+        "roster_ids": [1],
+        "sample_seed": "fixture",
+        "sample_cutoff": None,
+        "excluded_sample_ids": [],
+    }
+    report = await worker.run_chunk(payload, object(), object(), stop_at=10)
+
+    assert market_block.calls == {}
+    assert report["next_index"] == 0
+    assert report["pause"] == "23-hour time limit"
+    assert report["actual_usd"] == report["held_usd"] == 0
+    assert report["in_flight"] == report["uncertain"] == 0
