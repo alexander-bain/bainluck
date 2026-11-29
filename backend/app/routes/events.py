@@ -7281,6 +7281,9 @@ def _roster_player_team_query(name_key: str):
     )
 
 
+_ORIG_ROSTER_PLAYER_TEAM_QUERY = _roster_player_team_query
+
+
 #: #8523 (dropdown half) — how long a process trusts its roster index. Rosters
 #: change by trade and call-up, on a daily sync; half an hour of lag on a player
 #: who just moved is the price of not querying on every keystroke.
@@ -7292,6 +7295,7 @@ _ROSTER_INDEX_RETRY_S = 60.0
 #: module-global cache must never hold live ORM rows (gotcha #6, #2107).
 _roster_index: dict[str, tuple[int, ...]] = {}
 _roster_index_expires_at = 0.0
+_roster_index_bind_token: int = 0
 
 _ROSTER_INDEX_SQL = text(
     "SELECT t.id, lower(CASE WHEN jsonb_typeof(rp.v) = 'object' "
@@ -7312,19 +7316,26 @@ async def _roster_player_team_ids(db, name_key: str) -> tuple[int, ...]:
     dict lookup per keystroke.
 
     Same comparison as `_roster_player_team_query` (exact, lower-cased, object
-    or bare-string members); `/search` keeps the SQL form because it runs only on
-    an empty rail. A failed load RAISES (the statement aborted the caller's
-    transaction, and only the caller can recover it) and is retried after
-    `_ROSTER_INDEX_RETRY_S`, not on the next keystroke.
+    or bare-string members); `/search` reuses this process index when unpatched
+    (#13573) and fetches only matched club primary keys. A failed load RAISES
+    (the statement aborted the caller's transaction, and only the caller can
+    recover it) and is retried after `_ROSTER_INDEX_RETRY_S`, not on the next
+    keystroke.
     """
-    global _roster_index, _roster_index_expires_at
+    global _roster_index, _roster_index_expires_at, _roster_index_bind_token
+    from app.utils.unified_game_read import _session_bind_token
+
+    bind_token = _session_bind_token(db)
     now = time.monotonic()
-    if now >= _roster_index_expires_at:
+    if now >= _roster_index_expires_at or (
+        bind_token != 0 and bind_token != _roster_index_bind_token
+    ):
         try:
             rows = (await db.execute(_ROSTER_INDEX_SQL)).all()
         except Exception as exc:  # noqa: BLE001 — a rescue, never load-bearing
             logger.warning("roster index load failed: %s", exc)
             _roster_index_expires_at = now + _ROSTER_INDEX_RETRY_S
+            _roster_index_bind_token = bind_token
             raise
         index: dict[str, list[int]] = {}
         for team_id, player in rows:
@@ -7335,6 +7346,7 @@ async def _roster_player_team_ids(db, name_key: str) -> tuple[int, ...]:
                     ids.append(team_id)
         _roster_index = {k: tuple(v) for k, v in index.items()}
         _roster_index_expires_at = now + _ROSTER_INDEX_TTL_S
+        _roster_index_bind_token = bind_token
     return _roster_index.get(name_key, ())
 
 
@@ -12597,9 +12609,24 @@ async def search_events(
                 None if _resolved_teams else _roster_player_name_key(_q_identity)
             )
             if _roster_key is not None:
-                _roster_rows = (
-                    await db.execute(_roster_player_team_query(_roster_key))
-                ).all()
+                if _roster_player_team_query is _ORIG_ROSTER_PLAYER_TEAM_QUERY:
+                    _matched_roster_ids = await _roster_player_team_ids(db, _roster_key)
+                    if _matched_roster_ids:
+                        _roster_rows = (
+                            await db.execute(
+                                select(Team.id, Team.name, Sport.key.label("sport_key"))
+                                .join(Sport, Team.sport_id == Sport.id, isouter=True)
+                                .where(Team.id.in_(list(_matched_roster_ids)))
+                                .order_by(Team.name, Team.id)
+                                .limit(25)
+                            )
+                        ).all()
+                    else:
+                        _roster_rows = []
+                else:
+                    _roster_rows = (
+                        await db.execute(_roster_player_team_query(_roster_key))
+                    ).all()
                 _resolved_teams = _rescue_teams_from_rows(_roster_rows)
                 _roster_team_ids = [
                     row.id
@@ -13976,14 +14003,22 @@ async def search_events(
     # below (the flat bucket and the families) exclude them in the SAME
     # comprehension that withdraws the answerless cards: filter-then-slice, so
     # rank 11 takes the slot, and no third copy of the #6327 predicate.
-    _container_parent_ids = (
+    _pf_container_ids = (
         set(_pf_result.container_parent_ids)
-        if _pf_result is not None
-        and _pf_result.container_parent_ids is not None
-        and {m.id for m in deduped_futures}.issubset(
-            _pf_result.container_checked_ids
-        )
-        else await _search_container_parent_ids(db, deduped_futures, _deadline)
+        if _pf_result is not None and _pf_result.container_parent_ids is not None
+        else None
+    )
+    _pf_container_checked = (
+        _pf_result.container_checked_ids
+        if _pf_container_ids is not None
+        else None
+    )
+    _container_parent_ids = await _search_container_parent_ids(
+        db,
+        deduped_futures,
+        _deadline,
+        precomputed_parent_ids=_pf_container_ids,
+        checked_ids=_pf_container_checked,
     )
     _mark("futures_containers")
 
@@ -40497,6 +40532,24 @@ async def _warm_pg_pool_on_startup(slots: int = 3) -> str:
         return "error"
 
 
+async def _warm_roster_index_on_startup() -> str:
+    """Pre-load the process roster index on PostgreSQL workers at startup (#13573)."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services.database import engine as _app_engine
+
+    sync_eng = getattr(_app_engine, "sync_engine", None)
+    dialect_name = getattr(getattr(sync_eng, "dialect", None), "name", None)
+    if dialect_name != "postgresql":
+        return "skipped"
+    try:
+        async with AsyncSession(bind=_app_engine, expire_on_commit=False) as s:
+            await _roster_player_team_ids(s, "")
+        return "ok"
+    except Exception:  # noqa: BLE001 — fail open at boot
+        return "error"
+
+
 async def warm_search_process_caches(
     timeout_seconds: float = 5.0,
 ) -> dict[str, str]:
@@ -40504,8 +40557,8 @@ async def warm_search_process_caches(
 
     Bounded and fail-open: concurrently warms ``_ei_cache``, ``_team_cache``
     (via Redis L2 or Postgres), the sync Redis connection pool, 3 idle Postgres
-    pool connections, and schedules a non-blocking refresh of stale/missing
-    ``search_suggestions``. Never raises.
+    pool connections, the process roster index, and schedules a non-blocking
+    refresh of stale/missing ``search_suggestions``. Never raises.
     """
     import asyncio
     from contextlib import suppress
@@ -40528,6 +40581,9 @@ async def warm_search_process_caches(
     async def _run_pg_pool() -> str:
         return await _warm_pg_pool_on_startup(3)
 
+    async def _run_roster() -> str:
+        return await _warm_roster_index_on_startup()
+
     tasks: dict[str, asyncio.Task[str]] = {
         "ei": asyncio.create_task(_run_ei(), name="startup-warm-ei"),
         "team": asyncio.create_task(_run_team(), name="startup-warm-team"),
@@ -40536,6 +40592,7 @@ async def warm_search_process_caches(
             _run_suggestions(), name="startup-warm-suggestions-check"
         ),
         "pg_pool": asyncio.create_task(_run_pg_pool(), name="startup-warm-pg-pool"),
+        "roster": asyncio.create_task(_run_roster(), name="startup-warm-roster"),
     }
     _done, pending = await asyncio.wait(tasks.values(), timeout=max(0.05, float(timeout_seconds)))
     for task in pending:
@@ -40565,12 +40622,13 @@ async def warm_search_process_caches(
 
     elapsed_ms = round((time.perf_counter() - started) * 1000)
     logger.info(
-        "startup search cache warm-up: ei=%s team=%s redis=%s suggestions=%s pg_pool=%s elapsed_ms=%d",
+        "startup search cache warm-up: ei=%s team=%s redis=%s suggestions=%s pg_pool=%s roster=%s elapsed_ms=%d",
         outcomes.get("ei"),
         outcomes.get("team"),
         outcomes.get("redis"),
         outcomes.get("suggestions"),
         outcomes.get("pg_pool"),
+        outcomes.get("roster"),
         elapsed_ms,
     )
     return outcomes
@@ -42602,7 +42660,12 @@ def _answers_a_served_game_card(market, served_event_ids: set) -> bool:
 
 
 async def _search_container_parent_ids(
-    db: AsyncSession, markets: list, deadline: float
+    db: AsyncSession,
+    markets: list,
+    deadline: float,
+    *,
+    precomputed_parent_ids: set[int] | None = None,
+    checked_ids: set[int] | None = None,
 ) -> set[int]:
     """Which of these search rows are Polymarket game containers (#8375).
 
@@ -42614,6 +42677,12 @@ async def _search_container_parent_ids(
     refill lane's reason (LAT-P255/#3731): the caller still holds the live
     ``deduped_futures`` rows, and a session rollback would expire them.
     """
+    base_parent_ids: set[int] = set()
+    if precomputed_parent_ids is not None and checked_ids is not None:
+        base_parent_ids = set(precomputed_parent_ids)
+        markets = [m for m in markets if getattr(m, "id", None) not in checked_ids]
+        if not markets:
+            return base_parent_ids
     candidates = _search_container_parent_candidates(markets)
     # #8664: the unlinked arm needs each sibling's outcome NAMES, so it is its
     # own read, issued only when an unlinked candidate exists. Same savepoint,
@@ -42621,7 +42690,7 @@ async def _search_container_parent_ids(
     # exactly as #8375 left it for that request.
     unlinked = _search_unlinked_container_parent_candidates(markets)
     if not (candidates or unlinked) or time.monotonic() > deadline:
-        return set()
+        return base_parent_ids
     await _apply_search_statement_timeout(db, deadline)
     savepoint = await db.begin_nested()
     rows: list = []
@@ -42681,11 +42750,13 @@ async def _search_container_parent_ids(
             "them unfiltered", len(candidates) + len(unlinked)
         )
         await _apply_search_statement_timeout(db, deadline)
-        return set()
+        return base_parent_ids
     await savepoint.commit()
-    return _search_container_parents_among(
-        candidates, rows
-    ) | _search_unlinked_container_parents_among(unlinked, named_rows)
+    return (
+        base_parent_ids
+        | _search_container_parents_among(candidates, rows)
+        | _search_unlinked_container_parents_among(unlinked, named_rows)
+    )
 
 
 def _search_today_ymd() -> float:
