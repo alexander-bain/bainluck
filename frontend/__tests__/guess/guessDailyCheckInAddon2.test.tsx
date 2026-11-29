@@ -14,9 +14,22 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: jest.fn(),
 }));
 
+jest.mock("@/lib/guess/winChance", () => ({
+  winChances: (_pack: unknown, entries: unknown[]) =>
+    entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+  winChanceHistory: (_pack: unknown, entries: unknown[], upTo: number) =>
+    Array.from({ length: upTo + 1 }, () =>
+      entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+    ),
+}));
+
 import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
-import { DAILY_CHECK_INS, dailyCheckInForPack } from "@/lib/guess/dailyCheckIn";
+import {
+  DAILY_CHECK_INS,
+  dailyCheckInForPack,
+  loadDailyCheckInState,
+} from "@/lib/guess/dailyCheckIn";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveGame } from "@/lib/guess/storage";
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
@@ -210,19 +223,36 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     return { pack, postUrls };
   }
 
-  it("keeps result & fun-vote unblocked, records one-tap answer in analytics with day, and sends zero POSTs", async () => {
-    const dayId = "2026-11-28";
-    const expected = dailyCheckInForPack(dayId);
-    const { pack, postUrls } = setupResultsPack(dayId);
-
+  async function mountGame(pack: GamePack, groupCode = "grp1234567"): Promise<void> {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    root = createRoot(host);
     await act(async () => {
       root?.render(
         <StrictMode>
-          <ChanceGame pack={pack} initialGroupCode="grp1234567" />
+          <ChanceGame pack={pack} initialGroupCode={groupCode} />
         </StrictMode>,
       );
     });
     await flushUi();
+  }
+
+  function optionButtons(): HTMLButtonElement[] {
+    return Array.from(
+      host.querySelectorAll('[data-testid="daily-check-in"] button[aria-pressed]'),
+    ) as HTMLButtonElement[];
+  }
+
+  it("keeps result & fun-vote unblocked, persists one-tap answer across reload, and blocks any second count", async () => {
+    const dayId = "2026-11-28";
+    const expected = dailyCheckInForPack(dayId);
+    const { pack, postUrls } = setupResultsPack(dayId);
+
+    await mountGame(pack);
 
     expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="fun-vote"]')?.textContent).toContain(
@@ -231,23 +261,64 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     const panel = host.querySelector('[data-testid="daily-check-in"]');
     expect(panel?.textContent).toContain(expected.prompt);
 
-    const opt = expected.options[0];
-    const btn = host.querySelector(
-      `[data-testid="daily-check-in-${opt.value}"]`,
+    const opt0 = expected.options[0];
+    const opt1 = expected.options[1];
+    const btn0 = host.querySelector(
+      `[data-testid="daily-check-in-${opt0.value}"]`,
     ) as HTMLButtonElement;
-    expect(btn).not.toBeNull();
+    const btn1 = host.querySelector(
+      `[data-testid="daily-check-in-${opt1.value}"]`,
+    ) as HTMLButtonElement;
+    expect(btn0).not.toBeNull();
+    expect(btn1).not.toBeNull();
 
     await act(async () => {
-      btn.click();
+      btn0.click();
     });
     await flushUi();
 
-    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    expect(btn0.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).toBeNull();
+    expect(optionButtons().every((b) => b.disabled)).toBe(true);
     expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
       "Thanks — noted for today.",
     );
+
+    // Second tap — both disabled and even with disabled stripped — must not count again
     await act(async () => {
-      btn.click();
+      btn0.click();
+      btn1.click();
+    });
+    await flushUi();
+    await act(async () => {
+      btn1.removeAttribute("disabled");
+      btn1.click();
+    });
+    await flushUi();
+
+    expect(trackedEventsOf("guess_daily_prompt")).toHaveLength(1);
+
+    // Remount fresh page against same browser storage -> answer persists, buttons disabled, no second count
+    await mountGame(pack);
+
+    const btn0After = host.querySelector(
+      `[data-testid="daily-check-in-${opt0.value}"]`,
+    ) as HTMLButtonElement;
+    const btn1After = host.querySelector(
+      `[data-testid="daily-check-in-${opt1.value}"]`,
+    ) as HTMLButtonElement;
+    expect(btn0After.getAttribute("aria-pressed")).toBe("true");
+    expect(btn1After.getAttribute("aria-pressed")).toBe("false");
+    expect(optionButtons().every((b) => b.disabled)).toBe(true);
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).toBeNull();
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
+      "Thanks — noted for today.",
+    );
+
+    await act(async () => {
+      btn0After.click();
+      btn1After.removeAttribute("disabled");
+      btn1After.click();
     });
     await flushUi();
 
@@ -256,14 +327,14 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     expect(promptEvents[0]).toEqual({
       guess_day: dayId,
       prompt_topic: expected.topic,
-      prompt_answer: opt.value,
+      prompt_answer: opt0.value,
       has_group: true,
       is_legacy_pack: false,
     });
     expect(postUrls).toEqual([]);
   });
 
-  it("renders a different prompt on another day and lets the player skip without blocking results", async () => {
+  it("renders a different prompt on another day and keeps skip dismissed across reload without blocking results", async () => {
     const dayId = "2026-11-29";
     const otherDaySpec = dailyCheckInForPack("2026-11-28");
     const todaySpec = dailyCheckInForPack(dayId);
@@ -271,10 +342,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
 
     const { pack, postUrls } = setupResultsPack(dayId);
 
-    await act(async () => {
-      root?.render(<ChanceGame pack={pack} initialGroupCode="grp1234567" />);
-    });
-    await flushUi();
+    await mountGame(pack);
 
     expect(host.querySelector('[data-testid="daily-check-in"]')?.textContent).toContain(
       todaySpec.prompt,
@@ -292,7 +360,56 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     expect(host.querySelector('[data-testid="fun-vote"]')?.textContent).toContain(
       "Which step was the most fun?",
     );
+
+    // Remount fresh page against same browser storage -> skip remains remembered
+    await mountGame(pack);
+
+    expect(host.querySelector('[data-testid="daily-check-in"]')).toBeNull();
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fun-vote"]')?.textContent).toContain(
+      "Which step was the most fun?",
+    );
     expect(trackedEventsOf("guess_daily_prompt")).toHaveLength(0);
     expect(postUrls).toEqual([]);
+  });
+
+  it("ignores stored check-in payloads for a different prompt topic or an unknown choice", async () => {
+    const dayId = "2026-11-28";
+    const todaySpec = dailyCheckInForPack(dayId);
+    const otherTopic = todaySpec.topic === "length" ? "difficulty" : "length";
+    expect(todaySpec.options.some((o) => o.value === "about_right")).toBe(true);
+
+    const { pack } = setupResultsPack(dayId);
+
+    // Case 1: stored answer matches a valid option value ("about_right") but belongs to another topic
+    window.localStorage.setItem(
+      `bainluck_guess_checkin_v1:${dayId}`,
+      JSON.stringify({ topic: otherTopic, status: "answered", answer: "about_right" }),
+    );
+    expect(loadDailyCheckInState(dayId, todaySpec)).toEqual({ status: "open" });
+
+    await mountGame(pack);
+    expect(host.querySelector('[data-testid="daily-check-in"]')?.textContent).toContain(
+      todaySpec.prompt,
+    );
+    expect(optionButtons().every((b) => b.getAttribute("aria-pressed") === "false" && !b.disabled)).toBe(true);
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
+      "One quick tap, optional.",
+    );
+
+    // Case 2: stored answer has today's topic but an unknown answer value not in today's options
+    window.localStorage.setItem(
+      `bainluck_guess_checkin_v1:${dayId}`,
+      JSON.stringify({ topic: todaySpec.topic, status: "answered", answer: "not_a_real_choice" }),
+    );
+    expect(loadDailyCheckInState(dayId, todaySpec)).toEqual({ status: "open" });
+
+    await mountGame(pack);
+    expect(optionButtons().every((b) => b.getAttribute("aria-pressed") === "false" && !b.disabled)).toBe(true);
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
+      "One quick tap, optional.",
+    );
   });
 });
