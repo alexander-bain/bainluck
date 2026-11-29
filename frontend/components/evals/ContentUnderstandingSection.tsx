@@ -1,5 +1,7 @@
 "use client";
 
+import type { ReactNode } from "react";
+
 import EvalsSection from "@/components/evals/EvalsSection";
 import Figure from "@/components/evals/Figure";
 import TruthChip from "@/components/evals/TruthChip";
@@ -7,55 +9,109 @@ import { CU_SCORECARD_COPY as COPY } from "@/lib/evals/copy";
 import {
   CU_SLICE_ORDER,
   CU_SLICE_WORDS,
+  cuCoverageTruth,
   cuRepeatabilityTruth,
   cuScorecardTruth,
   formatCuCostUsd,
   plainCuSliceGroupLabel,
   type CuCountBucket,
+  type CuCoverageResult,
   type CuRepeatabilityResult,
   type CuScorecard,
 } from "@/lib/evals/contentUnderstanding";
 import { pacificDayLabel, type MeasuredTruth } from "@/lib/evals/truth";
 
-function RepeatabilityCard({ repeatability }: { repeatability: CuRepeatabilityResult }) {
-  const truth = cuRepeatabilityTruth(repeatability);
-  const measuredDay = pacificDayLabel(repeatability.asOf);
+function CuMeasuredNoteCard({
+  testId,
+  heading,
+  truth,
+  linkLabel,
+  children,
+}: {
+  testId: string;
+  heading: string;
+  truth: MeasuredTruth;
+  linkLabel: string;
+  children: ReactNode;
+}) {
   return (
     <div
-      data-testid="evals-cu-repeatability"
+      data-testid={testId}
       data-truth-scope="last_run"
       className="rounded-lg border border-surface-border bg-surface-elevated p-4 space-y-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-caption-strong text-text-primary">{COPY.repeatabilityHeading}</h3>
+        <h3 className="text-caption-strong text-text-primary">{heading}</h3>
         <TruthChip truth={truth} />
       </div>
-      <p className="text-body text-text-primary">
-        {COPY.repeatabilityBefore}{" "}
-        <Figure truth={truth} value={String(repeatability.changedMarkets)}>
-          {repeatability.changedMarkets.toLocaleString("en-US")}
-        </Figure>{" "}
-        {COPY.repeatabilityOf}{" "}
-        <Figure truth={truth} value={String(repeatability.totalMarkets)}>
-          {repeatability.totalMarkets.toLocaleString("en-US")}
-        </Figure>{" "}
-        {COPY.repeatabilityAfter}{" "}
-        <time dateTime={repeatability.asOf}>{measuredDay ?? repeatability.asOf}</time>
-        {COPY.repeatabilityCostBefore}{" "}
-        <Figure truth={truth} value={String(repeatability.costCents)}>
-          {repeatability.costCents.toLocaleString("en-US")}
-        </Figure>{" "}
-        {COPY.repeatabilityCostAfter}
-      </p>
+      <p className="text-body text-text-primary">{children}</p>
       <a
         href={truth.source.href}
         target="_blank"
         rel="noopener noreferrer"
         className="inline-block text-caption text-accent-brand hover:underline"
       >
-        {COPY.repeatabilityLink}
+        {linkLabel}
       </a>
     </div>
+  );
+}
+
+function RepeatabilityCard({ repeatability }: { repeatability: CuRepeatabilityResult }) {
+  const truth = cuRepeatabilityTruth(repeatability);
+  const measuredDay = pacificDayLabel(repeatability.asOf);
+  return (
+    <CuMeasuredNoteCard
+      testId="evals-cu-repeatability"
+      heading={COPY.repeatabilityHeading}
+      truth={truth}
+      linkLabel={COPY.repeatabilityLink}
+    >
+      {COPY.repeatabilityBefore}{" "}
+      <Figure truth={truth} value={String(repeatability.changedMarkets)}>
+        {repeatability.changedMarkets.toLocaleString("en-US")}
+      </Figure>{" "}
+      {COPY.repeatabilityOf}{" "}
+      <Figure truth={truth} value={String(repeatability.totalMarkets)}>
+        {repeatability.totalMarkets.toLocaleString("en-US")}
+      </Figure>{" "}
+      {COPY.repeatabilityAfter}{" "}
+      <time dateTime={repeatability.asOf}>{measuredDay ?? repeatability.asOf}</time>
+      {COPY.repeatabilityCostBefore}{" "}
+      <Figure truth={truth} value={String(repeatability.costCents)}>
+        {repeatability.costCents.toLocaleString("en-US")}
+      </Figure>{" "}
+      {COPY.repeatabilityCostAfter}
+    </CuMeasuredNoteCard>
+  );
+}
+
+function CoverageCard({ coverage }: { coverage: CuCoverageResult }) {
+  const truth = cuCoverageTruth(coverage);
+  const measuredDay = pacificDayLabel(coverage.asOf);
+  return (
+    <CuMeasuredNoteCard
+      testId="evals-cu-coverage"
+      heading={COPY.coverageHeading}
+      truth={truth}
+      linkLabel={COPY.coverageLink}
+    >
+      {COPY.coverageBeforeChecked}{" "}
+      <Figure truth={truth} value={String(coverage.checkedMarkets)}>
+        {coverage.checkedMarkets.toLocaleString("en-US")}
+      </Figure>{" "}
+      {COPY.coverageAfterChecked}{" "}
+      <Figure truth={truth} value={String(coverage.profiledMarkets)}>
+        {coverage.profiledMarkets.toLocaleString("en-US")}
+      </Figure>{" "}
+      {COPY.coverageAfterProfiled}{" "}
+      <time dateTime={coverage.asOf}>{measuredDay ?? coverage.asOf}</time>
+      {COPY.coverageCostBefore}{" "}
+      <Figure truth={truth} value={String(coverage.allInCostCents)}>
+        {coverage.allInCostCents.toLocaleString("en-US")}
+      </Figure>{" "}
+      {COPY.coverageCostAfter}
+    </CuMeasuredNoteCard>
   );
 }
 
@@ -123,6 +179,7 @@ export default function ContentUnderstandingSection({ scorecard }: { scorecard: 
     >
       <div className="space-y-4">
         {scorecard.repeatability && <RepeatabilityCard repeatability={scorecard.repeatability} />}
+        {scorecard.coverage && <CoverageCard coverage={scorecard.coverage} />}
         {!measuredTruth ? (
         <div className="space-y-4">
           <div
