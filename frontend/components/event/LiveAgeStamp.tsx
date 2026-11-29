@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 
 import { STALE_MS } from '@/components/event/FreshnessChip';
+import { LIVE_CLAIM_MAX_BLEND_AGE_MS } from '@/lib/eventLivePush';
 import type { HeroFact } from '@/lib/event/heroFreshness';
 import { formatAgeFromSeconds } from '@/lib/sourceAge';
 
@@ -64,10 +65,22 @@ interface LiveAgeStampProps {
   claimWithdrawn?: boolean;
   /** Quote activity must not promote an upcoming/suspended sports phase. */
   showLiveLabel?: boolean;
+  /**
+   * #13511 — true on a healthy unstarted pregame page: `GET /api/events/{id}`
+   * caches scheduled responses up to 5 min and pregame odds poll slowly, so
+   * use {@link PREGAME_PRICE_STALE_AFTER_S} instead of the live 120s beat.
+   */
+  pregame?: boolean;
 }
 
 /** Past this the number is not "live" in any useful sense; say so plainly. */
 const STALE_AFTER_S = 120;
+
+/**
+ * Pregame scheduled events cache event detail for up to 5 min and poll odds
+ * slowly, so reuse `#5885`'s 60-minute floor instead of the live 120s beat.
+ */
+export const PREGAME_PRICE_STALE_AFTER_S = LIVE_CLAIM_MAX_BLEND_AGE_MS / 1000;
 
 /**
  * THE BOUNDARY BELONGS TO THE FACT, NOT TO THE BADGE (#4469).
@@ -110,7 +123,14 @@ function ageSeconds(updatedAt: string | null | undefined): number | null {
  * come to disagree — which is the argument `STALE_AFTER_S_BY_FACT` was written
  * to make, and this is that argument applied one component outward.
  */
-export function heroFactIsStale(age: number, oldestFact: HeroFact | null): boolean {
+export function heroFactIsStale(
+  age: number,
+  oldestFact: HeroFact | null,
+  options?: { pregame?: boolean },
+): boolean {
+  if (options?.pregame && (oldestFact ?? "price") === "price") {
+    return age > PREGAME_PRICE_STALE_AFTER_S;
+  }
   return age > STALE_AFTER_S_BY_FACT[oldestFact ?? "price"];
 }
 
@@ -124,9 +144,10 @@ export function heroFactIsStale(age: number, oldestFact: HeroFact | null): boole
 export function heroStampIsStale(
   updatedAt: string | null | undefined,
   oldestFact: HeroFact | null,
+  options?: { pregame?: boolean },
 ): boolean {
   const age = ageSeconds(updatedAt);
-  return age !== null && heroFactIsStale(age, oldestFact);
+  return age !== null && heroFactIsStale(age, oldestFact, options);
 }
 
 export default function LiveAgeStamp({
@@ -135,6 +156,7 @@ export default function LiveAgeStamp({
   connected,
   claimWithdrawn = false,
   showLiveLabel = true,
+  pregame = false,
 }: LiveAgeStampProps) {
   const [age, setAge] = useState<number | null>(() => ageSeconds(updatedAt));
 
@@ -149,7 +171,7 @@ export default function LiveAgeStamp({
   // #5459 — a withdrawn claim takes the stale presentation whatever the age
   // says. OR rather than a replacement: an old number is still old when nobody
   // withdrew anything.
-  const stale = claimWithdrawn || heroFactIsStale(age, oldestFact);
+  const stale = claimWithdrawn || heroFactIsStale(age, oldestFact, { pregame });
   // #5761 — MINUTES WERE UNBOUNDED, SO THE BADGE COUNTED PAST THE POINT OF
   // MEANING. `1166m ago` on a 19-hour-old MiLB page, `818m ago` on a suspended
   // Serie A one: nobody reads 1,166 minutes as "yesterday", and the string grows

@@ -6,6 +6,7 @@
  */
 
 import { motion } from "@/components/motion";
+import { PinButton } from "@/components/PinButton";
 import { staggerItem } from "@/lib/animations";
 import { cn } from "@/lib/utils";
 import { getWikipediaImage } from "@/lib/images";
@@ -91,6 +92,12 @@ interface ProgressionLadderProps {
   horizontal?: boolean;
   /** Season/year label for display, e.g. "2025-26" (BR52). */
   seasonYear?: string;
+  pin?: {
+    pinned: boolean;
+    onToggle: () => void;
+    atMax: boolean;
+    noun?: string;
+  };
 }
 
 export default function ProgressionLadder({
@@ -101,6 +108,7 @@ export default function ProgressionLadder({
   onStageClick,
   horizontal = false,
   seasonYear,
+  pin,
 }: ProgressionLadderProps) {
   const sorted = [...stages].sort((a, b) => a.stage_order - b.stage_order);
   const display = sorted.slice(0, 5);
@@ -114,7 +122,17 @@ export default function ProgressionLadder({
       >
         <div className="flex items-center gap-2 mb-2">
           <TeamLogo entityName={entityName} logoUrl={logoUrl} teamColors={teamColors} size={22} />
-          <span className="text-sm font-medium text-text-primary truncate">{entityName}</span>
+          <span className="text-sm font-medium text-text-primary truncate flex-1">{entityName}</span>
+          {pin && (
+            <PinButton
+              variant="icon"
+              stopPropagation
+              pinned={pin.pinned}
+              onToggle={pin.onToggle}
+              atMax={pin.atMax}
+              noun={pin.noun ?? "market"}
+            />
+          )}
         </div>
         <div className="flex gap-1 overflow-x-auto">
           {display.map((stage) => {
@@ -159,6 +177,16 @@ export default function ProgressionLadder({
         />
         <span className="text-sm font-medium text-text-primary truncate flex-1">{entityName}</span>
         <span className="text-[10px] text-text-muted">{seasonYear ? `${seasonYear} PLAYOFFS` : "PLAYOFFS"}</span>
+        {pin && (
+          <PinButton
+            variant="icon"
+            stopPropagation
+            pinned={pin.pinned}
+            onToggle={pin.onToggle}
+            atMax={pin.atMax}
+            noun={pin.noun ?? "market"}
+          />
+        )}
       </div>
 
       {/* Stages as simple rows */}

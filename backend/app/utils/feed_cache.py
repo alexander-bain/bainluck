@@ -19,6 +19,7 @@ FEED_RESPONSE_STALE_TTL_SECONDS = 300
 # cache READ and genuinely rebuild. Lives in the scope (not a header/query param)
 # precisely so no HTTP caller can set it — see the note at its use site.
 FEED_PREWARM_SCOPE_KEY = "bainluck_feed_prewarm"
+FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY = "bainluck_feed_stale_refresh_allow_machinery"
 
 # Scope slot the route writes the RESOLVED cache key back into during a pre-warm,
 # so the warmer publishes under the exact key the request path would read.
@@ -1489,3 +1490,20 @@ async def invalidate_feed_response_cache(reason: str) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("Failed to invalidate feed cache after %s: %s", reason, exc)
         return {"status": "error", "deleted": deleted, "reason": reason}
+
+
+def build_feed_prewarm_request(*, allow_machinery: bool = False) -> Any:
+    """Synthetic anonymous ASGI request carrying the internal pre-warm marker (#13573)."""
+    from starlette.requests import Request as _StarletteRequest
+
+    scope: dict[str, Any] = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/feed",
+        "headers": [],
+        "query_string": b"",
+        FEED_PREWARM_SCOPE_KEY: True,
+    }
+    if allow_machinery:
+        scope[FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY] = True
+    return _StarletteRequest(scope)

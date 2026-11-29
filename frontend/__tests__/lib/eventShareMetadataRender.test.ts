@@ -303,3 +303,48 @@ describe("the no-authority control — finished, and nothing names a winner", ()
     expect(calls.some((u) => u.includes("/api/tournaments/by-event"))).toBe(false);
   });
 });
+
+describe("generateMetadata keeps title, description, and share text matching hero percents", () => {
+  it("renders 17% and 83% (not 18% and 83%) across title, description, og:, and twitter: for 0.175 / 0.825", async () => {
+    stubFetchByUrl({
+      "/api/events/15176004": {
+        id: 15176004,
+        away_team: "New Orleans Saints",
+        home_team: "Cincinnati Bengals",
+        home_score: null,
+        away_score: null,
+        status: "scheduled",
+        sport: "americanfootball_nfl",
+        commence_time: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        hero_probability: 0.825,
+        hero_probability_away: 0.175,
+        hero_probability_source: "blend",
+        current_odds: {
+          away_probability: 0.175,
+          home_probability: 0.825,
+          away_rendered_percent: 17,
+          home_rendered_percent: 83,
+        },
+      },
+    });
+
+    const meta = await generateMetadata({
+      params: Promise.resolve({ id: "15176004" }),
+    });
+
+    const expectedTitle =
+      "New Orleans Saints vs Cincinnati Bengals: New Orleans Saints 17%, Cincinnati Bengals 83%";
+    const expectedSocialTitle = `${expectedTitle} | Bain Luck`;
+    const expectedSentence =
+      "New Orleans Saints a 17% win probability and Cincinnati Bengals a 83% win probability.";
+
+    expect(asText(meta.title)).toBe(expectedTitle);
+    expect(asText(meta.title)).not.toContain("18%");
+    expect(asText(meta.description)).toContain(expectedSentence);
+    expect(asText(meta.description)).not.toContain("18%");
+    expect(asText(meta.openGraph?.title)).toBe(expectedSocialTitle);
+    expect(asText(meta.openGraph?.description)).toBe(asText(meta.description));
+    expect(asText(meta.twitter?.title)).toBe(expectedSocialTitle);
+    expect(asText(meta.twitter?.description)).toBe(asText(meta.description));
+  });
+});
