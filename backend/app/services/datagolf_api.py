@@ -360,19 +360,42 @@ class DataGolfAPIService(BaseAPIClient):
 
     # -- Pre-tournament predictions ----------------------------------------
 
-    async def get_pre_tournament(self, tour: str = "pga") -> list[DataGolfPlayer]:
-        """Fetch pre-tournament model predictions.
+    async def get_pre_tournament_with_info(
+        self, tour: str = "pga"
+    ) -> tuple[list["DataGolfPlayer"], dict]:
+        """Fetch pre-tournament predictions alongside event identity metadata.
 
-        Returns probabilities for all players in the field before the event starts.
+        DataGolf's ``preds/pre-tournament`` response includes top-level
+        ``event_name`` / ``last_updated`` (or an ``info`` block) identifying
+        which tournament the projections belong to. Returning that metadata lets
+        the hourly writer refuse to write next week's board onto a lagging
+        previous-week schedule row.
         """
         try:
             data = await self._get("preds/pre-tournament", {"tour": tour})
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 404:
-                return []
+                return [], {}
             raise
 
-        return self._parse_players(data, in_play=False)
+        info: dict = {}
+        raw_info = data.get("info") if isinstance(data, dict) else None
+        if isinstance(raw_info, dict):
+            info.update(raw_info)
+        if isinstance(data, dict):
+            for key in ("event_name", "event_id", "last_updated", "models_available"):
+                if key not in info and data.get(key) is not None:
+                    info[key] = data[key]
+
+        return self._parse_players(data, in_play=False), info
+
+    async def get_pre_tournament(self, tour: str = "pga") -> list[DataGolfPlayer]:
+        """Fetch pre-tournament model predictions.
+
+        Returns probabilities for all players in the field before the event starts.
+        """
+        players, _info = await self.get_pre_tournament_with_info(tour=tour)
+        return players
 
     # -- Schedule ----------------------------------------------------------
 

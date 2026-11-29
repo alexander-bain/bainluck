@@ -5,7 +5,7 @@ forcing readers to wait on 10–50 s cold builds during live rounds while strict
 preserving the CERT-686 freshness bar:
 
 * Never reads the hourly ``bainluck:category:golf`` key (`get_golf_cached`).
-* Uses a dedicated freshness-tagged envelope in Redis (``bainluck:golf:tournament:v1:{slug}``)
+* Uses a dedicated freshness-tagged envelope in Redis (``bainluck:golf:tournament:v2:{slug}``)
   plus a durable ``:last_good`` floor and bounded per-worker L0 cache.
 * While a tournament is in progress, background warmers (every 90 s DataGolf
   in-play poll and hourly category precompute) publish fresh copies proactively;
@@ -33,9 +33,9 @@ from app.utils import request_cache as _rc
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-FRESH_KEY_PREFIX = "bainluck:golf:tournament:v1:"
+FRESH_KEY_PREFIX = "bainluck:golf:tournament:v2:"
 LAST_GOOD_SUFFIX = ":last_good"
 
 #: Live tournaments update via ``poll_datagolf_inplay`` roughly every 90 s.

@@ -7,6 +7,7 @@ Enriches with PGA tour schedule from DataGolf for accurate current-event detecti
 """
 
 import asyncio
+import inspect
 import logging
 import math
 import re
@@ -86,6 +87,14 @@ from app.utils.golf_membership import (
     drop_foreign_field_markets,
     is_foreign_domain,
     is_prop_outcome,
+)
+from app.utils.golf_finished_winner import (
+    build_detached_market_from_readings,
+    leaderboard_updated_at,
+    parse_golf_window_dt,
+    resolve_finished_winner_window,
+    snapshot_bookmaker_for_market,
+    stored_winner_is_post_end_contaminated,
 )
 
 logger = logging.getLogger(__name__)
@@ -3973,9 +3982,20 @@ async def get_golf(
     # Build tournament entries with cross-source aggregation
     tournaments = []
     for tourn_key, tourn_markets in tournament_markets.items():
-        entry = _build_graded_tournament(
-            tourn_key, tourn_markets, _schedule_for_tournament(tourn_key, schedule_by_key)
-        )
+        sched_entry = _schedule_for_tournament(tourn_key, schedule_by_key)
+        if any(
+            getattr(m, "status", None) == "resolved"
+            and _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            and getattr(m, "outcomes", None)
+            for m in tourn_markets
+        ):
+            tourn_markets = await _reconcile_finished_winner_markets_from_readings(
+                tourn_markets,
+                db,
+                start_date=sched_entry.get("start_date"),
+                end_date=sched_entry.get("end_date"),
+            )
+        entry = _build_graded_tournament(tourn_key, tourn_markets, sched_entry)
         if entry is None:
             open_markets = [m for m in tourn_markets if getattr(m, "status", "open") == "open"]
             if open_markets:
@@ -4568,6 +4588,249 @@ def _assemble_completed_winner_field(
     return golfers, market_ids, market_names, market_sources
 
 
+_FINISHED_WINNER_PROBE_SQL = text(
+    """
+    SELECT o.outcome_id,
+           in_win.captured_at AS in_win_ts,
+           CAST(in_win.probability AS double precision) AS in_win_prob,
+           latest.captured_at AS last_ts,
+           CAST(latest.probability AS double precision) AS last_prob
+      FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+      LEFT JOIN LATERAL (
+            SELECT s.captured_at, s.probability
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.bookmaker = CAST(:bookmaker AS character varying)
+               AND s.captured_at <= CAST(:end_window AS timestamptz)
+             ORDER BY s.captured_at DESC
+             LIMIT 1
+           ) AS in_win ON TRUE
+      LEFT JOIN LATERAL (
+            SELECT s.captured_at, s.probability
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.bookmaker = CAST(:bookmaker AS character varying)
+               AND s.captured_at IS NOT NULL
+             ORDER BY s.captured_at DESC
+             LIMIT 1
+           ) AS latest ON TRUE
+    """
+)
+
+_FINISHED_FIELD_PRE_END_SQL = text(
+    """
+    SELECT o.outcome_id,
+           pre_snap.captured_at AS pre_ts,
+           CAST(pre_snap.probability AS double precision) AS pre_prob
+      FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+      CROSS JOIN LATERAL (
+            SELECT s.captured_at, s.probability
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.bookmaker = CAST(:bookmaker AS character varying)
+               AND s.captured_at <= CAST(:end_window AS timestamptz)
+             ORDER BY s.captured_at DESC
+             LIMIT 1
+           ) AS pre_snap
+    """
+)
+
+
+async def _fetch_winner_snapshot_probes(
+    db: AsyncSession,
+    outcome_ids: list[int],
+    bookmaker: str,
+    end_window: datetime,
+) -> dict[int, tuple[datetime | None, float | None, datetime | None, float | None]]:
+    """Fetch per-winner-outcome latest in-window and overall snapshots."""
+    probes: dict[int, tuple[datetime | None, float | None, datetime | None, float | None]] = {}
+    if not outcome_ids:
+        return probes
+    if _is_postgresql_session(db):
+        rows = (
+            await db.execute(
+                _FINISHED_WINNER_PROBE_SQL,
+                {
+                    "outcome_ids": [int(oid) for oid in outcome_ids],
+                    "bookmaker": bookmaker,
+                    "end_window": end_window,
+                },
+            )
+        ).all()
+        for row in rows:
+            oid = int(row.outcome_id)
+            in_ts, _ = parse_golf_window_dt(row.in_win_ts)
+            last_ts, _ = parse_golf_window_dt(row.last_ts)
+            in_prob = float(row.in_win_prob) if row.in_win_prob is not None else None
+            last_prob = float(row.last_prob) if row.last_prob is not None else None
+            probes[oid] = (in_ts, in_prob, last_ts, last_prob)
+        return probes
+
+    rows = (
+        await db.execute(
+            select(
+                FuturesOddsSnapshot.outcome_id,
+                FuturesOddsSnapshot.captured_at,
+                FuturesOddsSnapshot.probability,
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_([int(oid) for oid in outcome_ids]),
+                FuturesOddsSnapshot.bookmaker == bookmaker,
+                FuturesOddsSnapshot.captured_at.isnot(None),
+            )
+            .order_by(FuturesOddsSnapshot.captured_at.asc())
+        )
+    ).all()
+    for row in rows:
+        oid = int(row[0])
+        ts, _ = parse_golf_window_dt(row[1])
+        prob = float(row[2]) if row[2] is not None else None
+        if ts is None or prob is None:
+            continue
+        prev_in_ts, prev_in_p, prev_l_ts, prev_l_p = probes.get(
+            oid, (None, None, None, None)
+        )
+        if ts <= end_window and (prev_in_ts is None or ts >= prev_in_ts):
+            prev_in_ts, prev_in_p = ts, prob
+        if prev_l_ts is None or ts >= prev_l_ts:
+            prev_l_ts, prev_l_p = ts, prob
+        probes[oid] = (prev_in_ts, prev_in_p, prev_l_ts, prev_l_p)
+    return probes
+
+
+async def _fetch_pre_end_readings(
+    db: AsyncSession,
+    outcome_ids: list[int],
+    bookmaker: str,
+    end_window: datetime,
+) -> dict[int, tuple[datetime, float]]:
+    """Fetch each outcome's latest snapshot at or before ``end_window``."""
+    readings: dict[int, tuple[datetime, float]] = {}
+    if not outcome_ids:
+        return readings
+    if _is_postgresql_session(db):
+        rows = (
+            await db.execute(
+                _FINISHED_FIELD_PRE_END_SQL,
+                {
+                    "outcome_ids": [int(oid) for oid in outcome_ids],
+                    "bookmaker": bookmaker,
+                    "end_window": end_window,
+                },
+            )
+        ).all()
+        for row in rows:
+            ts, _ = parse_golf_window_dt(row.pre_ts)
+            if ts is not None and row.pre_prob is not None:
+                readings[int(row.outcome_id)] = (ts, float(row.pre_prob))
+        return readings
+
+    rows = (
+        await db.execute(
+            select(
+                FuturesOddsSnapshot.outcome_id,
+                FuturesOddsSnapshot.captured_at,
+                FuturesOddsSnapshot.probability,
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_([int(oid) for oid in outcome_ids]),
+                FuturesOddsSnapshot.bookmaker == bookmaker,
+                FuturesOddsSnapshot.captured_at.isnot(None),
+                FuturesOddsSnapshot.captured_at <= end_window,
+            )
+            .order_by(FuturesOddsSnapshot.captured_at.desc())
+        )
+    ).all()
+    for row in rows:
+        oid = int(row[0])
+        if oid in readings:
+            continue
+        ts, _ = parse_golf_window_dt(row[1])
+        if ts is not None and row[2] is not None:
+            readings[oid] = (ts, float(row[2]))
+    return readings
+
+
+async def _reconcile_finished_winner_markets_from_readings(
+    markets: list,
+    db: AsyncSession,
+    *,
+    start_date: Any = None,
+    end_date: Any = None,
+) -> list:
+    """Recover detached winner views from in-window snapshots when stored rows were overwritten.
+
+    Leaves ORM rows untouched in the database and runs zero field queries on
+    uncontaminated markets.
+    """
+    reconciled: list = []
+    for market in markets:
+        outcomes = list(getattr(market, "outcomes", None) or ())
+        if (
+            not outcomes
+            or is_foreign_domain(getattr(market, "name", None))
+            or _tournament_market_type(getattr(market, "name", "") or "")[0] != "winner"
+        ):
+            reconciled.append(market)
+            continue
+
+        bookmaker = snapshot_bookmaker_for_market(getattr(market, "source", None))
+        winner_ids = [
+            int(o.id)
+            for o in outcomes
+            if getattr(o, "is_winner", None) is True
+            and isinstance(getattr(o, "id", None), int)
+        ]
+        if not bookmaker or not winner_ids:
+            reconciled.append(market)
+            continue
+
+        start_floor, end_window = resolve_finished_winner_window(
+            market, start_date=start_date, end_date=end_date
+        )
+        if end_window is None:
+            reconciled.append(market)
+            continue
+
+        try:
+            probes = await _fetch_winner_snapshot_probes(
+                db, winner_ids, bookmaker, end_window
+            )
+            if not stored_winner_is_post_end_contaminated(
+                probes,
+                start_floor=start_floor,
+                end_window=end_window,
+                lb_updated_at=leaderboard_updated_at(market),
+            ):
+                reconciled.append(market)
+                continue
+
+            all_oids = [
+                int(o.id)
+                for o in outcomes
+                if isinstance(getattr(o, "id", None), int)
+            ]
+            pre_readings = await _fetch_pre_end_readings(
+                db, all_oids, bookmaker, end_window
+            )
+            reconciled.append(
+                build_detached_market_from_readings(
+                    market,
+                    pre_readings,
+                    start_floor=start_floor,
+                    end_window=end_window,
+                )
+            )
+        except Exception:
+            logger.warning(
+                "Golf finished-winner reconciliation skipped for market_id=%s",
+                getattr(market, "id", None),
+                exc_info=True,
+            )
+            reconciled.append(market)
+    return reconciled
+
+
 def _market_matches_golf_edition(market: FuturesMarket, start: date, end: date) -> bool:
     close = _as_utc_date(market.resolution_date) or _as_utc_date(market.settled_at)
     return close is not None and start <= close <= end + _GOLF_WINNER_CLOSE_GRACE
@@ -4748,13 +5011,6 @@ async def _build_completed_tournament(
     display_name = TOURNAMENT_DISPLAY_NAMES.get(matched_key or "", (matched_key or slug).replace("_", " ").title())
     key = matched_key or slug
 
-    # Build the settled WINNER FIELD (#225 Items 1 & 2). Pure assembly extracted to
-    # _assemble_completed_winner_field so the champion-crown + field-purge logic is
-    # unit-tested independently of the DB.
-    golfers, market_ids, market_names, market_sources = _assemble_completed_winner_field(
-        tournament_markets
-    )
-
     # Try to find schedule data from the golf listing. LAT-P186: this comment said
     # "already cached" and then called the UNCACHED `get_golf()`, so a completed
     # tournament paid the full listing rebuild TWICE per request — once in
@@ -4769,6 +5025,13 @@ async def _build_completed_tournament(
     end_date = None
     venue = None
     schedule_status = None
+    winner_close_dates = [
+        d
+        for m in tournament_markets
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+        for d in (_as_utc_date(getattr(m, "resolution_date", None) or getattr(m, "settled_at", None)),)
+        if d is not None
+    ]
     try:
         if golf_data is None:
             golf_data = await get_golf(db=db)
@@ -4785,6 +5048,15 @@ async def _build_completed_tournament(
             norm_slug = _clean_slug(norm_display) if norm_display else ""
 
             if slug in (event_name_slug, event_key_slug, norm_slug):
+                sched_end_d = _as_utc_date(event.get("end_date"))
+                if (
+                    winner_close_dates
+                    and sched_end_d is not None
+                    and all(abs((sched_end_d - wd).days) > 21 for wd in winner_close_dates)
+                ):
+                    # Next season's schedule row (e.g. 2027 Masters) cannot override
+                    # a completed 2026 edition's dates or status.
+                    continue
                 start_date = event.get("start_date")
                 end_date = event.get("end_date")
                 venue = event.get("venue") or event.get("course")
@@ -4793,17 +5065,55 @@ async def _build_completed_tournament(
     except Exception:
         pass
 
+    tournament_markets = await _reconcile_finished_winner_markets_from_readings(
+        tournament_markets,
+        db,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+    # Build the settled WINNER FIELD (#225 Items 1 & 2). Pure assembly extracted to
+    # _assemble_completed_winner_field so the champion-crown + field-purge logic is
+    # unit-tested independently of the DB.
+    golfers, market_ids, market_names, market_sources = _assemble_completed_winner_field(
+        tournament_markets
+    )
+
+    graded_start = start_date
+    graded_end = end_date
+    if graded_start is None or graded_end is None:
+        resolved_winners = [
+            m
+            for m in tournament_markets
+            if getattr(m, "status", None) == "resolved"
+            and getattr(m, "mutually_exclusive", None)
+            and getattr(m, "market_type", None) in (None, "field")
+            and _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            and _as_utc_date(getattr(m, "commence_time", None)) is not None
+            and _as_utc_date(getattr(m, "resolution_date", None) or getattr(m, "settled_at", None))
+            is not None
+        ]
+        if resolved_winners:
+            latest_m = max(
+                resolved_winners,
+                key=lambda m: _as_utc_date(
+                    getattr(m, "resolution_date", None) or getattr(m, "settled_at", None)
+                ),
+            )
+            graded_start = _as_utc_date(latest_m.commence_time)
+            graded_end = _as_utc_date(latest_m.resolution_date or latest_m.settled_at)
+
     graded = _build_graded_tournament(
-        key, tournament_markets, {"start_date": start_date, "end_date": end_date}
+        key, tournament_markets, {"start_date": graded_start, "end_date": graded_end}
     )
     if graded:
         return {
             **graded,
             "slug": slug,
-            "start_date": start_date,
-            "end_date": end_date,
+            "start_date": start_date or graded.get("start_date"),
+            "end_date": end_date or graded.get("end_date"),
             "venue": venue,
-            "resolution_date": end_date,
+            "resolution_date": end_date or graded.get("resolution_date"),
         }
 
     return {
@@ -5846,11 +6156,14 @@ _TIMELINE_RANGE_PLAY_SQL = text(
 
 def _is_postgresql_session(db: AsyncSession) -> bool:
     get_bind = getattr(db, "get_bind", None)
-    if not callable(get_bind):
+    if not callable(get_bind) or inspect.iscoroutinefunction(get_bind):
         return False
     try:
         bind = get_bind()
     except Exception:
+        return False
+    if inspect.iscoroutine(bind):
+        bind.close()
         return False
     return getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
 
