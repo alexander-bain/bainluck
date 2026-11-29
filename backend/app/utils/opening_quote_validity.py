@@ -115,7 +115,11 @@ def _real_bind_info(db: Any) -> Optional[tuple[int, str]]:
                 if isinstance(cand, (Engine, Connection)):
                     bind = cand
             except Exception:
-                pass
+                # Unbound session or test double without a real bind; skip L1/L2 cache.
+                logger.debug(
+                    "opening_quote_validity: get_bind unavailable; bypassing cache",
+                    exc_info=True,
+                )
     if bind is None or _is_mock_obj(bind) or not isinstance(bind, (Engine, Connection)):
         return None
     if isinstance(bind, Connection):
@@ -131,7 +135,11 @@ def _real_bind_info(db: Any) -> Optional[tuple[int, str]]:
                 weakref.finalize(bind, _evict_bind_l1, bind_id)
                 _registered_binds.add(bind_id)
             except TypeError:
-                pass
+                # Custom Engine subclasses without weakref support rely on _OPENING_VALIDITY_L1_MAX bounding.
+                logger.debug(
+                    "opening_quote_validity: bind %s is not weakref-capable",
+                    type(bind).__name__,
+                )
     return bind_id, dname
 
 
