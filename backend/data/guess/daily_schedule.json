@@ -1682,7 +1682,7 @@
             "prompt": "England wins the 2030 World Cup",
             "short": "England wins the 2030 World Cup",
             "context": "The 2030 World Cup is played mostly in Spain, Portugal and Morocco.",
-            "roastHigh": "{n} said {g}%. {n} {is} already singing that it is coming home. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} already humming Three Lions. The world says {w}%.",
             "roastLow": "{n} said {g}%. Every England fan secretly agrees. The world says {w}%.",
             "source": {
               "market_id": 56775477,
