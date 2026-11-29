@@ -60,6 +60,22 @@ describe("Content Understanding section on /evals (#13901)", () => {
       )
     ).toEqual(["70", "200", "19"]);
 
+    const covText = el.querySelector('[data-testid="evals-cu-coverage"]')?.textContent ?? "";
+    expect(covText).toContain(
+      "959 markets now have a profile, from the first 1,000 checked. Measured Nov 28; the run has cost 93 cents so far."
+    );
+    expect(el.querySelector('[data-testid="evals-cu-coverage"] [data-truth-chip]')?.textContent).toContain(
+      "LAST RUN · NOV 28"
+    );
+    expect(
+      el.querySelector('[data-testid="evals-cu-coverage"] a[href*="/issues/1809#issuecomment-7246076244"]')
+    ).not.toBeNull();
+    expect(
+      Array.from(el.querySelectorAll('[data-testid="evals-cu-coverage"] [data-evals-figure]') ?? []).map(
+        (f) => f.textContent
+      )
+    ).toEqual(["959", "1,000", "93"]);
+
     const unmeasured = el.querySelector('[data-testid="evals-cu-unmeasured"]');
     const statusText = unmeasured?.textContent ?? "";
     expect(statusText).toContain("Not measured yet as of Nov 27");

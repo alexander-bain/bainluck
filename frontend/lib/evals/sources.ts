@@ -269,6 +269,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["market-understanding"],
   },
   {
+    id: "cu-coverage-first-1000",
+    label: "Market understanding coverage run, first-thousand checkpoint",
+    date: "2026-11-28",
+    href: `${REPO}/issues/1809#issuecomment-7246076244`,
+    usedBy: ["market-understanding"],
+  },
+  {
     id: "cu-scorecard-record",
     label: "Market understanding scorecard, from the scoring script",
     date: "2026-11-27",

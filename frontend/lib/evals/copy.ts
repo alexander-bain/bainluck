@@ -466,6 +466,12 @@ export const CU_SCORECARD_COPY = {
   repeatabilityCostBefore: "; the two runs cost",
   repeatabilityCostAfter: "cents.",
   repeatabilityLink: "See the run results",
+  coverageHeading: "Coverage run",
+  coverageAfterProfiled: "markets now have a profile, from the first",
+  coverageAfterChecked: "checked. Measured",
+  coverageCostBefore: "; the run has cost",
+  coverageCostAfter: "cents so far.",
+  coverageLink: "See the first-thousand checkpoint",
   notMeasuredYet: "Not measured yet as of",
   notMeasuredDetail:
     "The first published numbers come from the sealed test set once two people have finished labeling its facts.",

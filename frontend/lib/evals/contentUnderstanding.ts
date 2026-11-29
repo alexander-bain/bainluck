@@ -1,3 +1,4 @@
+import RAW_COVERAGE from "@/lib/evals/data/cu-coverage.json";
 import RAW_REPEATABILITY from "@/lib/evals/data/cu-repeatability.json";
 import RAW_SCORECARD from "@/lib/evals/data/cu-scorecard.json";
 import { sourceLink } from "@/lib/evals/sources";
@@ -10,6 +11,16 @@ export interface CuRepeatabilityResult {
   costUsd: number;
   costCents: number;
   runs: number;
+  sourceId: string;
+}
+
+export interface CuCoverageResult {
+  asOf: string;
+  profiledMarkets: number;
+  checkedMarkets: number;
+  writerCostUsd: number;
+  allInCostUsd: number;
+  allInCostCents: number;
   sourceId: string;
 }
 
@@ -56,6 +67,7 @@ export interface CuScorecard {
   fields: readonly CuFieldScoreRow[];
   slices: Record<string, Record<string, CuSliceGroup>>;
   repeatability: CuRepeatabilityResult | null;
+  coverage: CuCoverageResult | null;
 }
 
 export const CU_FIELD_WORDS: Record<string, string> = {
@@ -208,6 +220,7 @@ export function parseCuScorecard(raw: unknown): CuScorecard | null {
     fields,
     slices,
     repeatability: parseCuRepeatability(r.repeatability),
+    coverage: parseCuCoverage(r.coverage),
   };
 }
 
@@ -250,12 +263,55 @@ export function loadCuRepeatability(): CuRepeatabilityResult | null {
   return parseCuRepeatability(RAW_REPEATABILITY);
 }
 
+/** Parse one saved content-understanding coverage checkpoint artifact. */
+export function parseCuCoverage(raw: unknown): CuCoverageResult | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const asOf = typeof r.as_of === "string" ? r.as_of : "";
+  if (!asOf) return null;
+  if (
+    typeof r.profiled_markets !== "number" ||
+    typeof r.checked_markets !== "number" ||
+    typeof r.writer_cost_usd !== "number" ||
+    typeof r.all_in_cost_usd !== "number" ||
+    typeof r.all_in_cost_cents !== "number" ||
+    typeof r.source_id !== "string" ||
+    !r.source_id
+  ) {
+    return null;
+  }
+  return {
+    asOf,
+    profiledMarkets: r.profiled_markets,
+    checkedMarkets: r.checked_markets,
+    writerCostUsd: r.writer_cost_usd,
+    allInCostUsd: r.all_in_cost_usd,
+    allInCostCents: r.all_in_cost_cents,
+    sourceId: r.source_id,
+  };
+}
+
+/** Build the dated LAST RUN truth tag for a CU coverage checkpoint. */
+export function cuCoverageTruth(cov: CuCoverageResult): MeasuredTruth {
+  return {
+    kind: "last_run",
+    asOf: cov.asOf,
+    source: sourceLink(cov.sourceId),
+  };
+}
+
+/** Load the checked-in CU coverage checkpoint JSON. */
+export function loadCuCoverage(): CuCoverageResult | null {
+  return parseCuCoverage(RAW_COVERAGE);
+}
+
 export function loadCuScorecard(): CuScorecard | null {
   const scorecard = parseCuScorecard(RAW_SCORECARD);
   if (!scorecard) return null;
   return {
     ...scorecard,
     repeatability: scorecard.repeatability ?? loadCuRepeatability(),
+    coverage: scorecard.coverage ?? loadCuCoverage(),
   };
 }
 
