@@ -515,6 +515,32 @@ def _reset_request_cache_state():
     _reset_loaded_request_caches(retained)
 
 
+@pytest.fixture(autouse=True)
+def _restore_roundup_producers_registry():
+    """Restore ``app.utils.roundup_containers.ROUNDUP_PRODUCERS`` after every test.
+
+    ``ensure_optional_roundup_candidates()`` registers flag-gated
+    ``machinery-*`` producers into the process-global ``ROUNDUP_PRODUCERS``
+    dict whenever ``CONTAINER_MACHINERY_SLICE1_ENABLED`` is enabled. Leaving
+    them behind poisons later tests in the same CI shard (e.g.
+    ``test_turn_on_packet_13_candidates_12288.py`` on master run 46293431430).
+    Uses ``_loaded_cache_modules`` so this fixture never eagerly imports
+    ``app.utils.roundup_containers`` when a worker has not loaded it.
+    """
+    snapshots = [
+        (mod, mod.ROUNDUP_PRODUCERS, dict(mod.ROUNDUP_PRODUCERS))
+        for mod in _loaded_cache_modules("app.utils.roundup_containers")
+        if isinstance(getattr(mod, "ROUNDUP_PRODUCERS", None), dict)
+    ]
+    yield
+    for mod, orig_dict, orig_items in snapshots:
+        if getattr(mod, "ROUNDUP_PRODUCERS", None) is not orig_dict:
+            mod.ROUNDUP_PRODUCERS = orig_dict
+        if orig_dict != orig_items:
+            orig_dict.clear()
+            orig_dict.update(orig_items)
+
+
 @pytest.fixture
 def opening_seating_off(monkeypatch):
     """#5105: the served Discover opening-seating switch OFF for one legacy test.

@@ -2025,6 +2025,11 @@ def test_13696_fable_nov27_v5_four_guards(monkeypatch) -> None:
 
 def test_load_covered_public_set_names_uses_containers_name_and_active_roundups(monkeypatch):
     import app.tasks.container_proposer as cp_task
+    from app.utils import roundup_containers as rc
+
+    original_producers = rc.ROUNDUP_PRODUCERS
+    before_keys = set(original_producers)
+    monkeypatch.setattr(rc, "ROUNDUP_PRODUCERS", dict(original_producers))
 
     class _Row:
         def __init__(self, slug: str, name: str):
@@ -2054,6 +2059,7 @@ def test_load_covered_public_set_names_uses_containers_name_and_active_roundups(
     # Active public machinery sets must be present once optional roundup candidates register.
     assert "roundup-cfp-picture" in names
     assert "Fed & U.S. Macro" in names or any("macro" in n.lower() for n in names)
+    assert set(original_producers) == before_keys
 
 
 def test_territorial_acquire_countdown_and_mixed_scoreboard_headings_12221():
@@ -2292,3 +2298,63 @@ def test_numeric_rungs_and_supermajority_kicker_rules_12221():
     assert resolve_kicker(_cats("politics", "politics", "politics", "politics", "politics", "tech")) == "POLITICS"
     assert resolve_kicker(_cats("politics", "politics", "politics", "politics", "tech", "tech")) == "POLITICS"
     assert resolve_kicker(_cats("tech", "tech", "tech")) == "TECH"
+
+
+def test_conftest_restore_roundup_producers_registry_guard(monkeypatch):
+    """Root conftest autouse fixture restores ROUNDUP_PRODUCERS without eager import."""
+    import builtins
+    import inspect
+    import sys
+    from types import ModuleType
+
+    import pytest
+
+    conftest_path = Path(__file__).with_name("conftest.py").resolve()
+    root_conftest = next(
+        module
+        for module in tuple(sys.modules.values())
+        if getattr(module, "__file__", None) and Path(module.__file__).resolve() == conftest_path
+    )
+
+    orig_dict = {"base-roundup": "base-producer"}
+    fake_rc = ModuleType("app.utils.roundup_containers")
+    fake_rc.ROUNDUP_PRODUCERS = orig_dict
+    monkeypatch.setitem(sys.modules, "app.utils.roundup_containers", fake_rc)
+    if "app.utils" in sys.modules:
+        monkeypatch.setattr(sys.modules["app.utils"], "roundup_containers", fake_rc, raising=False)
+
+    # 1. In-place mutation (the exact failure mode from #13940 / run 46293431430) is cleared.
+    gen_inplace = inspect.unwrap(root_conftest._restore_roundup_producers_registry)()
+    next(gen_inplace)
+    fake_rc.ROUNDUP_PRODUCERS["machinery-leaked"] = "leaked-producer"
+    with pytest.raises(StopIteration):
+        next(gen_inplace)
+    assert fake_rc.ROUNDUP_PRODUCERS is orig_dict
+    assert fake_rc.ROUNDUP_PRODUCERS == {"base-roundup": "base-producer"}
+
+    # 2. Direct un-monkeypatched rebind is also restored back to orig_dict and its items.
+    gen_rebind = inspect.unwrap(root_conftest._restore_roundup_producers_registry)()
+    next(gen_rebind)
+    fake_rc.ROUNDUP_PRODUCERS = {"other": "replaced"}
+    with pytest.raises(StopIteration):
+        next(gen_rebind)
+    assert fake_rc.ROUNDUP_PRODUCERS is orig_dict
+    assert fake_rc.ROUNDUP_PRODUCERS == {"base-roundup": "base-producer"}
+
+    # 3. Absent from sys.modules and parent attr: fixture never imports app.utils.roundup_containers.
+    monkeypatch.delitem(sys.modules, "app.utils.roundup_containers", raising=False)
+    if "app.utils" in sys.modules:
+        monkeypatch.delattr(sys.modules["app.utils"], "roundup_containers", raising=False)
+    original_import = builtins.__import__
+
+    def _refuse_roundup_import(name, *args, **kwargs):
+        if name == "app.utils.roundup_containers" or name.startswith("app.utils.roundup_containers."):
+            raise AssertionError("cleanup imported app.utils.roundup_containers: " + name)
+        return original_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(builtins, "__import__", _refuse_roundup_import)
+        gen_lazy = inspect.unwrap(root_conftest._restore_roundup_producers_registry)()
+        next(gen_lazy)
+        with pytest.raises(StopIteration):
+            next(gen_lazy)
