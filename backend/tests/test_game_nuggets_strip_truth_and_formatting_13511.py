@@ -907,7 +907,9 @@ async def test_opening_quote_validity_skips_caching_fresh_capture_under_five_sec
     FuturesOutcome.__table__.create(engine)
     FuturesOddsSnapshot.__table__.create(engine)
 
-    t_fresh = datetime.now(timezone.utc)
+    # Forward clock margin so CI runner pauses cannot push (now_utc - cap_dt)
+    # past the 5-second uncached window in load_unsupported_opening_ids().
+    t_fresh = datetime.now(timezone.utc) + timedelta(minutes=5)
     with Session(engine) as s:
         s.execute(
             sa.insert(FuturesOutcome).values(
