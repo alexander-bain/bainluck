@@ -2532,6 +2532,12 @@ export default function EventPage({ params }: EventPageProps) {
   // badge instead of choosing between them.
   const ringVisible = showRefreshCountdown && !feedStalled;
 
+  // #13511 — before kickoff, GET /api/events/{id} caches scheduled rows up to
+  // 5 minutes (`_EVENT_DETAIL_DEFAULT_TTL = 300`) and pregame odds poll slowly.
+  // Never apply the live 120s beat to a healthy pregame page; keep the strict
+  // 120s beat once play starts, is live, is suspended, or if polls stall.
+  const isHealthyPregame = !isLive && !hasStarted && !isSuspended && !feedStalled;
+
   // #8336 — the page's one freshness answer, built ONCE and placed in the header
   // and (when the chart goes fullscreen and covers the header) the modal. One
   // element rather than two call sites, so the two can never disagree (#4469).
@@ -2545,6 +2551,7 @@ export default function EventPage({ params }: EventPageProps) {
       // Without this the badge would pulse a green `live · 20s ago` beside it,
       // whose stamp really is that fresh.
       claimWithdrawn={liveClaimUnbacked}
+      pregame={isHealthyPregame}
     />
   ) : null;
 
@@ -2602,7 +2609,8 @@ export default function EventPage({ params }: EventPageProps) {
   const ageAdmissionIsStale =
     showsAge &&
     heroStamp.stamp !== null &&
-    (liveClaimUnbacked || heroStampIsStale(heroStamp.stamp, heroStamp.fact));
+    (liveClaimUnbacked ||
+      heroStampIsStale(heroStamp.stamp, heroStamp.fact, { pregame: isHealthyPregame }));
   // A withdrawn claim is about the price, whichever fact is older (#5459).
   const priceMayBeOld = ageAdmissionIsStale && (liveClaimUnbacked || heroStamp.fact !== "score");
   const scoreMayBeOld = ageAdmissionIsStale && !liveClaimUnbacked && heroStamp.fact === "score";
