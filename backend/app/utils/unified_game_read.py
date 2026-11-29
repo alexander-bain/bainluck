@@ -26,8 +26,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import and_, or_, select, union
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import contains_eager
 
 from app.models.models import Event, OddsSnapshot, Sport
@@ -191,6 +191,47 @@ def _savepoint_ctx(db: Any, *, fault_tolerant: bool):
     return nullcontext()
 
 
+def resolve_postgres_async_engine(db: Any) -> AsyncEngine | None:
+    """Return the PostgreSQL ``AsyncEngine`` backing ``db``, or ``None``."""
+    if not _is_postgres_session(db):
+        return None
+    bind = getattr(db, "bind", None)
+    if isinstance(bind, AsyncEngine):
+        return bind
+    sync_bind = getattr(getattr(db, "sync_session", None), "bind", None)
+    if sync_bind is None:
+        return None
+    try:
+        from app.services.database import engine as _app_engine
+
+        if getattr(_app_engine, "sync_engine", None) is sync_bind:
+            return _app_engine
+    except Exception:
+        logger.debug("resolve_postgres_async_engine: fallback engine lookup failed", exc_info=True)
+    return None
+
+
+def parallel_pool_headroom_ok(
+    async_engine: Any, *, needed: int = 1, reserve: int = 3
+) -> bool:
+    """True when ``async_engine`` has enough base-pool capacity for ``needed``
+    extra short-lived sessions without dipping into overflow."""
+    if async_engine is None or needed <= 0:
+        return False
+    pool = getattr(async_engine, "pool", None)
+    checkedout_fn = getattr(pool, "checkedout", None)
+    size_fn = getattr(pool, "size", None)
+    if not (callable(checkedout_fn) and callable(size_fn)):
+        return False
+    try:
+        checkedout = int(checkedout_fn())
+        pool_size = int(size_fn())
+    except Exception:
+        return False
+    ceiling = max(0, pool_size - reserve)
+    return checkedout + needed <= ceiling
+
+
 # ── Non-live per-event L1 + Redis L2 latest-odds snapshot cache (#13573) ──────
 #
 # Caching sits inside ``load_unified_game_reads(..., include_odds=True)``, so it
@@ -206,7 +247,8 @@ def _savepoint_ctx(db: Any, *, fault_tolerant: bool):
 
 UNIFIED_ODDS_SNAPSHOT_CACHE_ENV = "UNIFIED_ODDS_SNAPSHOT_CACHE_ENABLED"
 UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENV = "UNIFIED_ODDS_SNAPSHOT_CACHE_SHARED_ENABLED"
-UNIFIED_ODDS_CACHE_TTL_FINISHED_SECONDS = 600
+UNIFIED_ODDS_PARALLEL_CHUNKS_ENV = "UNIFIED_ODDS_PARALLEL_CHUNKS_ENABLED"
+UNIFIED_ODDS_CACHE_TTL_FINISHED_SECONDS = 6 * 3600
 UNIFIED_ODDS_CACHE_TTL_SCHEDULED_SECONDS = 120
 _UNIFIED_ODDS_SCHEDULED_CUTOFF_SECONDS = 120
 _UNIFIED_ODDS_L1_MAX_ENTRIES = 1024
@@ -226,10 +268,19 @@ def clear_unified_odds_snapshot_cache() -> None:
         _ugr_l1_cache.clear()
 
 
+def _env_flag_enabled(name: str) -> bool:
+    raw = os.environ.get(name, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def unified_odds_snapshot_cache_enabled() -> bool:
     """Rollback kill-switch for non-live unified odds caching. Defaults ON."""
-    raw = os.environ.get(UNIFIED_ODDS_SNAPSHOT_CACHE_ENV, "1").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    return _env_flag_enabled(UNIFIED_ODDS_SNAPSHOT_CACHE_ENV)
+
+
+def unified_odds_parallel_chunks_enabled() -> bool:
+    """Rollback kill-switch for parallel cold odds snapshot chunks. Defaults ON."""
+    return _env_flag_enabled(UNIFIED_ODDS_PARALLEL_CHUNKS_ENV)
 
 
 def unified_odds_snapshot_cache_shared_enabled() -> bool:
@@ -756,19 +807,37 @@ async def _fetch_external_candidates_batch(
         return [], True
 
     batch_cap = _serve_fold_mod.CANDIDATE_CAP * 4
-    stmt = (
-        select(Event)
-        .join(Sport, Event.sport_id == Sport.id)
-        .options(contains_eager(Event.sport))
-        .where(
-            Event.id.notin_(sorted(page_ids)),
-            Event.status.notin_(list(RETIRED_STATUSES)),
-            _pd_mod.not_a_proven_duplicate(),
-            _serve_fold_mod._has_priced_signal_predicate(),
-            or_(*group_clauses),
-        )
-        .limit(batch_cap)
+    base_preds = (
+        Event.id.notin_(sorted(page_ids)),
+        Event.status.notin_(list(RETIRED_STATUSES)),
+        _pd_mod.not_a_proven_duplicate(),
+        _serve_fold_mod._has_priced_signal_predicate(),
     )
+    if _is_postgres_session(db) and len(group_clauses) > 1:
+        # Execute each (sport_id, time-band) group as its own UNION arm so PG
+        # uses narrow index/bitmap scans per arm instead of collapsing OR() into
+        # a multi-week scan (#13573).
+        sub_queries = [
+            select(Event.id.label("id"))
+            .join(Sport, Event.sport_id == Sport.id)
+            .where(*base_preds, clause)
+            for clause in group_clauses
+        ]
+        cand_cte = union(*sub_queries).limit(batch_cap).cte("ugr_ext_cand")
+        stmt = (
+            select(Event)
+            .join(cand_cte, Event.id == cand_cte.c.id)
+            .join(Sport, Event.sport_id == Sport.id)
+            .options(contains_eager(Event.sport))
+        )
+    else:
+        stmt = (
+            select(Event)
+            .join(Sport, Event.sport_id == Sport.id)
+            .options(contains_eager(Event.sport))
+            .where(*base_preds, or_(*group_clauses))
+            .limit(batch_cap)
+        )
     rows = list((await db.execute(stmt)).scalars().all())
     extras = [
         r for r in rows if getattr(r, "id", None) is not None and int(r.id) not in page_ids
@@ -854,6 +923,54 @@ async def _fetch_odds_snapshots(
     ]
 
 
+async def _fetch_odds_snapshots_parallel(
+    db: Any,
+    uncached_ids: list[int],
+    odds_query_fn: Any,
+    *,
+    async_engine: AsyncEngine,
+) -> list[Any]:
+    """Fetch cold multi-event odds snapshots across up to 3 balanced chunks
+    concurrently when pool headroom allows (#13573).
+
+    Chunk 0 reuses ``db`` (inside the caller's savepoint); extra chunks use
+    short-lived sessions and convert rows to ``_CachedOddsSnapshot`` before exit.
+    """
+    k = min(3, max(2, len(uncached_ids) // 8))
+    chunks: list[list[int]] = [[] for _ in range(k)]
+    for idx, eid in enumerate(uncached_ids):
+        chunks[idx % k].append(eid)
+    chunks = [c for c in chunks if c]
+    if len(chunks) <= 1 or not parallel_pool_headroom_ok(
+        async_engine, needed=len(chunks) - 1, reserve=3
+    ):
+        return await _fetch_odds_snapshots(db, uncached_ids, odds_query_fn, single_event=False)
+
+    async def _fetch_extra_chunk(chunk_ids: list[int]) -> list[_CachedOddsSnapshot]:
+        async with AsyncSession(bind=async_engine, expire_on_commit=False) as extra_db:
+            rows = await _fetch_odds_snapshots(
+                extra_db, chunk_ids, odds_query_fn, single_event=False
+            )
+            return [_CachedOddsSnapshot.from_orm(s) for s in rows]
+
+    results = await asyncio.gather(
+        _fetch_odds_snapshots(db, chunks[0], odds_query_fn, single_event=False),
+        *(_fetch_extra_chunk(c) for c in chunks[1:]),
+        return_exceptions=True,
+    )
+    combined: list[Any] = []
+    first_exc: BaseException | None = None
+    for res in results:
+        if isinstance(res, BaseException):
+            if first_exc is None:
+                first_exc = res
+        else:
+            combined.extend(res)
+    if first_exc is not None:
+        raise first_exc
+    return combined
+
+
 async def load_unified_game_reads(
     db: Any,
     events: Sequence[Any],
@@ -874,6 +991,10 @@ async def load_unified_game_reads(
     fold_revision_fn=None,
     odds_query_fn=None,
     on_stage: Callable[[str], None] | None = None,
+    on_folded_map_ready: Callable[
+        [list[Any], dict[int, Any], dict[int, tuple[int, ...]]], None
+    ]
+    | None = None,
     stage_timer_fn: Callable[[str], Any] | None = None,
     fault_tolerant_external: bool = False,
     fault_tolerant_odds: bool = False,
@@ -1270,6 +1391,9 @@ async def load_unified_game_reads(
     latest_snaps_by_owner: dict[int, list[Any]] = {}
     odds_map: dict[int, dict[str, Any]] = {}
 
+    if on_folded_map_ready is not None:
+        on_folded_map_ready(ev_list, folded_card_map, same_orient_ids_by_ev)
+
     _apply_live_line_projection = None
     _event_state_clock = None
     if include_live_projections:
@@ -1333,14 +1457,32 @@ async def load_unified_game_reads(
                 fetched_snapshots: list[Any] = []
                 fetch_ok = True
                 if uncached_ids:
+                    _parallel_engine = (
+                        resolve_postgres_async_engine(db)
+                        if (
+                            unified_odds_parallel_chunks_enabled()
+                            and query_fn is default_query_fn
+                            and len(ev_list) > 1
+                            and len(uncached_ids) >= 12
+                        )
+                        else None
+                    )
                     try:
                         async with _savepoint_ctx(db, fault_tolerant=fault_tolerant_odds):
-                            fetched_snapshots = await _fetch_odds_snapshots(
-                                db,
-                                uncached_ids,
-                                query_fn,
-                                single_event=(len(ev_list) == 1),
-                            )
+                            if _parallel_engine is not None:
+                                fetched_snapshots = await _fetch_odds_snapshots_parallel(
+                                    db,
+                                    uncached_ids,
+                                    query_fn,
+                                    async_engine=_parallel_engine,
+                                )
+                            else:
+                                fetched_snapshots = await _fetch_odds_snapshots(
+                                    db,
+                                    uncached_ids,
+                                    query_fn,
+                                    single_event=(len(ev_list) == 1),
+                                )
                     except Exception:
                         if not fault_tolerant_odds:
                             raise
@@ -1356,9 +1498,12 @@ async def load_unified_game_reads(
                         for snap in fetched_snapshots:
                             seid = getattr(snap, "event_id", None)
                             if isinstance(seid, int) and seid in miss_cache_keys:
-                                fetched_by_eid.setdefault(seid, []).append(
-                                    _CachedOddsSnapshot.from_orm(snap)
+                                cached_snap = (
+                                    snap
+                                    if isinstance(snap, _CachedOddsSnapshot)
+                                    else _CachedOddsSnapshot.from_orm(snap)
                                 )
+                                fetched_by_eid.setdefault(seid, []).append(cached_snap)
                         to_l2: list[
                             tuple[tuple[int, int, str, str], list[_CachedOddsSnapshot], int]
                         ] = []
