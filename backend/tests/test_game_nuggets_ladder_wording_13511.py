@@ -881,11 +881,11 @@ def test_event_14792841_nuggets_wording_teams_routing_and_probabilities():
 
     team_claims = {c["claim"]: c for c in cands if c["kind"] == "teams"}
     assert team_claims["Ohio State Buckeyes rush for 100 or more yards"]["probability"] == pytest.approx(0.565)
-    assert team_claims["Ohio State Buckeyes rush for 100 or more yards"]["percent"] == 56
+    assert team_claims["Ohio State Buckeyes rush for 100 or more yards"]["percent"] == 57
     assert team_claims["Michigan Wolverines rush for 125 or more yards"]["probability"] == pytest.approx(0.38)
     assert team_claims["Michigan Wolverines rush for 125 or more yards"]["percent"] == 38
     assert team_claims["Ohio State Buckeyes have 225 or more receiving yards"]["probability"] == pytest.approx(0.465)
-    assert team_claims["Ohio State Buckeyes have 225 or more receiving yards"]["percent"] == 46
+    assert team_claims["Ohio State Buckeyes have 225 or more receiving yards"]["percent"] == 47
     assert team_claims["Michigan Wolverines have 125 or more receiving yards"]["probability"] == pytest.approx(0.52)
     assert team_claims["Michigan Wolverines have 125 or more receiving yards"]["percent"] == 52
     assert team_claims["Ohio State Buckeyes score 2 or more receiving touchdowns"]["probability"] == pytest.approx(0.42)
@@ -894,7 +894,7 @@ def test_event_14792841_nuggets_wording_teams_routing_and_probabilities():
     total_nugget = next(n for n in res["nuggets"] if n["source_market_id"] == 71852827)
     assert total_nugget["claim"] == "38 or more total points"
     assert total_nugget["probability"] == pytest.approx(0.485)
-    assert total_nugget["percent"] == 48
+    assert total_nugget["percent"] == 49
 
 
 def test_over_probability_axis_vs_raw_under_probability():
@@ -940,7 +940,7 @@ def test_over_probability_axis_vs_raw_under_probability():
     )
     over_claims = {n["claim"]: n for n in over_res["nuggets"]}
     assert "38 or more total points" in over_claims
-    assert over_claims["38 or more total points"]["percent"] == 48
+    assert over_claims["38 or more total points"]["percent"] == 49
     assert "Ohio State Buckeyes score 25 or more points" in over_claims
     assert over_claims["Ohio State Buckeyes score 25 or more points"]["percent"] == 52
 

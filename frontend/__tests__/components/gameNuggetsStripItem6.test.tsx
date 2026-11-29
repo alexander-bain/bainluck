@@ -439,9 +439,16 @@ describe("Item 6 — owner-only ranked strip of 8 & Everything on this game (#13
   it("formats movement without repeating claim copy or using pts", () => {
     expect(
       formatNuggetMovement({
-        claim: "55 or more points in 2Q, up 36 points since pregame",
+        claim: "55 or more points in 2Q, up 36 percentage points since pregame",
         change_points: 36,
         change_since: "pregame",
+      }),
+    ).toBeNull();
+    expect(
+      formatNuggetMovement({
+        claim: "Jayden Daniels throws 3 or more passing touchdowns, up 7 percentage points in 24 hours",
+        change_points: 7,
+        change_since: "24h",
       }),
     ).toBeNull();
     expect(
@@ -450,14 +457,14 @@ describe("Item 6 — owner-only ranked strip of 8 & Everything on this game (#13
         change_points: -1,
         change_since: "24h",
       }),
-    ).toBe("-1 point in 24h");
+    ).toBe("-1 percentage point in 24h");
     expect(
       formatNuggetMovement({
         claim: "Milwaukee Bucks score 103 or more points",
         change_points: 19,
         change_since: "pregame",
       }),
-    ).toBe("+19 points since pregame");
+    ).toBe("+19 percentage points since pregame");
   });
 
   it("renders all 5 forms (history without fake SVG line), omits Pregame when null, hides broken images, and separates error/empty/loading", () => {
@@ -485,7 +492,7 @@ describe("Item 6 — owner-only ranked strip of 8 & Everything on this game (#13
         kind: "moments",
         kind_label: "Moments",
         form: "pregame_vs_now",
-        claim: "118 or more points in the first half, up 56 points since pregame",
+        claim: "118 or more points in the first half, up 56 percentage points since pregame",
         probability: 0.94,
         percent: 94,
         pregame_percent: 38,
@@ -568,7 +575,7 @@ describe("Item 6 — owner-only ranked strip of 8 & Everything on this game (#13
     // History line: no fake SVG line, keeps movement text in header and steady text when flat
     expect(cards[0].getAttribute("data-nugget-form")).toBe("history_line");
     expect(cards[0].querySelectorAll("svg")).toHaveLength(0);
-    expect(cards[0].textContent).toContain("-1 point in 24h");
+    expect(cards[0].textContent).toContain("-1 percentage point in 24h");
     expect(cards[0].textContent).not.toContain("24h trend");
     expect(cards[0].textContent).not.toContain("Steady");
 

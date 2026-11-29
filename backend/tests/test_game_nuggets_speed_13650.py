@@ -189,11 +189,14 @@ async def test_finished_game_writes_kept_copy_and_serves_from_cache_across_build
     monkeypatch.setattr(events_route, "_load_fast_nugget_stakes", rf_mock)
     monkeypatch.setattr(events_route, "_load_nuggets_team_progression", tp_mock)
 
-    # First read builds once and stores 7-day kept copy in Redis.
+    # First read returns empty highlights immediately (no subsurface builds) and stores 7-day kept copy in Redis.
     first = await events_route.build_event_nuggets(15350164, fake_db, limit=12, now=NOW)
-    assert len(first["nuggets"]) >= 2
-    assert gm_mock.await_count == 1
-    assert rf_mock.await_count == 1
+    assert first["nuggets"] == []
+    assert all(entry["count"] == 0 for entry in first["everything_map"])
+    assert first["excluded_counts"] == {"finished_game": 1}
+    assert gm_mock.await_count == 0
+    assert rf_mock.await_count == 0
+    assert tp_mock.await_count == 0
 
     key = game_nuggets_cache.cache_key(15350164)
     assert key in dummy_redis.data
@@ -205,11 +208,12 @@ async def test_finished_game_writes_kept_copy_and_serves_from_cache_across_build
     game_nuggets_cache.clear_l1()
     monkeypatch.setenv("HEROKU_RELEASE_VERSION", "v99999")
 
-    # Second read with limit=1 hits kept copy with zero sub-surface builds and slices cleanly.
+    # Second read hits kept copy cleanly across releases with zero subsurface builds.
     second = await events_route.build_event_nuggets(15350164, fake_db, limit=1, now=NOW)
-    assert len(second["nuggets"]) == 1
-    assert gm_mock.await_count == 1
-    assert rf_mock.await_count == 1
+    assert second["nuggets"] == []
+    assert all(entry["count"] == 0 for entry in second["everything_map"])
+    assert gm_mock.await_count == 0
+    assert rf_mock.await_count == 0
 
 
 @pytest.mark.asyncio
@@ -323,7 +327,7 @@ async def test_fast_stakes_loader_skips_full_related_futures_and_grid_rebuild(mo
     dummy_redis = _DummyRedis()
     monkeypatch.setattr(redis_state, "get_redis_client", lambda *a, **kw: dummy_redis)
 
-    ev = _make_fake_event(event_id=88801, status="completed", sport_key="basketball_nba")
+    ev = _make_fake_event(event_id=88801, status="live", sport_key="basketball_nba")
 
     market_row = SimpleNamespace(
         id=501,
@@ -476,7 +480,7 @@ async def test_load_nuggets_open_season_markets_reuses_discovery_and_orders_newe
 
 
 @pytest.mark.asyncio
-async def test_finished_game_swallowed_error_does_not_keep_seven_day_copy(monkeypatch):
+async def test_finished_game_short_circuits_subsurface_calls_even_on_transient_errors(monkeypatch):
     dummy_redis = _DummyRedis()
     monkeypatch.setattr(redis_state, "get_redis_client", lambda *a, **kw: dummy_redis)
 
@@ -490,37 +494,36 @@ async def test_finished_game_swallowed_error_does_not_keep_seven_day_copy(monkey
         return _FakeScalarResult(one=ev)
 
     fake_db = SimpleNamespace(execute=AsyncMock(side_effect=_fake_exec))
+    gm_mock = AsyncMock(return_value=gm)
+    rf_mock = AsyncMock(side_effect=RuntimeError("transient stakes read error"))
+    tp_mock = AsyncMock(return_value=_sample_team_progression(15350171))
     monkeypatch.setattr(
         events_route,
         "resolve_served_event",
         AsyncMock(return_value=SimpleNamespace(event=ev, event_id=15350171)),
     )
-    monkeypatch.setattr(events_route, "get_game_markets", AsyncMock(return_value=gm))
-    monkeypatch.setattr(
-        events_route,
-        "_load_fast_nugget_stakes",
-        AsyncMock(side_effect=RuntimeError("transient stakes read error")),
-    )
-    monkeypatch.setattr(
-        events_route,
-        "_load_nuggets_team_progression",
-        AsyncMock(return_value=_sample_team_progression(15350171)),
-    )
+    monkeypatch.setattr(events_route, "get_game_markets", gm_mock)
+    monkeypatch.setattr(events_route, "_load_fast_nugget_stakes", rf_mock)
+    monkeypatch.setattr(events_route, "_load_nuggets_team_progression", tp_mock)
 
-    await events_route.build_event_nuggets(15350171, fake_db, limit=12, now=NOW)
+    res = await events_route.build_event_nuggets(15350171, fake_db, limit=12, now=NOW)
+    assert res["nuggets"] == []
+    assert all(entry["count"] == 0 for entry in res["everything_map"])
+    assert gm_mock.await_count == 0
+    assert rf_mock.await_count == 0
+    assert tp_mock.await_count == 0
     raw_json, ttl = dummy_redis.data[game_nuggets_cache.cache_key(15350171)]
-    assert ttl == game_nuggets_cache.FRESH_TTL_LIVE == 30
-    assert json.loads(raw_json)["is_final"] is False
-    assert 15350171 not in game_nuggets_cache._l1_cache
+    assert ttl == game_nuggets_cache.FRESH_TTL_FINAL == 604800
+    assert json.loads(raw_json)["is_final"] is True
+    assert 15350171 in game_nuggets_cache._l1_cache
 
 
 @pytest.mark.asyncio
-async def test_finished_game_missing_league_context_does_not_keep_seven_day_copy(monkeypatch):
+async def test_finished_game_missing_league_context_short_circuits_cleanly(monkeypatch):
     dummy_redis = _DummyRedis()
     monkeypatch.setattr(redis_state, "get_redis_client", lambda *a, **kw: dummy_redis)
 
-    ev = _make_fake_event(event_id=15350172, status="completed", sport_key="basketball_nba")
-    gm = _settled_game_markets(15350172)
+    ev = _make_fake_event(event_id=15350172, status="final", sport_key="basketball_nba")
 
     async def _fake_exec(stmt):
         sql = str(stmt)
@@ -529,76 +532,38 @@ async def test_finished_game_missing_league_context_does_not_keep_seven_day_copy
         return _FakeScalarResult(one=ev)
 
     fake_db = SimpleNamespace(execute=AsyncMock(side_effect=_fake_exec))
+    gm_mock = AsyncMock(return_value=_settled_game_markets(15350172))
+    rf_mock = AsyncMock(return_value={"home_team_futures": [], "away_team_futures": []})
     monkeypatch.setattr(
         events_route,
         "resolve_served_event",
         AsyncMock(return_value=SimpleNamespace(event=ev, event_id=15350172)),
     )
-    monkeypatch.setattr(events_route, "get_game_markets", AsyncMock(return_value=gm))
-    monkeypatch.setattr(
-        events_route,
-        "_load_fast_nugget_stakes",
-        AsyncMock(return_value={"home_team_futures": [], "away_team_futures": []}),
-    )
+    monkeypatch.setattr(events_route, "get_game_markets", gm_mock)
+    monkeypatch.setattr(events_route, "_load_fast_nugget_stakes", rf_mock)
 
-    # Empty Redis -> both bainluck:league_context:nba and playoff grid keys missing
-    await events_route.build_event_nuggets(15350172, fake_db, limit=12, now=NOW)
+    res = await events_route.build_event_nuggets(15350172, fake_db, limit=12, now=NOW)
+    assert res["nuggets"] == []
+    assert gm_mock.await_count == 0
+    assert rf_mock.await_count == 0
     raw_json, ttl = dummy_redis.data[game_nuggets_cache.cache_key(15350172)]
-    assert ttl == game_nuggets_cache.FRESH_TTL_LIVE == 30
-    assert json.loads(raw_json)["is_final"] is False
-    assert 15350172 not in game_nuggets_cache._l1_cache
+    assert ttl == game_nuggets_cache.FRESH_TTL_FINAL == 604800
+    assert json.loads(raw_json)["is_final"] is True
 
 
-@pytest.mark.asyncio
-async def test_finished_game_unsettled_market_or_open_winner_quote_not_seven_day(monkeypatch):
-    dummy_redis = _DummyRedis()
-    monkeypatch.setattr(redis_state, "get_redis_client", lambda *a, **kw: dummy_redis)
-
-    ev = _make_fake_event(event_id=15350173, status="completed")
-
-    async def _fake_exec(stmt):
-        sql = str(stmt)
-        if "FROM teams" in sql:
-            return _FakeScalarResult(many=[])
-        return _FakeScalarResult(one=ev)
-
-    fake_db = SimpleNamespace(execute=AsyncMock(side_effect=_fake_exec))
-    monkeypatch.setattr(
-        events_route,
-        "resolve_served_event",
-        AsyncMock(return_value=SimpleNamespace(event=ev, event_id=15350173)),
-    )
-    monkeypatch.setattr(
-        events_route,
-        "_load_fast_nugget_stakes",
-        AsyncMock(return_value={"home_team_futures": [], "away_team_futures": []}),
-    )
-    monkeypatch.setattr(
-        events_route,
-        "_load_nuggets_team_progression",
-        AsyncMock(return_value=_sample_team_progression(15350173)),
-    )
-
+def test_game_markets_fully_settled_rejects_open_market_and_open_winner_quote():
     # Case A: one prop is still open / unsettled
     gm_unsettled = _settled_game_markets(15350173)
     gm_unsettled["player_props"][0] = dict(_sample_game_markets(15350173)["player_props"][0], status="open")
-    monkeypatch.setattr(events_route, "get_game_markets", AsyncMock(return_value=gm_unsettled))
-
-    await events_route.build_event_nuggets(15350173, fake_db, limit=12, now=NOW)
-    raw_a, ttl_a = dummy_redis.data[game_nuggets_cache.cache_key(15350173)]
-    assert ttl_a == game_nuggets_cache.FRESH_TTL_LIVE == 30
-    assert json.loads(raw_a)["is_final"] is False
+    assert game_nuggets_cache.game_markets_fully_settled(gm_unsettled) is False
 
     # Case B: rows settled cleanly, but open_winner_quote is still non-null
-    dummy_redis.data.clear()
     gm_open_quote = _settled_game_markets(15350173)
     gm_open_quote["open_winner_quote"] = {"team": "Boston Celtics", "probability": 0.99}
-    monkeypatch.setattr(events_route, "get_game_markets", AsyncMock(return_value=gm_open_quote))
+    assert game_nuggets_cache.game_markets_fully_settled(gm_open_quote) is False
 
-    await events_route.build_event_nuggets(15350173, fake_db, limit=12, now=NOW)
-    raw_b, ttl_b = dummy_redis.data[game_nuggets_cache.cache_key(15350173)]
-    assert ttl_b == game_nuggets_cache.FRESH_TTL_LIVE == 30
-    assert json.loads(raw_b)["is_final"] is False
+    # Case C: fully settled game_markets passes
+    assert game_nuggets_cache.game_markets_fully_settled(_settled_game_markets(15350173)) is True
 
 
 def test_read_cached_league_context_derives_from_grid_and_warm_sync_writes_ttl(monkeypatch):

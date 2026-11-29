@@ -15,7 +15,25 @@ import math
 import re
 from typing import Any, Mapping, Optional
 
+from app.utils.graded_card import rendered_percent
 from app.utils.sport_keys import sport_display_name
+
+FINISHED_EVENT_STATUSES: frozenset[str] = frozenset({"completed", "closed", "final"})
+
+
+def _nugget_percent(prob: Any) -> int:
+    """Round probability [0, 1] with the website's half-up rendered_percent."""
+    pct = rendered_percent(prob)
+    if pct is not None:
+        return pct
+    return int(round(float(prob) * 100.0))
+
+
+def _nugget_delta_points(delta: float) -> int:
+    mag = _nugget_percent(abs(delta))
+    if mag == 0:
+        return 0
+    return -mag if delta < 0 else mag
 
 NUGGET_KINDS: tuple[str, ...] = (
     "game_flow",
@@ -260,7 +278,7 @@ def _extract_movement(
     ``pregame_mark`` is only honored on a game's own markets after kickoff when
     its provenance explicitly confirms ``pregame_mark_source == "kickoff_pin"``.
     """
-    now_pct = int(round(prob * 100.0))
+    now_pct = _nugget_percent(prob)
     if (
         allow_pregame_mark
         and _normalize_pregame_mark_source(pregame_mark_source) == "kickoff_pin"
@@ -269,11 +287,11 @@ def _extract_movement(
     ):
         ref = float(pregame_mark)
         if 0.0 <= ref <= 1.0:
-            ref_pct = int(round(ref * 100.0))
+            ref_pct = _nugget_percent(ref)
             diff = now_pct - ref_pct
             return diff, "pregame", ref_pct
     if not isinstance(change_24h, bool) and isinstance(change_24h, (int, float)):
-        diff = int(round(float(change_24h) * 100.0))
+        diff = _nugget_delta_points(float(change_24h))
         return diff, "24h", None
     return None, None, None
 
@@ -289,11 +307,14 @@ _CLAIM_PERIOD_NOUN_RE = (
     r"(?:the (?:first|second|third|fourth) quarter|the (?:first|second) half"
     r"|the (?:first|second|third) period|overtime)"
 )
-_CLAIM_MOVE_REQ_RE = r",\s+(?:up|down)\s+\d+\s+points?\s+(?:since pregame|in 24 hours)"
+_CLAIM_MOVE_REQ_RE = r",\s+(?:up|down)\s+\d+\s+percentage\s+points?\s+(?:since pregame|in 24 hours)"
 _CLAIM_MOVE_OPT_RE = rf"(?:{_CLAIM_MOVE_REQ_RE})?"
 _MALFORMED_CLAIM_RE = re.compile(
     r"[():?]|\bwins\s+by\b|\bwin\s+by\b.+\b(?:stay|win|lead|trail)\b|"
     r"\bstay\s+within\b.*\bstay\b|\bpoints\s+(?:stay|win|lead|trail)\b|"
+    r"\b\d+\s+points?\s+(?:since pregame|in 24 hours)\b|"
+    r"\bwin(?:s)?\s+(?:relegated|top\s+\d+|title|qf|sf|r32|win|make\s+playoffs?|make\s+cut)\b|"
+    r"\bmake(?:s)?\s+playoff\b|"
     r"\b(?:o/u|over/under|vs\.?|versus|fantasy points)\b",
     re.IGNORECASE,
 )
@@ -424,16 +445,34 @@ CLAIM_TEMPLATES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(rf"^Both teams to score{_CLAIM_MOVE_OPT_RE}$"),
     ),
     (
+        "stakes_relegated",
+        re.compile(
+            rf"^{_CLAIM_ENTITY_RE}\s+(?:is|are)\s+relegated{_CLAIM_MOVE_OPT_RE}$"
+        ),
+    ),
+    (
+        "stakes_top_finish",
+        re.compile(
+            rf"^{_CLAIM_ENTITY_RE}\s+(?:finish|finishes)\s+in\s+the\s+top\s+\d+{_CLAIM_MOVE_OPT_RE}$"
+        ),
+    ),
+    (
+        "stakes_cut",
+        re.compile(
+            rf"^{_CLAIM_ENTITY_RE}\s+(?:make|makes|miss|misses)\s+the\s+cut{_CLAIM_MOVE_OPT_RE}$"
+        ),
+    ),
+    (
         "stakes_team_outcome",
         re.compile(
             rf"^{_CLAIM_ENTITY_RE}\s+(?:win|wins|make|makes|clinch|clinches|reach|reaches|lead|leads)\s+"
-            rf"[A-Za-z0-9'.&\s-]+{_CLAIM_MOVE_OPT_RE}$"
+            rf"[A-Za-zÀ-ÖØ-öø-ÿ0-9'.&\s-]+{_CLAIM_MOVE_OPT_RE}$"
         ),
     ),
     (
         "stakes_finalist",
         re.compile(
-            rf"^{_CLAIM_ENTITY_RE}\s+(?:is|are)\s+(?:an?|the)\s+[A-Za-z0-9'.&\s-]+\s+finalist{_CLAIM_MOVE_OPT_RE}$"
+            rf"^{_CLAIM_ENTITY_RE}\s+(?:is|are)\s+(?:an?|the)\s+[A-Za-zÀ-ÖØ-öø-ÿ0-9'.&\s-]+\s+finalist{_CLAIM_MOVE_OPT_RE}$"
         ),
     ),
 )
@@ -461,7 +500,7 @@ def _is_moved_rung(change_points: Optional[int], change_since: Optional[str]) ->
 def _format_movement_clause(change_points: int, change_since: str) -> str:
     abs_chg = abs(change_points)
     direction = "up" if change_points > 0 else "down"
-    pt_word = "point" if abs_chg == 1 else "points"
+    pt_word = "percentage point" if abs_chg == 1 else "percentage points"
     when = "since pregame" if change_since == "pregame" else "in 24 hours"
     return f"{direction} {abs_chg} {pt_word} {when}"
 
@@ -523,7 +562,7 @@ def _is_even_set_line(
 ) -> bool:
     if not is_set_line:
         return False
-    pct = int(round(prob * 100.0))
+    pct = _nugget_percent(prob)
     return 48 <= pct <= 52 and (change_points is None or abs(change_points) < 3)
 
 
@@ -547,7 +586,7 @@ def _compute_score(
         move_w = move_abs * (5.2 if is_live else 4.5)
         score += move_w
         sign = "+" if (change_points or 0) > 0 else ""
-        pt_word = "point" if move_abs == 1 else "points"
+        pt_word = "percentage point" if move_abs == 1 else "percentage points"
         when = "since pregame" if change_since == "pregame" else "in 24h"
         reasons.append(f"Moved {sign}{change_points} {pt_word} {when}")
 
@@ -760,7 +799,7 @@ def _candidate_dict(
         "subject": subject,
         "claim": clean_claim,
         "probability": prob,
-        "percent": int(round(prob * 100.0)),
+        "percent": _nugget_percent(prob),
         "change_points": change_points,
         "change_since": change_since,
         "pregame_percent": pregame_percent,
@@ -1105,17 +1144,92 @@ def _resolve_team_conference(team: str, *, sport: str = "") -> str:
     return "their conference"
 
 
+def _champion_prize_for_sport(sport: str = "") -> str:
+    low_s = (sport or "").strip().lower()
+    if not low_s:
+        return "the title"
+    if "soccer_epl" in low_s or low_s == "epl" or "premier league" in low_s:
+        return "the Premier League"
+    if "la_liga" in low_s or "la liga" in low_s:
+        return "La Liga"
+    if "bundesliga" in low_s:
+        return "the Bundesliga"
+    if "serie_a" in low_s or "serie a" in low_s:
+        return "Serie A"
+    if "ligue_one" in low_s or "ligue_1" in low_s or "ligue 1" in low_s:
+        return "Ligue 1"
+    if "europa_conference" in low_s or "conference_league" in low_s or "conference league" in low_s:
+        return "the UEFA Conference League"
+    if "champs_league" in low_s or "champions_league" in low_s or "champions league" in low_s:
+        return "the Champions League"
+    if "europa_league" in low_s or "europa league" in low_s:
+        return "the Europa League"
+    if "fa_cup" in low_s or "fa cup" in low_s:
+        return "the FA Cup"
+    if "efl_cup" in low_s or "efl cup" in low_s or "carabao" in low_s:
+        return "the EFL Cup"
+    if "mls" in low_s:
+        return "the MLS Cup"
+    if "world_cup" in low_s or "world cup" in low_s:
+        return "the World Cup"
+    if "nfl" in low_s:
+        return "the Super Bowl"
+    if "nhl" in low_s:
+        return "the Stanley Cup"
+    if "mlb" in low_s:
+        return "the World Series"
+    if "wnba" in low_s:
+        return "the WNBA title"
+    if "nba" in low_s:
+        return "the NBA title"
+    if "ncaaf" in low_s or "ncaab" in low_s or "wncaab" in low_s:
+        return "the national championship"
+    if "golf" in low_s:
+        return "the tournament"
+    return "the title"
+
+
 def _normalize_prize_phrase(prize: str, *, team: str, sport: str = "") -> str:
     clean = _MULTISPACE_RE.sub(" ", prize).strip(" :-–—")
     low = clean.lower()
+    if low in {"champion", "championship", "league champion", "title", "outright winner"}:
+        return _champion_prize_for_sport(sport)
     if low in {"conference", "conference champion", "conference championship", "conference title"}:
         return _resolve_team_conference(team, sport=sport)
-    if low in {"nfl super bowl", "super bowl"}:
+    if low in {"nfl super bowl", "super bowl"} or "super bowl" in low:
         return "the Super Bowl"
-    if low in {"nhl stanley cup", "stanley cup", "stanley cup finals"}:
+    if low in {"nhl stanley cup", "stanley cup", "stanley cup finals"} or "stanley cup" in low:
         return "the Stanley Cup"
-    if low in {"mlb world series", "world series"}:
+    if low in {"mlb world series", "world series"} or "world series" in low:
         return "the World Series"
+    if "college football national championship" in low or low == "national championship":
+        return "the national championship"
+    if "premier league" in low:
+        return "the Premier League"
+    if "la liga" in low:
+        return "La Liga"
+    if "bundesliga" in low:
+        return "the Bundesliga"
+    if "serie a" in low:
+        return "Serie A"
+    if "ligue 1" in low:
+        return "Ligue 1"
+    if "conference league" in low:
+        return "the UEFA Conference League"
+    if "champions league" in low:
+        return "the Champions League"
+    if "europa league" in low:
+        return "the Europa League"
+    if "fa cup" in low:
+        return "the FA Cup"
+    if "efl cup" in low or "carabao cup" in low:
+        return "the EFL Cup"
+    if "mls cup" in low:
+        return "the MLS Cup"
+    if "world cup" in low:
+        return "the World Cup"
+    if "wnba" in low and ("championship" in low or "finals" in low or "title" in low):
+        return "the WNBA title"
     if low in {"nba championship", "nba finals"}:
         return "the NBA Finals"
     if low == "nba cup":
@@ -1132,16 +1246,20 @@ def _normalize_prize_phrase(prize: str, *, team: str, sport: str = "") -> str:
         return "the AL"
     if low in {"nl champion", "national league champion", "national league"}:
         return "the NL"
+    if low in {"al / nl champ", "al/nl champ", "pennant"}:
+        return "the pennant"
     if re.fullmatch(r"(?:afc|nfc|al|nl)\s+(?:north|south|east|west|central)", low):
         parts = clean.split()
         return f"the {parts[0].upper()} {parts[1].capitalize()}"
-    if low in {"playoffs", "postseason"}:
+    if low in {"playoff", "playoffs", "postseason"}:
         return "the playoffs"
     if low in {"division", "the division", "division winner", "division title"}:
         return "the division"
     cleaned_label = re.sub(r"\bDivision Winner\b", "the division", clean, flags=re.I)
     cleaned_label = re.sub(r"\bChampion\b", "title", cleaned_label, flags=re.I)
     cleaned_label = _MULTISPACE_RE.sub(" ", re.sub(r"\bWinner\b", "", cleaned_label, flags=re.I)).strip(" :-–—")
+    if cleaned_label.lower() in {"title", "championship", ""}:
+        return _champion_prize_for_sport(sport) if clean else ""
     return cleaned_label
 
 
@@ -1343,20 +1461,49 @@ def _plain_stakes_claim(
     win_verb = "wins" if is_player else "win"
     make_verb = "makes" if is_player else "make"
     be_verb = "is" if is_player else "are"
+    reach_verb = "reaches" if is_player else "reach"
+    finish_verb = "finishes" if is_player else "finish"
     if not label or not target:
         return ""
-    low_l = label.lower()
+    low_l = _MULTISPACE_RE.sub(" ", label.lower()).strip()
     if low_l.startswith("will "):
         return ""
-    if low_l == "make playoffs":
+    if low_l in {"relegated", "relegation", "to be relegated"}:
+        return f"{target} {be_verb} relegated"
+    top_m = re.fullmatch(r"(?:finish\s+(?:in\s+(?:the\s+)?)?)?top\s+(\d+)(?:\s+finish)?", low_l)
+    if top_m:
+        return f"{target} {finish_verb} in the top {top_m.group(1)}"
+    if low_l in {"make playoffs", "make playoff", "make the playoffs", "playoffs", "postseason"}:
         return f"{target} {make_verb} the playoffs"
+    if low_l in {"make cut", "make the cut"}:
+        return f"{target} {make_verb} the cut"
+    if low_l in {"r32", "round of 32"}:
+        return f"{target} {reach_verb} the Round of 32"
+    if low_l == "sweet 16":
+        return f"{target} {reach_verb} the Sweet 16"
+    if low_l in {"elite 8", "elite eight"}:
+        return f"{target} {reach_verb} the Elite Eight"
+    if low_l in {"final four", "final 4"}:
+        return f"{target} {reach_verb} the Final Four"
+    if low_l in {"qf", "quarterfinal", "quarterfinals", "quarter-final", "quarter-finals"}:
+        return f"{target} {reach_verb} the quarterfinals"
+    if low_l in {"sf", "semifinal", "semifinals", "semi-final", "semi-finals"}:
+        return f"{target} {reach_verb} the semifinals"
+    if low_l == "title game":
+        return f"{target} {reach_verb} the title game"
+    if low_l in {"final", "finals"}:
+        return f"{target} {reach_verb} the final"
+    if low_l in {"al / nl champ", "al/nl champ", "pennant"}:
+        return f"{target} {win_verb} the pennant"
+    if low_l in {"champion", "championship", "win"}:
+        return f"{target} {win_verb} {_champion_prize_for_sport(sport)}"
     if low_l == "win division":
         return f"{target} {win_verb} the division"
     if "finalist" in low_l:
         award = re.sub(r"\bfinalists?\b", "", label, flags=re.I).strip()
         if not award:
             return f"{target} {be_verb} a finalist"
-        article = "an" if re.match(r"^(?:[aeiou]|[mnfhlrsx]\b|[mnfhlrsx][A-Z])", award, flags=re.I) else "a"
+        article = "an" if re.match(r"^(?:[aeiouAEIOU]|[MNFHLRSX]\b|[MNFHLRSX][A-Z])", award) else "a"
         return f"{target} {be_verb} {article} {award} finalist"
     if low_l.startswith("win "):
         prize = _normalize_prize_phrase(label[4:].strip(), team=target, sport=sport)
@@ -1717,7 +1864,7 @@ def _extract_candidates(
         cand = _candidate_dict(
             nid=f"game_flow:total:{row.get('_market_id') or t_str}:{side_word.lower()}",
             kind="game_flow",
-            subject={"name": matchup_label, "image_url": home_logo or away_logo, "image_kind": "logo" if (home_logo or away_logo) else None},
+            subject={"name": matchup_label, "image_url": None, "image_kind": None},
             claim=claim,
             prob=p,
             change_points=chg,
@@ -2287,8 +2434,8 @@ def _extract_candidates(
         else:
             subj = {
                 "name": period or matchup_label,
-                "image_url": home_logo or away_logo,
-                "image_kind": "logo" if (home_logo or away_logo) else None,
+                "image_url": None,
+                "image_kind": None,
             }
         moved = _is_moved_rung(chg, since)
         is_ladder_moment = ladder_key is not None
@@ -2369,7 +2516,11 @@ def _extract_candidates(
                 continue
             s_key = str(stage.get("key") or stage.get("label") or "stage")
             s_label = str(stage.get("label") or s_key)
-            claim = _plain_stakes_claim(t_name, s_label, "", is_player=False, sport=sport)
+            is_individual_prog = any(
+                tok in (sport or "").lower()
+                for tok in ("golf", "tennis", "mma", "ufc", "boxing")
+            )
+            claim = _plain_stakes_claim(t_name, s_label, "", is_player=is_individual_prog, sport=sport)
             if not claim or match_claim_template(claim) is None:
                 excluded["unreadable_claim"] += 1
                 continue
@@ -2415,7 +2566,7 @@ def _extract_candidates(
     for fut_key, side_team, side_logo in (
         ("home_team_futures", home_team, home_logo),
         ("away_team_futures", away_team, away_logo),
-        ("series_markets", matchup_label, home_logo or away_logo),
+        ("series_markets", matchup_label, None),
     ):
         for row in related_futures.get(fut_key) or ():
             if not isinstance(row, Mapping):
@@ -2427,6 +2578,10 @@ def _extract_candidates(
                 away_team=away_team,
             ):
                 excluded["game_own_props_in_related"] += 1
+                continue
+            out_name = str(row.get("outcome_name") or "").strip()
+            if out_name.lower() == "no":
+                excluded["unreadable_claim"] += 1
                 continue
             p = _is_fresh_and_priced(
                 row,
@@ -2444,22 +2599,50 @@ def _extract_candidates(
                 mp.get("name") or mp.get("headshot_url") or mp.get("image_url")
             )
             if has_matched_player and isinstance(mp, Mapping):
-                s_name = str(mp.get("name") or row.get("outcome_name") or side_team)
+                s_name = str(mp.get("name") or out_name or side_team)
                 s_img = mp.get("headshot_url") or mp.get("image_url") or side_logo
                 s_kind = "headshot" if (mp.get("headshot_url") or mp.get("image_url")) else ("logo" if s_img else None)
+                subj = {"name": s_name, "image_url": s_img, "image_kind": s_kind}
+                out_for_claim = out_name
+                is_player_stake = True
             else:
-                s_name = side_team
-                s_img = side_logo
-                s_kind = "logo" if side_logo else None
-            subj = {"name": s_name, "image_url": s_img, "image_kind": s_kind}
+                resolved_team = (
+                    _resolve_known_team(out_name, home_team=home_team, away_team=away_team)
+                    if (out_name and out_name.lower() not in {"yes", "no"})
+                    else None
+                )
+                if (
+                    resolved_team is None
+                    and fut_key in {"home_team_futures", "away_team_futures"}
+                    and (not out_name or out_name.lower() == "yes")
+                ):
+                    resolved_team = side_team
+                if resolved_team is not None:
+                    subj = _team_subject(
+                        resolved_team,
+                        home_team=home_team,
+                        away_team=away_team,
+                        home_logo=home_logo,
+                        away_logo=away_logo,
+                    )
+                    s_name = resolved_team
+                    s_img = subj["image_url"]
+                    out_for_claim = (
+                        resolved_team
+                        if out_name and out_name.lower() not in {"yes", "no"}
+                        else ""
+                    )
+                    is_player_stake = False
+                else:
+                    s_name = out_name if (out_name and out_name.lower() not in {"yes", "no"}) else side_team
+                    s_img = side_logo
+                    s_kind = "logo" if side_logo else None
+                    subj = {"name": s_name, "image_url": s_img, "image_kind": s_kind}
+                    out_for_claim = out_name
+                    is_player_stake = bool(out_name) and out_name.lower() not in {"yes", "no"}
 
             label = str(row.get("clean_label") or row.get("market_name") or "").strip()
-            out_name = str(row.get("outcome_name") or "").strip()
-            is_player_stake = has_matched_player or (
-                bool(out_name)
-                and out_name.lower() not in {"yes", "no", home_team.lower(), away_team.lower()}
-            )
-            claim = _plain_stakes_claim(s_name, label, out_name, is_player=is_player_stake, sport=sport)
+            claim = _plain_stakes_claim(s_name, label, out_for_claim, is_player=is_player_stake, sport=sport)
             if not claim or match_claim_template(claim) is None:
                 excluded["unreadable_claim"] += 1
                 continue
@@ -2542,7 +2725,16 @@ def _extract_candidates(
             excluded["unreadable_claim"] += 1
             continue
         eligible_counts["oddities"] += 1
-        subj = {"name": matchup_label, "image_url": home_logo or away_logo, "image_kind": "logo" if (home_logo or away_logo) else None}
+        if claim.endswith((" scores the first touchdown", " scores the last touchdown", " scores a touchdown")):
+            scorer_name = claim.rsplit(" scores ", 1)[0].strip()
+            headshot = row.get("player_headshot")
+            subj = {
+                "name": scorer_name,
+                "image_url": headshot if headshot else None,
+                "image_kind": "headshot" if headshot else None,
+            }
+        else:
+            subj = {"name": matchup_label, "image_url": None, "image_kind": None}
         pm_src = _normalize_pregame_mark_source(row.get("pregame_mark_source"))
         chg, since, pre = _extract_movement(
             prob=p,
@@ -2597,6 +2789,136 @@ def _extract_candidates(
     return candidates, eligible_counts, excluded
 
 
+_PERIOD_WINNER_MARKET_TYPES: frozenset[str] = frozenset(
+    {
+        "quarter_winner",
+        "half_winner",
+        "period_winner",
+        "inning_winner",
+        "period_moneyline",
+        "1h_moneyline",
+        "1q_moneyline",
+    }
+)
+
+
+def _is_period_winner_row(row: Mapping[str, Any]) -> bool:
+    mtype = str(row.get("market_type") or "").strip().lower()
+    if mtype in _PERIOD_WINNER_MARKET_TYPES:
+        return True
+    if row.get("threshold") is not None or row.get("over_probability") is not None:
+        return False
+    mname = str(row.get("market_name") or "")
+    return bool(
+        re.search(r"\b(?:winner|moneyline)\b", mname, re.I)
+        and not re.search(r"\b(?:spread|total|o/u|over|under)\b", mname, re.I)
+    )
+
+
+def _browser_line_group_key(row: Mapping[str, Any], idx: int) -> Any:
+    mname = str(row.get("market_name") or "").strip()
+    thresh = row.get("threshold")
+    if not mname and thresh is None:
+        return ("idx", idx)
+    return ("line", str(row.get("source") or ""), mname.lower(), str(thresh))
+
+
+def _count_opened_sections(
+    *,
+    game_markets: Mapping[str, Any],
+    related_futures: Mapping[str, Any],
+    team_progression: Mapping[str, Any],
+    home_team: str,
+    away_team: str,
+) -> dict[str, int]:
+    """Count what opens in each target section on the event page."""
+    totals_rows = [r for r in (game_markets.get("totals") or ()) if isinstance(r, Mapping)]
+    spread_rows = [r for r in (game_markets.get("spreads") or ()) if isinstance(r, Mapping)]
+    player_rows = [r for r in (game_markets.get("player_props") or ()) if isinstance(r, Mapping)]
+
+    team_keys: set[Any] = set()
+    for idx, row in enumerate(game_markets.get("team_totals") or ()):
+        if isinstance(row, Mapping):
+            team_keys.add(_browser_line_group_key(row, idx))
+
+    period_keys: set[Any] = set()
+    for idx, row in enumerate(game_markets.get("period_markets") or ()):
+        if not isinstance(row, Mapping):
+            continue
+        if _is_period_winner_row(row):
+            mname = str(row.get("market_name") or "").strip()
+            phrases = _plain_period_phrases(str(row.get("period") or ""), mname)
+            if phrases is not None:
+                period_keys.add(("pw", phrases[1]))
+            else:
+                period_keys.add(("pw", _strip_matchup_prefix(mname).lower() or f"idx:{idx}"))
+        else:
+            period_keys.add(_browser_line_group_key(row, idx))
+
+    stakes_keys: set[Any] = set()
+    for side_key in ("home_team", "away_team"):
+        t_obj = team_progression.get(side_key)
+        if not isinstance(t_obj, Mapping):
+            continue
+        for s_idx, stage in enumerate(t_obj.get("stages") or ()):
+            if not isinstance(stage, Mapping):
+                continue
+            if stage.get("state") in {"won", "eliminated"}:
+                continue
+            if _valid_prob(stage.get("probability")) is not None:
+                stakes_keys.add(("prog", side_key, str(stage.get("key") or stage.get("label") or s_idx)))
+
+    game_market_ids = _collect_game_market_ids(game_markets)
+    for fut_key in ("home_team_futures", "away_team_futures", "series_markets"):
+        for r_idx, row in enumerate(related_futures.get(fut_key) or ()):
+            if not isinstance(row, Mapping):
+                continue
+            if _is_game_own_futures_row(
+                row,
+                game_market_ids=game_market_ids,
+                home_team=home_team,
+                away_team=away_team,
+            ):
+                continue
+            if str(row.get("outcome_name") or "").strip().lower() == "no":
+                continue
+            mid = row.get("market_id")
+            oid = row.get("outcome_id")
+            if mid is not None:
+                stakes_keys.add(("rf", mid, oid))
+            else:
+                stakes_keys.add(("rf_idx", fut_key, r_idx))
+
+    home_low = home_team.strip().lower()
+    away_low = away_team.strip().lower()
+    other_keys: set[Any] = set()
+    for o_idx, row in enumerate(game_markets.get("other") or ()):
+        if not isinstance(row, Mapping):
+            continue
+        mname = str(row.get("market_name") or "").strip()
+        oname = str(row.get("outcome_name") or "").strip()
+        if _WINNER_NOISE_RE.search(mname):
+            continue
+        if not mname and oname.lower() in {home_low, away_low, "draw", "tie"}:
+            continue
+        mid = row.get("_market_id") or row.get("market_id")
+        if mid is not None:
+            other_keys.add(("mid", mid))
+        elif mname:
+            other_keys.add(("mname", mname.lower()))
+        else:
+            other_keys.add(("idx", o_idx))
+
+    return {
+        "game_flow": len(totals_rows) + len(spread_rows),
+        "players": len(player_rows),
+        "teams": len(team_keys),
+        "moments": len(period_keys),
+        "stakes": len(stakes_keys),
+        "oddities": len(other_keys),
+    }
+
+
 def rank_game_nuggets(
     *,
     event_info: Mapping[str, Any],
@@ -2610,7 +2932,32 @@ def rank_game_nuggets(
     clock_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     clamped_limit = max(1, min(int(limit), NUGGET_DEFAULT_LIMIT))
 
-    candidates, eligible_counts, excluded_counts = _extract_candidates(
+    status_norm = str(event_info.get("status") or "").strip().lower()
+    if status_norm in FINISHED_EVENT_STATUSES:
+        return {
+            "event_id": event_info.get("event_id"),
+            "home_team": event_info.get("home_team"),
+            "away_team": event_info.get("away_team"),
+            "sport": event_info.get("sport"),
+            "sport_name": event_info.get("sport_name") or reader_league_name(event_info.get("sport")),
+            "status": event_info.get("status"),
+            "commence_time": event_info.get("commence_time"),
+            "nuggets": [],
+            "first_eight_kinds": 0,
+            "everything_map": [
+                {
+                    "kind": k,
+                    "label": NUGGET_KIND_LABELS[k],
+                    "count": 0,
+                    "target_section": NUGGET_KIND_TARGETS[k],
+                }
+                for k in NUGGET_KINDS
+            ],
+            "excluded_counts": {"finished_game": 1},
+            "generated_at": clock_now.isoformat(),
+        }
+
+    candidates, _eligible_counts, excluded_counts = _extract_candidates(
         event_info=event_info,
         game_markets=game_markets,
         related_futures=related_futures,
@@ -2685,11 +3032,18 @@ def rank_game_nuggets(
             continue
         _take(item)
 
+    opened_counts = _count_opened_sections(
+        game_markets=game_markets,
+        related_futures=related_futures,
+        team_progression=team_progression,
+        home_team=str(event_info.get("home_team") or "").strip(),
+        away_team=str(event_info.get("away_team") or "").strip(),
+    )
     everything_map = [
         {
             "kind": k,
             "label": NUGGET_KIND_LABELS[k],
-            "count": int(eligible_counts.get(k, 0)),
+            "count": int(opened_counts.get(k, 0)),
             "target_section": NUGGET_KIND_TARGETS[k],
         }
         for k in NUGGET_KINDS
