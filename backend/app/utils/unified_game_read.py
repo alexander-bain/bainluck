@@ -207,7 +207,7 @@ def resolve_postgres_async_engine(db: Any) -> AsyncEngine | None:
         if getattr(_app_engine, "sync_engine", None) is sync_bind:
             return _app_engine
     except Exception:
-        pass
+        logger.debug("resolve_postgres_async_engine: fallback engine lookup failed", exc_info=True)
     return None
 
 

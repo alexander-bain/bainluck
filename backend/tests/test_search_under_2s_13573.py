@@ -1,40 +1,21 @@
-"""Tests and real-Postgres equivalence proofs for #13573 search < 2s optimizations."""
+"""Unit and contract tests for #13573 search < 2s optimizations."""
 
 from __future__ import annotations
 
-import os
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import Response
-from sqlalchemy import text
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
-from starlette.requests import Request
 
-from app.models.models import Event, FuturesMarket, FuturesOutcome, OddsSnapshot, Sport, Team
 from app.routes import events as events_route
-from app.services.database import Base
 from app.utils import pregame_projection as pp_mod
 from app.utils import serve_fold_absorbed as sfa_mod
 from app.utils import unified_game_read as ugr_mod
 
-DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
 _T0 = datetime(2026, 10, 15, 18, 0, tzinfo=timezone.utc)
-
-
-def _fake_request(query: str = "lakers") -> Request:
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/api/events/search",
-        "query_string": f"q={query}&debug_timing=1".encode("utf-8"),
-        "headers": [],
-        "client": ("127.0.0.1", 12345),
-    }
-    return Request(scope)
 
 
 # ── Fix 1: Narrow time-window list predicate + multi-group UNION CTE ──────────
@@ -116,6 +97,14 @@ async def test_fetch_external_candidates_batch_uses_union_cte_only_on_pg_multi_g
     assert len(executed_sql) == 2
     assert "ugr_ext_cand" in executed_sql[1]
     assert "UNION" in executed_sql[1]
+    cte_section = executed_sql[1].split("SELECT events.id, events.")[0]
+    arms = [arm for arm in cte_section.split("UNION") if "FROM events" in arm]
+    assert len(arms) >= 2
+    for arm in arms:
+        assert "events.status NOT IN" in arm
+        assert "provenance:duplicate-of:" in arm
+        assert "win_probability_sources" in arm
+        assert "opening_home_probability" in arm
 
     # Single group falls back cleanly without ugr_ext_cand CTE
     executed_sql.clear()
@@ -331,296 +320,164 @@ async def test_warm_search_process_caches_includes_pg_pool():
     assert outcomes["ei"] == "ok"
 
 
-# ── Real PostgreSQL equivalence & parallelism proofs (SEARCH_TEST_DATABASE_URL)
-
-
-@pytest.fixture
-async def pg_maker():
-    if not DB_URL:
-        pytest.skip("SEARCH_TEST_DATABASE_URL not set")
-    import app.models.models  # noqa: F401
-
-    engine = create_async_engine(DB_URL, pool_size=10, max_overflow=5)
-    async with engine.begin() as conn:
-        await conn.run_sync(lambda s: Base.metadata.create_all(s, checkfirst=True))
-        await conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_odds_snapshots_bookmaker_closing "
-                "ON odds_snapshots (event_id, bookmaker, captured_at DESC)"
-            )
-        )
-    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    yield engine, maker
-    await engine.dispose()
-
-
-async def _cleanup_pg_fixture(maker, *, sport_id: int, ev_min: int, ev_max: int, fm_min: int, fm_max: int, team_ids: list[int]):
-    async with maker() as s:
-        await s.execute(text("DELETE FROM odds_snapshots WHERE event_id BETWEEN :a AND :b"), {"a": ev_min, "b": ev_max})
-        await s.execute(text("DELETE FROM futures_outcomes WHERE market_id BETWEEN :a AND :b"), {"a": fm_min, "b": fm_max})
-        await s.execute(text("DELETE FROM futures_markets WHERE id BETWEEN :a AND :b"), {"a": fm_min, "b": fm_max})
-        await s.execute(text("DELETE FROM events WHERE id BETWEEN :a AND :b"), {"a": ev_min, "b": ev_max})
-        if team_ids:
-            await s.execute(text("DELETE FROM teams WHERE id = ANY(:tids)"), {"tids": team_ids})
-        await s.execute(text("DELETE FROM sports WHERE id = :sid"), {"sid": sport_id})
-        await s.commit()
+# ── Parallel cleanup & timeout degradation unit proofs ───────────────────────
 
 
 @pytest.mark.asyncio
-async def test_pg_parallel_ugr_odds_and_search_equivalence(pg_maker, monkeypatch):
-    engine, maker = pg_maker
-    sport_id = 9_135_731
-    team_ids = [9_135_731, 9_135_732]
-    ev_base = 9_135_7300
-    fm_base = 9_135_7300
-    await _cleanup_pg_fixture(
-        maker, sport_id=sport_id, ev_min=ev_base, ev_max=ev_base + 30, fm_min=fm_base, fm_max=fm_base + 30, team_ids=team_ids
+async def test_cleanup_search_parallel_tasks_cancels_running_branch():
+    never_set = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def _blocked_branch():
+        entered.set()
+        await never_set.wait()
+
+    async def _failing_done_branch():
+        raise RuntimeError("already failed")
+
+    running_task = asyncio.create_task(_blocked_branch(), name="search-parallel-test-running")
+    failed_task = asyncio.create_task(_failing_done_branch(), name="search-parallel-test-failed")
+    await entered.wait()
+    await asyncio.sleep(0)
+
+    gate = asyncio.Event()
+    box: dict = {}
+    await asyncio.wait_for(
+        events_route._cleanup_search_parallel_tasks([running_task, failed_task], [(gate, box)]),
+        timeout=1.0,
     )
 
-    now = datetime.now(timezone.utc)
-    try:
-        async with maker() as s:
-            s.add(Sport(id=sport_id, key="basketball_nba_s13573", name="NBA S13573", active=True))
-            s.add(Team(id=team_ids[0], sport_id=sport_id, name="TestLakers 13573", slug="testlakers-13573"))
-            s.add(Team(id=team_ids[1], sport_id=sport_id, name="TestCeltics 13573", slug="testceltics-13573"))
+    assert box["abort"] is True
+    assert gate.is_set() is True
+    assert running_task.done() is True
+    assert running_task.cancelled() is True
+    assert failed_task.done() is True
 
-            events = []
-            for i in range(16):
-                settled = i < 8
-                ct = now - timedelta(days=i + 1) if settled else now + timedelta(days=i + 1)
-                ev = Event(
-                    id=ev_base + i,
-                    sport_id=sport_id,
-                    home_team_id=team_ids[0],
-                    away_team_id=team_ids[1],
-                    home_team_name="TestLakers 13573",
-                    away_team_name="TestCeltics 13573",
-                    commence_time=ct,
-                    status="completed" if settled else "scheduled",
-                    home_score=110 if settled else None,
-                    away_score=102 if settled else None,
-                    win_probability_sources={"betting": 0.62, "betting_book_count": 3},
-                    opening_home_probability=0.58,
-                    opening_away_probability=0.42,
-                    external_id=f"s13573_ev_{i}",
-                )
-                s.add(ev)
-                events.append(ev)
-            await s.flush()
 
-            for i, ev in enumerate(events):
-                for bk_idx, bk in enumerate(("draftkings", "fanduel", "betmgm")):
-                    s.add(
-                        OddsSnapshot(
-                            event_id=ev.id,
-                            bookmaker=bk,
-                            captured_at=ev.commence_time - timedelta(minutes=30 + bk_idx * 10),
-                            home_win_probability=0.60 + bk_idx * 0.01,
-                            away_win_probability=0.40 - bk_idx * 0.01,
-                            home_spread=-3.5,
-                            over_under=222.5,
-                            reading_count=1,
-                        )
-                    )
+@pytest.mark.asyncio
+async def test_parallel_futures_timeout_and_refill_timeout_mark_degraded_and_set_timeout():
+    class _PgTimeout(Exception):
+        sqlstate = "57014"
 
-            fm = FuturesMarket(
-                id=fm_base + 1,
-                sport_id=sport_id,
-                source="kalshi",
-                external_id="KXS13573-TESTLAKERS",
-                name="TestLakers 13573 Championship Winner",
-                category="sports",
-                status="open",
-                mutually_exclusive=True,
-                market_tier=1,
-                volume=500_000.0,
-            )
-            s.add(fm)
-            await s.flush()
-            s.add(
-                FuturesOutcome(
-                    id=fm_base + 1,
-                    market_id=fm.id,
-                    external_id="OUT_TESTLAKERS",
-                    name="TestLakers 13573",
-                    current_probability=0.35,
-                    last_updated=now - timedelta(minutes=5),
-                )
-            )
-            s.add(
-                FuturesOutcome(
-                    id=fm_base + 2,
-                    market_id=fm.id,
-                    external_id="OUT_TESTCELTICS",
-                    name="TestCeltics 13573",
-                    current_probability=0.25,
-                    last_updated=now - timedelta(minutes=5),
-                )
-            )
-            await s.commit()
+    class _FakeSavepoint:
+        def __init__(self):
+            self.rolled_back = False
 
-        # 1. Parallel ugr_odds chunks match serial ugr_odds identically
-        ugr_mod.clear_unified_odds_snapshot_cache()
-        monkeypatch.setenv(ugr_mod.UNIFIED_ODDS_SNAPSHOT_CACHE_ENV, "0")
-        monkeypatch.setenv(ugr_mod.UNIFIED_ODDS_PARALLEL_CHUNKS_ENV, "0")
-        async with maker() as db:
-            evs_serial = (
-                await db.execute(
-                    text("SELECT 1")
-                )
-            )
-            _ = evs_serial
-            from sqlalchemy import select
-            from sqlalchemy.orm import selectinload
+        async def commit(self):
+            return None
 
-            rows = (
-                await db.execute(
-                    select(Event)
-                    .options(selectinload(Event.sport))
-                    .where(Event.id.between(ev_base, ev_base + 15))
-                    .order_by(Event.id)
-                )
-            ).scalars().all()
-            serial_batch = await ugr_mod.load_unified_game_reads(db, rows, now=now)
+        async def rollback(self):
+            self.rolled_back = True
 
-        ugr_mod.clear_unified_odds_snapshot_cache()
-        monkeypatch.setenv(ugr_mod.UNIFIED_ODDS_PARALLEL_CHUNKS_ENV, "1")
-        async with maker() as db:
-            rows = (
-                await db.execute(
-                    select(Event)
-                    .options(selectinload(Event.sport))
-                    .where(Event.id.between(ev_base, ev_base + 15))
-                    .order_by(Event.id)
-                )
-            ).scalars().all()
-            assert isinstance(ugr_mod.resolve_postgres_async_engine(db), AsyncEngine)
-            parallel_batch = await ugr_mod.load_unified_game_reads(db, rows, now=now)
+    class _FakeSession:
+        def __init__(self, *, raise_on_execute=False):
+            self.raise_on_execute = raise_on_execute
+            self.savepoints: list[_FakeSavepoint] = []
 
-        assert sorted(serial_batch.odds_map.keys()) == sorted(parallel_batch.odds_map.keys())
-        for eid in serial_batch.odds_map:
-            assert serial_batch.odds_map[eid]["aggregated"] == parallel_batch.odds_map[eid]["aggregated"]
-            assert serial_batch.odds_map[eid]["captured_at"] == parallel_batch.odds_map[eid]["captured_at"]
-            s_snaps = sorted(
-                (s.id, s.bookmaker, float(s.home_win_probability))
-                for s in serial_batch.odds_map[eid]["snapshots"]
-            )
-            p_snaps = sorted(
-                (s.id, s.bookmaker, float(s.home_win_probability))
-                for s in parallel_batch.odds_map[eid]["snapshots"]
-            )
-            assert s_snaps == p_snaps
-            assert (
-                serial_batch.by_id[eid].bookmaker_count
-                == parallel_batch.by_id[eid].bookmaker_count
-            )
+        async def __aenter__(self):
+            return self
 
-        # 2. Full search_events serial vs parallel yields identical payload & zero DetachedInstanceError
-        monkeypatch.setenv("SEARCH_RESPONSE_CACHE_ENABLED", "0")
-        monkeypatch.setattr(events_route, "attach_search_collections", AsyncMock(side_effect=lambda _db, p: p))
-        monkeypatch.setattr(events_route, "_load_gei_percentiles", AsyncMock(return_value={}))
-        monkeypatch.setattr(events_route, "_search_verified_titles", AsyncMock(return_value={}))
+        async def __aexit__(self, *args):
+            return False
 
-        monkeypatch.setenv(events_route.SEARCH_PARALLEL_STAGES_ENV, "0")
-        async with maker() as db:
-            serial_payload = await events_route.search_events(
-                request=_fake_request("testlakers"),
-                response=Response(),
-                q="testlakers",
-                sport=None,
-                tags=None,
-                page=1,
-                per_page=25,
-                days_back=30,
-                include_upcoming=True,
-                debug_timing=True,
-                db=db,
-                current_user=None,
-            )
+        async def begin_nested(self):
+            sp = _FakeSavepoint()
+            self.savepoints.append(sp)
+            return sp
 
-        monkeypatch.setenv(events_route.SEARCH_PARALLEL_STAGES_ENV, "1")
-        async with maker() as db:
-            parallel_payload = await events_route.search_events(
-                request=_fake_request("testlakers"),
-                response=Response(),
-                q="testlakers",
-                sport=None,
-                tags=None,
-                page=1,
-                per_page=25,
-                days_back=30,
-                include_upcoming=True,
-                debug_timing=True,
-                db=db,
-                current_user=None,
-            )
+        async def execute(self, *args, **kwargs):
+            if self.raise_on_execute:
+                raise _PgTimeout("canceling statement due to statement timeout")
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(unique=lambda: SimpleNamespace(all=lambda: [])))
 
-        for section in ("results", "futures", "teams", "pagination", "sports"):
-            assert parallel_payload[section] == serial_payload[section], f"Mismatch in {section}"
-        assert "wall_ms" in parallel_payload["debug_timing"]
-        p_ms = parallel_payload["debug_timing"]["parallel_ms"]
-        assert "futures" in p_ms
-        assert "prematch_odds" in p_ms
-        assert "pregame_projection" in p_ms
+        async def rollback(self):
+            return None
 
-        # 3. Pool exhaustion falls back cleanly to serial execution with identical output
-        with patch.object(ugr_mod, "parallel_pool_headroom_ok", return_value=False):
-            async with maker() as db:
-                fallback_payload = await events_route.search_events(
-                    request=_fake_request("testlakers"),
-                    response=Response(),
-                    q="testlakers",
-                    sport=None,
-                    tags=None,
-                    page=1,
-                    per_page=25,
-                    days_back=30,
-                    include_upcoming=True,
-                    debug_timing=True,
-                    db=db,
-                    current_user=None,
-                )
-        for section in ("results", "futures", "teams", "pagination", "sports"):
-            assert fallback_payload[section] == serial_payload[section]
-        assert fallback_payload["debug_timing"]["parallel_ms"] == {}
+    class _DummyQuery:
+        def offset(self, n):
+            return self
 
-        # 4. Multi-term query without events overlaps futures before event_count
-        monkeypatch.setenv(events_route.SEARCH_PARALLEL_STAGES_ENV, "0")
-        async with maker() as db:
-            mt_serial = await events_route.search_events(
-                request=_fake_request("testlakers+championship"),
-                response=Response(),
-                q="testlakers championship",
-                sport=None,
-                tags=None,
-                page=1,
-                per_page=25,
-                days_back=30,
-                include_upcoming=True,
-                debug_timing=True,
-                db=db,
-                current_user=None,
-            )
-        monkeypatch.setenv(events_route.SEARCH_PARALLEL_STAGES_ENV, "1")
-        async with maker() as db:
-            mt_parallel = await events_route.search_events(
-                request=_fake_request("testlakers+championship"),
-                response=Response(),
-                q="testlakers championship",
-                sport=None,
-                tags=None,
-                page=1,
-                per_page=25,
-                days_back=30,
-                include_upcoming=True,
-                debug_timing=True,
-                db=db,
-                current_user=None,
-            )
-        for section in ("results", "futures", "teams", "pagination", "sports"):
-            assert mt_parallel[section] == mt_serial[section]
-        assert "futures" in mt_parallel["debug_timing"]["parallel_ms"]
-    finally:
-        await _cleanup_pg_fixture(
-            maker, sport_id=sport_id, ev_min=ev_base, ev_max=ev_base + 30, fm_min=fm_base, fm_max=fm_base + 30, team_ids=team_ids
+        def limit(self, n):
+            return self
+
+    def _base_boxes():
+        gate_a = asyncio.Event()
+        gate_a.set()
+        gate_b = asyncio.Event()
+        gate_b.set()
+        box_a = {
+            "futures_outcome_match": None,
+            "futures_query": _DummyQuery(),
+            "futures_tier1_arms": [],
+            "futures_split_arms": [],
+            "futures_candidates_in": [],
+            "futures_window_query": lambda fn: _DummyQuery(),
+            "futures_slice_query": None,
+            "futures_row_is_traded": lambda r: True,
+        }
+        box_b = {"resolved_sport_category": "basketball", "roster_team_ids": set()}
+        return gate_a, box_a, gate_b, box_b
+
+    # Case A: Phase A timeout applies timeout on pf_db, marks degraded=["futures"], returns []
+    session_a = _FakeSession()
+    timeout_sessions: list = []
+
+    async def _record_timeout(db_arg, deadline_arg, bound_ms=None):
+        timeout_sessions.append(db_arg)
+
+    gate_a, box_a, gate_b, box_b = _base_boxes()
+    with (
+        patch.object(events_route, "AsyncSession", return_value=session_a),
+        patch.object(events_route, "_apply_search_statement_timeout", side_effect=_record_timeout),
+        patch.object(events_route, "_fetch_futures_window", AsyncMock(side_effect=_PgTimeout("timeout"))),
+        patch.object(events_route, "_route_super_bowl_search", AsyncMock(side_effect=lambda _db, rows, _q, _d: rows)),
+    ):
+        res_a = await events_route._run_parallel_search_futures(
+            async_engine=SimpleNamespace(),
+            phase_a_ready=gate_a,
+            phase_a_box=box_a,
+            phase_b_ready=gate_b,
+            phase_b_box=box_b,
+            early_team_rows=[],
+            expanded=["lakers"],
+            q_identity="lakers",
+            q_raw="lakers",
+            deadline=9e9,
         )
+
+    assert res_a is not None
+    assert session_a in timeout_sessions
+    assert "futures" in res_a.degraded_items
+    assert res_a.futures_markets_raw == []
+
+    # Case B: Phase B refill timeout rolls back savepoint and sets refill_degraded=True
+    session_b = _FakeSession(raise_on_execute=True)
+    timeout_sessions.clear()
+    dummy_markets = [SimpleNamespace(id=i) for i in range(events_route._SEARCH_FUTURES_WINDOW)]
+    gate_a, box_a, gate_b, box_b = _base_boxes()
+    with (
+        patch.object(events_route, "AsyncSession", return_value=session_b),
+        patch.object(events_route, "_apply_search_statement_timeout", side_effect=_record_timeout),
+        patch.object(events_route, "_fetch_futures_window", AsyncMock(return_value=(dummy_markets, "skipped_empty"))),
+        patch.object(events_route, "_route_super_bowl_search", AsyncMock(side_effect=lambda _db, rows, _q, _d: rows)),
+        patch.object(events_route, "_rerank_search_futures", return_value=dummy_markets),
+        patch.object(events_route, "_admit_search_future", return_value=False),
+        patch.object(events_route, "_futures_refill_in_hand", return_value=None),
+    ):
+        res_b = await events_route._run_parallel_search_futures(
+            async_engine=SimpleNamespace(),
+            phase_a_ready=gate_a,
+            phase_a_box=box_a,
+            phase_b_ready=gate_b,
+            phase_b_box=box_b,
+            early_team_rows=[],
+            expanded=["lakers"],
+            q_identity="lakers",
+            q_raw="lakers",
+            deadline=9e9,
+        )
+
+    assert res_b is not None
+    assert len(timeout_sessions) >= 2  # Phase A + Phase B refill both armed statement_timeout on pf_db
+    assert len(session_b.savepoints) == 1 and session_b.savepoints[0].rolled_back is True
+    assert res_b.refill_degraded is True

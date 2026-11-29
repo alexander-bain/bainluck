@@ -2,6 +2,7 @@
 
 import asyncio
 import contextvars
+import functools
 import json
 import logging
 import os
@@ -10508,6 +10509,7 @@ def _snapshot_settled_event_for_prefetch(ev: Any) -> SimpleNamespace:
     """Snapshot loaded Event fields into pure Python so parallel readers never touch
     ORM instances owned by another session."""
     sport_key = loaded_sport_key(ev)
+    raw_tags = getattr(ev, "event_tags", None)
     return SimpleNamespace(
         id=int(ev.id),
         status=getattr(ev, "status", None),
@@ -10519,6 +10521,9 @@ def _snapshot_settled_event_for_prefetch(ev: Any) -> SimpleNamespace:
         score_data=getattr(ev, "score_data", None),
         opening_home_probability=getattr(ev, "opening_home_probability", None),
         opening_away_probability=getattr(ev, "opening_away_probability", None),
+        commence_time_source=getattr(ev, "commence_time_source", None),
+        period=getattr(ev, "period", None),
+        event_tags=list(raw_tags) if isinstance(raw_tags, (list, tuple)) else raw_tags,
         sport=SimpleNamespace(key=sport_key) if sport_key else None,
     )
 
@@ -10557,6 +10562,50 @@ async def _cleanup_search_parallel_tasks(
     for t in pending:
         with suppress(asyncio.CancelledError, Exception):
             await t
+    for t in tasks:
+        if t is not None and t.done() and not t.cancelled():
+            with suppress(Exception):
+                t.exception()
+
+
+_search_parallel_cleanup_scope: contextvars.ContextVar[
+    Optional[tuple[list[Any], list[tuple[Any, dict[str, Any]]]]]
+] = contextvars.ContextVar("_search_parallel_cleanup_scope", default=None)
+
+
+def _register_search_parallel_task(task: Any) -> Any:
+    """Register a background task with the active ``search_events`` cleanup scope."""
+    scope = _search_parallel_cleanup_scope.get()
+    if scope is not None and task is not None:
+        scope[0].append(task)
+    return task
+
+
+def _register_search_parallel_gate(gate: Any, box: dict[str, Any]) -> None:
+    """Register a wake-up gate with the active ``search_events`` cleanup scope."""
+    scope = _search_parallel_cleanup_scope.get()
+    if scope is not None:
+        scope[1].append((gate, box))
+
+
+def _with_search_parallel_cleanup(fn):
+    """Guarantee every exit from ``search_events`` — normal return, early return,
+    or any mid-route exception — cancels and awaits all parallel branches before
+    returning control to the caller (#13573)."""
+
+    @functools.wraps(fn)
+    async def _wrapped(*args, **kwargs):
+        tasks: list[Any] = []
+        gates: list[tuple[Any, dict[str, Any]]] = []
+        token = _search_parallel_cleanup_scope.set((tasks, gates))
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            _search_parallel_cleanup_scope.reset(token)
+            if tasks or gates:
+                await _cleanup_search_parallel_tasks(tasks, gates)
+
+    return _wrapped
 
 
 async def _run_parallel_search_futures(
@@ -10803,28 +10852,38 @@ def _start_settled_event_prefetch(
 
     async def _run_prematch_alone() -> dict[int, dict] | None:
         async with AsyncSession(bind=async_engine, expire_on_commit=False) as s:
+            await _apply_search_statement_timeout(s, deadline)
             return await _fetch_prematch_with(s)
 
     async def _run_proj_alone() -> dict[int, dict] | None:
         async with AsyncSession(bind=async_engine, expire_on_commit=False) as s:
+            await _apply_search_statement_timeout(s, deadline)
             return await _fetch_proj_with(s)
 
     async def _run_both_on_one() -> tuple[dict[int, dict] | None, dict[int, dict] | None]:
         async with AsyncSession(bind=async_engine, expire_on_commit=False) as s:
+            await _apply_search_statement_timeout(s, deadline)
             pm = await _fetch_prematch_with(s)
+            await _apply_search_statement_timeout(s, deadline)
             pr = await _fetch_proj_with(s)
             return pm, pr
 
     if parallel_pool_headroom_ok(async_engine, needed=2, reserve=3):
-        state["prematch_task"] = asyncio.create_task(
-            _run_prematch_alone(), name="search-prefetch-prematch"
+        state["prematch_task"] = _register_search_parallel_task(
+            asyncio.create_task(
+                _run_prematch_alone(), name="search-prefetch-prematch"
+            )
         )
-        state["proj_task"] = asyncio.create_task(
-            _run_proj_alone(), name="search-prefetch-pregame-proj"
+        state["proj_task"] = _register_search_parallel_task(
+            asyncio.create_task(
+                _run_proj_alone(), name="search-prefetch-pregame-proj"
+            )
         )
     elif parallel_pool_headroom_ok(async_engine, needed=1, reserve=3):
-        state["combined_task"] = asyncio.create_task(
-            _run_both_on_one(), name="search-prefetch-settled-pair"
+        state["combined_task"] = _register_search_parallel_task(
+            asyncio.create_task(
+                _run_both_on_one(), name="search-prefetch-settled-pair"
+            )
         )
     return state
 
@@ -10886,6 +10945,7 @@ def _record_search_query(payload: dict, *, q: str, request: Request, current_use
 
 
 @router.get("/search")
+@_with_search_parallel_cleanup
 async def search_events(
     request: Request,
     response: Response,
@@ -12067,22 +12127,26 @@ async def search_events(
                 "futures_slice_query": _futures_slice_query,
                 "futures_row_is_traded": _futures_row_is_traded,
             }
+            _register_search_parallel_gate(_pf_phase_a_ready, _pf_phase_a_box)
+            _register_search_parallel_gate(_pf_phase_b_ready, _pf_phase_b_box)
             if len(terms) > 1:
                 _pf_phase_a_ready.set()
-            _parallel_futures_task = asyncio.create_task(
-                _run_parallel_search_futures(
-                    async_engine=_parallel_engine,
-                    phase_a_ready=_pf_phase_a_ready,
-                    phase_a_box=_pf_phase_a_box,
-                    phase_b_ready=_pf_phase_b_ready,
-                    phase_b_box=_pf_phase_b_box,
-                    early_team_rows=_early_team_rows,
-                    expanded=expanded,
-                    q_identity=_q_identity,
-                    q_raw=q,
-                    deadline=_deadline,
-                ),
-                name="search-parallel-futures",
+            _parallel_futures_task = _register_search_parallel_task(
+                asyncio.create_task(
+                    _run_parallel_search_futures(
+                        async_engine=_parallel_engine,
+                        phase_a_ready=_pf_phase_a_ready,
+                        phase_a_box=_pf_phase_a_box,
+                        phase_b_ready=_pf_phase_b_ready,
+                        phase_b_box=_pf_phase_b_box,
+                        early_team_rows=_early_team_rows,
+                        expanded=expanded,
+                        q_identity=_q_identity,
+                        q_raw=q,
+                        deadline=_deadline,
+                    ),
+                    name="search-parallel-futures",
+                )
             )
 
     # Build base query - search both home and away team names
@@ -13220,16 +13284,31 @@ async def search_events(
             except Exception:  # noqa: BLE001
                 _prefetched_proj = None
 
+    _served_status = {f.get("id"): f.get("status") for f in formatted_results}
+    _pf_settled_ids = _settled_prefetch.get("settled_ids") or set()
+    _pf_initial_status = _settled_prefetch.get("initial_status") or {}
+    _unchanged_settled_ids = {
+        eid
+        for eid in _pf_settled_ids
+        if _served_status.get(eid) == _pf_initial_status.get(eid)
+    }
+
     await attach_settled_prematch_odds(
         db, events, formatted_results, folded_map,
         absorbed_ids=_prematch_absorbed_ids,
         timeout_ms=card_projection_read_timeout_ms(_deadline - time.monotonic()),
         surface="search",
-        prefetched=_prefetched_prematch,
-        prefetched_ids=(
-            _settled_prefetch.get("settled_ids")
+        prefetched=(
+            {
+                eid: val
+                for eid, val in _prefetched_prematch.items()
+                if eid in _unchanged_settled_ids
+            }
             if _prefetched_prematch is not None
             else None
+        ),
+        prefetched_ids=(
+            _unchanged_settled_ids if _prefetched_prematch is not None else None
         ),
     )
     _mark("prematch_odds")
@@ -13237,17 +13316,13 @@ async def search_events(
     # #11296: a final row's pregame projected score, the same object the event
     # page serves. One bounded statement for the page, billed to its own stage;
     # a failure answers `read_failed` on the settled rows and costs nothing else.
-    _served_status = {f.get("id"): f.get("status") for f in formatted_results}
     if _prefetched_proj is not None:
-        _pf_settled_ids = _settled_prefetch.get("settled_ids") or set()
-        _pf_initial_status = _settled_prefetch.get("initial_status") or {}
-        _proj_delta = [
-            e
-            for e in events
-            if e.id not in _pf_settled_ids
-            or _served_status.get(e.id) != _pf_initial_status.get(e.id)
-        ]
-        _projections = dict(_prefetched_proj)
+        _proj_delta = [e for e in events if e.id not in _unchanged_settled_ids]
+        _projections = {
+            eid: val
+            for eid, val in _prefetched_proj.items()
+            if eid in _unchanged_settled_ids
+        }
         if _proj_delta:
             _projections.update(
                 await read_pregame_projections(
@@ -13268,15 +13343,6 @@ async def search_events(
     # #1619: empty means no futures statement ran, including a game-set response.
     _futures_arm_ms: dict[str, int] = {}
     if _next_games:
-        await _cleanup_search_parallel_tasks(
-            [
-                _parallel_futures_task,
-                _settled_prefetch.get("prematch_task"),
-                _settled_prefetch.get("proj_task"),
-                _settled_prefetch.get("combined_task"),
-            ],
-            [(_pf_phase_a_ready, _pf_phase_a_box), (_pf_phase_b_ready, _pf_phase_b_box)],
-        )
         _set_results = formatted_results[:_next_games]
         _set_count = len(_set_results)
         _set_name = _set_team["name"]
@@ -14857,16 +14923,6 @@ async def search_events(
                              "futures_arm_ms": _futures_arm_ms}}
            if debug_timing else {}),
     }
-
-    await _cleanup_search_parallel_tasks(
-        [
-            _parallel_futures_task,
-            _settled_prefetch.get("prematch_task"),
-            _settled_prefetch.get("proj_task"),
-            _settled_prefetch.get("combined_task"),
-        ],
-        [(_pf_phase_a_ready, _pf_phase_a_box), (_pf_phase_b_ready, _pf_phase_b_box)],
-    )
 
     # LAT-P090/#2211: publish the answer, then count it. In that order.
     #
