@@ -855,7 +855,7 @@ async def test_opening_quote_validity_changed_opening_bypasses_stale_cache():
         assert await load_unsupported_opening_ids(db, [out_9502_good], {7001: market}) == set()
         assert db.calls > calls_after_a1
 
-        # Case B: changed opening_captured_at + opening_probability misses L1 and reads new snapshot
+        # Case B: changed opening_captured_at alone (same opening_probability) misses L1 and reads new snapshot
         out_9501_old = SimpleNamespace(
             id=9501,
             market_id=7001,
@@ -871,9 +871,9 @@ async def test_opening_quote_validity_changed_opening_bypasses_stale_cache():
                 id=3,
                 outcome_id=9501,
                 bookmaker="kalshi",
-                probability=Decimal("0.5200"),
-                yes_bid=Decimal("0.5000"),
-                yes_ask=Decimal("0.5400"),
+                probability=Decimal("0.4950"),
+                yes_bid=Decimal("0.4800"),
+                yes_ask=Decimal("0.5100"),
                 last_price=None,
                 captured_at=t_cap_2,
             )
@@ -881,7 +881,7 @@ async def test_opening_quote_validity_changed_opening_bypasses_stale_cache():
         s.execute(
             sa.update(FuturesOutcome)
             .where(FuturesOutcome.id == 9501)
-            .values(opening_captured_at=t_cap_2, opening_probability=Decimal("0.5200"))
+            .values(opening_captured_at=t_cap_2)
         )
         s.commit()
 
@@ -890,8 +890,67 @@ async def test_opening_quote_validity_changed_opening_bypasses_stale_cache():
         out_9501_new = SimpleNamespace(
             id=9501,
             market_id=7001,
-            opening_probability=Decimal("0.5200"),
+            opening_probability=Decimal("0.4950"),
             opening_captured_at=t_cap_2,
         )
         assert await load_unsupported_opening_ids(db2, [out_9501_new], {7001: market}) == set()
         assert db2.calls > 0
+
+
+@pytest.mark.asyncio
+async def test_opening_quote_validity_skips_caching_fresh_capture_under_five_seconds():
+    from sqlalchemy.orm import Session
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+
+    clear_opening_validity_cache()
+    engine = sa.create_engine("sqlite:///:memory:")
+    FuturesOutcome.__table__.create(engine)
+    FuturesOddsSnapshot.__table__.create(engine)
+
+    t_fresh = datetime.now(timezone.utc)
+    with Session(engine) as s:
+        s.execute(
+            sa.insert(FuturesOutcome).values(
+                id=9503,
+                market_id=7001,
+                external_id="KX-9503",
+                name="Player: 5+",
+                current_probability=0.50,
+                opening_probability=Decimal("0.4950"),
+                opening_captured_at=t_fresh,
+            )
+        )
+        s.commit()
+
+    market = SimpleNamespace(id=7001, source="kalshi", market_metadata=None)
+    out_9503 = SimpleNamespace(
+        id=9503,
+        market_id=7001,
+        opening_probability=Decimal("0.4950"),
+        opening_captured_at=t_fresh,
+    )
+
+    with engine.connect() as conn:
+        db = _CountingSqliteDb(conn)
+        # First read inside the 5s live window (no snapshot yet) must NOT cache set().
+        assert await load_unsupported_opening_ids(db, [out_9503], {7001: market}) == set()
+        calls_first = db.calls
+        assert calls_first > 0
+
+        with Session(engine) as s:
+            s.execute(
+                sa.insert(FuturesOddsSnapshot).values(
+                    id=1,
+                    outcome_id=9503,
+                    bookmaker="kalshi",
+                    probability=Decimal("0.4950"),
+                    yes_bid=Decimal("0.0000"),
+                    yes_ask=Decimal("0.9900"),
+                    last_price=None,
+                    captured_at=t_fresh,
+                )
+            )
+            s.commit()
+
+        assert await load_unsupported_opening_ids(db, [out_9503], {7001: market}) == {9503}
+        assert db.calls > calls_first
