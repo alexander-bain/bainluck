@@ -845,6 +845,2655 @@
           }
         ]
       }
+    },
+    "2026-11-30": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎧",
+            "extras": [
+              "💜",
+              "🎤"
+            ],
+            "prompt": "Taylor Swift finishes 2026 as the third most-played artist on Spotify",
+            "short": "Taylor Swift is Spotify’s number three",
+            "context": "Spotify names its most-played artists in Wrapped each December.",
+            "source": {
+              "market_id": 35961536,
+              "outcome_name": "Taylor Swift"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "Which is more likely?",
+            "short": "Duke in the Final Four, or Luka as an MVP finalist",
+            "context": "Sixty-eight teams start the college tournament in March. The NBA names three MVP finalists.",
+            "options": [
+              {
+                "market_id": 13785918,
+                "outcome_name": "Duke",
+                "label": "Duke reaches the men’s Final Four",
+                "short": "Duke in the Final Four",
+                "emoji": "😈"
+              },
+              {
+                "market_id": 65521793,
+                "outcome_name": "Luka Dončić",
+                "label": "Luka Dončić is one of the three finalists for NBA MVP",
+                "short": "Luka an MVP finalist",
+                "emoji": "🏀"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "❄️",
+            "extras": [
+              "🎄",
+              "☔"
+            ],
+            "prompt": "It snows in Seattle on Christmas Day",
+            "short": "Snow in Seattle on Christmas",
+            "context": "Seattle gets plenty of rain in December and very little snow.",
+            "source": {
+              "market_id": 70170343,
+              "outcome_name": "Above 0 inches"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🎵",
+            "prompt": "Which is more likely?",
+            "short": "A new Kendrick Lamar song, or a Mario movie search surge",
+            "context": "Google lists the year’s most-searched movies in December. The Mario movie came out in April.",
+            "options": [
+              {
+                "market_id": 109279,
+                "outcome_name": "Kendrick Lamar",
+                "label": "Kendrick Lamar releases a new song before the year ends",
+                "short": "A new Kendrick song",
+                "emoji": "🎤"
+              },
+              {
+                "market_id": 61615430,
+                "outcome_name": "Yes",
+                "label": "The Super Mario Galaxy Movie is one of 2026’s five most-searched movies",
+                "short": "Mario movie in the top five",
+                "emoji": "🍄"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
+            "extras": [
+              "💻",
+              "🏁"
+            ],
+            "prompt": "Google has the top-ranked AI model at the end of 2026",
+            "short": "Google’s AI ends the year on top",
+            "context": "Google makes Gemini. OpenAI makes ChatGPT, and Anthropic makes Claude.",
+            "source": {
+              "market_id": 32127334,
+              "outcome_name": "Google"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🎞️",
+            "extras": [
+              "🤖",
+              "📺"
+            ],
+            "prompt": "Netflix releases a series made entirely by AI before 2027",
+            "short": "An all-AI series on Netflix",
+            "context": "Entirely means every picture and every voice. The year has about a month left.",
+            "source": {
+              "market_id": 109441,
+              "outcome_name": "Netflix"
+            },
+            "answer_slot": 0
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🕵️",
+            "extras": [
+              "🔧",
+              "🍸"
+            ],
+            "prompt": "Ben Whishaw plays Q in the next James Bond film",
+            "short": "Whishaw is Q again",
+            "context": "Whishaw played Q, Bond’s gadget maker, in the last three films.",
+            "source": {
+              "market_id": 108259,
+              "outcome_name": "Ben Whishaw"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🍅",
+            "extras": [
+              "🦸",
+              "🍿"
+            ],
+            "prompt": "Avengers: Doomsday scores above 70 on Rotten Tomatoes",
+            "short": "Doomsday above 70 with critics",
+            "context": "The score is the share of critics who liked the film. Doomsday opens in December.",
+            "source": {
+              "market_id": 5398277,
+              "outcome_name": "Above 70"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🌍",
+            "independent": false,
+            "market_id": 52755533,
+            "prompt": "Which country hosts the 2038 World Cup?",
+            "short": "The 2038 World Cup host",
+            "context": "The 2030 World Cup is in Spain, Portugal and Morocco. The 2034 one is in Saudi Arabia.",
+            "options": [
+              {
+                "outcome_name": "USA",
+                "label": "The United States",
+                "short": "United States",
+                "emoji": "🇺🇸"
+              },
+              {
+                "outcome_name": "China",
+                "label": "China",
+                "short": "China",
+                "emoji": "🇨🇳"
+              },
+              {
+                "outcome_name": "Argentina, Uruguay, Chile or Paraguay",
+                "label": "Argentina, Uruguay, Chile or Paraguay",
+                "short": "South America’s four",
+                "emoji": "🌎"
+              },
+              {
+                "outcome_name": "Australia or New Zealand",
+                "label": "Australia or New Zealand",
+                "short": "Australia or New Zealand",
+                "emoji": "🦘"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "📺",
+            "independent": false,
+            "market_id": 70239568,
+            "prompt": "Which show wins the Golden Globe for best TV comedy?",
+            "short": "Best TV comedy",
+            "context": "Hacks and The Bear have both won this award. The Golden Globes are handed out in January.",
+            "options": [
+              {
+                "outcome_name": "Hacks",
+                "label": "Hacks",
+                "short": "Hacks",
+                "emoji": "🎙️"
+              },
+              {
+                "outcome_name": "The Bear",
+                "label": "The Bear",
+                "short": "The Bear",
+                "emoji": "🐻"
+              },
+              {
+                "outcome_name": "Widow’s Bay",
+                "label": "Widow’s Bay",
+                "short": "Widow’s Bay",
+                "emoji": "🌊"
+              },
+              {
+                "outcome_name": "Shrinking",
+                "label": "Shrinking",
+                "short": "Shrinking",
+                "emoji": "🛋️"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "☘️",
+            "extras": [
+              "🏀",
+              "🏆"
+            ],
+            "prompt": "The Boston Celtics win the Eastern Conference this season",
+            "short": "Celtics win the East",
+            "context": "Fifteen teams play in the East. The winner plays for the NBA title in June.",
+            "roastHigh": "{n} said {g}%. {n} {has} already hung the banner. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Nobody tell Boston. The world says {w}%.",
+            "source": {
+              "market_id": 70732776,
+              "outcome_name": "Boston Celtics"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🐰",
+            "extras": [
+              "🎶",
+              "🇰🇷"
+            ],
+            "prompt": "NewJeans releases a new song before the year ends",
+            "short": "A new NewJeans song",
+            "context": "NewJeans has not put out a new song since 2024.",
+            "roastHigh": "{n} said {g}%. {n} {has} the dance ready just in case. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {has} stopped checking for new music. The world says {w}%.",
+            "source": {
+              "market_id": 55674271,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🧱",
+            "extras": [
+              "🎮",
+              "👾"
+            ],
+            "prompt": "Roblox averages more than 135 million players a day in 2026",
+            "short": "Roblox tops 135 million a day",
+            "context": "Roblox reports its daily player count four times a year.",
+            "roastHigh": "{n} said {g}%. {n} {is} counting every account in the house. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {has} never tried to get a kid off Roblox. The world says {w}%.",
+            "source": {
+              "market_id": 57774266,
+              "outcome_name": "Above 135 million"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "👽",
+            "extras": [
+              "🏀",
+              "🏆"
+            ],
+            "prompt": "Victor Wembanyama is MVP of the NBA Finals",
+            "short": "Wembanyama is Finals MVP",
+            "context": "Wembanyama plays for the San Antonio Spurs. He is 7 feet 4 inches tall.",
+            "roastHigh": "{n} said {g}%. {n} think{s} being 7 foot 4 settles it. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} would say it to his face. His kneecap, anyway. The world says {w}%.",
+            "source": {
+              "market_id": 60629712,
+              "outcome_name": "Victor Wembanyama"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎭",
+            "extras": [
+              "🏆",
+              "🎬"
+            ],
+            "prompt": "Andrew Garfield wins the Oscar for best supporting actor",
+            "short": "Garfield wins an Oscar",
+            "context": "Garfield has been nominated for two Oscars and has not won. The ceremony is in March.",
+            "roastHigh": "{n} said {g}%. {n} {has} already written his speech for him. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {is} still mad about a Spider-Man movie. The world says {w}%.",
+            "source": {
+              "market_id": 58495125,
+              "outcome_name": "Andrew Garfield"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🗽",
+            "extras": [
+              "🎄",
+              "❄️"
+            ],
+            "prompt": "It snows in New York City on Christmas Day",
+            "short": "Snow in New York on Christmas",
+            "context": "New York’s official snow is measured in Central Park.",
+            "source": {
+              "market_id": 70170353,
+              "outcome_name": "Above 0 inches"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🇯🇵",
+            "extras": [
+              "⚽",
+              "🏆"
+            ],
+            "prompt": "Japan qualifies for the 2030 World Cup",
+            "short": "Japan makes the 2030 World Cup",
+            "context": "Japan has played in every World Cup since 1998.",
+            "source": {
+              "market_id": 56775476,
+              "outcome_name": "Japan"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "⚾",
+            "prompt": "Which is more likely?",
+            "short": "The Brewers in the World Series, or the Tigers",
+            "context": "Twelve teams make the playoffs. Two of them reach the World Series.",
+            "options": [
+              {
+                "market_id": 68954953,
+                "outcome_name": "Yes",
+                "label": "The Milwaukee Brewers reach the 2027 World Series",
+                "short": "Brewers reach it",
+                "emoji": "🍺"
+              },
+              {
+                "market_id": 68954940,
+                "outcome_name": "Yes",
+                "label": "The Detroit Tigers reach the 2027 World Series",
+                "short": "Tigers reach it",
+                "emoji": "🐯"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🌨️",
+            "extras": [
+              "🏗️",
+              "📏"
+            ],
+            "prompt": "Pittsburgh gets more than four inches of snow in December",
+            "short": "Four inches of snow in Pittsburgh",
+            "context": "Pittsburgh averages about 44 inches of snow over a whole winter.",
+            "source": {
+              "market_id": 65536386,
+              "outcome_name": "Above 4 inches"
+            }
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "independent": false,
+            "market_id": 61470,
+            "prompt": "Who wins the Bear Bryant Award as college football’s coach of the year?",
+            "short": "Coach of the year",
+            "context": "The award is named for Alabama’s Bear Bryant. It is handed out in January.",
+            "options": [
+              {
+                "outcome_name": "Josh Heupel",
+                "label": "Josh Heupel",
+                "short": "Heupel",
+                "emoji": "🍊"
+              },
+              {
+                "outcome_name": "Morgan Scalley",
+                "label": "Morgan Scalley",
+                "short": "Scalley",
+                "emoji": "⛰️"
+              },
+              {
+                "outcome_name": "Curt Cignetti",
+                "label": "Curt Cignetti",
+                "short": "Cignetti",
+                "emoji": "🔴"
+              },
+              {
+                "outcome_name": "Bob Chesney",
+                "label": "Bob Chesney",
+                "short": "Chesney",
+                "emoji": "🐻"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🥊",
+            "extras": [
+              "🗳️",
+              "📣"
+            ],
+            "prompt": "Jake Paul announces a run for public office in 2026",
+            "short": "Jake Paul runs for office",
+            "context": "The year has about a month left.",
+            "roastHigh": "{n} said {g}%. {n} {has} a campaign sign in the yard already. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {is} right that a month is not long. The world says {w}%.",
+            "source": {
+              "market_id": 4033116,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🌉",
+            "extras": [
+              "🏀",
+              "🏆"
+            ],
+            "prompt": "The Golden State Warriors reach the Western Conference finals",
+            "short": "Warriors in the West finals",
+            "context": "Two teams reach the West finals, one step from the NBA Finals.",
+            "roastHigh": "{n} said {g}%. {n} {is} living in 2017. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Steph Curry would like a word. The world says {w}%.",
+            "source": {
+              "market_id": 61380730,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      }
+    },
+    "2026-12-01": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🐻",
+            "extras": [
+              "🏈",
+              "🏆"
+            ],
+            "prompt": "Caleb Williams is one of the five finalists for NFL MVP",
+            "short": "Caleb Williams an MVP finalist",
+            "context": "Williams is the Chicago Bears’ quarterback. The NFL names five finalists in January.",
+            "source": {
+              "market_id": 59164988,
+              "outcome_name": "Caleb Williams"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🎙️",
+            "prompt": "Which is more likely?",
+            "short": "Tom Holland on Kimmel, or a new Playboi Carti album",
+            "context": "Holland plays Spider-Man. BABY BOI is an album Playboi Carti has promised.",
+            "options": [
+              {
+                "market_id": 109196,
+                "outcome_name": "Tom Holland",
+                "label": "Tom Holland is a guest on Jimmy Kimmel Live before the year ends",
+                "short": "Holland on Kimmel",
+                "emoji": "🕷️"
+              },
+              {
+                "market_id": 109277,
+                "outcome_name": "Yes",
+                "label": "Playboi Carti releases the album BABY BOI before the year ends",
+                "short": "Carti’s BABY BOI",
+                "emoji": "💿"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🕊️",
+            "extras": [
+              "⛪",
+              "🏅"
+            ],
+            "prompt": "Pope Leo XIV wins the 2027 Nobel Peace Prize",
+            "short": "The pope wins the Peace Prize",
+            "context": "No pope has ever won the Nobel Peace Prize. Leo is the first pope from the United States.",
+            "source": {
+              "market_id": 65544839,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "prompt": "Which is more likely?",
+            "short": "Caitlin Clark wins MVP, or stays with the Indiana Fever",
+            "context": "Clark has played for the Indiana Fever since 2024.",
+            "options": [
+              {
+                "market_id": 70150749,
+                "outcome_name": "Caitlin Clark",
+                "label": "Caitlin Clark wins the 2027 WNBA MVP award",
+                "short": "Clark wins MVP",
+                "emoji": "🏆"
+              },
+              {
+                "market_id": 33281833,
+                "outcome_name": "Stays with Indiana",
+                "label": "Caitlin Clark stays with the Indiana Fever",
+                "short": "Clark stays in Indiana",
+                "emoji": "🏠"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎮",
+            "extras": [
+              "📱",
+              "🏆"
+            ],
+            "prompt": "Arknights: Endfield wins best mobile game at The Game Awards",
+            "short": "Arknights: Endfield wins best mobile game",
+            "context": "The Game Awards are handed out in December.",
+            "source": {
+              "market_id": 58399939,
+              "outcome_name": "Arknights: Endfield"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "extras": [
+              "🏆",
+              "🕶️"
+            ],
+            "prompt": "Tom Cruise wins the Golden Globe for best actor in a comedy or musical",
+            "short": "Cruise wins a Golden Globe",
+            "context": "The Golden Globes give separate acting awards for dramas and for comedies and musicals.",
+            "source": {
+              "market_id": 70239580,
+              "outcome_name": "Tom Cruise"
+            },
+            "answer_slot": 0
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🐊",
+            "extras": [
+              "🏀",
+              "🏆"
+            ],
+            "prompt": "Florida plays in the men’s college basketball title game",
+            "short": "Florida in the title game",
+            "context": "Florida won the national title in 2025. The title game is in April.",
+            "source": {
+              "market_id": 13785914,
+              "outcome_name": "Florida"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🇺🇳",
+            "extras": [
+              "🌐",
+              "🇨🇷"
+            ],
+            "prompt": "Rebeca Grynspan of Costa Rica is the next Secretary-General of the United Nations",
+            "short": "Grynspan leads the United Nations",
+            "context": "António Guterres’s term ends on December 31. No woman has ever held the job.",
+            "source": {
+              "market_id": 108700,
+              "outcome_name": "Rebeca Grynspan"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "independent": false,
+            "market_id": 62368087,
+            "prompt": "Which division does the NFL’s MVP play in?",
+            "short": "The MVP’s division",
+            "context": "The AFC North is the Bengals, Ravens, Steelers and Browns. The MVP is named in February.",
+            "options": [
+              {
+                "outcome_name": "NFC West",
+                "label": "NFC West",
+                "short": "NFC West",
+                "emoji": "⛰️"
+              },
+              {
+                "outcome_name": "AFC North",
+                "label": "AFC North",
+                "short": "AFC North",
+                "emoji": "🐅"
+              },
+              {
+                "outcome_name": "NFC North",
+                "label": "NFC North",
+                "short": "NFC North",
+                "emoji": "🧀"
+              },
+              {
+                "outcome_name": "AFC East",
+                "label": "AFC East",
+                "short": "AFC East",
+                "emoji": "🦬"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🎭",
+            "independent": false,
+            "market_id": 71652294,
+            "prompt": "Which cast album wins the Grammy for best musical theater album?",
+            "short": "Best musical theater album",
+            "context": "Cast recordings of stage musicals compete for this one. The Grammys are in February.",
+            "options": [
+              {
+                "outcome_name": "Ragtime",
+                "label": "Ragtime",
+                "short": "Ragtime",
+                "emoji": "🎹"
+              },
+              {
+                "outcome_name": "The Lost Boys",
+                "label": "The Lost Boys",
+                "short": "The Lost Boys",
+                "emoji": "🧛"
+              },
+              {
+                "outcome_name": "CHESS the Musical",
+                "label": "Chess",
+                "short": "Chess",
+                "emoji": "♟️"
+              },
+              {
+                "outcome_name": "Schmigadoon!",
+                "label": "Schmigadoon!",
+                "short": "Schmigadoon!",
+                "emoji": "🎪"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "⚾",
+            "extras": [
+              "🗽",
+              "🏆"
+            ],
+            "prompt": "The New York Yankees win the 2027 World Series",
+            "short": "Yankees win the World Series",
+            "context": "The Yankees have won more World Series than any other team.",
+            "roastHigh": "{n} said {g}%. {n} {has} pinstripe pajamas. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} must be from Boston. The world says {w}%.",
+            "source": {
+              "market_id": 68198529,
+              "outcome_name": "New York Yankees"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🐎",
+            "extras": [
+              "💿",
+              "🔥"
+            ],
+            "prompt": "Megan Thee Stallion releases a new album before the year ends",
+            "short": "A new Megan Thee Stallion album",
+            "context": "Her last album came out in 2024. The year has about a month left.",
+            "roastHigh": "{n} said {g}%. {n} {has} already cleared the playlist for it. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} December is for Christmas music only. The world says {w}%.",
+            "source": {
+              "market_id": 109218,
+              "outcome_name": "Megan Thee Stallion"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🎤",
+            "extras": [
+              "🇦🇲",
+              "🎶"
+            ],
+            "prompt": "Armenia finishes in the top five at Eurovision 2027",
+            "short": "Armenia in Eurovision’s top five",
+            "context": "Eurovision is Europe’s giant song contest, held each May. Dozens of countries enter.",
+            "roastHigh": "{n} said {g}%. {n} {has} heard a song nobody has written yet. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Armenia will remember this. The world says {w}%.",
+            "source": {
+              "market_id": 71200991,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏴󠁧󠁢󠁥󠁮󠁧󠁿",
+            "extras": [
+              "⚽",
+              "🏆"
+            ],
+            "prompt": "England wins the 2030 World Cup",
+            "short": "England wins the 2030 World Cup",
+            "context": "The 2030 World Cup is played mostly in Spain, Portugal and Morocco.",
+            "roastHigh": "{n} said {g}%. {n} {is} already humming Three Lions. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Every England fan secretly agrees. The world says {w}%.",
+            "source": {
+              "market_id": 56775477,
+              "outcome_name": "England"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🌙",
+            "extras": [
+              "🎬",
+              "🛋️"
+            ],
+            "prompt": "Timothée Chalamet is a guest on The Tonight Show before the year ends",
+            "short": "Chalamet on The Tonight Show",
+            "context": "Chalamet stars in Dune: Part Three, which opens in December.",
+            "roastHigh": "{n} said {g}%. {n} booked him personally. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} movie stars hide when a movie comes out. The world says {w}%.",
+            "source": {
+              "market_id": 109197,
+              "outcome_name": "Timothée Chalamet"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🔔",
+            "extras": [
+              "🎄",
+              "❄️"
+            ],
+            "prompt": "It snows in Philadelphia on Christmas Day",
+            "short": "Snow in Philadelphia on Christmas",
+            "context": "A white Christmas is rare in Philadelphia.",
+            "source": {
+              "market_id": 70170345,
+              "outcome_name": "Above 0 inches"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🇩🇪",
+            "extras": [
+              "⚽",
+              "🏆"
+            ],
+            "prompt": "Germany qualifies for the 2030 World Cup",
+            "short": "Germany makes the 2030 World Cup",
+            "context": "Germany has missed only two World Cups, in 1930 and 1950.",
+            "source": {
+              "market_id": 56775476,
+              "outcome_name": "Germany"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🦡",
+            "prompt": "Which is more likely?",
+            "short": "Wisconsin’s coach is out before February, or the Blue Jackets win a playoff round",
+            "context": "Luke Fickell took over Wisconsin football in late 2022. Columbus plays in the NHL.",
+            "options": [
+              {
+                "market_id": 59693614,
+                "outcome_name": "Luke Fickell",
+                "label": "Luke Fickell is out as Wisconsin’s football coach before February",
+                "short": "Wisconsin’s coach is out",
+                "emoji": "🦡"
+              },
+              {
+                "market_id": 61380683,
+                "outcome_name": "Yes",
+                "label": "The Columbus Blue Jackets win a playoff round this season",
+                "short": "Blue Jackets win a round",
+                "emoji": "🏒"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🌨️",
+            "extras": [
+              "🏗️",
+              "📏"
+            ],
+            "prompt": "Pittsburgh gets more than six inches of snow in December",
+            "short": "Six inches of snow in Pittsburgh",
+            "context": "Pittsburgh averages about 44 inches of snow over a whole winter.",
+            "source": {
+              "market_id": 65536386,
+              "outcome_name": "Above 6 inches"
+            }
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🥋",
+            "independent": false,
+            "market_id": 59693486,
+            "prompt": "Who holds the UFC featherweight title at the end of 2027?",
+            "short": "The featherweight belt in 2027",
+            "context": "Featherweights fight at 145 pounds. A belt can change hands at any title fight.",
+            "options": [
+              {
+                "outcome_name": "Jean Silva",
+                "label": "Jean Silva",
+                "short": "Silva",
+                "emoji": "🇧🇷"
+              },
+              {
+                "outcome_name": "Alexander Volkanovski",
+                "label": "Alexander Volkanovski",
+                "short": "Volkanovski",
+                "emoji": "🇦🇺"
+              },
+              {
+                "outcome_name": "Lerone Murphy",
+                "label": "Lerone Murphy",
+                "short": "Murphy",
+                "emoji": "🏴󠁧󠁢󠁥󠁮󠁧󠁿"
+              },
+              {
+                "outcome_name": "Diego Lopes",
+                "label": "Diego Lopes",
+                "short": "Lopes",
+                "emoji": "🇲🇽"
+              }
+            ]
+          },
+          {
+            "id": "sm3",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": [
+              "🏈",
+              "🎶"
+            ],
+            "prompt": "“Encore” is the last song of the Super Bowl halftime show",
+            "short": "“Encore” closes the halftime show",
+            "context": "“Encore” is a Jay-Z song. Super Bowl LXI is in Los Angeles in February.",
+            "source": {
+              "market_id": 69851897,
+              "outcome_name": "Encore"
+            }
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🧱",
+            "extras": [
+              "⏱️",
+              "🎮"
+            ],
+            "prompt": "People spend more than 125 billion hours on Roblox in 2026",
+            "short": "125 billion hours on Roblox",
+            "context": "Roblox adds up every hour that every player spends in its games.",
+            "roastHigh": "{n} said {g}%. {n} {has} a kid who plays most of them. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {has} not met many ten-year-olds. The world says {w}%.",
+            "source": {
+              "market_id": 57774265,
+              "outcome_name": "Above 125 billion"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🐧",
+            "extras": [
+              "🏒",
+              "🥅"
+            ],
+            "prompt": "The Pittsburgh Penguins win a playoff round this season",
+            "short": "Penguins win a round",
+            "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
+            "roastHigh": "{n} said {g}%. {n} {has} a Crosby jersey on right now. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Cold, even for hockey. The world says {w}%.",
+            "source": {
+              "market_id": 61380688,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      }
+    },
+    "2026-12-02": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🦉",
+            "extras": [
+              "♟️",
+              "📞"
+            ],
+            "prompt": "Duolingo’s bosses say “chess” on their next call with investors",
+            "short": "Duolingo says “chess”",
+            "context": "Duolingo added chess lessons in 2025. Companies hold these calls four times a year.",
+            "source": {
+              "market_id": 70160144,
+              "outcome_name": "Chess"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏆",
+            "prompt": "Which is more likely?",
+            "short": "A Spurs NBA Cup, or 45,000 points for LeBron",
+            "context": "The NBA Cup is decided in December. LeBron is the NBA’s all-time leading scorer.",
+            "options": [
+              {
+                "market_id": 52755817,
+                "outcome_name": "San Antonio",
+                "label": "The San Antonio Spurs win this year’s NBA Cup",
+                "short": "Spurs win the NBA Cup",
+                "emoji": "🏆"
+              },
+              {
+                "market_id": 64286067,
+                "outcome_name": "Yes",
+                "label": "LeBron James reaches 45,000 career points this season",
+                "short": "LeBron reaches 45,000",
+                "emoji": "👑"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏃‍♀️",
+            "extras": [
+              "⏱️",
+              "🌍"
+            ],
+            "prompt": "The women’s marathon world record is broken in 2026",
+            "short": "A new women’s marathon record",
+            "context": "The record is 2 hours, 9 minutes and 56 seconds, set in Chicago in 2024.",
+            "source": {
+              "market_id": 52755898,
+              "outcome_name": "Women's Marathon"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "👠",
+            "prompt": "Which is more likely?",
+            "short": "A Kardashian engagement, or a Golden Globe nod for The Devil Wears Prada 2",
+            "context": "The Golden Globes have an award for box-office hits. The Devil Wears Prada 2 came out in May.",
+            "options": [
+              {
+                "market_id": 56799671,
+                "outcome_name": "Yes",
+                "label": "Kim Kardashian and Lewis Hamilton get engaged before the year ends",
+                "short": "Kim and Lewis engaged",
+                "emoji": "💍"
+              },
+              {
+                "market_id": 70239555,
+                "outcome_name": "The Devil Wears Prada 2",
+                "label": "The Devil Wears Prada 2 is nominated for the Golden Globe for box-office hits",
+                "short": "Prada 2 gets a nomination",
+                "emoji": "👠"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🧤",
+            "extras": [
+              "⚽",
+              "🚫"
+            ],
+            "prompt": "David Raya keeps the most clean sheets in the Premier League this season",
+            "short": "Raya keeps the most clean sheets",
+            "context": "Raya is Arsenal’s goalkeeper. A clean sheet is a game with no goals allowed.",
+            "source": {
+              "market_id": 59159944,
+              "outcome_name": "David Raya"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🏟️",
+            "extras": [
+              "⚽",
+              "🇪🇸"
+            ],
+            "prompt": "Madrid hosts the 2030 World Cup final",
+            "short": "The 2030 final in Madrid",
+            "context": "Spain, Portugal and Morocco share the 2030 World Cup.",
+            "source": {
+              "market_id": 58445553,
+              "outcome_name": "Madrid"
+            },
+            "answer_slot": 0
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎭",
+            "extras": [
+              "🏆",
+              "😂"
+            ],
+            "prompt": "Julianne Moore wins the Golden Globe for best actress in a comedy or musical",
+            "short": "Moore wins a Golden Globe",
+            "context": "Moore won an Oscar for Still Alice. The Golden Globes are handed out in January.",
+            "source": {
+              "market_id": 70239579,
+              "outcome_name": "Julianne Moore"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🧱",
+            "extras": [
+              "📅",
+              "👾"
+            ],
+            "prompt": "Roblox averages more than 135 million players a day in early 2027",
+            "short": "135 million a day in early 2027",
+            "context": "Early 2027 means January through March. Roblox reports the number in the spring.",
+            "source": {
+              "market_id": 70150764,
+              "outcome_name": "Above 135 million"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏅",
+            "independent": false,
+            "market_id": 67804426,
+            "prompt": "Who is TIME’s Athlete of the Year?",
+            "short": "TIME’s Athlete of the Year",
+            "context": "TIME picks one every December. Caitlin Clark won in 2024.",
+            "options": [
+              {
+                "outcome_name": "Jalen Brunson",
+                "label": "Jalen Brunson",
+                "short": "Brunson",
+                "emoji": "🗽"
+              },
+              {
+                "outcome_name": "Alysa Liu",
+                "label": "Alysa Liu",
+                "short": "Liu",
+                "emoji": "⛸️"
+              },
+              {
+                "outcome_name": "Lamine Yamal",
+                "label": "Lamine Yamal",
+                "short": "Yamal",
+                "emoji": "⚽"
+              },
+              {
+                "outcome_name": "Victor Wembanyama",
+                "label": "Victor Wembanyama",
+                "short": "Wembanyama",
+                "emoji": "👽"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🍸",
+            "independent": false,
+            "market_id": 70894050,
+            "prompt": "Who plays the female lead in the next James Bond film?",
+            "short": "The next Bond film’s female lead",
+            "context": "Denis Villeneuve is directing the next Bond film, the first one made by Amazon.",
+            "options": [
+              {
+                "outcome_name": "Zendaya",
+                "label": "Zendaya",
+                "short": "Zendaya",
+                "emoji": "🕸️"
+              },
+              {
+                "outcome_name": "Margaret Qualley",
+                "label": "Margaret Qualley",
+                "short": "Qualley",
+                "emoji": "💃"
+              },
+              {
+                "outcome_name": "Florence Pugh",
+                "label": "Florence Pugh",
+                "short": "Pugh",
+                "emoji": "🌼"
+              },
+              {
+                "outcome_name": "Anya Taylor-Joy",
+                "label": "Anya Taylor-Joy",
+                "short": "Taylor-Joy",
+                "emoji": "♟️"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🦬",
+            "extras": [
+              "🏈",
+              "🏆"
+            ],
+            "prompt": "The Buffalo Bills win the Super Bowl",
+            "short": "Bills win the Super Bowl",
+            "context": "The Bills have played in four Super Bowls and lost all four.",
+            "roastHigh": "{n} said {g}%. {n} already jumped through a folding table. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Buffalo has heard that before. Four times. The world says {w}%.",
+            "source": {
+              "market_id": 40533,
+              "outcome_name": "Buffalo"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "💃",
+            "extras": [
+              "🎶",
+              "🏆"
+            ],
+            "prompt": "Madonna wins the Grammy for best dance pop recording",
+            "short": "Madonna wins a Grammy",
+            "context": "Madonna has seven Grammys. The awards are handed out in February.",
+            "roastHigh": "{n} said {g}%. {n} {has} been dancing since 1984. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} just asked who Madonna is. The world says {w}%.",
+            "source": {
+              "market_id": 70208657,
+              "outcome_name": "Danceteria - Madonna"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🟩",
+            "extras": [
+              "📰",
+              "📞"
+            ],
+            "prompt": "The New York Times says “Wordle” on its next call with investors",
+            "short": "The Times says “Wordle”",
+            "context": "The Times bought Wordle in 2022. Companies hold these calls four times a year.",
+            "roastHigh": "{n} said {g}%. {n} think{s} everyone starts the day with ADIEU. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} lost a streak once and never forgave it. The world says {w}%.",
+            "source": {
+              "market_id": 70160193,
+              "outcome_name": "Wordle"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "extras": [
+              "👶",
+              "🏆"
+            ],
+            "prompt": "Cameron Boozer is the NBA’s Rookie of the Year",
+            "short": "Boozer is Rookie of the Year",
+            "context": "Boozer played at Duke. His father, Carlos, was an NBA All-Star.",
+            "roastHigh": "{n} said {g}%. {n} {has} a Duke hoodie somewhere. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} rookies should wait their turn. The world says {w}%.",
+            "source": {
+              "market_id": 70732765,
+              "outcome_name": "Cameron Boozer"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "▶️",
+            "extras": [
+              "⚖️",
+              "📺"
+            ],
+            "prompt": "The FTC sues YouTube over suspended accounts before 2027",
+            "short": "The FTC sues YouTube",
+            "context": "The FTC is the US agency that polices how companies treat their customers.",
+            "roastHigh": "{n} said {g}%. {n} {has} a banned account and a grudge. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} nobody would dare touch YouTube. The world says {w}%.",
+            "source": {
+              "market_id": 60473245,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "👑",
+            "extras": [
+              "🗳️",
+              "🏀"
+            ],
+            "prompt": "LeBron James announces a run for president before 2028",
+            "short": "LeBron runs for president",
+            "context": "LeBron turns 42 on December 30. A president has to be at least 35.",
+            "source": {
+              "market_id": 58336022,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": [
+              "🏈",
+              "🎶"
+            ],
+            "prompt": "“Hard Knock Life” is played at the Super Bowl halftime show",
+            "short": "“Hard Knock Life” at halftime",
+            "context": "Jay-Z’s song borrows its chorus from the musical Annie.",
+            "source": {
+              "market_id": 69851903,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🥋",
+            "prompt": "Which is more likely?",
+            "short": "The UFC lightweight belt at the end of 2027: Tsarukyan, or Pimblett",
+            "context": "Lightweights fight at 155 pounds. A belt can change hands at any title fight.",
+            "options": [
+              {
+                "market_id": 59693483,
+                "outcome_name": "Arman Tsarukyan",
+                "label": "Arman Tsarukyan holds the UFC lightweight title at the end of 2027",
+                "short": "Tsarukyan holds it",
+                "emoji": "🇦🇲"
+              },
+              {
+                "market_id": 59693483,
+                "outcome_name": "Paddy Pimblett",
+                "label": "Paddy Pimblett holds the UFC lightweight title at the end of 2027",
+                "short": "Pimblett holds it",
+                "emoji": "🏴󠁧󠁢󠁥󠁮󠁧󠁿"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🍟",
+            "extras": [
+              "🏪",
+              "🌍"
+            ],
+            "prompt": "McDonald’s has more than 47,400 restaurants at the end of 2026",
+            "short": "47,400 McDonald’s restaurants",
+            "context": "McDonald’s reports its restaurant count four times a year.",
+            "source": {
+              "market_id": 57774285,
+              "outcome_name": "Above 47400"
+            }
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🌍",
+            "independent": false,
+            "market_id": 70208637,
+            "prompt": "Which album wins the Grammy for best global music album?",
+            "short": "Best global music album",
+            "context": "The Grammys are handed out in February.",
+            "options": [
+              {
+                "outcome_name": "Love Is a Kingdom - Tems",
+                "label": "Love Is a Kingdom, by Tems",
+                "short": "Tems",
+                "emoji": "👑"
+              },
+              {
+                "outcome_name": "EQUILIBRIVM - Anitta",
+                "label": "EQUILIBRIVM, by Anitta",
+                "short": "Anitta",
+                "emoji": "🇧🇷"
+              },
+              {
+                "outcome_name": "HOPE!! - Angelique Kidjo",
+                "label": "HOPE!!, by Angélique Kidjo",
+                "short": "Angélique Kidjo",
+                "emoji": "🇧🇯"
+              },
+              {
+                "outcome_name": "STARRGIRL - Ayra Starr",
+                "label": "STARRGIRL, by Ayra Starr",
+                "short": "Ayra Starr",
+                "emoji": "⭐"
+              }
+            ]
+          },
+          {
+            "id": "sm3",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "extras": [
+              "🏆",
+              "🧭"
+            ],
+            "prompt": "The NFL’s MVP plays for an AFC team",
+            "short": "An AFC player is MVP",
+            "context": "The NFL has two conferences, the AFC and the NFC. The MVP is named in February.",
+            "source": {
+              "market_id": 62368088,
+              "outcome_name": "AFC"
+            }
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "⛽",
+            "extras": [
+              "🚗",
+              "📅"
+            ],
+            "prompt": "A gallon of gas in New Jersey costs more than $3.70 at the end of the year",
+            "short": "New Jersey gas above $3.70",
+            "context": "The year has about a month left.",
+            "roastHigh": "{n} said {g}%. {n} {has} not filled a tank lately. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} gas only ever goes down. The world says {w}%.",
+            "source": {
+              "market_id": 65536426,
+              "outcome_name": "Above 3.7000"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏃",
+            "extras": [
+              "⏱️",
+              "🌍"
+            ],
+            "prompt": "The men’s marathon world record is broken in 2026",
+            "short": "A new men’s marathon record",
+            "context": "The record is 2 hours and 35 seconds, set by Kelvin Kiptum in Chicago in 2023.",
+            "roastHigh": "{n} said {g}%. {n} {has} not looked at a calendar. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {is} right that the year is nearly out. The world says {w}%.",
+            "source": {
+              "market_id": 52755899,
+              "outcome_name": "Men's Marathon"
+            }
+          },
+          {
+            "id": "sh3",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🐰",
+            "extras": [
+              "📰",
+              "🏆"
+            ],
+            "prompt": "Bad Bunny is TIME’s Person of the Year",
+            "short": "Bad Bunny is Person of the Year",
+            "context": "TIME names its Person of the Year each December.",
+            "roastHigh": "{n} said {g}%. {n} {has} had one album on repeat all year. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} skipped the halftime show. The world says {w}%.",
+            "source": {
+              "market_id": 27467312,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      }
+    },
+    "2026-12-03": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🇧🇷",
+            "extras": [
+              "⚽",
+              "🏆"
+            ],
+            "prompt": "Brazil qualifies for the 2030 World Cup",
+            "short": "Brazil makes the 2030 World Cup",
+            "context": "Brazil has played in every World Cup ever held.",
+            "source": {
+              "market_id": 56775476,
+              "outcome_name": "Brazil"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🤠",
+            "prompt": "Which is more likely?",
+            "short": "Toy Story 5’s song: the Oscar, or the Grammy",
+            "context": "The Grammys come first, in February. The Oscars follow in March.",
+            "options": [
+              {
+                "market_id": 65957929,
+                "outcome_name": "I Knew It, I Knew You - Toy Story 5",
+                "label": "Toy Story 5’s song wins the Oscar for best original song",
+                "short": "The Oscar",
+                "emoji": "🏆"
+              },
+              {
+                "market_id": 71652310,
+                "outcome_name": "I Knew It, I Knew You [From \"Toy Story 5\"]",
+                "label": "Toy Story 5’s song wins the Grammy for best song written for a movie or show",
+                "short": "The Grammy",
+                "emoji": "🎵"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🌨️",
+            "extras": [
+              "🚗",
+              "📏"
+            ],
+            "prompt": "Detroit gets more than two inches of snow in December",
+            "short": "Two inches of snow in Detroit",
+            "context": "Detroit averages about 45 inches of snow over a whole winter.",
+            "source": {
+              "market_id": 65536396,
+              "outcome_name": "Above 2 inches"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏉",
+            "prompt": "Which is more likely?",
+            "short": "South Africa wins the Rugby World Cup, or the Phillies reach the World Series",
+            "context": "South Africa won the last two Rugby World Cups. Two of baseball’s 30 teams reach the World Series.",
+            "options": [
+              {
+                "market_id": 60473053,
+                "outcome_name": "South Africa",
+                "label": "South Africa wins the 2027 Rugby World Cup",
+                "short": "South Africa wins it",
+                "emoji": "🇿🇦"
+              },
+              {
+                "market_id": 68954949,
+                "outcome_name": "Yes",
+                "label": "The Philadelphia Phillies reach the 2027 World Series",
+                "short": "Phillies reach it",
+                "emoji": "🔔"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🚲",
+            "extras": [
+              "📺",
+              "👾"
+            ],
+            "prompt": "A new season of Stranger Things is announced before the year ends",
+            "short": "A new Stranger Things season",
+            "context": "The fifth season was billed as the last one.",
+            "source": {
+              "market_id": 109252,
+              "outcome_name": "Yes"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "☘️",
+            "extras": [
+              "🏈",
+              "🗽"
+            ],
+            "prompt": "CJ Carr is a finalist for the Heisman Trophy",
+            "short": "CJ Carr a Heisman finalist",
+            "context": "Carr is Notre Dame’s quarterback. The finalists are invited to New York in December.",
+            "source": {
+              "market_id": 59172726,
+              "outcome_name": "CJ Carr"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🎸",
+            "extras": [
+              "🏗️",
+              "🏛️"
+            ],
+            "prompt": "The Rock & Roll Hall of Fame’s expansion is finished before 2027",
+            "short": "The Rock Hall’s new wing",
+            "context": "The Rock & Roll Hall of Fame is in Cleveland, on the shore of Lake Erie.",
+            "source": {
+              "market_id": 59693602,
+              "outcome_name": "Before Jan 1, 2027"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m3",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "⚽",
+            "independent": false,
+            "market_id": 179,
+            "prompt": "Which club does Cristiano Ronaldo join next?",
+            "short": "Ronaldo’s next club",
+            "context": "Ronaldo turns 42 in February. He started his career at Sporting, in Lisbon.",
+            "options": [
+              {
+                "outcome_name": "Los Angeles Galaxy",
+                "label": "LA Galaxy",
+                "short": "LA Galaxy",
+                "emoji": "🌴"
+              },
+              {
+                "outcome_name": "Sporting CP",
+                "label": "Sporting CP",
+                "short": "Sporting",
+                "emoji": "🇵🇹"
+              },
+              {
+                "outcome_name": "Real Madrid",
+                "label": "Real Madrid",
+                "short": "Real Madrid",
+                "emoji": "🇪🇸"
+              },
+              {
+                "outcome_name": "Wydad Casablanca",
+                "label": "Wydad Casablanca",
+                "short": "Wydad",
+                "emoji": "🇲🇦"
+              }
+            ]
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🩺",
+            "independent": false,
+            "market_id": 70239565,
+            "prompt": "Which show wins the Golden Globe for best TV drama?",
+            "short": "Best TV drama",
+            "context": "The Pitt is set in a Pittsburgh emergency room. The Golden Globes are handed out in January.",
+            "options": [
+              {
+                "outcome_name": "The Diplomat",
+                "label": "The Diplomat",
+                "short": "The Diplomat",
+                "emoji": "🕴️"
+              },
+              {
+                "outcome_name": "The Pitt",
+                "label": "The Pitt",
+                "short": "The Pitt",
+                "emoji": "🏥"
+              },
+              {
+                "outcome_name": "Slow Horses",
+                "label": "Slow Horses",
+                "short": "Slow Horses",
+                "emoji": "🐴"
+              },
+              {
+                "outcome_name": "A Knight of the Seven Kingdoms",
+                "label": "A Knight of the Seven Kingdoms",
+                "short": "A Knight of the Seven Kingdoms",
+                "emoji": "🛡️"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "💿",
+            "independent": false,
+            "market_id": 71652277,
+            "prompt": "Which soundtrack wins the Grammy for best compilation soundtrack?",
+            "short": "Best soundtrack album",
+            "context": "This one is for albums of songs from a movie or show. The Grammys are in February.",
+            "options": [
+              {
+                "outcome_name": "Wuthering Heights",
+                "label": "Wuthering Heights",
+                "short": "Wuthering Heights",
+                "emoji": "🌫️"
+              },
+              {
+                "outcome_name": "The Devil Wears Prada 2",
+                "label": "The Devil Wears Prada 2",
+                "short": "Prada 2",
+                "emoji": "👠"
+              },
+              {
+                "outcome_name": "Wicked: For Good",
+                "label": "Wicked: For Good",
+                "short": "Wicked: For Good",
+                "emoji": "🧹"
+              },
+              {
+                "outcome_name": "Stranger Things Season 5",
+                "label": "Stranger Things, season 5",
+                "short": "Stranger Things",
+                "emoji": "🚲"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "⚡",
+            "extras": [
+              "🏀",
+              "🏆"
+            ],
+            "prompt": "Shai Gilgeous-Alexander is MVP of the Western Conference finals",
+            "short": "Shai is West finals MVP",
+            "context": "Gilgeous-Alexander plays for Oklahoma City. He was the NBA’s MVP in 2025.",
+            "roastHigh": "{n} said {g}%. {n} already engraved the trophy. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Oklahoma City would like a word. The world says {w}%.",
+            "source": {
+              "market_id": 60629713,
+              "outcome_name": "Shai Gilgeous-Alexander"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "💜",
+            "extras": [
+              "💿",
+              "🏆"
+            ],
+            "prompt": "Olivia Rodrigo wins the Grammy for best pop vocal album",
+            "short": "Olivia Rodrigo wins best pop album",
+            "context": "Her album is called you seem pretty sad for a girl so in love. The Grammys are in February.",
+            "roastHigh": "{n} said {g}%. {n} know{s} every word and it shows. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {is} about to get a song written about them. The world says {w}%.",
+            "source": {
+              "market_id": 71652300,
+              "outcome_name": "you seem pretty sad for a girl so in love"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "👨‍🚀",
+            "extras": [
+              "🌕",
+              "🇨🇦"
+            ],
+            "prompt": "Astronaut Jeremy Hansen is TIME’s Person of the Year",
+            "short": "An astronaut is Person of the Year",
+            "context": "Hansen flew around the moon on Artemis II in April, the first Canadian to go that far.",
+            "roastHigh": "{n} said {g}%. {n} {is} voting with a maple leaf in each hand. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {is} hard to impress. He flew around the moon. The world says {w}%.",
+            "source": {
+              "market_id": 27467307,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🕷️",
+            "extras": [
+              "✨",
+              "🏆"
+            ],
+            "prompt": "Spider-Man: Brand New Day gets an Oscar nomination for visual effects",
+            "short": "Spider-Man gets an effects nomination",
+            "context": "Five films are nominated for visual effects. Nominations come out in January.",
+            "roastHigh": "{n} said {g}%. {n} think{s} the Oscars love a superhero. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} he swings on real webs. The world says {w}%.",
+            "source": {
+              "market_id": 65966218,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🍿",
+            "extras": [
+              "🦸",
+              "👏"
+            ],
+            "prompt": "Avengers: Doomsday gets an audience score of 85 or higher on Rotten Tomatoes",
+            "short": "Doomsday scores 85 with audiences",
+            "context": "The audience score is the share of moviegoers who liked it. Doomsday opens in December.",
+            "roastHigh": "{n} said {g}%. {n} {has} seen the trailer forty times. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {is} more of a DC fan. The world says {w}%.",
+            "source": {
+              "market_id": 71550081,
+              "outcome_name": "85+"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "💍",
+            "extras": [
+              "🎤",
+              "🍁"
+            ],
+            "prompt": "Katy Perry and Justin Trudeau get engaged before the year ends",
+            "short": "Katy Perry and Trudeau engaged",
+            "context": "The year has about a month left.",
+            "source": {
+              "market_id": 113658,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🌨️",
+            "extras": [
+              "🏗️",
+              "📏"
+            ],
+            "prompt": "Pittsburgh gets more than two inches of snow in December",
+            "short": "Two inches of snow in Pittsburgh",
+            "context": "Pittsburgh averages about 44 inches of snow over a whole winter.",
+            "source": {
+              "market_id": 65536386,
+              "outcome_name": "Above 2 inches"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🥋",
+            "prompt": "Which is more likely?",
+            "short": "The UFC lightweight belt at the end of 2027: Topuria, or Gaethje",
+            "context": "Lightweights fight at 155 pounds. A belt can change hands at any title fight.",
+            "options": [
+              {
+                "market_id": 59693483,
+                "outcome_name": "Ilia Topuria",
+                "label": "Ilia Topuria holds the UFC lightweight title at the end of 2027",
+                "short": "Topuria holds it",
+                "emoji": "🇪🇸"
+              },
+              {
+                "market_id": 59693483,
+                "outcome_name": "Justin Gaethje",
+                "label": "Justin Gaethje holds the UFC lightweight title at the end of 2027",
+                "short": "Gaethje holds it",
+                "emoji": "🇺🇸"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🧱",
+            "extras": [
+              "⏱️",
+              "🎮"
+            ],
+            "prompt": "People spend more than 34 billion hours on Roblox in early 2027",
+            "short": "34 billion hours on Roblox",
+            "context": "Early 2027 means January through March.",
+            "source": {
+              "market_id": 70150763,
+              "outcome_name": "Above 34 billion"
+            }
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "⚽",
+            "independent": false,
+            "market_id": 55674269,
+            "prompt": "Which club wins Mexico’s fall soccer championship?",
+            "short": "Mexico’s fall champion",
+            "context": "Mexico’s top league crowns two champions a year. The fall final is in December.",
+            "options": [
+              {
+                "outcome_name": "Guadalajara",
+                "label": "Guadalajara",
+                "short": "Guadalajara",
+                "emoji": "🐐"
+              },
+              {
+                "outcome_name": "Monterrey",
+                "label": "Monterrey",
+                "short": "Monterrey",
+                "emoji": "⛰️"
+              },
+              {
+                "outcome_name": "Toluca",
+                "label": "Toluca",
+                "short": "Toluca",
+                "emoji": "😈"
+              },
+              {
+                "outcome_name": "Cruz Azul",
+                "label": "Cruz Azul",
+                "short": "Cruz Azul",
+                "emoji": "🔵"
+              }
+            ]
+          },
+          {
+            "id": "sm3",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🔎",
+            "extras": [
+              "⚽",
+              "🐐"
+            ],
+            "prompt": "Lionel Messi is one of 2026’s five most-searched athletes on Google",
+            "short": "Messi in the top five searches",
+            "context": "Google publishes its Year in Search each December. 2026 was a World Cup year.",
+            "source": {
+              "market_id": 61384775,
+              "outcome_name": "Yes"
+            }
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "⛪",
+            "extras": [
+              "📰",
+              "🏆"
+            ],
+            "prompt": "Pope Leo XIV is TIME’s Person of the Year",
+            "short": "The pope is Person of the Year",
+            "context": "TIME names its Person of the Year each December. Leo is the first pope from the United States.",
+            "roastHigh": "{n} said {g}%. {n} {has} a direct line to the Vatican. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} can explain that one to the pope. The world says {w}%.",
+            "source": {
+              "market_id": 27467327,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🔥",
+            "extras": [
+              "🏒",
+              "🥅"
+            ],
+            "prompt": "The Calgary Flames win a playoff round this season",
+            "short": "Flames win a round",
+            "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
+            "roastHigh": "{n} said {g}%. {n} {has} a cowboy hat on for the occasion. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Calgary noticed. The world says {w}%.",
+            "source": {
+              "market_id": 61380692,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      }
+    },
+    "2026-12-04": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "extras": [
+              "👶",
+              "⭐"
+            ],
+            "prompt": "Darius Acuff Jr. makes the NBA’s All-Rookie first team",
+            "short": "Acuff makes the All-Rookie team",
+            "context": "Five rookies make the first team. Acuff played one college season, at Arkansas.",
+            "source": {
+              "market_id": 61461603,
+              "outcome_name": "Darius Acuff Jr."
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🏛️",
+            "prompt": "Which is more likely?",
+            "short": "The Odyssey: best picture from the critics, or a Grammy for its music",
+            "context": "Christopher Nolan directed The Odyssey. The critics vote in January, the Grammys in February.",
+            "options": [
+              {
+                "market_id": 65536307,
+                "outcome_name": "The Odyssey",
+                "label": "The Odyssey wins best picture at the Critics Choice Awards",
+                "short": "Best picture",
+                "emoji": "🎬"
+              },
+              {
+                "market_id": 71652309,
+                "outcome_name": "The Odyssey",
+                "label": "The Odyssey wins the Grammy for best score",
+                "short": "A Grammy for the score",
+                "emoji": "🎻"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🌋",
+            "extras": [
+              "🌐",
+              "📏"
+            ],
+            "prompt": "No earthquake reaches magnitude 8 in 2026",
+            "short": "No magnitude 8 this year",
+            "context": "The last earthquake that big was off Russia in July 2025. The year has about a month left.",
+            "source": {
+              "market_id": 59153600,
+              "outcome_name": "7.9 or below"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏒",
+            "prompt": "Which is more likely?",
+            "short": "A Canadiens playoff win, or a young NFL MVP",
+            "context": "Sixteen NHL teams make the playoffs. Patrick Mahomes won his first MVP at 23.",
+            "options": [
+              {
+                "market_id": 61380678,
+                "outcome_name": "Yes",
+                "label": "The Montreal Canadiens win a playoff round this season",
+                "short": "Canadiens win a round",
+                "emoji": "🏒"
+              },
+              {
+                "market_id": 62368089,
+                "outcome_name": "25 years old or younger",
+                "label": "The NFL’s MVP is 25 or younger",
+                "short": "A young MVP",
+                "emoji": "🏈"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "⛏️",
+            "extras": [
+              "🎬",
+              "🏆"
+            ],
+            "prompt": "Digger is nominated for the best picture Oscar",
+            "short": "Digger gets a best picture nomination",
+            "context": "Tom Cruise stars in Digger. Ten films are nominated, and the list comes out in January.",
+            "source": {
+              "market_id": 27988774,
+              "outcome_name": "Yes"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "extras": [
+              "💰",
+              "📈"
+            ],
+            "prompt": "Elon Musk is worth more than $900 billion on December 31",
+            "short": "Musk worth $900 billion",
+            "context": "Musk runs Tesla and SpaceX. Most of his fortune is shares in the two companies.",
+            "source": {
+              "market_id": 52755879,
+              "outcome_name": "Above $900 billion"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "👗",
+            "extras": [
+              "🏆",
+              "🎬"
+            ],
+            "prompt": "Anne Hathaway wins the Oscar for best supporting actress",
+            "short": "Hathaway wins an Oscar",
+            "context": "Hathaway won this same Oscar for Les Misérables. The ceremony is in March.",
+            "source": {
+              "market_id": 52755610,
+              "outcome_name": "Anne Hathaway"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🕸️",
+            "extras": [
+              "🦸",
+              "🕷️"
+            ],
+            "prompt": "Tom Holland’s Spider-Man appears in Avengers: Doomsday",
+            "short": "Holland’s Spider-Man in Doomsday",
+            "context": "Avengers: Doomsday opens in December.",
+            "source": {
+              "market_id": 13797867,
+              "outcome_name": "Yes"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m4",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🛡️",
+            "independent": false,
+            "market_id": 56933332,
+            "prompt": "Who is the NFL’s Defensive Rookie of the Year?",
+            "short": "Defensive Rookie of the Year",
+            "context": "The award goes to the best first-year defender. It is handed out in February.",
+            "options": [
+              {
+                "outcome_name": "David Bailey",
+                "label": "David Bailey",
+                "short": "Bailey",
+                "emoji": "🌪️"
+              },
+              {
+                "outcome_name": "Arvell Reese",
+                "label": "Arvell Reese",
+                "short": "Reese",
+                "emoji": "🌰"
+              },
+              {
+                "outcome_name": "Sonny Styles",
+                "label": "Sonny Styles",
+                "short": "Styles",
+                "emoji": "🧱"
+              },
+              {
+                "outcome_name": "Malachi Lawrence",
+                "label": "Malachi Lawrence",
+                "short": "Lawrence",
+                "emoji": "⚔️"
+              }
+            ]
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "⭐",
+            "independent": false,
+            "market_id": 60607786,
+            "prompt": "Which team finishes first in the Champions League’s league phase?",
+            "short": "Top of the Champions League table",
+            "context": "Thirty-six teams each play eight games. The league phase ends in January.",
+            "options": [
+              {
+                "outcome_name": "Paris Saint-Germain",
+                "label": "Paris Saint-Germain",
+                "short": "PSG",
+                "emoji": "🇫🇷"
+              },
+              {
+                "outcome_name": "Liverpool",
+                "label": "Liverpool",
+                "short": "Liverpool",
+                "emoji": "🔴"
+              },
+              {
+                "outcome_name": "Real Madrid",
+                "label": "Real Madrid",
+                "short": "Real Madrid",
+                "emoji": "👑"
+              },
+              {
+                "outcome_name": "Arsenal",
+                "label": "Arsenal",
+                "short": "Arsenal",
+                "emoji": "🔫"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "⛳",
+            "extras": [
+              "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+              "🏆"
+            ],
+            "prompt": "Rory McIlroy wins the 2027 Open Championship",
+            "short": "McIlroy wins the Open",
+            "context": "The 2027 Open is at St Andrews, the home of golf. McIlroy won the Open in 2014.",
+            "roastHigh": "{n} said {g}%. {n} {has} never seen the wind at St Andrews. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Rory heard that from across the ocean. The world says {w}%.",
+            "source": {
+              "market_id": 6,
+              "outcome_name": "Rory McIlroy"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": [
+              "💿",
+              "🏆"
+            ],
+            "prompt": "Cardi B wins the Grammy for best rap album",
+            "short": "Cardi B wins best rap album",
+            "context": "Her album is called AM I THE DRAMA? She won this award in 2019.",
+            "roastHigh": "{n} said {g}%. {n} {is} the drama. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} {is} not the drama. The world says {w}%.",
+            "source": {
+              "market_id": 58492244,
+              "outcome_name": "AM I THE DRAMA? - Cardi B"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "📱",
+            "extras": [
+              "🇪🇺",
+              "⚖️"
+            ],
+            "prompt": "The European Union fines TikTok over its For You feed before July 2027",
+            "short": "The EU fines TikTok",
+            "context": "Regulators in Europe are looking at whether the endless feed is too hard to put down.",
+            "roastHigh": "{n} said {g}%. {n} just looked up from the feed to say so. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} nothing can stop the scroll. The world says {w}%.",
+            "source": {
+              "market_id": 70150874,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🥊",
+            "extras": [
+              "☘️",
+              "🌺"
+            ],
+            "prompt": "Max Holloway is Conor McGregor’s next opponent",
+            "short": "McGregor fights Holloway next",
+            "context": "McGregor beat Holloway in Boston in 2013, when both were just starting out in the UFC.",
+            "roastHigh": "{n} said {g}%. {n} already paid for the pay-per-view. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} think{s} McGregor’s next fight is with a microphone. The world says {w}%.",
+            "source": {
+              "market_id": 67792260,
+              "outcome_name": "Max Holloway"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "💎",
+            "extras": [
+              "💿",
+              "📅"
+            ],
+            "prompt": "Taylor Swift’s albums spend at least six weeks at number one in 2026",
+            "short": "Six weeks at number one for Taylor",
+            "context": "The Billboard 200 ranks the country’s most popular albums every week.",
+            "roastHigh": "{n} said {g}%. {n} {has} a friendship bracelet for every week. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} should not say that near a Swiftie. The world says {w}%.",
+            "source": {
+              "market_id": 61484886,
+              "outcome_name": "At least 6 weeks"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🐐",
+            "extras": [
+              "🗳️",
+              "🏈"
+            ],
+            "prompt": "Tom Brady announces a run for president before 2028",
+            "short": "Brady runs for president",
+            "context": "Brady turns 50 in August 2027. A president has to be at least 35.",
+            "source": {
+              "market_id": 58336057,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🇫🇷",
+            "extras": [
+              "⚽",
+              "🏆"
+            ],
+            "prompt": "France qualifies for the 2030 World Cup",
+            "short": "France makes the 2030 World Cup",
+            "context": "France has played in every World Cup since 1998.",
+            "source": {
+              "market_id": 56775476,
+              "outcome_name": "France"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Which is more likely?",
+            "short": "Alabama’s coach is out before February, or the Predators win a playoff round",
+            "context": "Kalen DeBoer took over at Alabama from Nick Saban in 2024. Nashville plays in the NHL.",
+            "options": [
+              {
+                "market_id": 59693614,
+                "outcome_name": "Kalen DeBoer",
+                "label": "Kalen DeBoer is out as Alabama’s football coach before February",
+                "short": "Alabama’s coach is out",
+                "emoji": "🐘"
+              },
+              {
+                "market_id": 61380703,
+                "outcome_name": "Yes",
+                "label": "The Nashville Predators win a playoff round this season",
+                "short": "Predators win a round",
+                "emoji": "🎸"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "⌨️",
+            "extras": [
+              "🚀",
+              "📅"
+            ],
+            "prompt": "Elon Musk posts 1,400 times or more on X in December",
+            "short": "1,400 Musk posts in December",
+            "context": "That is about 45 posts a day, every day of the month.",
+            "source": {
+              "market_id": 72167295,
+              "outcome_name": "1400+"
+            }
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "⚽",
+            "independent": false,
+            "market_id": 55674192,
+            "prompt": "Which club wins Mexico’s spring soccer championship?",
+            "short": "Mexico’s spring champion",
+            "context": "Mexico’s top league crowns two champions a year, one in the fall and one in the spring.",
+            "options": [
+              {
+                "outcome_name": "Guadalajara",
+                "label": "Guadalajara",
+                "short": "Guadalajara",
+                "emoji": "🐐"
+              },
+              {
+                "outcome_name": "Cruz Azul",
+                "label": "Cruz Azul",
+                "short": "Cruz Azul",
+                "emoji": "🔵"
+              },
+              {
+                "outcome_name": "Monterrey",
+                "label": "Monterrey",
+                "short": "Monterrey",
+                "emoji": "⛰️"
+              },
+              {
+                "outcome_name": "Toluca",
+                "label": "Toluca",
+                "short": "Toluca",
+                "emoji": "😈"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🌋",
+            "extras": [
+              "🌐",
+              "📈"
+            ],
+            "prompt": "The world has 17, 18 or 19 big earthquakes in 2026",
+            "short": "17 to 19 big earthquakes",
+            "context": "Big means magnitude 7 or more. A typical year has about 15.",
+            "roastHigh": "{n} said {g}%. {n} {has} been shaking the table. The world says {w}%.",
+            "roastLow": "{n} said {g}%. {n} counted them personally. The world says {w}%.",
+            "source": {
+              "market_id": 114134,
+              "outcome_name": "17–19"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🚀",
+            "extras": [
+              "⚾",
+              "🏆"
+            ],
+            "prompt": "The Houston Astros reach the 2027 World Series",
+            "short": "Astros reach the World Series",
+            "context": "Twelve teams make the playoffs. Two of them reach the World Series.",
+            "roastHigh": "{n} said {g}%. {n} {is} banging on a trash can about it. The world says {w}%.",
+            "roastLow": "{n} said {g}%. Houston, {n} {has} a problem. The world says {w}%.",
+            "source": {
+              "market_id": 68954942,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      }
     }
   }
 }
