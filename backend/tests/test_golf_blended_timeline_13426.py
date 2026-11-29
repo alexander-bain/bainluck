@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,8 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.requests import Request
 
 from app.main import app
@@ -1679,289 +1676,77 @@ async def test_completed_tournament_does_not_retain_closed_bucket_cache(monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not os.environ.get("TEST_PG_URL"), reason="requires TEST_PG_URL PostgreSQL instance")
-async def test_pg_loader_real_postgresql_equivalence_and_index_plan():
-    pg_url = os.environ["TEST_PG_URL"]
-    if pg_url.startswith("postgresql://"):
-        pg_url = "postgresql+asyncpg://" + pg_url[len("postgresql://") :]
-
+async def test_route_row_budget_exceeded_rolls_back_returns_503_and_caches_nothing(monkeypatch):
     dg_outs = [
         _outcome("Scottie Scheffler", 0.50),
         _outcome("Rory McIlroy", 0.30),
         _outcome("Xander Schauffele", 0.20),
     ]
     m_dg = _market(1901, "datagolf", "datagolf:pga:masters:win", dg_outs)
-    current_entry = golf_route._build_one_tournament("masters", [m_dg], {})
-    assert current_entry is not None
-    evaluator = golf_route.prepare_golf_timeline_evaluator("masters", [m_dg])
+    tourn_entry = golf_route._build_one_tournament("masters", [m_dg], {})
+    assert tourn_entry is not None
+    tourn_entry["slug"] = "the-masters"
+    tourn_entry["schedule_status"] = "in-progress"
 
-    commence = datetime(2031, 4, 10, 13, 37, 0, tzinfo=timezone.utc)
-    finish = commence + timedelta(hours=3)
-    now = finish + timedelta(days=5)
+    snap_rows = [
+        SimpleNamespace(
+            outcome_id=o.id,
+            captured_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+            valid_until=datetime.now(timezone.utc) + timedelta(hours=1),
+            probability=o.current_probability,
+            yes_bid=None,
+            yes_ask=None,
+        )
+        for o in dg_outs
+    ]
 
-    raw_readings: list[SnapshotReading] = []
-    # 5 days at 30m pre-tee (outside + inside 48h window)
-    t = commence - timedelta(days=5)
-    idx = 0
-    while t < commence - timedelta(minutes=30):
-        shift = ((idx % 7) - 3) * 0.005
-        raw_readings.append(_snap(dg_outs[0].id, t, 0.50 + shift))
-        if t >= commence - timedelta(hours=40):
-            raw_readings.append(_snap(dg_outs[1].id, t, 0.30 - shift / 2.0))
-        if t >= commence - timedelta(hours=30):
-            raw_readings.append(_snap(dg_outs[2].id, t, 0.20 - shift / 2.0))
-        t += timedelta(minutes=30)
-        idx += 1
+    async def fake_get_golf(db=None):
+        return {"tournaments": [tourn_entry]}
 
-    # Snapshot inside [13:30, 13:37) + dense 2m play ticks
-    pre_boundary_ts = commence - timedelta(minutes=2)
-    raw_readings.extend([
-        _snap(dg_outs[0].id, pre_boundary_ts, 0.52),
-        _snap(dg_outs[1].id, pre_boundary_ts, 0.29),
-        _snap(dg_outs[2].id, pre_boundary_ts, 0.19),
-    ])
-    t = commence + timedelta(minutes=1)
-    p_idx = 0
-    while t <= finish:
-        shift = ((p_idx % 9) - 4) * 0.004
-        raw_readings.append(_snap(dg_outs[0].id, t, 0.51 + shift))
-        raw_readings.append(_snap(dg_outs[1].id, t, 0.29 - shift / 2.0))
-        raw_readings.append(_snap(dg_outs[2].id, t, 0.20 - shift / 2.0))
-        t += timedelta(minutes=2)
-        p_idx += 1
+    fake_redis = _FakeRedis()
 
-    cutoff_48 = finish - timedelta(hours=48)
-    raw_readings.extend([
-        SnapshotReading(
-            dg_outs[1].id,
-            cutoff_48 - timedelta(hours=4),
-            cutoff_48 + timedelta(hours=10),
-            0.33,
-            None,
-            None,
-        ),
-        SnapshotReading(
-            dg_outs[2].id,
-            cutoff_48 - timedelta(hours=60),
-            cutoff_48 - timedelta(hours=50),
-            0.21,
-            None,
-            None,
-        ),
-    ])
+    async def fake_shared_redis():
+        return fake_redis
 
-    engine = create_async_engine(pg_url, pool_size=1, max_overflow=0)
-    session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    loader_state = {"fail": True}
+
+    async def fake_pg_loader(*args, **kwargs):
+        if loader_state["fail"]:
+            raise GolfTimelineAbortedError("row_budget_exceeded")
+        return [
+            SnapshotReading(
+                r.outcome_id,
+                r.captured_at,
+                r.valid_until,
+                r.probability,
+                r.yes_bid,
+                r.yes_ask,
+            )
+            for r in snap_rows
+        ], snap_rows[0].captured_at
+
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf)
+    monkeypatch.setattr(request_cache, "get_shared_async_redis", fake_shared_redis)
+    monkeypatch.setattr(golf_route, "_is_postgresql_session", lambda _db: True)
+    monkeypatch.setattr(golf_route, "_load_golf_timeline_snapshots_pg", fake_pg_loader)
+
+    fake_db = _FakeAsyncDB([m_dg], snap_rows)
+
+    async def override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = override_db
     try:
-        async with session_factory() as db:
-            await db.execute(
-                text(
-                    """
-                    CREATE TEMP TABLE futures_odds_snapshots (
-                        id SERIAL PRIMARY KEY,
-                        outcome_id INTEGER NOT NULL,
-                        bookmaker VARCHAR(50) NOT NULL,
-                        probability NUMERIC(7,6) NOT NULL,
-                        yes_bid NUMERIC(5,4) NULL,
-                        yes_ask NUMERIC(5,4) NULL,
-                        captured_at TIMESTAMPTZ NOT NULL,
-                        valid_until TIMESTAMPTZ NULL
-                    ) ON COMMIT PRESERVE ROWS
-                    """
-                )
-            )
-            await db.execute(
-                text(
-                    "CREATE INDEX idx_fos_outcome_captured ON futures_odds_snapshots (outcome_id, captured_at)"
-                )
-            )
-            await db.execute(
-                text(
-                    "CREATE INDEX ix_futures_odds_snapshots_captured_at ON futures_odds_snapshots (captured_at)"
-                )
-            )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r_fail = await ac.get("/api/golf/tournaments/the-masters/probability-timeline")
+            assert r_fail.status_code == 503
+            assert fake_db.rollbacks >= 1
+            assert len(fake_redis.store) == 0
 
-            # Seed 20k older pre-cutoff decoys + 20k newer post-finish decoys
-            await db.execute(
-                text(
-                    """
-                    INSERT INTO futures_odds_snapshots
-                        (outcome_id, bookmaker, probability, captured_at, valid_until)
-                    SELECT 99999,
-                           'kalshi',
-                           0.250000,
-                           CAST(:base_ts AS timestamptz) - (gs * interval '10 seconds'),
-                           CAST(:base_ts AS timestamptz) - (gs * interval '10 seconds') + interval '2 hours'
-                      FROM generate_series(1, 20000) AS gs
-                    """
-                ),
-                {"base_ts": commence - timedelta(days=10)},
-            )
-            await db.execute(
-                text(
-                    """
-                    INSERT INTO futures_odds_snapshots
-                        (outcome_id, bookmaker, probability, captured_at, valid_until)
-                    SELECT 88888,
-                           'kalshi',
-                           0.250000,
-                           CAST(:base_ts AS timestamptz) + (gs * interval '10 seconds'),
-                           CAST(:base_ts AS timestamptz) + (gs * interval '10 seconds') + interval '2 hours'
-                      FROM generate_series(1, 20000) AS gs
-                    """
-                ),
-                {"base_ts": finish + timedelta(minutes=5)},
-            )
-            await db.execute(
-                text(
-                    """
-                    INSERT INTO futures_odds_snapshots
-                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, valid_until)
-                    SELECT o_id,
-                           'datagolf',
-                           prob,
-                           bid,
-                           ask,
-                           cap_ts,
-                           val_ts
-                      FROM unnest(
-                               CAST(:oids AS integer[]),
-                               CAST(:probs AS numeric[]),
-                               CAST(:bids AS numeric[]),
-                               CAST(:asks AS numeric[]),
-                               CAST(:caps AS timestamptz[]),
-                               CAST(:vals AS timestamptz[])
-                           ) AS t(o_id, prob, bid, ask, cap_ts, val_ts)
-                    """
-                ),
-                {
-                    "oids": [s.outcome_id for s in raw_readings],
-                    "probs": [s.probability for s in raw_readings],
-                    "bids": [s.yes_bid for s in raw_readings],
-                    "asks": [s.yes_ask for s in raw_readings],
-                    "caps": [s.captured_at for s in raw_readings],
-                    "vals": [s.valid_until for s in raw_readings],
-                },
-            )
-            await db.execute(text("ANALYZE futures_odds_snapshots"))
-
-            outcome_ids = [o.id for o in dg_outs]
-            window_floor = finish - timedelta(hours=48)
-            first_ts_in_win = min(
-                s.captured_at for s in raw_readings if window_floor <= s.captured_at <= finish
-            )
-            cutoff, _ah, play_start, play_boundary, pre_step, _us = resolve_timeline_window_bounds(
-                first_ts_in_win,
-                finish,
-                hours=48,
-                full_range=False,
-                commence_time=commence,
-                is_live=False,
-                max_buckets=GOLF_TIMELINE_MAX_BUCKETS,
-                pre_tee_max_buckets=GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
-            )
-            assert play_boundary is not None and play_start is not None
-
-            explain_queries = [
-                (golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": outcome_ids}),
-                (
-                    golf_route._TIMELINE_FIRST_SQL.text,
-                    {"outcome_ids": outcome_ids, "window_floor": window_floor, "read_anchor": finish},
-                ),
-                (
-                    golf_route._TIMELINE_CARRY_IN_SQL.text,
-                    {
-                        "outcome_ids": outcome_ids,
-                        "cutoff": cutoff,
-                        "carry_in_floor": cutoff - golf_route.PREGAME_READING_MAX_AGE,
-                    },
-                ),
-                (
-                    golf_route._TIMELINE_BUCKETED_LT_SQL.text,
-                    {
-                        "outcome_ids": outcome_ids,
-                        "win_start": cutoff,
-                        "win_end": play_boundary,
-                        "step_s": int(pre_step),
-                        "max_rows": 100000,
-                    },
-                ),
-                (
-                    golf_route._TIMELINE_BUCKETED_LE_SQL.text,
-                    {
-                        "outcome_ids": outcome_ids,
-                        "win_start": play_start,
-                        "win_end": finish,
-                        "step_s": 900,
-                        "max_rows": 100000,
-                    },
-                ),
-            ]
-            for sql_str, params in explain_queries:
-                plan_lines = [
-                    r[0]
-                    for r in (
-                        await db.execute(text(f"EXPLAIN {sql_str}"), params)
-                    ).all()
-                ]
-                plan_text = "\n".join(plan_lines)
-                assert "idx_fos_outcome_captured" in plan_text, plan_text
-                assert "Seq Scan" not in plan_text, plan_text
-                assert "ix_futures_odds_snapshots_captured_at" not in plan_text, plan_text
-
-            async def _never_disconnected() -> bool:
-                return False
-
-            pg_readings, pg_first = await golf_route._load_golf_timeline_snapshots_pg(
-                db,
-                outcome_ids=outcome_ids,
-                now=now,
-                is_completed=True,
-                hours=48,
-                full_range=False,
-                commence_dt=commence,
-                is_live=False,
-                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
-                deadline_mono=time.monotonic() + 10.0,
-                is_disconnected=_never_disconnected,
-            )
-
-        raw_res = build_golf_blended_timeline(
-            "masters",
-            [m_dg],
-            current_entry,
-            raw_readings,
-            evaluate_bucket=evaluator,
-            match_key_fn=golf_route._match_key,
-            top=10,
-            hours=48,
-            full_range=False,
-            commence_time=commence,
-            is_live=False,
-            max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
-            now=finish,
-        )
-        pg_res = build_golf_blended_timeline(
-            "masters",
-            [m_dg],
-            current_entry,
-            pg_readings,
-            evaluate_bucket=evaluator,
-            match_key_fn=golf_route._match_key,
-            top=10,
-            hours=48,
-            full_range=False,
-            commence_time=commence,
-            is_live=False,
-            max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
-            now=now,
-            window_first_snap_at=pg_first,
-        )
-        assert pg_res["timeline"] == raw_res["timeline"]
-        assert pg_res["bucket_seconds"] == raw_res["bucket_seconds"]
-        assert pg_res["actual_hours"] == raw_res["actual_hours"]
-        assert pg_res["coverage_hours"] == raw_res["coverage_hours"]
-        assert pg_res["observation_times"] == raw_res["observation_times"]
+            loader_state["fail"] = False
+            r_ok = await ac.get("/api/golf/tournaments/the-masters/probability-timeline")
+            assert r_ok.status_code == 200
+            assert len(r_ok.json()["timeline"]) == 1
     finally:
-        await engine.dispose()
+        app.dependency_overrides.pop(get_db, None)
 

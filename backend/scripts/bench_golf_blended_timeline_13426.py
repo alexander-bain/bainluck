@@ -355,10 +355,41 @@ async def run_live_db() -> list[dict]:
     return results
 
 
-async def run_pg_finished(database_url: str) -> dict:
+BENCH_SCHEMA = "bench_golf_timeline_13426"
+
+
+async def _assert_no_populated_events_table(conn) -> None:
+    """Refuse to run if any non-benchmark `events` table already holds rows."""
+    event_tables = await conn.fetch(
+        """
+        SELECT table_schema
+          FROM information_schema.tables
+         WHERE table_name = 'events'
+           AND table_type = 'BASE TABLE'
+           AND table_schema NOT IN ('pg_catalog', 'information_schema', $1)
+        """,
+        BENCH_SCHEMA,
+    )
+    for rec in event_tables:
+        schema_q = str(rec["table_schema"]).replace('"', '""')
+        has_rows = await conn.fetchval(f'SELECT EXISTS (SELECT 1 FROM "{schema_q}"."events")')
+        if has_rows:
+            raise SystemExit(
+                f"--pg-finished refuses to run against a database that already holds rows in "
+                f"{rec['table_schema']}.events"
+            )
+
+
+async def run_pg_finished(
+    database_url: str,
+    *,
+    post_decoys: int = 1_000_000,
+    pre_decoys: int = 200_000,
+) -> dict:
     """Measure finished-tournament queries + end-to-end build on local PostgreSQL.
 
-    Refuses non-local database URLs so it can never touch staging or production.
+    Refuses non-local hosts and databases with populated `events` tables, and
+    seeds exclusively inside a dedicated schema (never touching `public`).
     """
     import tracemalloc
     from urllib.parse import urlparse
@@ -389,7 +420,7 @@ async def run_pg_finished(database_url: str) -> dict:
     commence = finish_ts - timedelta(days=4)
 
     # Create 3-source 156-golfer tournament (468 outcomes) with 10d hourly pre-tee + ~4d dense play (~800k rows),
-    # plus 1,000,000 newer snapshots across other outcomes after finish (~1.8M rows total).
+    # plus `post_decoys` newer rows and `pre_decoys` pre-cutoff rows in `BENCH_SCHEMA`.
     markets, detached, current_entry, _, _, _, _ = _synthetic_markets_and_snaps(
         n_golfers=156,
         n_sources=3,
@@ -416,132 +447,149 @@ async def run_pg_finished(database_url: str) -> dict:
             seed_ranks.append(idx)
             seed_base_probs.append(round(weights[idx] / total_w, 6))
 
-    conn = await asyncpg.connect(raw_pg_url)
+    engine = None
+    schema_created = False
     try:
-        await conn.execute(
-            """
-            DROP TABLE IF EXISTS futures_odds_snapshots;
-            CREATE TABLE futures_odds_snapshots (
-                id SERIAL PRIMARY KEY,
-                outcome_id INTEGER NOT NULL,
-                bookmaker VARCHAR(50) NOT NULL,
-                probability NUMERIC(7,6) NOT NULL,
-                american_odds INTEGER NULL,
-                yes_bid NUMERIC(5,4) NULL,
-                yes_ask NUMERIC(5,4) NULL,
-                last_price NUMERIC(5,4) NULL,
-                captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                reading_count INTEGER NOT NULL DEFAULT 1,
-                valid_until TIMESTAMPTZ NULL
-            );
-            """
-        )
-        t_seed0 = time.perf_counter()
-        # Generate tournament timestamps: 10d hourly (240) + 4d every ~3.9m (1470) = 1710 ticks * 468 = 800,280 rows
-        # with realistic 900s probability drift on top-15 golfers so cold buckets evaluate instead of reusing prev_sig,
-        # plus 1,000,000 newer rows from non-tournament outcomes written across [finish_ts + 1h, now].
-        await conn.execute(
-            """
-            INSERT INTO futures_odds_snapshots
-                (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, valid_until)
-            SELECT
-                meta.o_id,
-                meta.bk,
-                ROUND(p.prob::numeric, 6),
-                ROUND(GREATEST(0.001, p.prob - 0.005)::numeric, 4),
-                ROUND(LEAST(0.999, p.prob + 0.005)::numeric, 4),
-                ticks.ts,
-                ticks.ts + interval '4 hours'
-            FROM UNNEST($3::integer[], $4::text[], $5::integer[], $6::double precision[])
-                 AS meta(o_id, bk, rank_idx, base_p)
-            CROSS JOIN (
-                SELECT gs AS ts
-                  FROM generate_series(
-                      $1::timestamptz - interval '10 days',
-                      $1::timestamptz - interval '1 hour',
-                      interval '1 hour'
-                  ) AS gs
-                UNION ALL
-                SELECT gs AS ts
-                  FROM generate_series(
-                      $1::timestamptz,
-                      $2::timestamptz,
-                      interval '235 seconds'
-                  ) AS gs
-            ) AS ticks
-            CROSS JOIN LATERAL (
-                SELECT LEAST(
-                    0.85,
-                    GREATEST(
-                        0.001,
-                        meta.base_p
-                        + CASE
-                            WHEN meta.rank_idx < 15 THEN
-                                (((CAST(FLOOR(EXTRACT(EPOCH FROM ticks.ts)) AS bigint) / 900 + meta.rank_idx) % 7) - 3)
-                                * 0.002
-                            ELSE 0.0
-                        END
-                    )
-                ) AS prob
-            ) AS p;
-            """,
-            commence,
-            finish_ts,
-            seed_outcome_ids,
-            seed_bookmakers,
-            seed_ranks,
-            seed_base_probs,
-        )
-        await conn.execute(
-            """
-            INSERT INTO futures_odds_snapshots
-                (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, valid_until)
-            SELECT
-                10000 + (idx % 2000),
-                'kalshi',
-                0.250000,
-                0.2400,
-                0.2600,
-                $1::timestamptz + ((idx::double precision / 1000000.0) * interval '6 days'),
-                $1::timestamptz + ((idx::double precision / 1000000.0) * interval '6 days') + interval '2 hours'
-            FROM generate_series(1, 1000000) AS idx;
-            """,
-            finish_ts + timedelta(minutes=5),
-        )
-        # Also add older pre-cutoff non-tournament rows so Q3_carry_in's planner sees realistic table history
-        await conn.execute(
-            """
-            INSERT INTO futures_odds_snapshots
-                (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, valid_until)
-            SELECT
-                20000 + (idx % 1000),
-                'polymarket',
-                0.150000,
-                0.1400,
-                0.1600,
-                $1::timestamptz - interval '15 days' + ((idx::double precision / 200000.0) * interval '4 days'),
-                $1::timestamptz - interval '15 days' + ((idx::double precision / 200000.0) * interval '4 days') + interval '2 hours'
-            FROM generate_series(1, 200000) AS idx;
-            """,
-            commence,
-        )
-        await conn.execute(
-            """
-            CREATE INDEX idx_fos_outcome_captured ON futures_odds_snapshots (outcome_id, captured_at);
-            CREATE INDEX ix_futures_odds_snapshots_captured_at ON futures_odds_snapshots (captured_at);
-            CREATE INDEX ix_futures_odds_snapshots_outcome_id ON futures_odds_snapshots (outcome_id);
-            CREATE INDEX ix_fos_outcome_bookmaker ON futures_odds_snapshots (outcome_id, bookmaker);
-            ANALYZE futures_odds_snapshots;
-            """
-        )
-        seed_s = round(time.perf_counter() - t_seed0, 3)
-        total_rows = int(await conn.fetchval("SELECT COUNT(*) FROM futures_odds_snapshots"))
-    finally:
-        await conn.close()
+        conn = await asyncpg.connect(raw_pg_url)
+        try:
+            await _assert_no_populated_events_table(conn)
+            schema_created = True
+            await conn.execute(f"DROP SCHEMA IF EXISTS {BENCH_SCHEMA} CASCADE")
+            await conn.execute(f"CREATE SCHEMA {BENCH_SCHEMA}")
+            await conn.execute(f"SET search_path TO {BENCH_SCHEMA}")
+            await conn.execute(
+                """
+                CREATE TABLE futures_odds_snapshots (
+                    id SERIAL PRIMARY KEY,
+                    outcome_id INTEGER NOT NULL,
+                    bookmaker VARCHAR(50) NOT NULL,
+                    probability NUMERIC(7,6) NOT NULL,
+                    american_odds INTEGER NULL,
+                    yes_bid NUMERIC(5,4) NULL,
+                    yes_ask NUMERIC(5,4) NULL,
+                    last_price NUMERIC(5,4) NULL,
+                    captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    reading_count INTEGER NOT NULL DEFAULT 1,
+                    valid_until TIMESTAMPTZ NULL
+                );
+                """
+            )
+            t_seed0 = time.perf_counter()
+            # Generate tournament timestamps: 10d hourly (240) + 4d every ~3.9m (1470) = 1710 ticks * 468 = 800,280 rows
+            # with realistic 900s probability drift on top-15 golfers so cold buckets evaluate instead of reusing prev_sig,
+            # plus non-tournament decoy rows before cutoff and after finish.
+            await conn.execute(
+                """
+                INSERT INTO futures_odds_snapshots
+                    (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, reading_count, valid_until)
+                SELECT
+                    meta.o_id,
+                    meta.bk,
+                    ROUND(p.prob::numeric, 6),
+                    ROUND(GREATEST(0.001, p.prob - 0.005)::numeric, 4),
+                    ROUND(LEAST(0.999, p.prob + 0.005)::numeric, 4),
+                    ticks.ts,
+                    1,
+                    ticks.ts + interval '4 hours'
+                FROM UNNEST($3::integer[], $4::text[], $5::integer[], $6::double precision[])
+                     AS meta(o_id, bk, rank_idx, base_p)
+                CROSS JOIN (
+                    SELECT gs AS ts
+                      FROM generate_series(
+                          $1::timestamptz - interval '10 days',
+                          $1::timestamptz - interval '1 hour',
+                          interval '1 hour'
+                      ) AS gs
+                    UNION ALL
+                    SELECT gs AS ts
+                      FROM generate_series(
+                          $1::timestamptz,
+                          $2::timestamptz,
+                          interval '235 seconds'
+                      ) AS gs
+                ) AS ticks
+                CROSS JOIN LATERAL (
+                    SELECT LEAST(
+                        0.85,
+                        GREATEST(
+                            0.001,
+                            meta.base_p
+                            + CASE
+                                WHEN meta.rank_idx < 15 THEN
+                                    (((CAST(FLOOR(EXTRACT(EPOCH FROM ticks.ts)) AS bigint) / 900 + meta.rank_idx) % 7) - 3)
+                                    * 0.002
+                                ELSE 0.0
+                            END
+                        )
+                    ) AS prob
+                ) AS p;
+                """,
+                commence,
+                finish_ts,
+                seed_outcome_ids,
+                seed_bookmakers,
+                seed_ranks,
+                seed_base_probs,
+            )
+            if post_decoys > 0:
+                await conn.execute(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, reading_count, valid_until)
+                    SELECT
+                        10000 + (idx % 2000),
+                        'kalshi',
+                        0.250000,
+                        0.2400,
+                        0.2600,
+                        $1::timestamptz + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '6 days'),
+                        1,
+                        $1::timestamptz + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '6 days') + interval '2 hours'
+                    FROM generate_series(1, $2) AS idx;
+                    """,
+                    finish_ts + timedelta(minutes=5),
+                    int(post_decoys),
+                )
+            if pre_decoys > 0:
+                await conn.execute(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, captured_at, reading_count, valid_until)
+                    SELECT
+                        20000 + (idx % 1000),
+                        'polymarket',
+                        0.150000,
+                        0.1400,
+                        0.1600,
+                        $1::timestamptz - interval '15 days' + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '4 days'),
+                        1,
+                        $1::timestamptz - interval '15 days' + ((idx::double precision / GREATEST($2, 1)::double precision) * interval '4 days') + interval '2 hours'
+                    FROM generate_series(1, $2) AS idx;
+                    """,
+                    commence,
+                    int(pre_decoys),
+                )
+            await conn.execute(
+                """
+                CREATE INDEX idx_fos_outcome_captured ON futures_odds_snapshots (outcome_id, captured_at);
+                CREATE INDEX ix_futures_odds_snapshots_captured_at ON futures_odds_snapshots (captured_at);
+                CREATE INDEX ix_futures_odds_snapshots_outcome_id ON futures_odds_snapshots (outcome_id);
+                CREATE INDEX ix_fos_outcome_bookmaker ON futures_odds_snapshots (outcome_id, bookmaker);
+                ANALYZE futures_odds_snapshots;
+                """
+            )
+            seed_s = round(time.perf_counter() - t_seed0, 3)
+            total_rows = int(await conn.fetchval("SELECT COUNT(*) FROM futures_odds_snapshots"))
+        finally:
+            await conn.close()
 
-    engine = create_async_engine(sa_url, pool_size=2, max_overflow=0)
-    session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
-    try:
+        engine = create_async_engine(
+            sa_url,
+            pool_size=2,
+            max_overflow=0,
+            connect_args={"server_settings": {"search_path": BENCH_SCHEMA}},
+        )
+        session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
         async def _never_disconnected() -> bool:
             return False
 
@@ -691,7 +739,14 @@ async def run_pg_finished(database_url: str) -> dict:
             "explains": explains,
         }
     finally:
-        await engine.dispose()
+        if engine is not None:
+            await engine.dispose()
+        if schema_created:
+            cleanup_conn = await asyncpg.connect(raw_pg_url)
+            try:
+                await cleanup_conn.execute(f"DROP SCHEMA IF EXISTS {BENCH_SCHEMA} CASCADE")
+            finally:
+                await cleanup_conn.close()
 
 
 def main() -> int:
