@@ -125,7 +125,25 @@ _POWER_4_ALIASES: dict[str, str] = {
 }
 
 _AMBIGUOUS_NON_POWER_4_RE = re.compile(
-    r"\b(?:northwestern state|miami\s+(?:oh|ohio)|california baptist|southern california college)\b"
+    r"\b(?:"
+    r"northwestern state|miami\s+(?:oh|ohio)|california baptist|southern california college"
+    r"|central arkansas|arkansas state|arkansas[-\s]pine bluff"
+    r"|alabama state|alabama a&m|south alabama"
+    r"|florida gulf coast|florida international|florida atlantic|florida a&m|north florida|south florida"
+    r"|georgia state|georgia southern|west georgia"
+    r"|eastern kentucky|western kentucky|northern kentucky|kentucky state"
+    r"|missouri state|southeast missouri|missouri[-\s]st\.?\s*louis|missouri[-\s]kansas city"
+    r"|tennessee state|tennessee tech|east tennessee|middle tennessee|tennessee[-\s]martin"
+    r"|north texas|texas state|texas southern|texas a&m[-\s](?:corpus|commerce)"
+    r"|northern illinois|southern illinois|eastern illinois|western illinois|illinois state"
+    r"|central michigan|eastern michigan|western michigan"
+    r"|indiana state|southern indiana|purdue fort wayne|northern iowa"
+    r"|eastern washington|george washington|oregon state|colorado state|northern colorado"
+    r"|utah state|utah tech|utah valley|southern utah|cal state|cal poly|northern arizona"
+    r"|virginia military|virginia state|north carolina a&t|north carolina central|western carolina"
+    r"|south carolina state|minnesota state|wisconsin[-\s](?:green bay|milwaukee)"
+    r"|maryland eastern shore|loyola maryland|houston christian|sam houston|usc upstate|kansas city"
+    r")\b"
 )
 
 

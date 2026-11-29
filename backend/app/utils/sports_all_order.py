@@ -28,6 +28,7 @@ from collections.abc import Mapping, Set
 from datetime import datetime, timedelta, timezone
 import re
 
+from app.utils.league_classification import is_power_4_team
 from app.utils.sports_first_page_rails import client_deletes_finished_card
 
 #: Upcoming games starting within this window belong to Block 2 ("Starting within 6 hours").
@@ -221,19 +222,126 @@ def _item_score(item: Mapping[str, object]) -> float:
     return 0.0
 
 
-def _live_sort_key(entry: tuple[int, dict]) -> tuple[int, float, int]:
-    """Order live games: in-doubt (< 95%) strictly above decided (>= 95%) and unpriced."""
+_TOP_PRO_SPORT_KEYS: frozenset[str] = frozenset(
+    {
+        "americanfootball_nfl",
+        "basketball_nba",
+    }
+)
+
+_HIGH_PRO_SPORT_KEYS: frozenset[str] = frozenset(
+    {
+        "baseball_mlb",
+        "icehockey_nhl",
+        "basketball_wnba",
+        "mma_mixed_martial_arts",
+        "mma_ufc",
+        "soccer_epl",
+        "soccer_uefa_champs_league",
+        "soccer_fifa_world_cup",
+        "tennis_us_open",
+        "tennis_french_open",
+        "tennis_wimbledon",
+        "tennis_australian_open",
+        "tennis_aus_open",
+        "tennis_atp_aus_open_singles",
+        "tennis_wta_aus_open_singles",
+        "golf_pga",
+        "golf_masters",
+        "golf_masters_tournament_winner",
+        "golf_pga_championship",
+        "golf_pga_championship_winner",
+        "golf_us_open",
+        "golf_us_open_winner",
+        "golf_open",
+        "golf_the_open_championship_winner",
+    }
+)
+
+_COLLEGE_SPORT_KEYS: frozenset[str] = frozenset(
+    {
+        "americanfootball_ncaaf",
+        "basketball_ncaab",
+        "basketball_wncaab",
+    }
+)
+
+
+def size_band_from_score(score: float) -> int:
+    """Quantize a 0..100 entity-size score (#11937) into 10-point size bands."""
+    clamped = min(99.9, max(0.0, float(score)))
+    return int(clamped // 10)
+
+
+def _live_game_size_band(
+    data: Mapping[str, object] | None,
+    *,
+    game_size_scores: Mapping[int, float] | None = None,
+) -> int:
+    """Return the coarse size band for a live game under Ruling 481: A.
+
+    Uses the caller-supplied #11937 size score when available, otherwise falls back
+    to deterministic league/conference tiers so major pro leagues (NFL/NBA ->
+    MLB/NHL/EPL/UCL/Slams/Majors -> top international/Power-4 college/ATP/WTA)
+    strictly outrank small-college and minor leagues among live games.
+    """
+    if not isinstance(data, Mapping):
+        return 1
+    eid = data.get("id")
+    if (
+        game_size_scores is not None
+        and isinstance(eid, int)
+        and not isinstance(eid, bool)
+        and eid in game_size_scores
+    ):
+        return size_band_from_score(game_size_scores[eid])
+
+    key = str(data.get("sport") or "").strip().lower()
+    if key in _TOP_PRO_SPORT_KEYS:
+        return 5
+    if key in _HIGH_PRO_SPORT_KEYS:
+        return 4
+    if key in _COLLEGE_SPORT_KEYS:
+        home = str(data.get("home_team") or "")
+        away = str(data.get("away_team") or "")
+        if is_power_4_team(home) or is_power_4_team(away):
+            return 3
+        return 2
+    if is_sports_all_major_league(key, event_data=data):
+        return 3
+    return 1
+
+
+def _live_sort_key(
+    entry: tuple[int, dict],
+    *,
+    game_size_scores: Mapping[int, float] | None = None,
+) -> tuple[int, int, float, float, int]:
+    """Order live games (Rulings 256: B + 481: A):
+
+    1. In-doubt (< 95%) strictly above decided (>= 95%) and unpriced (256: B).
+    2. Game size band descending (NFL/NBA before MLB/NHL/EPL before college/minor, 481: A).
+    3. Closeness descending (`abs(favorite_prob - 0.50)` ascending, closest first, 481: A).
+    4. Interestingness score descending, then stable input index.
+    """
     idx, item = entry
     data = item.get("data")
     fav = _favorite_probability(data) if isinstance(data, Mapping) else None
     if fav is None:
         # Unpriced live games sort after decided priced games.
         doubt_band = 2
+        closeness = 1.0
     elif fav < DECIDED_FAVORITE_THRESHOLD:
         doubt_band = 0
+        closeness = abs(fav - 0.50)
     else:
         doubt_band = 1
-    return (doubt_band, -_item_score(item), idx)
+        closeness = abs(fav - 0.50)
+    size_band = _live_game_size_band(
+        data if isinstance(data, Mapping) else None,
+        game_size_scores=game_size_scores,
+    )
+    return (doubt_band, -size_band, round(closeness, 6), -_item_score(item), idx)
 
 
 def _interest_sort_key(entry: tuple[int, dict]) -> tuple[float, int]:
@@ -303,8 +411,9 @@ def order_sports_all_feed(
     now: datetime | None = None,
     followed_team_ids: Set[int] | None = None,
     pinned_event_ids: Set[int] | None = None,
+    game_size_scores: Mapping[int, float] | None = None,
 ) -> list[dict]:
-    """Apply Rulings 256: B + 267: A to a Sports ``"All"`` feed item list.
+    """Apply Rulings 256: B, 267: A, and 481: A to a Sports ``"All"`` feed item list.
 
     Never drops items, never mutates input dicts in place, and returns input
     unchanged if empty.
@@ -373,8 +482,8 @@ def order_sports_all_feed(
                 (idx, tagged)
             )
 
-    live_major.sort(key=_live_sort_key)
-    live_minor.sort(key=_live_sort_key)
+    live_major.sort(key=lambda entry: _live_sort_key(entry, game_size_scores=game_size_scores))
+    live_minor.sort(key=lambda entry: _live_sort_key(entry, game_size_scores=game_size_scores))
     imminent_major.sort(key=_interest_sort_key)
     imminent_minor.sort(key=_interest_sort_key)
     recent_finals_major.sort(key=_interest_sort_key)
