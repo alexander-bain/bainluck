@@ -7321,7 +7321,19 @@ async def _resolve_timeline_tournament_fast(
 
     loaded_by_id: dict[int, FuturesMarket] = {}
 
-    def _resolve_from_matched(all_matched_raw: list[FuturesMarket]) -> tuple[dict | None, bool]:
+    def _has_graded_winner_market(mkts: Sequence[FuturesMarket]) -> bool:
+        return any(
+            _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            and any(
+                getattr(o, "is_winner", None) is True
+                for o in (getattr(m, "outcomes", None) or ())
+            )
+            for m in mkts
+        )
+
+    async def _resolve_from_matched(
+        all_matched_raw: list[FuturesMarket],
+    ) -> tuple[dict | None, bool]:
         all_matched = drop_foreign_field_markets([m for m in all_matched_raw if _is_golf_market(m)])
         if not all_matched:
             return None, False
@@ -7352,9 +7364,23 @@ async def _resolve_timeline_tournament_fast(
 
             open_candidates: list[dict] = []
             for tkey, tmkts in grouped.items():
-                entry = _build_graded_tournament(
-                    tkey, tmkts, _schedule_for_tournament(tkey, schedule_by_key)
-                )
+                sched_entry = _schedule_for_tournament(tkey, schedule_by_key)
+                if _has_graded_winner_market(tmkts):
+                    t_rec = time.perf_counter()
+                    tmkts = await _exec_lookup(
+                        "reconcile_winner",
+                        _reconcile_finished_winner_markets_from_readings(
+                            tmkts,
+                            db,
+                            start_date=sched_entry.get("start_date"),
+                            end_date=sched_entry.get("end_date"),
+                        ),
+                    )
+                    active_stmt.clear()
+                    stmt_log.append(
+                        ("reconcile_winner", len(tmkts), (time.perf_counter() - t_rec) * 1000.0)
+                    )
+                entry = _build_graded_tournament(tkey, tmkts, sched_entry)
                 if entry is None:
                     open_only = [m for m in tmkts if getattr(m, "status", "open") == "open"]
                     if open_only:
@@ -7443,9 +7469,18 @@ async def _resolve_timeline_tournament_fast(
 
         key = comp_key or slug
         display_name = TOURNAMENT_DISPLAY_NAMES.get(key, key.replace("_", " ").title())
-        golfers, market_ids_c, market_names_c, market_sources_c = _assemble_completed_winner_field(
-            comp_markets
-        )
+        winner_close_dates = [
+            d
+            for m in comp_markets
+            if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            for d in (
+                _as_utc_date(
+                    getattr(m, "resolution_date", None)
+                    or getattr(m, "settled_at", None)
+                ),
+            )
+            if d is not None
+        ]
         start_date = None
         end_date = None
         venue = None
@@ -7460,24 +7495,83 @@ async def _resolve_timeline_tournament_fast(
                 _clean_slug(ekey.replace("_", " ")),
                 _clean_slug(nd) if nd else "",
             ):
+                sched_end_d = _as_utc_date(event.get("end_date"))
+                if (
+                    winner_close_dates
+                    and sched_end_d is not None
+                    and all(abs((sched_end_d - wd).days) > 21 for wd in winner_close_dates)
+                ):
+                    # Next season's schedule row (e.g. 2027 Masters) cannot override
+                    # a completed 2026 edition's dates or status.
+                    continue
                 start_date = event.get("start_date")
                 end_date = event.get("end_date")
                 venue = event.get("venue") or event.get("course")
                 schedule_status = event.get("status")
                 break
 
+        if _has_graded_winner_market(comp_markets):
+            t_rec = time.perf_counter()
+            comp_markets = await _exec_lookup(
+                "reconcile_winner",
+                _reconcile_finished_winner_markets_from_readings(
+                    comp_markets,
+                    db,
+                    start_date=start_date,
+                    end_date=end_date,
+                ),
+            )
+            active_stmt.clear()
+            stmt_log.append(
+                ("reconcile_winner", len(comp_markets), (time.perf_counter() - t_rec) * 1000.0)
+            )
+
+        golfers, market_ids_c, market_names_c, market_sources_c = _assemble_completed_winner_field(
+            comp_markets
+        )
+
+        graded_start = start_date
+        graded_end = end_date
+        if graded_start is None or graded_end is None:
+            resolved_winners = [
+                m
+                for m in comp_markets
+                if getattr(m, "status", None) == "resolved"
+                and getattr(m, "mutually_exclusive", None)
+                and getattr(m, "market_type", None) in (None, "field")
+                and _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+                and _as_utc_date(getattr(m, "commence_time", None)) is not None
+                and _as_utc_date(
+                    getattr(m, "resolution_date", None)
+                    or getattr(m, "settled_at", None)
+                )
+                is not None
+            ]
+            if resolved_winners:
+                latest_m = max(
+                    resolved_winners,
+                    key=lambda m: _as_utc_date(
+                        getattr(m, "resolution_date", None)
+                        or getattr(m, "settled_at", None)
+                    ),
+                )
+                graded_start = _as_utc_date(latest_m.commence_time)
+                graded_end = _as_utc_date(
+                    latest_m.resolution_date or latest_m.settled_at
+                )
+
         graded = _build_graded_tournament(
-            key, comp_markets, {"start_date": start_date, "end_date": end_date}
+            key, comp_markets, {"start_date": graded_start, "end_date": graded_end}
         )
         if graded:
             return (
                 {
                     **graded,
                     "slug": slug,
-                    "start_date": start_date,
-                    "end_date": end_date,
+                    "start_date": start_date or graded.get("start_date"),
+                    "end_date": end_date or graded.get("end_date"),
                     "venue": venue,
-                    "resolution_date": end_date,
+                    "resolution_date": end_date or graded.get("resolution_date"),
                 },
                 True,
             )
@@ -7583,7 +7677,7 @@ async def _resolve_timeline_tournament_fast(
             for m in loaded_w:
                 loaded_by_id[m.id] = m
             winner_raw = [loaded_by_id[mid] for mid in winner_ids if mid in loaded_by_id]
-            tourn, from_comp = _resolve_from_matched(winner_raw)
+            tourn, from_comp = await _resolve_from_matched(winner_raw)
             if tourn is not None:
                 return tourn, dict(loaded_by_id), from_comp
 
@@ -7604,7 +7698,7 @@ async def _resolve_timeline_tournament_fast(
             for m in loaded_fb:
                 loaded_by_id[m.id] = m
             combined_raw = [loaded_by_id[mid] for mid in matched_ids_ordered if mid in loaded_by_id]
-            tourn, from_comp = _resolve_from_matched(combined_raw)
+            tourn, from_comp = await _resolve_from_matched(combined_raw)
             return tourn, dict(loaded_by_id), from_comp
 
         return None, dict(loaded_by_id), False
