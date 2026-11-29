@@ -27,11 +27,16 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.routes import golf as golf_route  # noqa: E402
 from app.utils.golf_blended_timeline import (  # noqa: E402
+    GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+    GOLF_TIMELINE_PROBE_BUCKET_CHUNK,
     ClosedBucketEntry,
     SnapshotReading,
     build_golf_blended_timeline,
     detach_winner_market,
     history_fetch_floor,
+    pick_anchor_eval_times,
+    plan_probe_eval_times,
+    select_drawn_outcome_ids,
 )
 
 
@@ -468,7 +473,7 @@ async def run_pg_finished(
                     yes_bid NUMERIC(5,4) NULL,
                     yes_ask NUMERIC(5,4) NULL,
                     last_price NUMERIC(5,4) NULL,
-                    captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    captured_at TIMESTAMPTZ NULL DEFAULT now(),
                     reading_count INTEGER NOT NULL DEFAULT 1,
                     valid_until TIMESTAMPTZ NULL
                 );
@@ -575,9 +580,9 @@ async def run_pg_finished(
                 CREATE INDEX ix_futures_odds_snapshots_captured_at ON futures_odds_snapshots (captured_at);
                 CREATE INDEX ix_futures_odds_snapshots_outcome_id ON futures_odds_snapshots (outcome_id);
                 CREATE INDEX ix_fos_outcome_bookmaker ON futures_odds_snapshots (outcome_id, bookmaker);
-                ANALYZE futures_odds_snapshots;
                 """
             )
+            await conn.execute("VACUUM ANALYZE futures_odds_snapshots")
             seed_s = round(time.perf_counter() - t_seed0, 3)
             total_rows = int(await conn.fetchval("SELECT COUNT(*) FROM futures_odds_snapshots"))
         finally:
@@ -593,12 +598,22 @@ async def run_pg_finished(
         async def _never_disconnected() -> bool:
             return False
 
+        golfers_list = list(current_entry.get("_all_golfers") or current_entry.get("golfers") or [])
+        drawn_ids, rest_ids = select_drawn_outcome_ids(
+            detached,
+            golfers_list,
+            top=20,
+            match_key_fn=golf_route._match_key,
+            is_team_side_fn=golf_route.is_team_side_name,
+            canonical_team_fn=golf_route.canonical_team_side_name,
+            is_prop_outcome_fn=golf_route.is_prop_outcome,
+        )
+
         async with session_factory() as db:
-            # 1. EXPLAIN (ANALYZE, BUFFERS) on all index-bound queries
             from sqlalchemy import text
 
             window_floor = finish_ts - timedelta(days=90)
-            cutoff, _ah, play_start, play_boundary, pre_step, _us = resolve_timeline_window_bounds(
+            cutoff, _ah, play_start, play_boundary, pre_step, unstarted_step = resolve_timeline_window_bounds(
                 commence - timedelta(days=10),
                 finish_ts,
                 hours=168,
@@ -608,48 +623,112 @@ async def run_pg_finished(
                 max_buckets=GOLF_TIMELINE_MAX_BUCKETS,
                 pre_tee_max_buckets=GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
             )
+            pre_eval_ats, play_eval_ats = plan_probe_eval_times(
+                cutoff,
+                finish_ts,
+                play_start=play_start,
+                play_boundary=play_boundary,
+                pre_step=pre_step,
+                unstarted_step=unstarted_step,
+                max_buckets=GOLF_TIMELINE_MAX_BUCKETS,
+                first_snap_at=commence - timedelta(days=10),
+            )
+            all_eval_ats = [*pre_eval_ats, *play_eval_ats]
+            anchor_eval_ats_ex = pick_anchor_eval_times(
+                all_eval_ats,
+                play_start=play_start,
+                count=GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+            )
+            min_fresh_floor = cutoff - golf_route.PREGAME_READING_MAX_AGE
             explain_specs = [
-                ("Q1_latest", golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": outcome_ids}),
+                ("Q1_latest", golf_route._TIMELINE_LATEST_SQL.text, {"outcome_ids": drawn_ids}),
                 (
                     "Q2_first",
                     golf_route._TIMELINE_FIRST_SQL.text,
-                    {"outcome_ids": outcome_ids, "window_floor": window_floor, "read_anchor": finish_ts},
-                ),
-                (
-                    "Q3_carry_in",
-                    golf_route._TIMELINE_CARRY_IN_SQL.text,
-                    {"outcome_ids": outcome_ids, "cutoff": cutoff, "carry_in_floor": cutoff - timedelta(hours=48)},
-                ),
-                (
-                    "Q4a_pre_tee",
-                    golf_route._TIMELINE_BUCKETED_LT_SQL.text,
-                    {
-                        "outcome_ids": outcome_ids,
-                        "win_start": cutoff,
-                        "win_end": play_boundary,
-                        "step_s": int(pre_step),
-                        "max_rows": 350000,
-                    },
-                ),
-                (
-                    "Q4b_play",
-                    golf_route._TIMELINE_BUCKETED_LE_SQL.text,
-                    {
-                        "outcome_ids": outcome_ids,
-                        "win_start": play_start,
-                        "win_end": finish_ts,
-                        "step_s": 900,
-                        "max_rows": 350000,
-                    },
+                    {"outcome_ids": drawn_ids, "window_floor": window_floor, "read_anchor": finish_ts},
                 ),
             ]
+            if pre_eval_ats:
+                explain_specs.append((
+                    "Q3_probe_pre",
+                    golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
+                    {
+                        "outcome_ids": drawn_ids,
+                        "eval_ats": pre_eval_ats[:GOLF_TIMELINE_PROBE_BUCKET_CHUNK],
+                        "min_fresh_floor": min_fresh_floor,
+                        "max_rows": 350000,
+                    },
+                ))
+            if play_eval_ats:
+                explain_specs.append((
+                    "Q3_probe_play_1",
+                    golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
+                    {
+                        "outcome_ids": drawn_ids,
+                        "eval_ats": play_eval_ats[:GOLF_TIMELINE_PROBE_BUCKET_CHUNK],
+                        "min_fresh_floor": min_fresh_floor,
+                        "max_rows": 350000,
+                    },
+                ))
+            if anchor_eval_ats_ex and rest_ids:
+                explain_specs.append((
+                    "Q4_probe_anchors",
+                    golf_route._TIMELINE_PROBE_BUCKETS_SQL.text,
+                    {
+                        "outcome_ids": rest_ids,
+                        "eval_ats": anchor_eval_ats_ex,
+                        "min_fresh_floor": anchor_eval_ats_ex[0] - golf_route.PREGAME_READING_MAX_AGE,
+                        "max_rows": 350000,
+                    },
+                ))
             explains: dict[str, list[str]] = {}
             for name, sql_str, params in explain_specs:
                 rows = (await db.execute(text(f"EXPLAIN (ANALYZE, BUFFERS) {sql_str}"), params)).all()
                 explains[name] = [r[0] for r in rows]
 
         async with session_factory() as db:
-            evaluator = golf_route.prepare_golf_timeline_evaluator("synthetic_finished", detached)
+            stmt_log_oracle: list[tuple[str, int | str, float]] = []
+            t0_or = time.perf_counter()
+            readings_or, pg_first_or = await golf_route._load_golf_timeline_snapshots_pg(
+                db,
+                outcome_ids=outcome_ids,
+                now=now,
+                is_completed=True,
+                hours=168,
+                full_range=True,
+                commence_dt=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                deadline_mono=time.monotonic() + 30.0,
+                is_disconnected=_never_disconnected,
+                stmt_log=stmt_log_oracle,
+            )
+            t_sql_oracle = time.perf_counter() - t0_or
+            t_py0_or = time.perf_counter()
+            evaluator_or = golf_route.prepare_golf_timeline_evaluator("synthetic_finished", detached)
+            payload_oracle = build_golf_blended_timeline(
+                "synthetic_finished",
+                detached,
+                current_entry,
+                readings_or,
+                evaluate_bucket=evaluator_or,
+                match_key_fn=golf_route._match_key,
+                top=20,
+                hours=168,
+                full_range=True,
+                commence_time=commence,
+                is_live=False,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                closed_bucket_cache=None,
+                now=now,
+                window_first_snap_at=pg_first_or,
+            )
+            t_py_oracle = time.perf_counter() - t_py0_or
+
+        async with session_factory() as db:
+            stmt_log_drawn: list[tuple[str, int | str, float]] = []
+            anchor_eval_ats: list[datetime] = []
+            anchor_readings: list[SnapshotReading] = []
             stats: dict[str, int] = {}
             t0 = time.perf_counter()
             readings, pg_first_ts = await golf_route._load_golf_timeline_snapshots_pg(
@@ -664,9 +743,29 @@ async def run_pg_finished(
                 max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
                 deadline_mono=time.monotonic() + 10.0,
                 is_disconnected=_never_disconnected,
+                drawn_outcome_ids=drawn_ids,
+                anchor_rest_outcome_ids=rest_ids,
+                stmt_log=stmt_log_drawn,
+                anchor_eval_ats_out=anchor_eval_ats,
+                anchor_readings_out=anchor_readings,
             )
             t_sql = time.perf_counter() - t0
             t_py0 = time.perf_counter()
+            anchors = golf_route.compute_golf_anchor_summaries(
+                "synthetic_finished",
+                detached,
+                anchor_eval_ats,
+                readings,
+                anchor_readings,
+                drawn_ids,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+            )
+            evaluator = golf_route.prepare_golf_timeline_evaluator(
+                "synthetic_finished",
+                detached,
+                anchor_summaries=anchors,
+                drawn_outcome_ids=drawn_ids,
+            )
             payload = build_golf_blended_timeline(
                 "synthetic_finished",
                 detached,
@@ -674,7 +773,7 @@ async def run_pg_finished(
                 readings,
                 evaluate_bucket=evaluator,
                 match_key_fn=golf_route._match_key,
-                top=10,
+                top=20,
                 hours=168,
                 full_range=True,
                 commence_time=commence,
@@ -684,11 +783,14 @@ async def run_pg_finished(
                 build_stats=stats,
                 now=now,
                 window_first_snap_at=pg_first_ts,
+                pass_eval_at=True,
             )
             t_py = time.perf_counter() - t_py0
 
-        # Separate memory pass so tracemalloc allocation hooks don't inflate the 10s wall-clock timing
+        # Separate memory pass so tracemalloc allocation hooks don't inflate the wall-clock timing
         async with session_factory() as db:
+            mem_anchors_at: list[datetime] = []
+            mem_anchors_rd: list[SnapshotReading] = []
             tracemalloc.start()
             readings_mem, pg_first_mem = await golf_route._load_golf_timeline_snapshots_pg(
                 db,
@@ -702,15 +804,34 @@ async def run_pg_finished(
                 max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
                 deadline_mono=time.monotonic() + 60.0,
                 is_disconnected=_never_disconnected,
+                drawn_outcome_ids=drawn_ids,
+                anchor_rest_outcome_ids=rest_ids,
+                anchor_eval_ats_out=mem_anchors_at,
+                anchor_readings_out=mem_anchors_rd,
+            )
+            anchors_mem = golf_route.compute_golf_anchor_summaries(
+                "synthetic_finished",
+                detached,
+                mem_anchors_at,
+                readings_mem,
+                mem_anchors_rd,
+                drawn_ids,
+                max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+            )
+            evaluator_mem = golf_route.prepare_golf_timeline_evaluator(
+                "synthetic_finished",
+                detached,
+                anchor_summaries=anchors_mem,
+                drawn_outcome_ids=drawn_ids,
             )
             build_golf_blended_timeline(
                 "synthetic_finished",
                 detached,
                 current_entry,
                 readings_mem,
-                evaluate_bucket=evaluator,
+                evaluate_bucket=evaluator_mem,
                 match_key_fn=golf_route._match_key,
-                top=10,
+                top=20,
                 hours=168,
                 full_range=True,
                 commence_time=commence,
@@ -719,23 +840,72 @@ async def run_pg_finished(
                 closed_bucket_cache=None,
                 now=now,
                 window_first_snap_at=pg_first_mem,
+                pass_eval_at=True,
             )
             _, peak_bytes = tracemalloc.get_traced_memory()
             tracemalloc.stop()
 
+        oracle_by_ts = {pt["timestamp"]: pt["outcomes"] for pt in payload_oracle["timeline"]}
+        drawn_by_ts = {pt["timestamp"]: pt["outcomes"] for pt in payload["timeline"]}
+        max_abs_delta = 0.0
+        max_delta_key = ""
+        for ts, om_or in oracle_by_ts.items():
+            om_dr = drawn_by_ts.get(ts) or {}
+            for k in set(om_or) | set(om_dr):
+                d = abs(float(om_or.get(k, 0.0)) - float(om_dr.get(k, 0.0)))
+                if d > max_abs_delta:
+                    max_abs_delta = d
+                    max_delta_key = f"{ts}:{k}"
+
+        right_edge_delta = 0.0
+        if payload_oracle["timeline"] and payload["timeline"]:
+            last_or = payload_oracle["timeline"][-1]["outcomes"]
+            last_dr = payload["timeline"][-1]["outcomes"]
+            right_edge_delta = max(
+                (abs(float(last_or.get(k, 0.0)) - float(last_dr.get(k, 0.0))) for k in set(last_or) | set(last_dr)),
+                default=0.0,
+            )
+
+        index_only_ok = {}
+        for qname, plan in explains.items():
+            plan_text = "\n".join(plan)
+            if qname == "Q2_first":
+                index_only_ok[qname] = "Index Only Scan using idx_fos_outcome_captured" in plan_text
+            else:
+                index_only_ok[qname] = "Index Only Scan Backward using idx_fos_outcome_captured" in plan_text
+        no_captured_at_scan = {
+            qname: "ix_futures_odds_snapshots_captured_at" not in "\n".join(plan)
+            for qname, plan in explains.items()
+        }
+
         return {
-            "case": "pg_finished_156_golfers_3_sources_6d_stale",
+            "case": "pg_finished_156_golfers_3_sources_drawn_20_6d_stale",
             "seed_seconds": seed_s,
             "rows_total_in_table": total_rows,
-            "sql_bucketed_rows_returned": len(readings),
-            "timeline_points": len(payload["timeline"]),
+            "drawn_outcomes": len(drawn_ids),
+            "eligible_outcomes": len(outcome_ids),
+            "anchor_eval_count": len(anchor_eval_ats),
+            "anchor_rows_returned": len(anchor_readings),
+            "sql_drawn_rows_returned": len(readings),
+            "timeline_points_oracle": len(payload_oracle["timeline"]),
+            "timeline_points_drawn": len(payload["timeline"]),
             "bucket_seconds": payload["bucket_seconds"],
             "evaluated_buckets": stats.get("evaluated", 0),
             "reused_buckets": stats.get("reused", 0),
+            "oracle_sql_seconds": round(t_sql_oracle, 4),
+            "oracle_python_seconds": round(t_py_oracle, 4),
+            "oracle_total_seconds": round(t_sql_oracle + t_py_oracle, 4),
             "sql_seconds": round(t_sql, 4),
             "python_seconds": round(t_py, 4),
             "total_seconds": round(t_sql + t_py, 4),
+            "max_abs_delta": round(max_abs_delta, 6),
+            "max_delta_key": max_delta_key,
+            "right_edge_delta": round(right_edge_delta, 6),
+            "stmts_drawn": golf_route._format_stmt_log(stmt_log_drawn)[1],
+            "stmts_oracle": golf_route._format_stmt_log(stmt_log_oracle)[1],
             "peak_tracemalloc_mb": round(peak_bytes / (1024 * 1024), 2),
+            "index_only_backward_ok": index_only_ok,
+            "no_captured_at_scan": no_captured_at_scan,
             "explains": explains,
         }
     finally:

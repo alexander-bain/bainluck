@@ -57,6 +57,9 @@ GOLF_TIMELINE_BUILD_BUDGET_S = 10.0
 GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS = 5000
 GOLF_TIMELINE_COALESCE_WAIT_S = 8.0
 GOLF_TIMELINE_MAX_SQL_ROWS = 350_000
+GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT = 45
+GOLF_TIMELINE_PROBE_BUCKET_CHUNK = 192
+GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT = 6
 
 GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v3:"
 GOLF_TIMELINE_CACHE_TTL_LIVE_S = 120
@@ -539,6 +542,219 @@ def resolve_timeline_window_bounds(
     return cutoff, actual_hours, play_start, play_boundary, pre_step, unstarted_step
 
 
+def plan_probe_eval_times(
+    cutoff: datetime,
+    read_anchor: datetime,
+    *,
+    play_start: datetime | None,
+    play_boundary: datetime | None,
+    pre_step: int,
+    unstarted_step: int,
+    max_buckets: int = GOLF_TIMELINE_MAX_BUCKETS,
+    first_snap_at: datetime | None = None,
+) -> tuple[list[datetime], list[datetime]]:
+    """Build sorted ``(pre_eval_ats, play_eval_ats)`` bucket-close timestamps.
+
+    Each returned instant is passed to the ``captured_at < eval_at`` index probe
+    so PostgreSQL reads at most one snapshot per ``(outcome_id, bucket)`` instead
+    of scanning every raw snapshot in a dense interval.
+    """
+    cutoff_utc = _ensure_utc(cutoff)
+    anchor_utc = _ensure_utc(read_anchor)
+    if cutoff_utc > anchor_utc:
+        return [], []
+
+    eff_start = cutoff_utc
+    if first_snap_at is not None:
+        first_utc = _ensure_utc(first_snap_at)
+        if cutoff_utc <= first_utc <= anchor_utc:
+            eff_start = max(cutoff_utc, first_utc)
+
+    end_guard = anchor_utc + timedelta(microseconds=1)
+    if play_start is None:
+        step = max(60, int(unstarted_step))
+        start_bk = (int(eff_start.timestamp()) // step) * step
+        end_bk = (int(anchor_utc.timestamp()) // step) * step
+        bks = list(range(start_bk, end_bk + 1, step))
+        if max_buckets > 0 and len(bks) > max_buckets:
+            bks = bks[-max_buckets:]
+        eval_ats = sorted(
+            {
+                min(datetime.fromtimestamp(bk + step, tz=timezone.utc), end_guard)
+                for bk in bks
+            }
+        )
+        return eval_ats, []
+
+    play_utc = _ensure_utc(play_start)
+    bound_utc = (
+        _ensure_utc(play_boundary)
+        if play_boundary is not None
+        else datetime.fromtimestamp(
+            (int(play_utc.timestamp()) // GOLF_TIMELINE_PLAY_BUCKET_SECONDS)
+            * GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
+            tz=timezone.utc,
+        )
+    )
+
+    pre_set: set[datetime] = set()
+    if eff_start < play_utc and anchor_utc >= eff_start:
+        pstep = max(60, int(pre_step))
+        pre_end = min(play_utc, end_guard)
+        start_bk = (int(eff_start.timestamp()) // pstep) * pstep
+        last_pre_ts = int((min(play_utc - timedelta(microseconds=1), anchor_utc)).timestamp())
+        end_bk = (last_pre_ts // pstep) * pstep
+        for bk in range(start_bk, end_bk + 1, pstep):
+            eval_raw = datetime.fromtimestamp(bk + pstep, tz=timezone.utc)
+            if eff_start < bound_utc < pre_end and eval_raw > bound_utc:
+                pre_set.add(bound_utc)
+            e_at = min(eval_raw, pre_end)
+            if e_at > eff_start:
+                pre_set.add(e_at)
+        if eff_start < bound_utc < pre_end:
+            pre_set.add(bound_utc)
+        pre_set.add(pre_end)
+
+    play_set: set[datetime] = set()
+    if anchor_utc >= play_utc:
+        play_eff_start = max(eff_start, play_utc)
+        start_bk = (
+            int(play_eff_start.timestamp()) // GOLF_TIMELINE_PLAY_BUCKET_SECONDS
+        ) * GOLF_TIMELINE_PLAY_BUCKET_SECONDS
+        end_bk = (
+            int(anchor_utc.timestamp()) // GOLF_TIMELINE_PLAY_BUCKET_SECONDS
+        ) * GOLF_TIMELINE_PLAY_BUCKET_SECONDS
+        for bk in range(start_bk, end_bk + 1, GOLF_TIMELINE_PLAY_BUCKET_SECONDS):
+            e_at = min(
+                datetime.fromtimestamp(
+                    bk + GOLF_TIMELINE_PLAY_BUCKET_SECONDS, tz=timezone.utc
+                ),
+                end_guard,
+            )
+            if e_at > eff_start:
+                play_set.add(e_at)
+
+    return sorted(pre_set), sorted(play_set)
+
+
+def pick_anchor_eval_times(
+    eval_ats: Sequence[datetime],
+    *,
+    play_start: datetime | None = None,
+    count: int = GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+) -> list[datetime]:
+    """Select evenly spaced anchor instants keeping first, play_start, and last."""
+    ordered = sorted({_ensure_utc(dt) for dt in eval_ats})
+    if not ordered or count <= 0:
+        return []
+    if len(ordered) <= count:
+        return ordered
+
+    chosen_idx: set[int] = {0, len(ordered) - 1}
+    if play_start is not None:
+        ps = _ensure_utc(play_start)
+        play_idx = next((i for i, dt in enumerate(ordered) if dt >= ps), None)
+        if play_idx is not None and len(chosen_idx) < count:
+            chosen_idx.add(play_idx)
+
+    if count > len(chosen_idx):
+        slots = count - len(chosen_idx)
+        for step in range(1, slots + 1):
+            idx = round(step * (len(ordered) - 1) / (slots + 1))
+            chosen_idx.add(idx)
+
+    while len(chosen_idx) < count and len(chosen_idx) < len(ordered):
+        for idx in range(1, len(ordered) - 1):
+            if idx not in chosen_idx:
+                chosen_idx.add(idx)
+                break
+
+    return [ordered[i] for i in sorted(chosen_idx)]
+
+
+def select_drawn_outcome_ids(
+    markets: Sequence[DetachedMarket | Any],
+    current_golfers: Sequence[Mapping[str, Any]],
+    top: int,
+    *,
+    match_key_fn: Callable[[str], str],
+    is_team_side_fn: Callable[[str], bool] | None = None,
+    canonical_team_fn: Callable[[str], str] | None = None,
+    is_prop_outcome_fn: Callable[[str], bool] | None = None,
+) -> tuple[list[int], list[int]]:
+    """Split market outcomes into ``(drawn_ids, rest_ids)`` for index probing.
+
+    Includes every outcome matching ``current_golfers[:top]`` (including
+    abbreviated ``F. Lastname`` forms) plus explicit overflow outcomes so full
+    top-N lines and overflows come straight from index probes.
+    """
+    top_slice = list(current_golfers)[: max(1, int(top))]
+    exact_keys: set[str] = set()
+    top_initial_rest: set[tuple[str, str]] = set()
+    top_abbrev_rest: set[tuple[str, str]] = set()
+    team_keys: set[str] = set()
+    for g in top_slice:
+        name = str(g.get("name") or "").strip()
+        if not name:
+            continue
+        mk = match_key_fn(name)
+        if mk:
+            exact_keys.add(mk)
+            parts = mk.split()
+            if len(parts) >= 2 and parts[0]:
+                rest = " ".join(parts[1:])
+                top_initial_rest.add((parts[0][0], rest))
+                if len(parts[0]) == 1 and parts[0].isalpha():
+                    top_abbrev_rest.add((parts[0], rest))
+        if is_team_side_fn is not None and canonical_team_fn is not None and is_team_side_fn(name):
+            team_keys.add(canonical_team_fn(name))
+
+    drawn_set: set[int] = set()
+    rest_set: set[int] = set()
+    for m in markets:
+        include_overflow = getattr(m, "mutually_exclusive", None) is True
+        for o in (getattr(m, "outcomes", None) or ()):
+            oid = int(o.id)
+            raw_name = str(getattr(o, "name", "") or "").strip()
+            low = raw_name.lower()
+            is_overflow = low in ("tie", "field", "other", "the field")
+            if is_overflow:
+                if include_overflow:
+                    drawn_set.add(oid)
+                continue
+            team_side = bool(is_team_side_fn is not None and is_team_side_fn(raw_name))
+            if is_prop_outcome_fn is not None and is_prop_outcome_fn(raw_name) and not team_side:
+                rest_set.add(oid)
+                continue
+
+            matched = False
+            if not exact_keys and not team_keys:
+                matched = True
+            elif team_side and canonical_team_fn is not None:
+                matched = canonical_team_fn(raw_name) in team_keys
+            else:
+                mk = match_key_fn(raw_name)
+                if mk:
+                    if mk in exact_keys:
+                        matched = True
+                    else:
+                        parts = mk.split()
+                        if len(parts) >= 2 and parts[0]:
+                            rest = " ".join(parts[1:])
+                            if len(parts[0]) == 1 and parts[0].isalpha() and (parts[0], rest) in top_initial_rest:
+                                matched = True
+                            elif (parts[0][0], rest) in top_abbrev_rest:
+                                matched = True
+
+            if matched:
+                drawn_set.add(oid)
+            else:
+                rest_set.add(oid)
+
+    rest_set.difference_update(drawn_set)
+    return sorted(drawn_set), sorted(rest_set)
+
+
 def _plan_eval_points(
     window_snaps: Sequence[SnapshotReading],
     *,
@@ -616,7 +832,7 @@ def build_golf_blended_timeline(
     *,
     build_entry: Callable[[str, list, dict], dict | None] | None = None,
     evaluate_bucket: Callable[
-        [Mapping[int, tuple[float | None, float | None, float | None]], bool],
+        ...,
         tuple[tuple[tuple[str, float], ...] | None, float, int],
     ]
     | None = None,
@@ -636,6 +852,7 @@ def build_golf_blended_timeline(
     cancel_event: threading.Event | None = None,
     deadline_monotonic: float | None = None,
     window_first_snap_at: datetime | None = None,
+    pass_eval_at: bool = False,
 ) -> dict:
     """Build a ``ProbabilityTimelineResponse``-shaped blended golf history.
 
@@ -778,17 +995,22 @@ def build_golf_blended_timeline(
             sig = _snaps_signature(snaps_as_of)
             cache_slot = (int(bucket_at.timestamp()), int(eval_at.timestamp()))
             cached = closed_bucket_cache.get(cache_slot) if closed_bucket_cache is not None else None
-            if cached is not None and cached[0] == sig:
+            if not pass_eval_at and cached is not None and cached[0] == sig:
                 pairs, overflow, hist_count = cached[1], cached[2], cached[3]
                 reused_count += 1
-            elif prev_sig is not None and sig == prev_sig:
+            elif not pass_eval_at and prev_sig is not None and sig == prev_sig:
                 pairs, overflow, hist_count = prev_pairs, prev_overflow, prev_hist_count
                 reused_count += 1
             else:
                 if evaluate_bucket is not None:
-                    pairs, overflow, hist_count = evaluate_bucket(
-                        snaps_as_of, current_normalized
-                    )
+                    if pass_eval_at:
+                        pairs, overflow, hist_count = evaluate_bucket(
+                            snaps_as_of, current_normalized, eval_at
+                        )
+                    else:
+                        pairs, overflow, hist_count = evaluate_bucket(
+                            snaps_as_of, current_normalized
+                        )
                 else:
                     assert build_entry is not None and market_list is not None
                     hist_entry = build_entry(tourn_key, market_list, snaps_as_of)
@@ -803,7 +1025,7 @@ def build_golf_blended_timeline(
             prev_pairs = pairs
             prev_overflow = overflow
             prev_hist_count = hist_count
-            if closed_bucket_cache is not None and eval_at <= ref_now:
+            if not pass_eval_at and closed_bucket_cache is not None and eval_at <= ref_now:
                 closed_bucket_cache[cache_slot] = (sig, pairs, overflow, hist_count)
 
             if pairs is None:
