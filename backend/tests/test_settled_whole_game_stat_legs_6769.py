@@ -359,15 +359,13 @@ async def test_an_initialled_players_out_of_band_leg_is_not_deleted(
 async def test_a_one_word_team_subject_is_served_beside_its_two_word_sibling(
     finished, leg, won
 ):
-    """`"New Orleans: 250+"` is served today and `"Detroit: 250+"` is not — the
-    only difference is how many words the city has."""
+    """`"New Orleans: 250+"` and `"Detroit: 250+"` both come from `"Team Total Yards"`
+    and are served together in `other[]`, graded, never in `team_totals[]` or `player_props[]`."""
     served = _where(finished, TTY_NAME, leg)
-    assert set(served) == {"player_props"}
-    row = served["player_props"]
+    assert set(served) == {"other"}
+    row = served["other"]
     assert row["_market_id"] == 703
     assert row["is_winner"] is won
-    # A team is not on a roster: the enrichment must not pin it to a side it
-    # guessed, which is the orientation half of the misfiling above.
     assert row.get("player_team") is None
 
 
@@ -445,11 +443,9 @@ async def test_the_other_class_keeps_its_existing_destination(finished):
 
 async def test_a_live_initialled_leg_is_a_prop_with_its_live_price(live):
     # Typed NFL props use one fixture family name before AND after grading.
-    # The untyped team subject below stays unchanged.
     for market_name, leg in (
         (RUSH_SERVED_NAME, INITIALLED_IN_BAND_WON),
         (PASS_SERVED_NAME, INITIALLED_OUT_OF_BAND_WON),
-        (TTY_NAME, TEAM_SUBJECT_WON),
     ):
         served = _where(live, market_name, leg)
         assert set(served) == {"player_props"}, (market_name, leg, served)
@@ -457,6 +453,17 @@ async def test_a_live_initialled_leg_is_a_prop_with_its_live_price(live):
         assert row["over_probability"] == 0.55
         # A live payload carries none of the settled-grade keys (#190 contract).
         assert "is_winner" not in row and "hit" not in row
+
+    # Team Total Yards is a team stat line and lives in `other[]` with its live price.
+    team_served = _where(live, TTY_NAME, TEAM_SUBJECT_WON)
+    assert set(team_served) == {"other"}, team_served
+    team_row = team_served["other"]
+    assert team_row["probability"] == 0.55
+    assert (
+        team_row["is_winner"] is None
+        and team_row["resolution_source"] is None
+        and "hit" not in team_row
+    )
 
 
 async def test_a_live_out_of_band_total_is_dropped_exactly_as_before(live):

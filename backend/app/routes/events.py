@@ -23113,6 +23113,43 @@ def _is_team_stat_market(name: str) -> bool:
     ))
 
 
+_TEAM_POINTS_TOTAL_SUFFIX_RE = re.compile(
+    r"^(?:team\s+total(?:\s+points)?|team\s+points|team\s+score)(?:\s*[:(\-–—]|\s+o/u\b|\s*$)",
+    re.IGNORECASE,
+)
+_DST_MARKET_RE = re.compile(r"\bD/ST\b", re.IGNORECASE)
+_DST_STAT_OUTCOME_RE = re.compile(r"\bD/ST\s*:\s*\S+", re.IGNORECASE)
+
+
+def _is_team_stat_line(
+    market_name: str,
+    outcome_name: Optional[str] = None,
+) -> bool:
+    """True for team stat lines or defense-owned lines that stay out of ``player_props[]``.
+
+    Covers ``<matchup>: Team <stat>`` markets (e.g. ``Team Field Goals``) while
+    excluding genuine team points totals (``Team Total``, ``Team Points``,
+    ``Team Score``), and D/ST lines only when the market itself names ``D/ST``
+    or the outcome is a D/ST stat line (``D/ST: <threshold>``) — never a bare
+    defense contender inside a one-winner field like ``1st Touchdown``.
+    """
+    name = market_name or ""
+    after_sep: Optional[str] = None
+    if ":" in name:
+        after_sep = name.split(":", 1)[1].strip()
+    else:
+        dash_match = re.search(r"\s[-–—]\s*(.+)$", name)
+        if dash_match:
+            after_sep = dash_match.group(1).strip()
+    if after_sep and after_sep.lower().startswith("team ") and not _TEAM_POINTS_TOTAL_SUFFIX_RE.match(after_sep):
+        return True
+    if _DST_MARKET_RE.search(name):
+        return True
+    if outcome_name and _DST_STAT_OUTCOME_RE.search(outcome_name):
+        return True
+    return False
+
+
 #: A SCORING RACE: which side reaches a score first, or neither (#5133 defect A).
 #:
 #: Kalshi ships six per NFL game — `KXNFLRACE-26SEP09NESEA-{7,10,14,21,28,35}`,
@@ -28462,6 +28499,42 @@ async def _build_game_markets(
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
 
+    def _append_other_market(
+        market,
+        o,
+        prob: Optional[float],
+        *,
+        market_name: Optional[str] = None,
+        other_market_type: Optional[str] = None,
+        preserve_zero_prob: bool = False,
+    ) -> None:
+        om_op = _trusted_opening_prob(o)
+        om_opening = (
+            round(om_op, 4)
+            if om_op is not None
+            else None
+        )
+        om_pm, om_pm_src = _resolve_pregame_mark_with_source(
+            market, o, True, False, om_opening, event.commence_time,
+        )
+        other_markets.append({
+            "market_name": market_name if market_name is not None else market.name,
+            "outcome_name": o.name,
+            "observed_at": _observed(o),
+            "contributor_outcome_ids": [o.id],
+            "probability": (
+                round(prob, 4)
+                if (prob is not None if preserve_zero_prob else prob)
+                else None
+            ),
+            "pregame_mark": om_pm,
+            "pregame_mark_source": om_pm_src,
+            "source": market.source,
+            **_settled_grade_fields(market, o, **_grade_ctx),
+            **({"market_type": other_market_type} if other_market_type else {}),
+            "_market_id": market.id,
+        })
+
     for market in markets:
         market_outcomes = outcomes_by_market.get(market.id, [])
 
@@ -28756,6 +28829,9 @@ async def _build_game_markets(
                     # price) — its grade path is `_grade_settled_prop`, not this.
                     if prob is None:
                         continue
+                    if _is_team_stat_line(market.name, o.name):
+                        _append_other_market(market, o, prob, preserve_zero_prob=True)
+                        continue
                     _tt_op = _trusted_opening_prob(o)
                     tt_opening_over = (
                         round(_tt_op if is_over or not is_under else 1.0 - _tt_op, 4)
@@ -28919,6 +28995,9 @@ async def _build_game_markets(
                     threshold = market_threshold
                 prob = float(o.current_probability) if o.current_probability is not None else None
                 if prob is None:
+                    continue
+                if _is_team_stat_line(market.name, o.name):
+                    _append_other_market(market, o, prob, preserve_zero_prob=True)
                     continue
                 pp_name_lower = o.name.lower().strip()
                 is_over = (
@@ -29151,7 +29230,7 @@ async def _build_game_markets(
                     continue
                 # Check if outcome looks like a player prop: "PlayerName: N+"
                 if prob is not None and _PLAYER_OUTCOME_RE.match(o.name):
-                    threshold = _extract_threshold(o.name)
+                    threshold = None if _is_team_stat_line(market.name, o.name) else _extract_threshold(o.name)
                     if threshold is not None:
                         name_lower = o.name.lower().strip()
                         is_over = (
@@ -29208,6 +29287,7 @@ async def _build_game_markets(
                     prob is not None
                     and _PLAYER_PROP_RE.search(market.name)
                     and not _is_team_stat_market(market.name)
+                    and not _is_team_stat_line(market.name, o.name)
                     and not _is_scoring_race_market(market.name)
                     and not _is_kalshi_game_winner_series(market.external_id)
                     and not _is_extra_innings_market(market.name)
@@ -29254,35 +29334,20 @@ async def _build_game_markets(
                     continue
                 if _leg_is_a_line_with_no_subject(o.name):
                     continue
-                _om_op = _trusted_opening_prob(o)
-                _om_opening = (
-                    round(_om_op, 4)
-                    if _om_op is not None
-                    else None
-                )
-                _om_pm, _om_pm_src = _resolve_pregame_mark_with_source(
-                    market, o, True, False, _om_opening, event.commence_time,
-                )
-                other_markets.append({
-                    # #2127: a BTTS row is served under what it ASKS rather than
-                    # the venue's abbreviation. Every other market keeps its own
-                    # name — this is the one family whose published name is an
-                    # acronym a casual reader cannot expand.
-                    "market_name": (
+                # #2127: a BTTS row is served under what it ASKS rather than
+                # the venue's abbreviation. Every other market keeps its own
+                # name — this is the one family whose published name is an
+                # acronym a casual reader cannot expand.
+                _append_other_market(
+                    market,
+                    o,
+                    prob,
+                    market_name=(
                         _btts_reader_facing_name(market.name)
                         if market_type == "btts" else market.name
                     ),
-                    "outcome_name": o.name,
-                    "observed_at": _observed(o),
-                    "contributor_outcome_ids": [o.id],
-                    "probability": round(prob, 4) if prob else None,
-                    "pregame_mark": _om_pm,
-                    "pregame_mark_source": _om_pm_src,
-                    "source": market.source,
-                    **_settled_grade_fields(market, o, **_grade_ctx),
-                    **({"market_type": other_market_type} if other_market_type else {}),
-                    "_market_id": market.id,
-                })
+                    other_market_type=other_market_type,
+                )
 
     # #12581: preserve the actual admitted quote before any row is averaged,
     # capped or selected. Poll touches are never used as quote observations.

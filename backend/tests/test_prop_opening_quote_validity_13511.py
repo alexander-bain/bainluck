@@ -562,16 +562,95 @@ class TestLoaderAndRoutes:
         for o in outcomes:
             o.market = market
 
+        player_outcomes = [
+            SimpleNamespace(
+                id=9003,
+                market_id=72478413,
+                name="Julian Sayin: 3+",
+                external_id="JS3",
+                current_probability=Decimal("0.1800"),
+                current_american_odds=456,
+                current_yes_bid=Decimal("0.17"),
+                current_yes_ask=Decimal("0.19"),
+                opening_probability=Decimal("0.4950"),
+                opening_american_odds=102,
+                opening_captured_at=t_cap,
+                rank=1,
+                rank_change_24h=None,
+                probability_change_24h=Decimal("-0.3150"),
+                is_winner=None,
+                resolution_source=None,
+                last_updated=now,
+                price_changed_at=now,
+                market=None,
+                team=None,
+                team_id=None,
+            ),
+            SimpleNamespace(
+                id=9004,
+                market_id=72478413,
+                name="Julian Sayin: 1+",
+                external_id="JS1",
+                current_probability=Decimal("0.7400"),
+                current_american_odds=-285,
+                current_yes_bid=Decimal("0.72"),
+                current_yes_ask=Decimal("0.76"),
+                opening_probability=Decimal("0.8000"),
+                opening_american_odds=-400,
+                opening_captured_at=t_cap,
+                rank=2,
+                rank_change_24h=None,
+                probability_change_24h=Decimal("-0.0600"),
+                is_winner=None,
+                resolution_source=None,
+                last_updated=now,
+                price_changed_at=now,
+                market=None,
+                team=None,
+                team_id=None,
+            ),
+        ]
+        player_market = SimpleNamespace(
+            id=72478413,
+            event_id=14792841,
+            sport=event.sport,
+            sport_id=1,
+            source="kalshi",
+            external_id="KXNCAAFPLAYPASSTD-26NOV28MICHOSU",
+            name="Michigan vs Ohio St.: Julian Sayin Passing Touchdowns",
+            description=None,
+            category="prop",
+            status="open",
+            market_type="player_prop",
+            market_tier=2,
+            llm_sport_category="football",
+            mutually_exclusive=False,
+            commence_time=event.commence_time,
+            resolution_date=event.commence_time + timedelta(hours=4),
+            created_at=t_cap - timedelta(days=1),
+            updated_at=now,
+            settled_at=None,
+            group_id=None,
+            canonical_market_key=None,
+            hook_description=None,
+            image_url=None,
+            category_tags=[],
+            market_metadata=None,
+            outcomes=player_outcomes,
+        )
+        for o in player_outcomes:
+            o.market = player_market
+
         _game_markets_cache.clear()
         try:
             with (
                 patch(
                     "app.routes.events.load_unsupported_opening_ids",
-                    new=AsyncMock(return_value={9002}),
+                    new=AsyncMock(return_value={9002, 9004}),
                 ),
                 patch(
                     "app.utils.latest_observation.load_latest_observed_at",
-                    new=AsyncMock(return_value={9001: now, 9002: now}),
+                    new=AsyncMock(return_value={9001: now, 9002: now, 9003: now, 9004: now}),
                 ),
             ):
                 class _GameMarketsDb:
@@ -584,9 +663,9 @@ class TestLoaderAndRoutes:
                         if "from events" in s:
                             r.scalar_one_or_none.return_value = event
                         elif "from futures_markets" in s and "polymarket_sub_market" not in s:
-                            r.scalars.return_value.all.return_value = [market]
+                            r.scalars.return_value.all.return_value = [market, player_market]
                         elif "from futures_outcomes" in s:
-                            r.scalars.return_value.all.return_value = list(outcomes)
+                            r.scalars.return_value.all.return_value = list(outcomes) + list(player_outcomes)
                         else:
                             r.all.return_value = []
                             r.scalars.return_value.all.return_value = []
@@ -606,16 +685,25 @@ class TestLoaderAndRoutes:
             else:
                 all_items.append(p)
         by_name = {item.get("name") or item.get("outcome_name"): item for item in all_items}
-        osu3 = by_name["Ohio St.: 3+"]
-        osu1 = by_name["Ohio St.: 1+"]
-        assert osu3["opening_over_probability"] == pytest.approx(0.495)
+        assert "Ohio St.: 3+" not in by_name
+        assert "Ohio St.: 1+" not in by_name
+        js3 = by_name["Julian Sayin: 3+"]
+        js1 = by_name["Julian Sayin: 1+"]
+        assert js3["opening_over_probability"] == pytest.approx(0.495)
+        assert js3["pregame_mark"] == pytest.approx(0.495)
+        assert js3["movement"] == pytest.approx(-0.315)
+        assert js1["opening_over_probability"] is None
+        assert js1["pregame_mark"] is None
+        assert js1["movement"] is None
+
+        other_by_name = {item.get("outcome_name"): item for item in gm["other"]}
+        osu3 = other_by_name["Ohio St.: 3+"]
+        osu1 = other_by_name["Ohio St.: 1+"]
         assert osu3["pregame_mark"] == pytest.approx(0.495)
-        assert osu3["movement"] == pytest.approx(-0.315)
-        assert osu1["opening_over_probability"] is None
         assert osu1["pregame_mark"] is None
-        assert osu1["movement"] is None
-        # Stored ORM DB row was NOT mutated (read-side rule, gotcha #21 / #144).
+        # Stored ORM DB rows were NOT mutated (read-side rule, gotcha #21 / #144).
         assert outcomes[1].opening_probability == Decimal("0.8000")
+        assert player_outcomes[1].opening_probability == Decimal("0.8000")
 
         # Verify futures routes call `load_unsupported_opening_ids` in both detail and history.
         mock_loader = AsyncMock(return_value={9002})
