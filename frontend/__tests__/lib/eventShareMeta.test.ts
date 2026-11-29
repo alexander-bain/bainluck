@@ -10,6 +10,7 @@ import {
   buildEventShareCopy,
   isFinishedForShare,
   isSettledForShare,
+  shareForecastPercents,
   withSiteSuffix,
   type EventShareMetaInput,
 } from "@/lib/eventShareMeta";
@@ -402,5 +403,87 @@ describe("finished with NO authority — explicit no-result, never a stale forec
     expect(isFinishedForShare({ status: "live" })).toBe(false);
     expect(isFinishedForShare({ status: "scheduled" })).toBe(false);
     expect(isFinishedForShare({})).toBe(false);
+  });
+});
+
+describe("half-percent complement pair uses the hero rendered pair and totals 100 (event 15176004)", () => {
+  const SAINTS_AT_BENGALS_RAW: EventShareMetaInput = {
+    home_team: "Cincinnati Bengals",
+    away_team: "New Orleans Saints",
+    status: "scheduled",
+    commence_time: "2026-09-02T23:00:00Z",
+    hero_probability_source: "blend",
+    current_odds: {
+      away_probability: 0.175,
+      home_probability: 0.825,
+    },
+  };
+
+  it("rounds 0.175 / 0.825 as a duel pair (17% / 83%, total 100) without served percents", () => {
+    expect(shareForecastPercents(SAINTS_AT_BENGALS_RAW)).toEqual({
+      away: "17%",
+      home: "83%",
+    });
+
+    const copy = buildEventShareCopy(SAINTS_AT_BENGALS_RAW, null, BEFORE_TIP);
+    expect(copy.title).toBe(
+      "New Orleans Saints vs Cincinnati Bengals: New Orleans Saints 17%, Cincinnati Bengals 83%",
+    );
+    expect(copy.title).not.toContain("18%");
+    expect(copy.description).toContain(
+      "New Orleans Saints a 17% win probability and Cincinnati Bengals a 83% win probability.",
+    );
+    expect(copy.description).not.toContain("18%");
+    expect(withSiteSuffix(copy.title)).toBe(
+      "New Orleans Saints vs Cincinnati Bengals: New Orleans Saints 17%, Cincinnati Bengals 83% | Bain Luck",
+    );
+  });
+
+  it("uses served away_rendered_percent / home_rendered_percent together when both are present", () => {
+    const copy = buildEventShareCopy(
+      {
+        ...SAINTS_AT_BENGALS_RAW,
+        current_odds: {
+          away_probability: 0.175,
+          home_probability: 0.825,
+          away_rendered_percent: 17,
+          home_rendered_percent: 83,
+        },
+      },
+      null,
+      BEFORE_TIP,
+    );
+    expect(copy.title).toBe(
+      "New Orleans Saints vs Cincinnati Bengals: New Orleans Saints 17%, Cincinnati Bengals 83%",
+    );
+    expect(copy.description).toContain(
+      "New Orleans Saints a 17% win probability and Cincinnati Bengals a 83% win probability.",
+    );
+  });
+
+  it("ignores a half-populated served pair and falls back whole to renderedDuelPercents", () => {
+    expect(
+      shareForecastPercents({
+        ...SAINTS_AT_BENGALS_RAW,
+        current_odds: {
+          away_probability: 0.175,
+          home_probability: 0.825,
+          away_rendered_percent: 18,
+          home_rendered_percent: null,
+        },
+      }),
+    ).toEqual({ away: "17%", home: "83%" });
+  });
+
+  it("keeps the favorite untouched when away is the favorite (0.825 / 0.175)", () => {
+    expect(
+      shareForecastPercents({
+        ...SAINTS_AT_BENGALS_RAW,
+        current_odds: {
+          away_probability: 0.825,
+          home_probability: 0.175,
+        },
+      }),
+    ).toEqual({ away: "83%", home: "17%" });
   });
 });
