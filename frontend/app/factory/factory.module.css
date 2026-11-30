@@ -845,7 +845,11 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .liveTodayList > li + li { border-top: 1px solid var(--edge); }
 .liveTodayByline { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; font-size: 0.875em; }
 .liveTodayList p { margin: 0; }
-.liveTodayList a { font-size: 0.875em; color: inherit; }
+.liveTodayList a { font-size: 0.875em; color: inherit; text-decoration: underline; }
+.liveTodayList .liveTodayResult { font-size: inherit; }
+.liveTodayMore { padding: 0 0.85rem 0.65rem; }
+.liveTodayMore summary { cursor: pointer; width: fit-content; }
+.liveTodayMore .liveTodayList { padding-inline: 0; }
 .liveTodayEmpty { margin: 0; padding: 0.35rem 0.85rem 0.75rem; }
 @media (max-width: 640px) {
   .liveTodayList > li { grid-template-columns: minmax(0, 1fr); }

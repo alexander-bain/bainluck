@@ -44,7 +44,7 @@ export interface StationVisit {
 export interface Change {
   number: number;
   title: string;
-  ship_summary?: string;
+  live_today?: { text: string; result?: { issue: number; comment: number } };
   builder: Builder;
   line: Line;
   station: Station;

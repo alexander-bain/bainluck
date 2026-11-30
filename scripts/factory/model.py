@@ -212,8 +212,6 @@ def classify(pull, deployments, now, line, uncertain_line):
         if receipts and not uncertain_line:
             receipt = min(receipts, key=lambda d: instant(d["at"]))
             change.update(station="Live", live_at=receipt["at"], timing=receipt["kind"])
-            if summary := pull.get("ship_summary"):
-                change["ship_summary"] = summary
         else:
             change["unsure"] = True
             change["reasons"].append("Waiting for deployment evidence on this line.")
