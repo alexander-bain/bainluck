@@ -309,10 +309,10 @@ def order_my_stuff_team_buckets(
     return items
 
 
-from app.utils.size_score import (  # noqa: E402, F401
-    GameSizeSignals,
-    MarketSizeSignals,
-    TeamSizeSignals,
-    how_big_is_this,
-    size_band_from_score,
+from app.utils.size_score import (  # noqa: E402
+    GameSizeSignals as GameSizeSignals,
+    MarketSizeSignals as MarketSizeSignals,
+    TeamSizeSignals as TeamSizeSignals,
+    how_big_is_this as how_big_is_this,
+    size_band_from_score as size_band_from_score,
 )

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import logging
 import math
 import statistics
 from typing import Any, Literal, Mapping, Sequence
@@ -25,8 +24,6 @@ from typing import Any, Literal, Mapping, Sequence
 from sqlalchemy import func, or_, select
 
 from app.utils.league_classification import get_league_class, is_power_4_team
-
-logger = logging.getLogger(__name__)
 
 SizeKind = Literal["game", "team", "market"]
 
