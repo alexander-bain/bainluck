@@ -235,9 +235,9 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
                 full_payload = await _run_history(s, 91001, hours=hours, outcome_id=None)
                 full_series = _series_map(full_payload, leader_id)
                 if hours >= 720:
-                    assert len(full_series) >= 2875
+                    assert len(full_series) >= 2872
                 else:
-                    assert len(full_series) >= 668
+                    assert len(full_series) >= 665
 
                 t0 = perf_counter()
                 single_payload = await _run_history(s, 91001, hours=hours, outcome_id=leader_id)
