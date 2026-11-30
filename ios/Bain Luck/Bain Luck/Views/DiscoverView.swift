@@ -2510,6 +2510,7 @@ struct DiscoverView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.discoverLayoutIsPhone13914) private var discoverLayoutIsPhoneOverride
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var isPhoneDiscoverLayout: Bool {
         if let override = discoverLayoutIsPhoneOverride { return override }
@@ -2661,7 +2662,7 @@ struct DiscoverView: View {
                         }
                         Spacer()
                         Button {
-                            withAnimation { showSwipeHint = false }
+                            ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
                             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
                         } label: {
                             Image(systemName: "xmark")
@@ -2676,7 +2677,7 @@ struct DiscoverView: View {
                     .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal)
                     .padding(.bottom, 8)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .motionTransition(.opacity.combined(with: .move(edge: .top)), reduceMotion: accessibilityReduceMotion)
                 }
 
                 let effectiveGridWidth: CGFloat = gridWidth > 0
@@ -3220,7 +3221,7 @@ struct DiscoverView: View {
         }
         if let next = nextGuessIdx, next < items.count {
             let targetId = itemId(items[next])
-            withAnimation(.easeInOut(duration: 0.3)) {
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.3), reduceMotion: accessibilityReduceMotion) {
                 proxy.scrollTo(targetId, anchor: .top)
             }
         }
@@ -3231,7 +3232,7 @@ struct DiscoverView: View {
             (i + 1) % 5 == 0
         }
         if let next = nextIdx, next < items.count {
-            withAnimation(.easeInOut(duration: 0.3)) {
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.3), reduceMotion: accessibilityReduceMotion) {
                 proxy.scrollTo(items[next].id, anchor: .top)
             }
         }
@@ -3438,7 +3439,7 @@ struct DiscoverView: View {
             orderingProfileVersion &+= 1
             pullEpoch &+= 1
             if let proxy {
-                withAnimation { proxy.scrollTo(Self.feedTopAnchor, anchor: .top) }
+                ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { proxy.scrollTo(Self.feedTopAnchor, anchor: .top) }
             }
             // Deliberately NOT awaited by this function: `.refreshable` holds the
             // pull-to-refresh spinner — and the header with it — until the closure
@@ -3495,7 +3496,7 @@ struct DiscoverView: View {
             recordInteraction(for: item, action: .like, source: source)
         }
         if showSwipeHint {
-            withAnimation { showSwipeHint = false }
+            ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
     }
@@ -3659,7 +3660,7 @@ struct DiscoverView: View {
             Task { await vm.loadMoreIfNeeded() }
         }
         if showSwipeHint {
-            withAnimation { showSwipeHint = false }
+            ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
     }
@@ -3928,6 +3929,7 @@ struct NativeGroupCard: View {
     @Environment(\.discoverGroupOnOpenCollection13094) private var envOnOpenCollection
     @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var category: String {
         items.first?.futures?.llmSportCategory?.lowercased() ?? ""
@@ -4029,7 +4031,7 @@ struct NativeGroupCard: View {
             } else if canExpand {
                 Button {
                     guard tapGuard?.allowsTap() != false else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() }
                 } label: {
                     groupHeaderContent
                 }
@@ -4072,7 +4074,7 @@ struct NativeGroupCard: View {
                 Divider()
                 Button {
                     guard tapGuard?.allowsTap() != false else { return }
-                    withAnimation { expanded = true }
+                    ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { expanded = true }
                 } label: {
                     // #12364 — readable blue, and the whole 44 pt row is the button.
                     Text(footer)
@@ -4843,6 +4845,7 @@ struct NativeGuessCard: View {
     @State private var displayPct: Int = 0
     @State private var showShare = false
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @ScaledMetric(relativeTo: .caption2) private var headerSize12312: CGFloat = 11
@@ -4900,7 +4903,7 @@ struct NativeGuessCard: View {
         displayPct = content.animatesResult ? 0 : actualPct
         let isCorrect = g == "higher" ? actualPct > threshold : actualPct < threshold
         if content.animatesResult {
-            withAnimation(.easeOut(duration: 0.6)) { displayPct = actualPct }
+            ReduceMotionSupport.withMotion(.easeOut(duration: 0.6), reduceMotion: accessibilityReduceMotion) { displayPct = actualPct }
         }
         onGuessCompleted?()
         AnalyticsService.trackPredictionSubmit(
@@ -5204,7 +5207,7 @@ struct NativeGuessCard: View {
             Text("\(displayPct)%")
                 .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
                 .foregroundStyle(content.resultColor ?? .primary)
-                .contentTransition(.numericText())
+                .motionContentTransition(.numericText(), reduceMotion: accessibilityReduceMotion)
         } else {
             Text("\(actualPct)%")
                 .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
@@ -5250,6 +5253,7 @@ private struct DiscoverGroupedSwipeContainer13668<Content: View>: View {
 
 private struct SwipeToDismiss<Content: View>: View {
     @EnvironmentObject private var authManager: AuthManager
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     let onSwipeLeft: () -> Void
     let onSwipeRight: () -> Void
     let onRequiresSignIn: () -> Void
@@ -5358,7 +5362,7 @@ private struct SwipeToDismiss<Content: View>: View {
                     feedbackStartedWith = nil
                     if commits,
                        !DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
-                        withAnimation(.spring(response: 0.3)) {
+                        ReduceMotionSupport.withMotion(.spring(response: 0.3), reduceMotion: accessibilityReduceMotion) {
                             swipe.settleAfterCommit()
                         }
                         onRequiresSignIn()
@@ -5371,7 +5375,7 @@ private struct SwipeToDismiss<Content: View>: View {
                     let curve: Animation = commits
                         ? (isRightCommit ? .spring(response: 0.32, dampingFraction: 0.82) : .easeOut(duration: 0.2))
                         : .spring(response: 0.3)
-                    let outcome = withAnimation(curve) {
+                    let outcome = ReduceMotionSupport.withMotion(curve, reduceMotion: accessibilityReduceMotion) {
                         swipe.end(width: v.translation.width)
                     }
                     guard outcome != .none else { return }

@@ -41,6 +41,7 @@ import {
 } from "./builderNames";
 import CrateJourney from "./CrateJourney";
 import ChecksQueue from "./ChecksQueue";
+import ServerDock from "./ServerDock";
 import FactoryMascot, { MascotMove, mascotAction } from "./FactoryMascot";
 import InjurySign from "./InjurySign";
 import { explainedCheck, hasFailedCheck, lessonForFloor, testDefinition } from "./lesson";
@@ -956,6 +957,10 @@ export default function FactoryFloor(initial: {
                               />
                               <strong>{serverHold ? "HOLD" : "Server dock"}</strong>
                             </div>
+                          )}
+                          {station === "Merge line" && line === "Server" && data.signals.server_dock && (
+                            <ServerDock dock={data.signals.server_dock} names={names}
+                              now={recordTime} lastRead={behind ? lastRead : undefined} />
                           )}
                           <div className={styles.machineTop}>
                             {workerId ? (

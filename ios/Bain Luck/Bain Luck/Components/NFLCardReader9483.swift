@@ -123,6 +123,7 @@ struct NFLCardReader9483: View {
     @State private var visible: String?
     @State private var seated = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     /// #11285 — on a 320pt screen (Display Zoom) at accessibility sizes the
     /// reader's own margins broke whole words: inside 18pt margins the match
@@ -434,7 +435,7 @@ struct NFLCardReader9483: View {
         let next = (cards.firstIndex { $0.id == visible } ?? 0) + delta
         guard cards.indices.contains(next) else { return }
         seated = true
-        withAnimation { visible = cards[next].id }
+        ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { visible = cards[next].id }
         state.openCardID = cards[next].id
     }
 }

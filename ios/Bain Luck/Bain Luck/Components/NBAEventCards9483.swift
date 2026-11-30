@@ -242,9 +242,15 @@ struct NBALadderCardView9483: View {
                     .foregroundStyle(point.chance == nil ? Color.secondary : color(point))
                 let more = expanded ? (text.sub.isEmpty ? "Details" : " · details") : ""
                 if !text.sub.isEmpty || !more.isEmpty {
-                    Text(text.sub + more)
+                    let displaySub = text.sub + more
+                    let spokenSub = displaySub
+                        .replacingOccurrences(of: "✓ Happened", with: "happened")
+                        .replacingOccurrences(of: "✗ Did not happen", with: "did not happen")
+                    Text(displaySub)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(spokenSub)
                 }
             }
         }
@@ -266,7 +272,7 @@ struct NBALadderCardView9483: View {
         }
         var parts: [String] = []
         if let result = point.result {
-            parts.append(result ? "Hit" : "Miss")
+            parts.append(result ? "Happened" : "Did not happen")
         } else if point.chance != nil {
             parts.append(card.phase == .before ? "Pregame chance" : "Before \(card.startWord)")
         }
@@ -456,7 +462,7 @@ struct NBAOptionDetails9483: View {
                 }
                 if let result = detail.result {
                     Section("Result") {
-                        LabeledContent("Graded", value: result ? "Hit" : "Miss")
+                        LabeledContent("Graded", value: result ? "Happened" : "Did not happen")
                     }
                 }
             }

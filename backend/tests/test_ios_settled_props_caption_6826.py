@@ -64,10 +64,10 @@ STATE = REPO / "ios/Bain Luck/Bain Luck/Utilities/EventState.swift"
 
 # The two strings the card is allowed to caption a rung with. Neither is a new
 # wording call: "last quoted chance" is the phrase Alex ruled for #4018 / D120
-# ("keep the numbers, change three words") and is already shipping on the
-# abandoned arm.
+# ("keep the numbers, change three words"), and "chance of at least" is the
+# present-tense phrase ruled in 490: B (#14033) to replace "chance of hitting".
 PAST_TENSE = "last quoted chance"
-PRESENT_TENSE = "chance of hitting"
+PRESENT_TENSE = "chance of at least"
 
 
 def _strip_comments(text: str) -> str:
@@ -206,7 +206,10 @@ def test_the_helper_tenses_a_finished_group_only_when_nothing_is_graded():
     )
     assert PAST_TENSE in body and PRESENT_TENSE in body, (
         "One of the two captions is gone. Both strings are ruled wording "
-        "(#4018 / D120); this is not the place to invent a third."
+        "(#4018 / D120 and Ruling 490: B / #14033); this is not the place to invent a third."
+    )
+    assert "chance of hitting" not in body, (
+        "'chance of hitting' was retired in Ruling 490: B (#14033) in favour of 'chance of at least'."
     )
 
 

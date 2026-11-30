@@ -325,12 +325,12 @@ private struct AcceptedValueChange: ViewModifier {
     /// the animation off for the next change does not.
     @State private var epoch = 0
 
-    private var rolls: Bool { animates && !reduceMotion && scenePhase == .active }
+    private var rolls: Bool { animates && !ReduceMotionSupport.isReduced(reduceMotion) && scenePhase == .active }
 
     func body(content: Content) -> some View {
         content
-            .contentTransition(rolls ? .numericText(countsDown: rising == false) : .identity)
-            .animation(rolls ? .easeOut(duration: LiveChartEdgeMarkerPlan.glideDuration) : nil, value: value)
+            .motionContentTransition(.numericText(countsDown: rising == false), reduceMotion: !rolls)
+            .motionAnimation(.easeOut(duration: LiveChartEdgeMarkerPlan.glideDuration), value: value, reduceMotion: !rolls)
             .id(epoch)
             .onChange(of: rolls) { _, allowed in
                 guard !allowed else { return }
@@ -412,7 +412,7 @@ private struct AcceptedValueSlide: ViewModifier {
             // Next turn of the run loop, or SwiftUI coalesces 0 and 1 into
             // the end state and nothing moves.
             DispatchQueue.main.async {
-                withAnimation(.easeOut(duration: LiveChartEdgeMarkerPlan.glideDuration)) {
+                ReduceMotionSupport.withMotion(.easeOut(duration: LiveChartEdgeMarkerPlan.glideDuration), reduceMotion: reduceMotion) {
                     progress = 1
                 } completion: {
                     if generation == mine { outgoing = nil }
@@ -495,7 +495,8 @@ struct LiveChartEdgeMarker: View {
     @State private var epoch = 0
 
     var body: some View {
-        let glides = memory.glides(to: tail, reduceMotion: reduceMotion, sceneActive: scenePhase == .active)
+        let effectiveReduceMotion = ReduceMotionSupport.isReduced(reduceMotion)
+        let glides = memory.glides(to: tail, reduceMotion: effectiveReduceMotion, sceneActive: scenePhase == .active)
         LiveEdgeTipLayer(
             tipTime: tail.to.date.timeIntervalSinceReferenceDate,
             tipProbability: tail.to.probability,
@@ -506,7 +507,7 @@ struct LiveChartEdgeMarker: View {
             selection: selection, activity: activity, target: tail.to, pulseColor: pulseColor)
         // A glide animates the layer's tip from where it was drawn. A snap
         // takes no animation, even inside someone else's.
-        .animation(glides ? .easeOut(duration: LiveChartEdgeMarkerPlan.glideDuration) : nil, value: tail.to)
+        .motionAnimation(.easeOut(duration: LiveChartEdgeMarkerPlan.glideDuration), value: tail.to, reduceMotion: !glides)
         .id(epoch)
         .onPreferenceChange(LiveEdgeLabelSizeKey.self) { size in
             if size != .zero { labelSize = size }
@@ -627,7 +628,7 @@ private struct LiveEdgeTipLayer: View, Animatable {
         // drawn from it, the new axis, string and colour takes this frame's
         // value as-is: animated again they would slide in screen space off the
         // line, and the label would crossfade.
-        .animation(nil, value: target)
+        .motionAnimation(nil, value: target, reduceMotion: true)
         .accessibilityHidden(true)
     }
 }
