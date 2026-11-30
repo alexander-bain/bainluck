@@ -61,6 +61,24 @@ class _AtRiskCount:
         self.expiring_soon = expiring_soon
 
 
+class _Crossed7dCount:
+    """The row shape ``_count_crossed_7d`` reads."""
+
+    def __init__(
+        self,
+        total_crossed=0,
+        saved_history=0,
+        unsaved_zero_volume=0,
+        unsaved_positive_volume=0,
+        unsaved_volume_unknown=0,
+    ):
+        self.total_crossed = total_crossed
+        self.saved_history = saved_history
+        self.unsaved_zero_volume = unsaved_zero_volume
+        self.unsaved_positive_volume = unsaved_positive_volume
+        self.unsaved_volume_unknown = unsaved_volume_unknown
+
+
 #: Bound parameters that land on a ``timestamptz`` column, and therefore must
 #: arrive as a ``datetime``. asyncpg does not cast at this boundary — psycopg2
 #: would have, which is why the habit is easy to keep and the failure is not.
@@ -90,8 +108,16 @@ class _FakeSession:
     than a description of the fake.
     """
 
-    def __init__(self, rows, at_risk_rows=None, at_risk_count=None,
-                 remaining_count=0):
+    def __init__(
+        self,
+        rows,
+        at_risk_rows=None,
+        at_risk_count=None,
+        remaining_count=0,
+        age_band_counts=None,
+        crossed_7d=None,
+        fail_markers=None,
+    ):
         self._rows = rows
         self._remaining_count = remaining_count
         # The at-risk pass is a SEPARATE population on a SEPARATE watermark.
@@ -99,6 +125,9 @@ class _FakeSession:
         # process each outcome twice, so it is empty unless a test asks for it.
         self._at_risk_rows = at_risk_rows or []
         self._at_risk_count = at_risk_count or _AtRiskCount()
+        self._age_band_counts = age_band_counts or {}
+        self._crossed_7d = crossed_7d or _Crossed7dCount()
+        self._fail_markers = dict(fail_markers or {})
         self.committed = 0
         self.bound_params = []
         self.at_risk_queries = 0
@@ -124,6 +153,21 @@ class _FakeSession:
         self._typecheck(params)
         if params:
             self.bound_params.append(dict(params))
+        for marker, exc in self._fail_markers.items():
+            if marker in sql:
+                raise exc
+        if "/* at_risk_expiring_count */" in sql:
+            return _FakeResult(scalar=self._at_risk_count.expiring_soon)
+        if "/* at_risk_ahead_count */" in sql:
+            return _FakeResult(scalar=self._at_risk_count.ahead)
+        if "/* age_band_count */" in sql:
+            key = (
+                (params or {}).get("min_age_days"),
+                (params or {}).get("max_age_days"),
+            )
+            return _FakeResult(scalar=self._age_band_counts.get(key, 0))
+        if "/* crossed_line_7d */" in sql:
+            return _FakeResult(rows=[self._crossed_7d])
         if "/* at_risk_pass_count */" in sql:
             return _FakeResult(rows=[self._at_risk_count])
         if "/* at_risk_pass */" in sql:
@@ -162,13 +206,20 @@ class _FakeService:
 def _install_fakes(
     monkeypatch, *, rows, candles_by_ticker, markets,
     at_risk_rows=None, at_risk_count=None, state=None, remaining_count=0,
+    age_band_counts=None, crossed_7d=None, fail_markers=None,
 ):
     """Wire the drain to in-memory doubles and capture what it persists."""
     import contextlib
 
-    session = _FakeSession(rows, at_risk_rows=at_risk_rows,
-                           at_risk_count=at_risk_count,
-                           remaining_count=remaining_count)
+    session = _FakeSession(
+        rows,
+        at_risk_rows=at_risk_rows,
+        at_risk_count=at_risk_count,
+        remaining_count=remaining_count,
+        age_band_counts=age_band_counts,
+        crossed_7d=crossed_7d,
+        fail_markers=fail_markers,
+    )
     service = _FakeService(candles_by_ticker, markets)
     captured = {"state": drain._default_state(), "service": service,
                 "session": session}
@@ -1119,3 +1170,176 @@ class TestProgressEndpointBudget:
     def test_progress_passes_the_tighter_budget_to_every_probe(self):
         src = inspect.getsource(drain.cliff_drain_progress)
         assert src.count("timeout_s=PROGRESS_PROBE_TIMEOUT_S") == 3
+
+
+class TestSplitAtRiskAndDiagnosticProbes:
+    """#14012 Part 2a: split count queries + age-band and 7d crossed-line probes."""
+
+    def test_all_count_queries_use_materialized_lateral_and_constants(self):
+        """Every count probe avoids full-table seq scans and hard-coded day counts."""
+        queries = (
+            drain._REMAINING_SQL,
+            drain._AT_RISK_COUNT_SQL,
+            drain._AT_RISK_EXPIRING_COUNT_SQL,
+            drain._AT_RISK_AHEAD_COUNT_SQL,
+            drain._AGE_BAND_COUNT_SQL,
+            drain._CROSSED_LINE_7D_SQL,
+            drain._CENSUS_SQL,
+        )
+        for sql in queries:
+            assert "matched_markets AS MATERIALIZED" in sql
+            assert "CROSS JOIN LATERAL" in sql
+            for literal in ("47", "74", "86", "93"):
+                assert literal not in sql
+
+    def test_ahead_timeout_preserves_expiring_count_and_raises_alert(
+        self, monkeypatch
+    ):
+        """A slow full-band ahead scan must not blind the <= 2d expiry alarm."""
+        from app.tasks import kalshi_cliff_drain, redis_state
+        from app.utils.task_verdict import TaskFailedVerdictError
+
+        at_risk = _at_risk_cohort(
+            [(950 + i, f"KX-ISO-{i}") for i in range(25)], age_days=84
+        )
+        _install_fakes(
+            monkeypatch,
+            rows=[],
+            at_risk_rows=at_risk,
+            candles_by_ticker={},
+            markets={},
+            at_risk_count=_AtRiskCount(ahead=900, expiring_soon=120),
+            fail_markers={
+                "/* at_risk_ahead_count */": TimeoutError("statement timeout")
+            },
+        )
+        recorded = []
+        monkeypatch.setattr(redis_state, "touch_worker_liveness", lambda *a, **k: None)
+        monkeypatch.setattr(redis_state, "record_task_label", lambda *a, **k: None)
+        monkeypatch.setattr(
+            redis_state,
+            "record_task_failure",
+            lambda task_name, duration_ms, error, verdict="thrown", verdict_reason="", result_summary=None: recorded.append(
+                (task_name, verdict, result_summary)
+            ),
+        )
+
+        with pytest.raises(TaskFailedVerdictError):
+            kalshi_cliff_drain(limit=25)
+
+        assert len(recorded) == 1
+        summary = recorded[0][2]
+        assert summary["terminal"] == "failed"
+        assert summary["at_risk"]["expiring_soon"] == 120
+        assert summary["at_risk"]["ahead"] is None
+        assert "ahead_error" in summary["at_risk"]
+
+    @pytest.mark.asyncio
+    async def test_expiring_timeout_returns_none_never_zero_and_keeps_ahead(
+        self, monkeypatch
+    ):
+        """Expiring timeout reports None (not 0) without false-tripping failed."""
+        at_risk = _at_risk_cohort(
+            [(980 + i, f"KX-EXPTO-{i}") for i in range(25)], age_days=84
+        )
+        _install_fakes(
+            monkeypatch,
+            rows=_cohort([(979, "KX-MAIN")]),
+            at_risk_rows=at_risk,
+            candles_by_ticker={},
+            markets={},
+            at_risk_count=_AtRiskCount(ahead=500, expiring_soon=10),
+            fail_markers={
+                "/* at_risk_expiring_count */": TimeoutError("statement timeout")
+            },
+        )
+
+        res = await drain.run_cliff_drain(limit=25)
+
+        assert res["terminal"] == "partial"
+        assert res["at_risk"]["expiring_soon"] is None
+        assert res["at_risk"]["ahead"] == 500
+        assert "expiring_error" in res["at_risk"]
+
+    @pytest.mark.asyncio
+    async def test_progress_budget_skips_ahead_when_expiring_exhausts_window(
+        self, monkeypatch
+    ):
+        """Under PROGRESS_PROBE_TIMEOUT_S, exhausted budget skips the ahead query cleanly."""
+        captured = _install_fakes(
+            monkeypatch,
+            rows=[],
+            candles_by_ticker={},
+            markets={},
+            at_risk_count=_AtRiskCount(ahead=500, expiring_soon=2),
+        )
+        ticks = iter([100.0, 107.0])
+        monkeypatch.setattr(drain.time, "monotonic", lambda: next(ticks, 107.0))
+
+        res = await drain._count_at_risk(
+            drain._default_state(), timeout_s=drain.PROGRESS_PROBE_TIMEOUT_S
+        )
+
+        assert res["expiring_soon"] == 2
+        assert res["ahead"] is None
+        assert "budget exhausted" in res["ahead_error"]
+        assert len(captured["session"].bound_params) == 1
+
+    @pytest.mark.asyncio
+    async def test_age_bands_and_crossed_7d_in_summary_and_degrade_gracefully(
+        self, monkeypatch
+    ):
+        rows = _cohort([(1001, "KX-D1")])
+        _install_fakes(
+            monkeypatch,
+            rows=rows,
+            candles_by_ticker={},
+            markets={},
+            age_band_counts={
+                (0, 33): 4000,
+                (33, 47): 1200,
+                (47, 84): 800,
+                (84, 86): 50,
+            },
+            crossed_7d=_Crossed7dCount(
+                total_crossed=500,
+                saved_history=120,
+                unsaved_zero_volume=300,
+                unsaved_positive_volume=60,
+                unsaved_volume_unknown=20,
+            ),
+        )
+
+        ok = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        assert ok["terminal"] == "partial"
+        assert ok["age_bands"]["bands"]["young"]["count"] == 4000
+        assert ok["age_bands"]["bands"]["early_look"]["count"] == 1200
+        assert ok["age_bands"]["bands"]["at_risk_non_expiring"]["count"] == 800
+        assert ok["age_bands"]["bands"]["at_risk_expiring"]["count"] == 50
+        assert ok["crossed_7d"] == {
+            "window_days": 7,
+            "total_crossed": 500,
+            "saved_history": 120,
+            "unsaved_zero_volume": 300,
+            "unsaved_positive_volume": 60,
+            "unsaved_volume_unknown": 20,
+        }
+
+        _install_fakes(
+            monkeypatch,
+            rows=rows,
+            candles_by_ticker={},
+            markets={},
+            fail_markers={
+                "/* age_band_count */": TimeoutError("band timeout"),
+                "/* crossed_line_7d */": TimeoutError("7d timeout"),
+            },
+        )
+        degraded = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        assert degraded["terminal"] == "partial"
+        assert all(
+            b["count"] is None and "error" in b
+            for b in degraded["age_bands"]["bands"].values()
+        )
+        assert degraded["crossed_7d"]["total_crossed"] is None
+        assert "error" in degraded["crossed_7d"]

@@ -153,6 +153,15 @@ AT_RISK_GRACE_DAYS = 2
 #: a span, and a span needs a ring.
 CONVERGENCE_RING = 24
 
+#: Lead window (days) before ``AT_RISK_AGE_DAYS`` for Part 2b's early-look band.
+EARLY_LOOK_LEAD_DAYS = 14
+
+#: Rolling window (days) past ``PROVABLY_PURGED_AGE_DAYS`` for the crossed-line readout.
+CROSSED_LINE_WINDOW_DAYS = 7
+
+#: Cap on the at-risk sub-count probes, matching ``_REMAINING_CAP``.
+_AT_RISK_COUNT_CAP = 250_000
+
 #: Per-probe statement budget when a HUMAN is waiting (the admin endpoint).
 #: Heroku's router hard-caps a request at 30s and ``cliff_drain_progress``
 #: fires three counts back to back; at the task path's 25s each, any two slow
@@ -160,7 +169,7 @@ CONVERGENCE_RING = 24
 PROGRESS_PROBE_TIMEOUT_S = 7
 
 #: Per-probe statement budget inside the task, where nothing is waiting.
-TASK_PROBE_TIMEOUT_S = 25
+TASK_PROBE_TIMEOUT_S = 45
 
 
 def _now() -> datetime:
@@ -290,23 +299,36 @@ _COHORT_SQL = """
 
 # The same predicate, counted, bounded so it can never become the slow query
 # that makes operators stop asking for progress.
+#
+# Materializing Kalshi resolved markets first and probing outcomes via
+# `CROSS JOIN LATERAL` forces an index scan on `ix_futures_outcomes_market_id`
+# + index-only anti-join on `ix_futures_odds_snapshots_outcome_id`, avoiding
+# full-table Hash Right Anti Joins over `futures_outcomes` / `futures_odds_snapshots`.
 _REMAINING_SQL = """
-    SELECT count(*) FROM (
-        SELECT 1
-        FROM futures_outcomes fo
-        JOIN futures_markets fm ON fo.market_id = fm.id
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id, fm.resolution_date
+        FROM futures_markets fm
         WHERE fm.source = 'kalshi'
           AND fm.status = 'resolved'
-          AND fo.external_id IS NOT NULL
           AND fm.resolution_date IS NOT NULL
           AND fm.resolution_date >= now() - make_interval(days => :purge_days)
           AND fm.resolution_date >= :cursor_date
           AND fm.resolution_date <= now()
-          AND NOT EXISTS (
-              SELECT 1 FROM futures_odds_snapshots fos
-              WHERE fos.outcome_id = fo.id
-          )
-          AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
+    )
+    SELECT count(*) FROM (
+        SELECT 1
+        FROM matched_markets fm
+        CROSS JOIN LATERAL (
+            SELECT fo.id
+            FROM futures_outcomes fo
+            WHERE fo.market_id = fm.id
+              AND fo.external_id IS NOT NULL
+              AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM futures_odds_snapshots fos
+                  WHERE fos.outcome_id = fo.id
+              )
+        ) sub
         LIMIT :cap
     ) t
 """
@@ -373,26 +395,170 @@ _AT_RISK_SQL = """
 #: has not reached. Nothing recovers them afterwards, by any rail.
 _AT_RISK_COUNT_SQL = """
     /* at_risk_pass_count */
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id, fm.resolution_date
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+          AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+          AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+          AND fm.resolution_date >= :cursor_date
+    )
     SELECT
         count(*) AS ahead,
         count(*) FILTER (
             WHERE fm.resolution_date
                   < now() - make_interval(days => :expiry_edge_days)
         ) AS expiring_soon
-    FROM futures_outcomes fo
-    JOIN futures_markets fm ON fo.market_id = fm.id
-    WHERE fm.source = 'kalshi'
-      AND fm.status = 'resolved'
-      AND fo.external_id IS NOT NULL
-      AND fm.resolution_date IS NOT NULL
-      AND fm.resolution_date >= now() - make_interval(days => :purge_days)
-      AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
-      AND fm.resolution_date >= :cursor_date
-      AND NOT EXISTS (
-          SELECT 1 FROM futures_odds_snapshots fos
-          WHERE fos.outcome_id = fo.id
-      )
-      AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
+    FROM matched_markets fm
+    CROSS JOIN LATERAL (
+        SELECT fo.id
+        FROM futures_outcomes fo
+        WHERE fo.market_id = fm.id
+          AND fo.external_id IS NOT NULL
+          AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM futures_odds_snapshots fos
+              WHERE fos.outcome_id = fo.id
+          )
+    ) sub
+"""
+
+#: Narrow (``<= AT_RISK_GRACE_DAYS``) sub-count run independently so the
+#: loss-alert signal cannot be blinded by a timeout on the wider backlog count.
+_AT_RISK_EXPIRING_COUNT_SQL = """
+    /* at_risk_expiring_count */
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id, fm.resolution_date
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+          AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+          AND fm.resolution_date <  now() - make_interval(days => :expiry_edge_days)
+          AND fm.resolution_date >= :cursor_date
+    )
+    SELECT count(*) FROM (
+        SELECT 1
+        FROM matched_markets fm
+        CROSS JOIN LATERAL (
+            SELECT fo.id
+            FROM futures_outcomes fo
+            WHERE fo.market_id = fm.id
+              AND fo.external_id IS NOT NULL
+              AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM futures_odds_snapshots fos
+                  WHERE fos.outcome_id = fo.id
+              )
+        ) sub
+        LIMIT :cap
+    ) t
+"""
+
+#: Backlog remaining ahead of the at-risk cursor inside the band, bounded to ``:cap``.
+_AT_RISK_AHEAD_COUNT_SQL = """
+    /* at_risk_ahead_count */
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id, fm.resolution_date
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+          AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+          AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+          AND fm.resolution_date >= :cursor_date
+    )
+    SELECT count(*) FROM (
+        SELECT 1
+        FROM matched_markets fm
+        CROSS JOIN LATERAL (
+            SELECT fo.id
+            FROM futures_outcomes fo
+            WHERE fo.market_id = fm.id
+              AND fo.external_id IS NOT NULL
+              AND (fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM futures_odds_snapshots fos
+                  WHERE fos.outcome_id = fo.id
+              )
+        ) sub
+        LIMIT :cap
+    ) t
+"""
+
+#: Uncovered outcomes inside one `[max_age_days, min_age_days)` slice.
+_AGE_BAND_COUNT_SQL = """
+    /* age_band_count */
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+          AND fm.resolution_date >= now() - make_interval(days => :max_age_days)
+          AND fm.resolution_date <  now() - make_interval(days => :min_age_days)
+    )
+    SELECT count(*) FROM (
+        SELECT 1
+        FROM matched_markets fm
+        CROSS JOIN LATERAL (
+            SELECT fo.id
+            FROM futures_outcomes fo
+            WHERE fo.market_id = fm.id
+              AND fo.external_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM futures_odds_snapshots fos
+                  WHERE fos.outcome_id = fo.id
+              )
+        ) sub
+        LIMIT :cap
+    ) t
+"""
+
+#: Outcomes that crossed ``PROVABLY_PURGED_AGE_DAYS`` in the last week (#14012 Item 4).
+_CROSSED_LINE_7D_SQL = """
+    /* crossed_line_7d */
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+          AND fm.resolution_date >= now() - make_interval(days => :window_start_days)
+          AND fm.resolution_date <  now() - make_interval(days => :purge_days)
+    )
+    SELECT
+        coalesce(sum(sub.total_crossed), 0) AS total_crossed,
+        coalesce(sum(sub.saved_history), 0) AS saved_history,
+        coalesce(sum(sub.unsaved_zero_volume), 0) AS unsaved_zero_volume,
+        coalesce(sum(sub.unsaved_positive_volume), 0) AS unsaved_positive_volume,
+        coalesce(sum(sub.unsaved_volume_unknown), 0) AS unsaved_volume_unknown
+    FROM matched_markets fm
+    CROSS JOIN LATERAL (
+        SELECT
+            count(*) AS total_crossed,
+            count(*) FILTER (WHERE snap.hit IS NOT NULL) AS saved_history,
+            count(*) FILTER (
+                WHERE snap.hit IS NULL AND fo.volume = 0
+            ) AS unsaved_zero_volume,
+            count(*) FILTER (
+                WHERE snap.hit IS NULL AND fo.volume > 0
+            ) AS unsaved_positive_volume,
+            count(*) FILTER (
+                WHERE snap.hit IS NULL AND fo.volume IS NULL
+            ) AS unsaved_volume_unknown
+        FROM futures_outcomes fo
+        LEFT JOIN LATERAL (
+            SELECT 1 AS hit
+            FROM futures_odds_snapshots fos
+            WHERE fos.outcome_id = fo.id
+            LIMIT 1
+        ) snap ON TRUE
+        WHERE fo.market_id = fm.id
+          AND fo.external_id IS NOT NULL
+    ) sub
 """
 
 #: The cold-start watermark. A ``datetime``, NOT an ISO string, and that is the
@@ -762,6 +928,8 @@ async def run_cliff_drain(
 
     remaining = await _count_remaining(state)
     at_risk = await _count_at_risk(state)
+    age_bands = await _count_age_bands()
+    crossed_7d = await _count_crossed_7d()
 
     cap_bound = run["outcomes_seen"] >= limit > 0
     state["cap_bound_streak"] = (
@@ -833,6 +1001,8 @@ async def run_cliff_drain(
             "at_risk_exhausted": at_risk_exhausted,
         },
         "at_risk": at_risk,
+        "age_bands": age_bands,
+        "crossed_7d": crossed_7d,
         "watermark": {
             "cursor_date": state["cursor_date"],
             "cursor_id": state["cursor_id"],
@@ -855,6 +1025,27 @@ async def run_cliff_drain(
         summary["terminal"], summary["fetched"], remaining.get("count"),
         conv.get("verdict"), conv.get("per_run"), at_risk.get("ahead"),
         expiring, run["snapshots_created"], duration,
+    )
+    bands_map = (age_bands or {}).get("bands") or {}
+    logger.info(
+        "cliff drain diagnostics: age_bands=[0-%d:%s, %d-%d:%s, %d-%d:%s, %d-%d:%s] "
+        "crossed_7d=[total=%s saved=%s zero_vol=%s pos_vol=%s unknown_vol=%s]",
+        AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
+        (bands_map.get("young") or {}).get("count"),
+        AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS,
+        AT_RISK_AGE_DAYS,
+        (bands_map.get("early_look") or {}).get("count"),
+        AT_RISK_AGE_DAYS,
+        PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
+        (bands_map.get("at_risk_non_expiring") or {}).get("count"),
+        PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
+        PROVABLY_PURGED_AGE_DAYS,
+        (bands_map.get("at_risk_expiring") or {}).get("count"),
+        crossed_7d.get("total_crossed"),
+        crossed_7d.get("saved_history"),
+        crossed_7d.get("unsaved_zero_volume"),
+        crossed_7d.get("unsaved_positive_volume"),
+        crossed_7d.get("unsaved_volume_unknown"),
     )
     for note in notes:
         logger.warning("cliff drain: %s", note)
@@ -954,6 +1145,23 @@ async def _count_remaining(
         return {"count": None, "capped": False, "error": str(exc)[:120]}
 
 
+async def _run_bounded_count(
+    sql: str, params: dict[str, Any], timeout_s: int, label: str
+) -> dict[str, Any]:
+    """Run one single-statement bounded count probe cleanly."""
+    try:
+        async with get_task_session(
+            statement_timeout_ms=int(timeout_s) * 1000
+        ) as session:
+            value = (await session.execute(text(sql), params)).scalar()
+            count = int(value or 0)
+            cap = int(params["cap"])
+            return {"count": count, "capped": count >= cap, "cap": cap}
+    except Exception as exc:
+        logger.warning("cliff drain: %s failed: %s", label, exc)
+        return {"count": None, "capped": False, "error": str(exc)[:120]}
+
+
 async def _count_at_risk(
     state: dict[str, Any], timeout_s: int = TASK_PROBE_TIMEOUT_S
 ) -> dict[str, Any]:
@@ -961,47 +1169,160 @@ async def _count_at_risk(
 
     ``ahead`` is a backlog — recoverable, just not yet reached.
     ``expiring_soon`` is a LOSS in progress: within ``AT_RISK_GRACE_DAYS`` of
-    the floor and still unexamined. The two must never be one number, because
-    only the second one has a deadline.
+    the floor and still unexamined. The two run as separate statements so a slow
+    full-band ``ahead`` scan cannot blind the ``<= 2d`` ``expiring_soon`` alarm.
 
     Both are ``None`` on failure, never 0. A count that could not be taken and
     a count that came back empty are the same response shape (gotcha #53) and
     opposite facts — reading the emptier one as "nothing at risk" is exactly
     the false GREEN this rail exists to end.
     """
-    try:
-        # #4482: on the connection. These three probes run a single statement and
-        # never commit, so a `SET` would in fact hold — but the distinction is
-        # invisible at the call site, and a probe that later grows a second
-        # statement past a commit would lose its bound with no error. One way to
-        # arm a budget, so there is nothing to get wrong.
-        async with get_task_session(
-            statement_timeout_ms=int(timeout_s) * 1000
-        ) as session:
-            row = (
-                await session.execute(
-                    text(_AT_RISK_COUNT_SQL),
-                    {
-                        "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                        "at_risk_days": AT_RISK_AGE_DAYS,
-                        "expiry_edge_days": (
-                            PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS
-                        ),
-                        **_at_risk_cursor_params(state),
-                    },
-                )
-            ).one()
-            return {
-                "ahead": int(row.ahead or 0),
-                "expiring_soon": int(row.expiring_soon or 0),
-                "grace_days": AT_RISK_GRACE_DAYS,
+    cursor_params = _at_risk_cursor_params(state)
+    started = time.monotonic()
+    expiring_res = await _run_bounded_count(
+        _AT_RISK_EXPIRING_COUNT_SQL,
+        {
+            "purge_days": PROVABLY_PURGED_AGE_DAYS,
+            "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS,
+            "cap": _AT_RISK_COUNT_CAP,
+            **cursor_params,
+        },
+        timeout_s=timeout_s,
+        label="at-risk expiring count",
+    )
+
+    ahead_timeout_s = timeout_s
+    if timeout_s <= PROGRESS_PROBE_TIMEOUT_S:
+        remaining_budget = timeout_s - (time.monotonic() - started)
+        if remaining_budget < 1.0:
+            ahead_res: dict[str, Any] = {
+                "count": None,
+                "capped": False,
+                "error": "budget exhausted after expiring count",
             }
-    except Exception as exc:
-        logger.warning("cliff drain: at-risk count failed: %s", exc)
+        else:
+            ahead_timeout_s = int(remaining_budget)
+            ahead_res = await _run_bounded_count(
+                _AT_RISK_AHEAD_COUNT_SQL,
+                {
+                    "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                    "at_risk_days": AT_RISK_AGE_DAYS,
+                    "cap": _AT_RISK_COUNT_CAP,
+                    **cursor_params,
+                },
+                timeout_s=ahead_timeout_s,
+                label="at-risk ahead count",
+            )
+    else:
+        ahead_res = await _run_bounded_count(
+            _AT_RISK_AHEAD_COUNT_SQL,
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "cap": _AT_RISK_COUNT_CAP,
+                **cursor_params,
+            },
+            timeout_s=ahead_timeout_s,
+            label="at-risk ahead count",
+        )
+
+    out: dict[str, Any] = {
+        "ahead": ahead_res.get("count"),
+        "expiring_soon": expiring_res.get("count"),
+        "ahead_capped": bool(ahead_res.get("capped")),
+        "ahead_cap": _AT_RISK_COUNT_CAP,
+        "expiring_capped": bool(expiring_res.get("capped")),
+        "expiring_cap": _AT_RISK_COUNT_CAP,
+        "grace_days": AT_RISK_GRACE_DAYS,
+    }
+    if expiring_res.get("error"):
+        out["expiring_error"] = expiring_res["error"]
+    if ahead_res.get("error"):
+        out["ahead_error"] = ahead_res["error"]
+    if expiring_res.get("error") and ahead_res.get("error"):
+        out["error"] = ahead_res["error"]
+    return out
+
+
+async def _count_age_bands(
+    timeout_s: int = TASK_PROBE_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Uncovered Kalshi outcomes by age band inside ``PROVABLY_PURGED_AGE_DAYS``."""
+    early_start = AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS
+    expiry_edge = PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS
+    specs = (
+        ("young", 0, early_start),
+        ("early_look", early_start, AT_RISK_AGE_DAYS),
+        ("at_risk_non_expiring", AT_RISK_AGE_DAYS, expiry_edge),
+        ("at_risk_expiring", expiry_edge, PROVABLY_PURGED_AGE_DAYS),
+    )
+    bands: dict[str, Any] = {}
+    for name, min_d, max_d in specs:
+        res = await _run_bounded_count(
+            _AGE_BAND_COUNT_SQL,
+            {
+                "min_age_days": min_d,
+                "max_age_days": max_d,
+                "cap": _AT_RISK_COUNT_CAP,
+            },
+            timeout_s=timeout_s,
+            label=f"age band {name}",
+        )
+        entry: dict[str, Any] = {
+            "min_age_days": min_d,
+            "max_age_days": max_d,
+            "count": res.get("count"),
+            "capped": bool(res.get("capped")),
+            "cap": _AT_RISK_COUNT_CAP,
+        }
+        if res.get("error"):
+            entry["error"] = res["error"]
+        bands[name] = entry
+    return {"bands": bands}
+
+
+async def _probe_row(
+    sql: str, params: dict[str, Any], timeout_s: int
+):
+    """Run one single-row probe inside its own budgeted session."""
+    async with get_task_session(
+        statement_timeout_ms=int(timeout_s) * 1000
+    ) as session:
+        return (await session.execute(text(sql), params)).one()
+
+
+async def _count_crossed_7d(
+    timeout_s: int = TASK_PROBE_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Outcomes crossing ``PROVABLY_PURGED_AGE_DAYS`` in the last week (#14012 Item 4)."""
+    try:
+        row = await _probe_row(
+            _CROSSED_LINE_7D_SQL,
+            {
+                "window_start_days": (
+                    PROVABLY_PURGED_AGE_DAYS + CROSSED_LINE_WINDOW_DAYS
+                ),
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+            },
+            timeout_s=timeout_s,
+        )
         return {
-            "ahead": None,
-            "expiring_soon": None,
-            "grace_days": AT_RISK_GRACE_DAYS,
+            "window_days": CROSSED_LINE_WINDOW_DAYS,
+            "total_crossed": int(row.total_crossed or 0),
+            "saved_history": int(row.saved_history or 0),
+            "unsaved_zero_volume": int(row.unsaved_zero_volume or 0),
+            "unsaved_positive_volume": int(row.unsaved_positive_volume or 0),
+            "unsaved_volume_unknown": int(row.unsaved_volume_unknown or 0),
+        }
+    except Exception as exc:
+        logger.warning("cliff drain: crossed 7d count failed: %s", exc)
+        return {
+            "window_days": CROSSED_LINE_WINDOW_DAYS,
+            "total_crossed": None,
+            "saved_history": None,
+            "unsaved_zero_volume": None,
+            "unsaved_positive_volume": None,
+            "unsaved_volume_unknown": None,
             "error": str(exc)[:120],
         }
 
@@ -1158,6 +1479,13 @@ async def cliff_drain_progress() -> dict[str, Any]:
 
 
 _CENSUS_SQL = """
+    WITH matched_markets AS MATERIALIZED (
+        SELECT fm.id, fm.resolution_date
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.status = 'resolved'
+          AND fm.resolution_date IS NOT NULL
+    )
     SELECT
         count(*) FILTER (
             WHERE fm.resolution_date >= now() - make_interval(days => :purge_days)
@@ -1169,43 +1497,35 @@ _CENSUS_SQL = """
         count(*) FILTER (
             WHERE fm.resolution_date < now() - make_interval(days => :purge_days)
         ) AS past_cliff
-    FROM futures_outcomes fo
-    JOIN futures_markets fm ON fo.market_id = fm.id
-    WHERE fm.source = 'kalshi'
-      AND fm.status = 'resolved'
-      AND fo.external_id IS NOT NULL
-      AND fm.resolution_date IS NOT NULL
-      AND NOT EXISTS (
-          SELECT 1 FROM futures_odds_snapshots fos
-          WHERE fos.outcome_id = fo.id
-      )
+    FROM matched_markets fm
+    CROSS JOIN LATERAL (
+        SELECT fo.id
+        FROM futures_outcomes fo
+        WHERE fo.market_id = fm.id
+          AND fo.external_id IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM futures_odds_snapshots fos
+              WHERE fos.outcome_id = fo.id
+          )
+    ) sub
 """
 
 
 async def _cohort_census(timeout_s: int = TASK_PROBE_TIMEOUT_S) -> dict[str, Any]:
     try:
-        # #4482: on the connection. These three probes run a single statement and
-        # never commit, so a `SET` would in fact hold — but the distinction is
-        # invisible at the call site, and a probe that later grows a second
-        # statement past a commit would lose its bound with no error. One way to
-        # arm a budget, so there is nothing to get wrong.
-        async with get_task_session(
-            statement_timeout_ms=int(timeout_s) * 1000
-        ) as session:
-            row = (
-                await session.execute(
-                    text(_CENSUS_SQL),
-                    {
-                        "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                        "at_risk_days": AT_RISK_AGE_DAYS,
-                    },
-                )
-            ).one()
-            return {
-                "inside_window": int(row.inside_window or 0),
-                "at_risk": int(row.at_risk or 0),
-                "past_cliff": int(row.past_cliff or 0),
-            }
+        row = await _probe_row(
+            _CENSUS_SQL,
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+            },
+            timeout_s=timeout_s,
+        )
+        return {
+            "inside_window": int(row.inside_window or 0),
+            "at_risk": int(row.at_risk or 0),
+            "past_cliff": int(row.past_cliff or 0),
+        }
     except Exception as exc:
         logger.warning("cliff drain: census failed: %s", exc)
         return {"error": str(exc)[:120]}
