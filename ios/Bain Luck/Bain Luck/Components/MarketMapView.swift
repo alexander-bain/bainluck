@@ -88,6 +88,11 @@ struct MarketMapView: View {
     /// poised on (or the result decided) and one tap reaches the rest.
     @State private var expandedLadders: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
     /// `-launch_expand_sections` (LaunchRig) starts every ladder open for the
     /// camera, which cannot tap "All N lines". Off for every reader.
     private static let rigOpensLadders = LaunchRig.expandsCollapsedSections()
@@ -1533,9 +1538,18 @@ struct MarketMapView: View {
                 // The axis row now carries one label for zero and this draws
                 // only the rule itself.
                 if let zeroPct = zeroPosition {
+                    if differentiateWithoutColor && drawsDistribution {
+                        HStack(spacing: 0) {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                                .frame(width: max(0, geo.size.width * zeroPct / 100.0))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(height: 36)
+                        .clipShape(Capsule())
+                    }
                     Rectangle()
-                        .fill(Color.secondary.opacity(0.3))
-                        .frame(width: 2)
+                        .fill(differentiateWithoutColor ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.3))
+                        .frame(width: differentiateWithoutColor ? 2.5 : 2)
                         .offset(x: geo.size.width * zeroPct / 100.0 - 1)
                         .frame(height: 40)
                         .offset(y: -5)

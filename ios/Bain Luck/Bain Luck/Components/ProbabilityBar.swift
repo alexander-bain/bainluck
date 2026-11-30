@@ -17,6 +17,7 @@ struct ProbabilityBar: View {
     /// against where the bar sits now.
     var notchProb: Double? = nil
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
 
     /// #12616 (187-A) — segment order on a three-way soccer bar puts `.draw`
     /// in the middle (`[.away, .draw, .home]`), on both cards and game pages.
@@ -68,10 +69,11 @@ struct ProbabilityBar: View {
 
     var body: some View {
         let segments = Self.orderedSegments(awayProb: awayProb, homeProb: homeProb, drawProb: drawProb)
+        let differentiateWithoutColor = DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
-                    ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                         let fill: Color = {
                             switch segment.role {
                             case .away: return awayColor
@@ -79,9 +81,26 @@ struct ProbabilityBar: View {
                             case .home: return homeColor
                             }
                         }()
-                        Rectangle()
-                            .fill(fill)
-                            .frame(width: max(geo.size.width * segment.share, 2))
+                        ZStack(alignment: .trailing) {
+                            Rectangle()
+                                .fill(fill)
+                            if differentiateWithoutColor {
+                                let dwcRole: DifferentiateWithoutColorSupport.TeamRole = {
+                                    switch segment.role {
+                                    case .away: return .away
+                                    case .draw: return .draw
+                                    case .home: return .home
+                                    }
+                                }()
+                                DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: dwcRole)
+                                if index < segments.count - 1 {
+                                    Rectangle()
+                                        .fill(Color.white.opacity(0.75))
+                                        .frame(width: 1.5)
+                                }
+                            }
+                        }
+                        .frame(width: max(geo.size.width * segment.share, 2))
                     }
                 }
                 .frame(width: geo.size.width, height: height)
