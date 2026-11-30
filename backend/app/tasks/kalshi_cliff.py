@@ -63,8 +63,8 @@ watermark inside the window, matching this rail's own
 ``empty_present + empty_unprobed`` (15,792) to within 80 rows — i.e. the
 residue is the entire population behind the cursor, and nothing revisits it.
 
-So there is a second, smaller pass over the 74–86 day band on its own
-watermark, taken FIRST. It gives every outcome exactly one more look in its
+So there is a second, smaller pass over the ``AT_RISK_AGE_DAYS``–``PROVABLY_PURGED_AGE_DAYS``
+band on its own watermark, taken FIRST. It gives every outcome exactly one more look in its
 final days. The band is a sliding window, so a cursor walking it in
 resolution_date ASC order takes the closest-to-death first and can never
 revisit — the rows only ever leave at the old end, behind the cursor.
@@ -277,6 +277,7 @@ _COHORT_SQL = """
       AND fo.external_id IS NOT NULL
       AND fm.resolution_date IS NOT NULL
       AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+      AND fm.resolution_date >= :cursor_date
       AND fm.resolution_date <= now()
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
@@ -299,6 +300,7 @@ _REMAINING_SQL = """
           AND fo.external_id IS NOT NULL
           AND fm.resolution_date IS NOT NULL
           AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+          AND fm.resolution_date >= :cursor_date
           AND fm.resolution_date <= now()
           AND NOT EXISTS (
               SELECT 1 FROM futures_odds_snapshots fos
@@ -334,8 +336,8 @@ _REMAINING_CAP = 250_000
 # therefore never ran at all.
 #
 # It needs its own watermark, and the watermark is what makes it terminate. The
-# band is a 12-day window that SLIDES FORWARD, so a cursor advancing through it
-# in resolution_date ASC order:
+# band (``AT_RISK_AGE_DAYS``–``PROVABLY_PURGED_AGE_DAYS``) SLIDES FORWARD, so a
+# cursor advancing through it in resolution_date ASC order:
 #   * takes the closest-to-death first (oldest-first WITHIN the floor — gotcha
 #     #41 in both directions at once), and
 #   * can never revisit a row, because rows only ever leave the band at the old
@@ -355,6 +357,7 @@ _AT_RISK_SQL = """
       AND fm.resolution_date IS NOT NULL
       AND fm.resolution_date >= now() - make_interval(days => :purge_days)
       AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+      AND fm.resolution_date >= :cursor_date
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
           WHERE fos.outcome_id = fo.id
@@ -384,6 +387,7 @@ _AT_RISK_COUNT_SQL = """
       AND fm.resolution_date IS NOT NULL
       AND fm.resolution_date >= now() - make_interval(days => :purge_days)
       AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+      AND fm.resolution_date >= :cursor_date
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
           WHERE fos.outcome_id = fo.id
@@ -953,7 +957,7 @@ async def _count_remaining(
 async def _count_at_risk(
     state: dict[str, Any], timeout_s: int = TASK_PROBE_TIMEOUT_S
 ) -> dict[str, Any]:
-    """Unexamined rows in the 74-86d band, and how many are out of time.
+    """Unexamined rows in the ``AT_RISK_AGE_DAYS``-``PROVABLY_PURGED_AGE_DAYS`` band, and how many are out of time.
 
     ``ahead`` is a backlog — recoverable, just not yet reached.
     ``expiring_soon`` is a LOSS in progress: within ``AT_RISK_GRACE_DAYS`` of
@@ -1147,11 +1151,8 @@ async def cliff_drain_progress() -> dict[str, Any]:
             "they yielded history — that is what makes this a drain and not a "
             "rescan. `at_risk` is the "
             f"{AT_RISK_AGE_DAYS}-{PROVABLY_PURGED_AGE_DAYS}d band that expires "
-            "next — read it from `window` above and never from this sentence, "
-            "which is why it is interpolated: it said `74-86d` until the "
-            "2026-08-24 re-measurement moved the lower bound to 47 and left "
-            "this note contradicting the very fields it annotates. Anything "
-            "past floor_days is unrecoverable by any rail."
+            "next — read it from `window` above and never from a fixed literal. "
+            "Anything past floor_days is unrecoverable by any rail."
         ),
     }
 

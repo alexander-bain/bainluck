@@ -120,6 +120,36 @@ class TaskVerdict:
         )
 
 
+class TaskFailedVerdictError(RuntimeError):
+    """Raised when an enforced task returned a ``failed`` verdict instead of throwing.
+
+    Celery and Sentry treat any clean task return as ``succeeded``. Calling
+    :func:`raise_if_failed_verdict` after ``_tracked_run`` preserves the
+    recorded failure summary in Redis while letting Celery/alerting observe the
+    failure instead of reporting ``succeeded`` with ``'terminal': 'failed'``.
+    """
+
+    def __init__(
+        self, task_name: str, verdict: TaskVerdict, summary: Any = None
+    ) -> None:
+        self.task_name = task_name
+        self.verdict = verdict
+        self.summary = summary
+        detail = f"{task_name} returned a failed verdict ({verdict.reason})"
+        errors = summary.get("errors") if isinstance(summary, dict) else None
+        if isinstance(errors, (list, tuple)) and errors:
+            detail = f"{detail}: {str(errors[0])[:200]}"
+        super().__init__(detail)
+
+
+def raise_if_failed_verdict(task_name: str, summary: Any) -> TaskVerdict:
+    """Return the verdict for ``summary``, raising if it resolved to ``failed``."""
+    verdict = verdict_for(task_name, summary)
+    if verdict.verdict == FAILED:
+        raise TaskFailedVerdictError(task_name, verdict, summary)
+    return verdict
+
+
 _LEGACY = TaskVerdict(UNKNOWN, "no_terminal_fields", authoritative=False)
 
 
