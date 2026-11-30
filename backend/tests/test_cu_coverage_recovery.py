@@ -403,6 +403,114 @@ async def test_last_pass_writes_only_selected_roster_ids_and_reuses_paid_answer(
     assert result["rows_reported"] == 2
 
 
+@pytest.mark.parametrize(
+    ("replace_unreadable", "exception", "message"),
+    [
+        (False, budget.CoverageBudgetStopped, "cannot buy a last-pass answer"),
+        (True, budget.CoverageBudgetError, "cannot replace a paid answer"),
+    ],
+)
+async def test_last_pass_ledger_refuses_to_rebuy_a_saved_answer(
+    journal, replace_unreadable, exception, message
+):
+    mid = 1
+    await save_paid_answer(journal, mid, '{"topic":"weather"}')
+    replacement = budget.Reservation(mid, _today(), worker.MODEL, "a" * 64, 1000)
+
+    with pytest.raises(exception, match=message):
+        await budget.reserve(
+            journal.session,
+            manifest_sha256=frozen.ROSTER_SHA256,
+            reservation=replacement,
+            shared_daily_micros=10_000_000,
+            last_pass=True,
+            replace_unreadable=replace_unreadable,
+        )
+
+    totals = journal.entries[budget.BUDGET_ID].payload
+    assert totals["spent_micros"] == totals["held_micros"] == 100
+    assert totals["in_flight"] == 0
+
+
+async def test_last_pass_ledger_refuses_a_second_request_after_timeout(journal):
+    db = journal.session
+    digest = frozen.ROSTER_SHA256
+    await budget.initialize(db, manifest_sha256=digest, model=worker.MODEL)
+    first = budget.Reservation(1, _today(), worker.MODEL, "a" * 64, 1000)
+    await budget.reserve(
+        db,
+        manifest_sha256=digest,
+        reservation=first,
+        shared_daily_micros=10_000_000,
+        last_pass=True,
+    )
+    await budget.settle(
+        db,
+        manifest_sha256=digest,
+        reservation=first,
+        actual_micros=None,
+        last_pass=True,
+        timed_out=True,
+    )
+    retry = budget.Reservation(1, _today(), worker.MODEL, "a" * 64, 1000)
+
+    with pytest.raises(
+        budget.CoverageBudgetStopped, match="cannot buy a last-pass answer"
+    ):
+        await budget.reserve(
+            db,
+            manifest_sha256=digest,
+            reservation=retry,
+            shared_daily_micros=10_000_000,
+            last_pass=True,
+        )
+
+    totals = journal.entries[budget.BUDGET_ID].payload
+    assert totals["spent_micros"] == totals["held_micros"] == 1000
+    assert totals["in_flight"] == totals["uncertain"] == 0
+
+
+async def test_last_pass_ledger_respects_the_elevated_daily_limit(journal):
+    db = journal.session
+    digest = frozen.ROSTER_SHA256
+    day = _today()
+    occupied = budget.ELEVATED_DAY_LIMIT_MICROS - 1
+    await budget.initialize(db, manifest_sha256=digest, model=worker.MODEL)
+    totals = journal.entries[budget.BUDGET_ID].payload
+    totals.update(held_micros=occupied, spent_micros=occupied, days={day: occupied})
+    attempt = budget.Reservation(1, day, worker.MODEL, "a" * 64, 1000)
+
+    with pytest.raises(
+        budget.CoverageBudgetStopped, match="coverage daily budget exhausted"
+    ):
+        await budget.reserve(
+            db,
+            manifest_sha256=digest,
+            reservation=attempt,
+            shared_daily_micros=budget.ELEVATED_SHARED_MICROS,
+            use_elevated_cap=True,
+            last_pass=True,
+        )
+
+    assert budget.attempt_identity(1) not in journal.entries
+    assert journal.entries[budget.BUDGET_ID].payload["held_micros"] == occupied
+
+
+async def test_last_pass_leaves_a_non_timeout_omission_in_place(journal, market_block):
+    reason = "input changed after a paid call for 1"
+    await budget.record_left_out(
+        journal.session,
+        market_id=1,
+        reason=reason,
+        launch_id="previous",
+    )
+    result = await market_block.run(1, 2, last_pass_ids=[1, 2])
+
+    assert market_block.calls == {2: 1}
+    assert result["left_out"] == [{"id": 1, "reason": reason}]
+    assert result["new_left_out_count"] == 0
+
+
 @pytest.mark.parametrize("response", ['{"topic":"weather"}', '{"topic":'])
 async def test_last_pass_replaces_market_70208649s_unreadable_answer_only_once(
     journal, market_block, response
