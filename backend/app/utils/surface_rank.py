@@ -310,9 +310,25 @@ def order_my_stuff_team_buckets(
 
 
 from app.utils.size_score import (  # noqa: E402
-    GameSizeSignals as GameSizeSignals,
-    MarketSizeSignals as MarketSizeSignals,
-    TeamSizeSignals as TeamSizeSignals,
-    how_big_is_this as how_big_is_this,
-    size_band_from_score as size_band_from_score,
+    GameSizeSignals,
+    MarketSizeSignals,
+    TeamSizeSignals,
+    how_big_is_this,
+    size_band_from_score,
 )
+
+__all__ = [
+    "DISCOVER_SURFACE_PROFILE",
+    "GameSizeSignals",
+    "MarketSizeSignals",
+    "MY_STUFF_SURFACE_PROFILE",
+    "RankingSurfaceProfile",
+    "SPORTS_SURFACE_PROFILE",
+    "SURFACE_PROFILES",
+    "SurfaceId",
+    "TeamSizeSignals",
+    "build_surface_score_breakdown",
+    "how_big_is_this",
+    "profile_for_surface",
+    "size_band_from_score",
+]
