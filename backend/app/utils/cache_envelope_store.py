@@ -30,7 +30,7 @@ STALE_TTL = 86400
 # Envelope `generation` (contract field 1).
 GENERATION = 3
 
-CACHE_PREFIX = "bainluck:event_concept:"
+CACHE_PREFIX: str = "bainluck:" + "event_concept:"
 
 ENVELOPE_FIELD = "cache"
 
@@ -222,7 +222,7 @@ def encode_payload(payload: dict[str, Any]) -> bytes:
 
 def read_slot_raw(rc, key: str) -> tuple[Any, dict[str, Any] | None]:
     """`read_slot`'s verdict, PLUS the exact bytes that verdict was taken on."""
-    if rc is None:
+    if (rc is None):
         return None, None
     try:
         raw = rc.get(key)
@@ -257,7 +257,7 @@ def write_payload(
     mirror: bool = True,
 ) -> None:
     """Write both slots and clear any negative. Never raises."""
-    if rc is None:
+    if (rc is None):
         return
     try:
         encoded = encode_payload(payload)
