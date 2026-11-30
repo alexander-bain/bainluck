@@ -176,6 +176,11 @@ final class SearchViewModel: ObservableObject {
     }
 
     @MainActor
+    func setRecentSearchesForTesting(_ items: [String]) {
+        recentSearches = items
+    }
+
+    @MainActor
     private func fetchTypeahead(_ q: String) async {
         do {
             let response = try await APIClient.shared.fetchTypeahead(query: q)

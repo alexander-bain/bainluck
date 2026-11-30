@@ -133,7 +133,7 @@ struct LeaguesView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 18) {
                     browseHeader
                     if let previewDiscoveryService {
                         BrowseCollectionsView(
@@ -156,7 +156,7 @@ struct LeaguesView: View {
                     }
                 }
                 .padding(.horizontal, 22)
-                .padding(.vertical, 18)
+                .padding(.vertical, 12)
                 .frame(maxWidth: 1100, alignment: .leading)
             }
             .background(Color.groupedBackground.opacity(0.35))
@@ -266,12 +266,12 @@ struct LeaguesView: View {
         let columns: [GridItem] = if dynamicTypeSize.isAccessibilitySize {
             [GridItem(.flexible())]
         } else if isRegularWidth {
-            [GridItem(.adaptive(minimum: 190, maximum: 320), spacing: 12)]
+            [GridItem(.adaptive(minimum: 170, maximum: 260), spacing: 10)]
         } else {
-            [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+            [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         }
         return BrowseSection(title: "Categories") {
-            LazyVGrid(columns: columns, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(BrowseCategoryLink402A.orderedAll) { cat in
                     BrowseTopicCard(category: cat)
                 }
@@ -425,6 +425,7 @@ private struct BrowseFeatureCard: View {
     }
 }
 
+/// 497: A — compact category tile so both top 4 sets and categories sit on Browse's first screen.
 private struct BrowseTopicCard: View {
     let category: BrowseCategoryLink402A
     @Environment(\.colorScheme) private var colorScheme
@@ -432,41 +433,34 @@ private struct BrowseTopicCard: View {
 
     var body: some View {
         NavigationLink(value: category.route) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Image(systemName: category.icon)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .background(category.color.gradient, in: RoundedRectangle(cornerRadius: 10))
-                    Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(category.color.opacity(0.85))
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(category.label)
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(category.desc)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(spacing: 8) {
+                Image(systemName: category.icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 14, height: 14)
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(category.color.gradient, in: RoundedRectangle(cornerRadius: 7))
+                Text(category.label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 118, maxHeight: .infinity, alignment: .leading)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 46, maxHeight: .infinity, alignment: .leading)
             .background(
                 colorScheme == .dark ? Color.cardBackground : DS.cardBg,
-                in: RoundedRectangle(cornerRadius: 14)
+                in: RoundedRectangle(cornerRadius: 12)
             )
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(category.color.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(category.color.opacity(0.32), lineWidth: 1))
         }
         .buttonStyle(.plain)
     }

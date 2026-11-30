@@ -403,7 +403,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                     previewPublicSetsService: setsSvc
                 ),
                 scheme: scheme,
-                height: 1920
+                height: 844
             )
             let browseOCR = try ocrLines(browseImg)
                 .joined(separator: " ")
@@ -413,23 +413,41 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             for token in [
                 "Sets, categories, and leagues",
                 "SETS",
+                "See all sets",
                 "2026 Summed Up",
                 "The Next James Bond Film",
                 "Chess Milestones & Curiosities",
                 "Oscars Best Picture",
-                "AI Model Leaderboard",
-                "Race to the Moon & Mars",
-                "Stage & Cover",
-                "Long Shots",
                 "CATEGORIES",
                 "Entertainment",
                 "Tech and business",
                 "Economics",
                 "Weather",
                 "Politics",
-                "NBA",
             ] {
-                XCTAssertTrue(browseOCR.localizedCaseInsensitiveContains(token), "Browse (\(sTag)) missing '\(token)' in \(browseOCR)")
+                XCTAssertTrue(browseOCR.localizedCaseInsensitiveContains(token), "Browse (\(sTag)) first screen missing '\(token)' in \(browseOCR)")
+            }
+            for hiddenSet in [
+                "AI Model Leaderboard",
+                "Race to the Moon & Mars",
+                "Stage & Cover",
+                "Long Shots",
+            ] {
+                XCTAssertFalse(browseOCR.localizedCaseInsensitiveContains(hiddenSet), "Browse (\(sTag)) first screen should only show top 4 sets, hiding '\(hiddenSet)' behind See all sets")
+            }
+
+            let allSetsImg = await render390(
+                view: NavigationStack {
+                    BrowseAllSetsView(sets: publicSets, preloadedSetImages: setImages)
+                },
+                scheme: scheme,
+                height: 1100
+            )
+            let allSetsOCR = try ocrLines(allSetsImg)
+                .joined(separator: " ")
+                .replacingOccurrences(of: "Al ", with: "AI ")
+            for token in ["All Sets", "2026 Summed Up", "AI Model Leaderboard", "Long Shots"] {
+                XCTAssertTrue(allSetsOCR.localizedCaseInsensitiveContains(token), "All Sets (\(sTag)) missing '\(token)' in \(allSetsOCR)")
             }
 
             // 2. Search empty state using publicSetsService (with previewSets == [])
@@ -576,6 +594,109 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
         let ocr8 = try ocrLines(eightPillImg).joined(separator: " ")
         XCTAssertTrue(ocr8.contains("Live Set 1") && ocr8.contains("Live Set 8"), "8-pill option missing sets: \(ocr8)")
         XCTAssertFalse(ocr8.contains("All sets"), "8-pill option should not show 'All sets': \(ocr8)")
+    }
+
+    func testContainerPublicSetsEndpointDecodeAndSearchRecentFiveNewestWithSeeMore496A499A() async throws {
+        // 496: A — ContainerPublicSetsResponse decode + BrowsePublicSet402A mapping
+        let setsJSON = #"""
+        {
+          "sets": [
+            {
+              "slug": "machinery-2026-summed-up",
+              "title": "2026 Summed Up",
+              "subtitle": "Culture · 9 markets",
+              "kicker": "ODD · CULTURE",
+              "image_url": "https://example.invalid/2026.jpg",
+              "market_count": 9,
+              "href": "/tournaments/machinery-2026-summed-up"
+            }
+          ],
+          "total_count": 1
+        }
+        """#
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try dec.decode(ContainerPublicSetsResponse.self, from: Data(setsJSON.utf8))
+        XCTAssertEqual(decoded.totalCount, 1)
+        let mapped = decoded.sets.compactMap(BrowsePublicSet402A.fromAPI)
+        XCTAssertEqual(mapped.count, 1)
+        XCTAssertEqual(mapped[0].slug, "machinery-2026-summed-up")
+        XCTAssertEqual(mapped[0].title, "2026 Summed Up")
+        XCTAssertEqual(mapped[0].subtitle, "Culture · 9 markets")
+        XCTAssertEqual(mapped[0].imageURL?.absoluteString, "https://example.invalid/2026.jpg")
+
+        // 497: A — BrowseCollectionsView caps at 4
+        let eight = (1...8).map { BrowsePublicSet402A(slug: "machinery-\($0)", title: "Set \($0)", subtitle: "1 market", imageURL: nil) }
+        XCTAssertEqual(BrowseCollectionsView.visibleSetsOnBrowse(eight).map(\.title), ["Set 1", "Set 2", "Set 3", "Set 4"])
+
+        // 499: A — Search screen shows 5 newest recent searches with "See more" above Sets
+        let eightRecents = ["Lakers", "Celtics", "Fed rate", "Oscars", "Nvidia", "Mahomes", "Wembanyama", "Chiefs"]
+        XCTAssertEqual(SearchView.visibleRecentSearches(eightRecents, expanded: false), ["Lakers", "Celtics", "Fed rate", "Oscars", "Nvidia"])
+        XCTAssertEqual(SearchView.visibleRecentSearches(eightRecents, expanded: true), eightRecents)
+
+        let emptyDiscovery = try dec.decode(ContainerDiscoveryResponse.self, from: Data(#"{"collections":[]}"#.utf8))
+        let svc = StaticDiscovery402A(response: emptyDiscovery)
+        let searchImg = await renderViewport(
+            view: NavigationStack {
+                SearchView(
+                    discoveryService: svc,
+                    previewSets: [],
+                    publicSetsService: StaticPublicSets402A(sets: eight),
+                    preloadedRecentSearches: eightRecents
+                )
+            },
+            width: 390,
+            scheme: .light,
+            height: 1180
+        )
+        let ocr = try ocrLines(searchImg).joined(separator: " ")
+        for shown in ["Lakers", "Celtics", "Fed rate", "Oscars", "Nvidia", "See more", "SETS"] {
+            XCTAssertTrue(ocr.contains(shown), "Search recent state missing '\(shown)' in \(ocr)")
+        }
+        for hidden in ["Mahomes", "Wembanyama", "Chiefs"] {
+            XCTAssertFalse(ocr.contains(hidden), "Search recent state should hide 6th–8th recent '\(hidden)' behind See more in \(ocr)")
+        }
+
+        if let outPath = ProcessInfo.processInfo.environment["TEST_RUNNER_BUILDER_C_RENDER_402A_DIR"]
+            ?? ProcessInfo.processInfo.environment["BUILDER_C_RENDER_402A_DIR"], !outPath.isEmpty {
+            let dir = URL(fileURLWithPath: outPath, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let d = searchImg.pngData() {
+                try d.write(to: dir.appendingPathComponent("search-recent-default-390.png"))
+            }
+            let browseAX5 = await renderViewport(
+                view: LeaguesView(
+                    previewDiscoveryService: svc,
+                    previewSets: eight,
+                    preloadedSetImages: [:],
+                    previewPublicSetsService: StaticPublicSets402A(sets: eight)
+                )
+                .environment(\.dynamicTypeSize, .accessibility5),
+                width: 390,
+                scheme: .light,
+                height: 1650
+            )
+            if let d = browseAX5.pngData() {
+                try d.write(to: dir.appendingPathComponent("browse-ax5-390.png"))
+            }
+            let searchAX5 = await renderViewport(
+                view: NavigationStack {
+                    SearchView(
+                        discoveryService: svc,
+                        previewSets: [],
+                        publicSetsService: StaticPublicSets402A(sets: eight),
+                        preloadedRecentSearches: eightRecents
+                    )
+                    .environment(\.dynamicTypeSize, .accessibility5)
+                },
+                width: 390,
+                scheme: .light,
+                height: 1750
+            )
+            if let d = searchAX5.pngData() {
+                try d.write(to: dir.appendingPathComponent("search-recent-ax5-390.png"))
+            }
+        }
     }
 
     func testMondayWalkExport402ALiveDataIfRequested() async throws {

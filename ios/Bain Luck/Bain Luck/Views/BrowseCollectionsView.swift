@@ -71,6 +71,19 @@ struct BrowsePublicSet402A: Identifiable, Hashable, Sendable {
             }
             .joined(separator: " ")
     }
+
+    /// Maps an item from `GET /api/containers/sets` (496: A) into the unified Browse/Search set model.
+    nonisolated static func fromAPI(_ item: ContainerPublicSetItem) -> BrowsePublicSet402A? {
+        let slug = item.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !slug.isEmpty, !title.isEmpty else { return nil }
+        let explicitSub = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subtitle = !explicitSub.isEmpty
+            ? explicitSub
+            : Self.formatSetSubtitle(kicker: item.kicker, count: item.marketCount ?? 0)
+        let url = item.imageUrl.flatMap(URL.init(string:))
+        return BrowsePublicSet402A(slug: slug, title: title, subtitle: subtitle, imageURL: url)
+    }
 }
 
 protocol BrowsePublicSetsLoading: Sendable {
@@ -79,8 +92,8 @@ protocol BrowsePublicSetsLoading: Sendable {
 
 struct FeedPublicSetsService402A: BrowsePublicSetsLoading {
     func loadPublicSets() async throws -> [BrowsePublicSet402A] {
-        let feed = try await APIClient.shared.fetchFeed(limit: 80)
-        return BrowsePublicSet402A.extractFromFeedItems(feed.items, limit: 8)
+        let response = try await APIClient.shared.fetchPublicSets(limit: 20)
+        return response.sets.compactMap(BrowsePublicSet402A.fromAPI)
     }
 }
 
@@ -196,69 +209,65 @@ struct BrowseCollectionsView: View {
         return result
     }
 
+    /// 497: A — Browse shows only the top four sets first, with "See all sets" when more exist.
+    static let initialVisibleSetCount = 4
+
+    static func visibleSetsOnBrowse(_ sets: [BrowsePublicSet402A]) -> [BrowsePublicSet402A] {
+        Array(sets.prefix(initialVisibleSetCount))
+    }
+
     var body: some View {
         // #9989 — the load modifiers need a container that exists while entries
         // are empty. A `Group` has no view of its own: with its `if` false it
         // resolves to nothing, `.task` attaches to nothing, and the first read
         // that would fill it never starts.
+        let visibleSets = Self.visibleSetsOnBrowse(combinedSets)
+        let hasMoreSets = combinedSets.count > Self.initialVisibleSetCount
+
         VStack(alignment: .leading, spacing: 0) {
-            if !combinedSets.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Sets")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
-                        .tracking(0.6)
-                    ForEach(combinedSets) { setItem in
-                        NavigationLink(value: setItem.route) {
-                            HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
-                                setThumbnail(for: setItem)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(setItem.title)
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                                        .multilineTextAlignment(.leading)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text(setItem.subtitle)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .multilineTextAlignment(.leading)
-                                        .fixedSize(horizontal: false, vertical: true)
+            if !visibleSets.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    let headerLayout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                    headerLayout {
+                        Text("Sets")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .textCase(.uppercase)
+                            .tracking(0.6)
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            Spacer()
+                        }
+                        if hasMoreSets {
+                            NavigationLink {
+                                BrowseAllSetsView(
+                                    sets: combinedSets,
+                                    preloadedSetImages: preloadedSetImages
+                                )
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("See all sets")
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .accessibilityHidden(true)
                                 }
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                                    .accessibilityHidden(true)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.blue)
+                                .frame(minHeight: 44, alignment: .trailing)
+                                .contentShape(Rectangle())
                             }
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                colorScheme == .dark ? Color.cardBackground : DS.cardBg,
-                                in: RoundedRectangle(cornerRadius: 14)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .stroke(colorScheme == .dark ? Color.white.opacity(0.14) : DS.border, lineWidth: 1)
-                            )
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("browse-see-all-sets")
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            CollectionContextMenuItems(
-                                slug: setItem.slug,
-                                onShare: {
-                                    ShareInstrumentation.recordShareOpened(
-                                        itemType: "collection",
-                                        itemId: setItem.slug,
-                                        itemName: setItem.title,
-                                        category: nil,
-                                        surface: .discoverCard
-                                    )
-                                }
-                            )
-                        }
-                        .accessibilityIdentifier("browse-collection-\(setItem.id)")
+                    }
+
+                    ForEach(visibleSets) { setItem in
+                        BrowseSetRow402A(
+                            setItem: setItem,
+                            preloadedImage: preloadedSetImages[setItem.slug],
+                            compactRow: true
+                        )
                     }
                 }
             }
@@ -287,14 +296,78 @@ struct BrowseCollectionsView: View {
             }
         }
     }
+}
+
+/// Shared row + full "All Sets" destination for Browse (`497: A`).
+private struct BrowseSetRow402A: View {
+    let setItem: BrowsePublicSet402A
+    let preloadedImage: Image?
+    var compactRow: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        NavigationLink(value: setItem.route) {
+            HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: compactRow ? 10 : 12) {
+                setThumbnail
+                VStack(alignment: .leading, spacing: compactRow ? 2 : 4) {
+                    Text(setItem.title)
+                        .font(compactRow ? .subheadline.weight(.semibold) : .headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (compactRow ? 1 : 2))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(setItem.subtitle)
+                        .font(compactRow ? .caption : .subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, compactRow ? 12 : 14)
+            .padding(.vertical, compactRow ? 8 : 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                colorScheme == .dark ? Color.cardBackground : DS.cardBg,
+                in: RoundedRectangle(cornerRadius: compactRow ? 12 : 14)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: compactRow ? 12 : 14)
+                    .stroke(colorScheme == .dark ? Color.white.opacity(0.14) : DS.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            CollectionContextMenuItems(
+                slug: setItem.slug,
+                onShare: {
+                    ShareInstrumentation.recordShareOpened(
+                        itemType: "collection",
+                        itemId: setItem.slug,
+                        itemName: setItem.title,
+                        category: nil,
+                        surface: .discoverCard
+                    )
+                }
+            )
+        }
+        .accessibilityIdentifier("browse-collection-\(setItem.id)")
+    }
 
     @ViewBuilder
-    private func setThumbnail(for setItem: BrowsePublicSet402A) -> some View {
+    private var setThumbnail: some View {
+        let thumbSize: CGFloat = compactRow ? 40 : 52
         let trackBg = colorScheme == .dark ? Color.white.opacity(0.08) : DS.trackBg
         let border = colorScheme == .dark ? Color.white.opacity(0.14) : DS.border
         Group {
-            if let preloaded = preloadedSetImages[setItem.slug] {
-                preloaded
+            if let preloadedImage {
+                preloadedImage
                     .resizable()
                     .scaledToFill()
             } else if let url = setItem.imageURL {
@@ -303,29 +376,53 @@ struct BrowseCollectionsView: View {
                     case .success(let image):
                         image.resizable().scaledToFill()
                     default:
-                        initialsBadge(for: setItem, bg: trackBg)
+                        initialsBadge(bg: trackBg)
                     }
                 }
             } else {
-                initialsBadge(for: setItem, bg: trackBg)
+                initialsBadge(bg: trackBg)
             }
         }
-        .frame(width: 52, height: 52)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(border, lineWidth: 1))
+        .frame(width: thumbSize, height: thumbSize)
+        .clipShape(RoundedRectangle(cornerRadius: compactRow ? 8 : 10))
+        .overlay(RoundedRectangle(cornerRadius: compactRow ? 8 : 10).stroke(border, lineWidth: 1))
         .accessibilityHidden(true)
     }
 
-    private func initialsBadge(for setItem: BrowsePublicSet402A, bg: Color) -> some View {
+    private func initialsBadge(bg: Color) -> some View {
         let nonYearTitle = setItem.title
             .split(whereSeparator: { $0.isWhitespace })
             .filter { !$0.allSatisfy(\.isNumber) }
             .joined(separator: " ")
         let label = PairedMetricPresentation.initials(for: nonYearTitle.isEmpty ? setItem.title : nonYearTitle)
         return Text(label)
-            .font(.system(size: 15, weight: .bold, design: .rounded))
+            .font(.system(size: compactRow ? 13 : 15, weight: .bold, design: .rounded))
             .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.85) : DS.textPrimary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(bg)
+    }
+}
+
+struct BrowseAllSetsView: View {
+    let sets: [BrowsePublicSet402A]
+    var preloadedSetImages: [String: Image] = [:]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(sets) { setItem in
+                    BrowseSetRow402A(
+                        setItem: setItem,
+                        preloadedImage: preloadedSetImages[setItem.slug],
+                        compactRow: false
+                    )
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 16)
+            .frame(maxWidth: 1100, alignment: .leading)
+        }
+        .background(Color.groupedBackground.opacity(0.35))
+        .navigationTitle("All Sets")
     }
 }

@@ -1496,6 +1496,12 @@ actor APIClient {
         try await fetch(ContainerDiscoveryRequest.path, query: request.query, requiresNetwork: true)
     }
 
+    /// 496: A — lightweight public curated sets list (`GET /api/containers/sets`)
+    /// so Browse and Search empty-state do not fetch an 80-item Discover feed.
+    func fetchPublicSets(limit: Int = 20) async throws -> ContainerPublicSetsResponse {
+        try await fetch("/api/containers/sets", query: ["limit": "\(limit)"], requiresNetwork: true)
+    }
+
     // MARK: - Paired-Metric Award & Stage Cards (#12577 / #12849)
 
     private nonisolated struct PairedMetricByMarketEnvelope: Decodable {

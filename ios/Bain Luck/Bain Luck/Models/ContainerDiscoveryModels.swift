@@ -120,3 +120,19 @@ nonisolated struct ContainerDiscoveryEntry: Identifiable, Sendable {
         .containerHub(slug: collection.slug, name: collection.name)
     }
 }
+
+/// 496: A — lightweight set item returned by `GET /api/containers/sets`.
+nonisolated struct ContainerPublicSetItem: Decodable, Equatable, Sendable {
+    let slug: String
+    let title: String
+    let subtitle: String?
+    let kicker: String?
+    let imageUrl: String?
+    let marketCount: Int?
+    let href: String?
+}
+
+nonisolated struct ContainerPublicSetsResponse: Decodable, Equatable, Sendable {
+    let sets: [ContainerPublicSetItem]
+    let totalCount: Int?
+}

@@ -94,6 +94,14 @@ struct SearchView: View {
     /// canonical route. Never set anywhere else, so iPhone and iPad draw and
     /// behave exactly as before.
     @State private var keyboardSelection = MacKeyboardSelection10878<Route>()
+    @State private var showAllRecentSearches = false
+
+    /// 499: A — show the five newest recent searches with "See more" for the rest.
+    static let initialRecentSearchCount = 5
+
+    static func visibleRecentSearches(_ all: [String], expanded: Bool) -> [String] {
+        expanded ? all : Array(all.prefix(initialRecentSearchCount))
+    }
 
     init(
         macPlace: MacReadingPlace<SearchViewModel>? = nil,
@@ -101,7 +109,8 @@ struct SearchView: View {
         previewSets: [BrowsePublicSet402A] = [],
         publicSetsService: (any BrowsePublicSetsLoading)? = nil,
         maxSetPillsInEmptyState: Int? = nil,
-        preloadedTrendingSearches: [TrendingQuery] = []
+        preloadedTrendingSearches: [TrendingQuery] = [],
+        preloadedRecentSearches: [String] = []
     ) {
         self.macPlace = macPlace
         self.previewSets = previewSets
@@ -117,6 +126,9 @@ struct SearchView: View {
         let vm = macPlace?.models(orMake: { SearchViewModel() }) ?? SearchViewModel()
         if !preloadedTrendingSearches.isEmpty {
             vm.setTrendingSearchesForTesting(preloadedTrendingSearches)
+        }
+        if !preloadedRecentSearches.isEmpty {
+            vm.setRecentSearchesForTesting(preloadedRecentSearches)
         }
         _viewModel = StateObject(wrappedValue: vm)
         _discoveryVM = StateObject(wrappedValue: ContainerDiscoveryViewModel(service: discoveryService))
@@ -517,7 +529,11 @@ struct SearchView: View {
                             }
                         }
 
-                        ForEach(viewModel.recentSearches, id: \.self) { recent in
+                        let visibleRecent = Self.visibleRecentSearches(
+                            viewModel.recentSearches,
+                            expanded: showAllRecentSearches
+                        )
+                        ForEach(visibleRecent, id: \.self) { recent in
                             HStack(spacing: 10) {
                                 Button {
                                     viewModel.query = recent
@@ -531,6 +547,8 @@ struct SearchView: View {
                                         Text(recent)
                                             .font(.subheadline)
                                             .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .multilineTextAlignment(.leading)
                                         Spacer()
                                         Image(systemName: "arrow.up.left")
                                             .font(.caption2)
@@ -549,6 +567,19 @@ struct SearchView: View {
                                 .buttonStyle(.plain)
                             }
                             .padding(.vertical, 4)
+                        }
+                        if viewModel.recentSearches.count > Self.initialRecentSearchCount {
+                            Button {
+                                showAllRecentSearches.toggle()
+                            } label: {
+                                Text(showAllRecentSearches ? "Show less" : "See more")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                                    .frame(minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("search-recent-see-more")
                         }
                     }
 
