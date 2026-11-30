@@ -15,7 +15,11 @@ def _json_default(obj: Any) -> Any:
     if isinstance(obj, date):
         return obj.isoformat()
     if isinstance(obj, Decimal):
-        return float(obj)
+        if obj.is_finite():
+            return int(obj) if obj.as_tuple().exponent >= 0 else float(obj)
+        from fastapi.encoders import jsonable_encoder
+
+        return jsonable_encoder(obj)
     if isinstance(obj, (set, frozenset)):
         return list(obj)
     from fastapi.encoders import jsonable_encoder
@@ -24,10 +28,11 @@ def _json_default(obj: Any) -> Any:
 
 
 def encode_json_str(payload: dict[str, Any]) -> str:
-    """Fast C-json serialization matching ``jsonable_encoder`` wire output."""
+    """Fast C-json serialization matching ``jsonable_encoder`` wire output byte-for-byte."""
     return json.dumps(
         payload,
         default=_json_default,
+        ensure_ascii=False,
         separators=(",", ":"),
         allow_nan=False,
     )

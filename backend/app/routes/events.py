@@ -27882,8 +27882,20 @@ async def _publish_game_markets(
     watermark = await gmc.compute_watermark(db, list(market_ids or []))
     from app.utils.game_markets_json import encode_json_bytes, encode_json_str
 
-    # Normalize once via C `json` rather than pure-Python `jsonable_encoder`,
-    # matching wire output byte-for-byte while pre-encoding the L1 bytes once.
+    # 🔴 ENCODE BEFORE STORING, AND SERVE WHAT WAS STORED. The tier's codec is
+    # `json.dumps(payload, default=str)`, so any value that is not natively JSON
+    # survives the Redis round trip as `str(value)` — a datetime would come back
+    # `"2026-08-29 09:00:00+00:00"` where FastAPI's own encoder writes
+    # `"2026-08-29T09:00:00+00:00"`. The first reader would then get one shape
+    # and every subsequent reader another, in exactly the values nobody looks at,
+    # and `write_payload` swallows its own failures so a genuinely unencodable
+    # value would disable this cache SILENTLY.
+    #
+    # `encode_json_str` matches FastAPI's `jsonable_encoder` wire output
+    # byte-for-byte in C `json` without pure-Python tree traversal, so running
+    # it here changes nothing on the wire and makes the codec lossless by
+    # construction: what is stored, what is served now, and what is served an
+    # hour from now are one dict (with L1 HTTP bytes pre-encoded once).
     raw_enveloped = encode_json_str(
         gmc.stamp(
             response, source_status=source_status, lifecycle_watermark=watermark
@@ -27892,8 +27904,16 @@ async def _publish_game_markets(
     enveloped = json.loads(raw_enveloped)
     served = gmc.with_availability(enveloped, gmc.AVAILABILITY_LIVE)
     served_bytes = encode_json_bytes(served)
+    # #6975: publish under the id the caller ASKED FOR as well as the row the
+    # payload was built from — the detail route's Q050 rule, applied to this
+    # tier. A twin id is the one population that always pays the identity
+    # reads, so keying only under the canonical would make every reader of a
+    # ghost url rebuild; keying only under the requested id would leave the
+    # canonical's own slot cold after a build that already has its bytes.
+    # `_game_markets_cache_ids` is one id for every untagged event, so the
+    # writes below compile to exactly what they were before.
     for cache_id in _game_markets_cache_ids(event_id, response):
-        gmc.write(cache_id, enveloped, encoded=raw_enveloped)
+        gmc.write(cache_id, enveloped)
         _write_game_markets_memo(cache_id, source_status, served)
         _write_game_markets_encoded(cache_id, served, served_bytes)
     return served

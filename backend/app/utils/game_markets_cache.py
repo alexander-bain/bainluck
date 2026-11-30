@@ -460,21 +460,8 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
     return with_availability(mirror, AVAILABILITY_STALE_OK), "stale_ok"
 
 
-#: Payloads above 1 MB skip the 24h stale mirror slot so a single multi-MB
-#: prop-ladder event cannot displace 10+ MB of smaller live keys from LRU Redis.
-MAX_MIRROR_BYTES = 1_000_000
-
-from app.utils.game_markets_json import encode_json_str  # noqa: E402
-
-
-def write(
-    event_id: int,
-    enveloped: dict[str, Any],
-    rc=None,
-    *,
-    encoded: str | None = None,
-) -> bool:
-    """Publish a stamped payload to primary (and mirror unless oversized). Returns whether it was ATTEMPTED.
+def write(event_id: int, enveloped: dict[str, Any], rc=None) -> bool:
+    """Publish a stamped payload to both slots (zlib-compressed when large). Returns whether it was ATTEMPTED.
 
     `write_payload` swallows its own Redis failures and returns None, so the
     honest thing this can report is "there was a client and we handed it the
@@ -484,14 +471,11 @@ def write(
     client = rc if rc is not None else get_client()
     if client is None:
         return False
-    size_str = encoded if encoded is not None else encode_json_str(enveloped)
-    allow_mirror = len(size_str.encode("utf-8")) <= MAX_MIRROR_BYTES
     write_payload(
         client,
         keys_for(event_id),
         enveloped,
         primary_ttl=payload_fresh_ttl(source_status_of(enveloped), enveloped),
-        mirror=allow_mirror,
     )
     return True
 

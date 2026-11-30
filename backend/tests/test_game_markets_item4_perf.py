@@ -1,4 +1,4 @@
-"""Guards for Item 4 Options 2 & 3 (#14022): pre-encoded cache bytes, mirror cap, and cold cleanup."""
+"""Guards for Item 4 Options 2 & 3 (#14022): byte-identical C JSON, compressed mirror, cold cleanup."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
 
 from app.models import Event
@@ -40,37 +41,39 @@ def _clear_caches():
     events_route._STALE_REFRESH_INFLIGHT.clear()
 
 
-def test_encode_json_bytes_matches_fastapi_jsonable_encoder():
+def test_encode_json_bytes_matches_fastapi_jsonable_encoder_byte_for_byte():
     now = datetime.now(timezone.utc)
     payload = {
         "event_id": 15176004,
         "when": now,
         "day": now.date(),
         "prob": Decimal("0.175"),
-        "nested": [{"score": Decimal("19"), "tags": ("nfl",)}],
+        "whole_dec": Decimal("141"),
+        "whole_dec_zero": Decimal("141.0"),
+        "accented": "Nikola Jokić & Luka Dončić",
+        "nested": [{"score": Decimal("19"), "tags": ("nfl",), "player": "Šime Vrsaljko"}],
     }
-    expected = json.loads(json.dumps(jsonable_encoder(payload)))
-    actual = json.loads(gmj.encode_json_bytes(payload))
-    assert actual == expected
+    fastapi_bytes = JSONResponse(content=jsonable_encoder(payload)).body
+    actual_bytes = gmj.encode_json_bytes(payload)
+    assert actual_bytes == fastapi_bytes
+    assert b"Joki\xc4\x87" in actual_bytes
+    assert b'"whole_dec":141' in actual_bytes
 
 
-def test_oversized_payload_skips_redis_stale_mirror_while_normal_keeps_both():
+def test_large_payload_keeps_compressed_redis_stale_mirror():
     rc = _FakeRedis()
-    small = gmc.stamp({"event_id": 10, "player_props": [{"p": 0.5}]}, source_status="completed")
-    gmc.write(10, small, rc=rc)
-    small_keys = gmc.keys_for(10)
-    assert small_keys.primary in rc.store
-    assert small_keys.stale in rc.store
-
     big = gmc.stamp(
-        {"event_id": 11, "player_props": [{"label": "x" * 200} for _ in range(6000)]},
+        {"event_id": 11, "player_props": [{"label": "x" * 200, "p": 0.5} for _ in range(6000)]},
         source_status="completed",
     )
-    assert len(gmj.encode_json_bytes(big)) > gmc.MAX_MIRROR_BYTES
+    raw_len = len(gmj.encode_json_bytes(big))
+    assert raw_len > 1_000_000
     gmc.write(11, big, rc=rc)
     big_keys = gmc.keys_for(11)
     assert big_keys.primary in rc.store
-    assert big_keys.stale not in rc.store
+    assert big_keys.stale in rc.store
+    assert rc.store[big_keys.stale].startswith(b"z1:")
+    assert len(rc.store[big_keys.stale]) < raw_len * 0.20
 
 
 @pytest.mark.asyncio

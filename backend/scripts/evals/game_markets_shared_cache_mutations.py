@@ -108,7 +108,7 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # A replacement has no uniqueness contract, so nothing enforced this;
         # keeping it distinctive is the only thing that does.
         "    for cache_id in _game_markets_cache_ids(event_id, response):\n"
-        "        gmc.write(cache_id, enveloped, encoded=raw_enveloped)\n"
+        "        gmc.write(cache_id, enveloped)\n"
         "        _write_game_markets_memo(cache_id, source_status, served)",
         "    for cache_id in _game_markets_cache_ids(event_id, response):\n"
         "        _write_game_markets_memo(cache_id, source_status, served)",
@@ -186,8 +186,7 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         )
     )
     enveloped = json.loads(raw_enveloped)""",
-        """    raw_enveloped = None
-    enveloped = gmc.stamp(
+        """    enveloped = gmc.stamp(
         response, source_status=source_status, lifecycle_watermark=watermark
     )""",
     ),
