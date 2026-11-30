@@ -802,11 +802,11 @@ async def _verify_14011_pr3_top_cuts_and_award_fallback_pg(q1_pg_session, now: d
         await db.execute(insert(FuturesOutcome), out_rows)
         # Seed stale closed/game-tied rows into open_futures_outcomes to prove name_stmt excludes them.
         await db.execute(
-            text(
-                "INSERT INTO open_futures_outcomes (outcome_id, market_id, name) VALUES "
-                "(400998, 300998, 'Portland Trail Blazers'), "
-                "(400997, 300997, 'Portland Trail Blazers')"
-            )
+            insert(OpenFuturesOutcome),
+            [
+                {"outcome_id": 400998, "market_id": 300998, "name": "Portland Trail Blazers"},
+                {"outcome_id": 400997, "market_id": 300997, "name": "Portland Trail Blazers"},
+            ],
         )
         await db.commit()
 
