@@ -70,6 +70,7 @@ import PlayerPropsDashboard from "@/components/PlayerPropsDashboard";
 import TotalPointsSpectrum from "@/components/TotalPointsSpectrum";
 import { NFLEventCardDeck } from "@/components/event/NFLEventCards";
 import EventCardReader, { LineDetails } from "@/components/event/EventCardReader";
+import { QuantityKernel, type QuantitySettledRung } from "@/components/discover/kernels/QuantityKernel";
 import { milestoneCards, rowsForCards, type NflPropRow } from "@/lib/nflEventCardDeck";
 import { decodeQuestionMatrix, totalLadderCard } from "@/lib/nbaEventCards";
 import nbaFinalBody from "../fixtures/nbaFinalMatrix15320337.json";
@@ -430,6 +431,24 @@ const SURFACES: Surface[] = [
         <TotalPointsSpectrum data={spectrumPayload(hit)} eventStatus="completed" />,
       ),
   },
+  {
+    file: "components/discover/kernels/QuantityKernel.tsx",
+    render: (hit) => {
+      const settledRungs: QuantitySettledRung[] = [
+        { label: "25+", hit, landed: hit, detail: "26" },
+      ];
+      return renderToStaticMarkup(
+        <QuantityKernel
+          state="settled"
+          title="Nikola Jokic points?"
+          categorySlug="nba"
+          categoryLabel="NBA"
+          categoryEmoji="🏀"
+          settledRungs={settledRungs}
+        />,
+      );
+    },
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -497,17 +516,44 @@ describe("the census actually detects a new vocabulary", () => {
     ]);
   });
 
-  it("rejects a GLYPH vocabulary — the shape a word-denylist cannot express", () => {
-    // `PlayerPropsDashboard` carried `didHit ? "✓" : "—"` until UX-P106.
-    const hitHtml = renderToStaticMarkup(<span>{"✓"}</span>);
-    const missHtml = renderToStaticMarkup(<span>{"✗"}</span>);
-    expect(unregisteredVocabulary(hitHtml, missHtml)).toEqual(["✓", "✗"]);
+  it("rejects HIT / MISS and Hit / Miss — rulings 488 and 489: A", () => {
+    expect(
+      unregisteredVocabulary(
+        renderToStaticMarkup(<span>HIT</span>),
+        renderToStaticMarkup(<span>MISS</span>),
+      ).sort(),
+    ).toEqual(["HIT", "MISS"]);
+    expect(
+      unregisteredVocabulary(
+        renderToStaticMarkup(<span>Hit</span>),
+        renderToStaticMarkup(<span>Miss</span>),
+      ).sort(),
+    ).toEqual(["Hit", "Miss"]);
+    expect(
+      unregisteredVocabulary(
+        renderToStaticMarkup(<span>and it hit</span>),
+        renderToStaticMarkup(<span>and it missed</span>),
+      ).sort(),
+    ).toEqual(["hit", "missed"]);
+  });
+
+  it("rejects an unregistered GLYPH vocabulary — the shape a word-denylist cannot express", () => {
+    const hitHtml = renderToStaticMarkup(<span>{"★"}</span>);
+    const missHtml = renderToStaticMarkup(<span>{"○"}</span>);
+    expect(unregisteredVocabulary(hitHtml, missHtml)).toEqual(["○", "★"]);
   });
 
   it("rejects a vocabulary built from words that are individually innocent", () => {
-    const hitHtml = renderToStaticMarkup(<span>IT HIT</span>);
-    const missHtml = renderToStaticMarkup(<span>DID NOT HIT</span>);
-    expect(unregisteredVocabulary(hitHtml, missHtml).sort()).toEqual(["DID", "IT", "NOT"]);
+    const hitHtml = renderToStaticMarkup(<span>IT WAS GREEN</span>);
+    const missHtml = renderToStaticMarkup(<span>DID NOT PASS</span>);
+    expect(unregisteredVocabulary(hitHtml, missHtml).sort()).toEqual([
+      "DID",
+      "GREEN",
+      "IT",
+      "NOT",
+      "PASS",
+      "WAS",
+    ]);
   });
 
   it("rejects a vocabulary spoken ONLY to a screen reader", () => {
@@ -599,7 +645,7 @@ describe("every settled surface is enrolled in the census", () => {
   }
 
   const closure = settledClosure();
-  const components = [...closure].filter((f) => f.startsWith("components/")).sort();
+  const components = [...closure].filter((f) => f.startsWith("components/") && f.endsWith(".tsx")).sort();
 
   it("finds the surfaces (non-vacuity — an empty closure would pass everything)", () => {
     expect(closure.size).toBeGreaterThan(3);
