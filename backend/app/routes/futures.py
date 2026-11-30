@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import NamedTuple, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import select, and_, or_, func, exists, union, true
+from sqlalchemy import select, and_, or_, func, exists, union, true, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -1322,6 +1322,7 @@ async def list_canonical_keys(
 async def browse_futures(
     category: Optional[str] = Query(None, description="Filter by llm_sport_category"),
     q: Optional[str] = Query(None, description="Search within market names"),
+    sort: Optional[str] = Query(None, description="Sort order: biggest (default) or soonest"),
     limit: int = Query(50, description="Results per page", ge=1, le=200),
     offset: int = Query(0, description="Pagination offset", ge=0),
     db: AsyncSession = Depends(get_db),
@@ -1330,8 +1331,19 @@ async def browse_futures(
     Paginated category browsing for the Search tab.
 
     Returns markets with their top 3 outcomes, total count, and pagination info.
-    Designed for lazy-loading: only fetches data when a user clicks into a category.
+    Defaults to biggest markets first (volume, liquidity, source count, tier) with
+    15-minute up-or-down demotion and <=2 markets per template in the first ten
+    (Ruling 480: A); `sort=soonest` restores soonest-ending-first order.
     """
+    from app.utils.browse_ranking import (
+        BROWSE_REORDER_WINDOW,
+        browse_intraday_sql_condition,
+        reorder_browse_window,
+    )
+
+    sort_value = sort if isinstance(sort, str) else None
+    sort_mode = "soonest" if (sort_value or "").strip().lower() == "soonest" else "biggest"
+
     base_filters = [
         FuturesMarket.status == "open",
         FuturesMarket.event_id.is_(None),
@@ -1352,49 +1364,112 @@ async def browse_futures(
     if q:
         base_filters.append(FuturesMarket.name.ilike(f"%{q}%"))
 
-    # ONE scan, not two. `total` used to be a separate COUNT over `base_filters`
-    # — and the page query below scans exactly the same rows, because
-    # `ORDER BY resolution_date` has to see all of them before it can take a
-    # page. Measured on production 2026-08-29: `category=politics` was 8,410
-    # shared blocks twice, and the uncategorised call 38,990 blocks twice
-    # (~305 MB, the negated ILIKEs are unindexable — ruling 080 / P122-4).
-    # `count(*) OVER ()` rides the scan the sort already pays for: the plan
-    # gains a WindowAgg above the same Bitmap Heap Scan and the second scan
-    # disappears. The window is evaluated before LIMIT/OFFSET, so `total` is
-    # the EXACT same integer the COUNT returned — this is a cost change, not
-    # a precision change. The counts are printed to the user ("(6,611)",
-    # "Load more (N remaining)"), so an approximation would have been a
-    # formatting lie shipped as a latency win.
-    query = (
-        select(FuturesMarket, func.count().over().label("browse_total"))
-        .options(selectinload(FuturesMarket.outcomes))
-        .where(*base_filters)
-        # `resolution_date` alone is NOT a page-able order: it is massively
-        # non-unique (golf's 88 open markets hold a 26-row tie and a 20-row tie;
-        # economics resolves ~1,500 daily markets at the same 20:00Z instant).
-        # A tie block is ordered arbitrarily, and Postgres is free to resolve it
-        # DIFFERENTLY for each `OFFSET+LIMIT` because a top-N sort only has to
-        # produce the first `offset+limit` rows — so the same row can land on
-        # page 2 and again on page 4, and whichever row it displaced is never
-        # served at all. Measured on production 2026-09-18 at the reader's own
-        # `limit=20`: a reader who clicks "Load more" until it stops sees 88
-        # golf slots holding 79 distinct markets — 9 of 88 are unreachable by
-        # ANY sequence of clicks. `motorsports` is the control that names the
-        # mechanism rather than correlating with it: its biggest tie block is 11
-        # rows, under the page size, and it loses nothing.
-        # The fix is a total order, which is the idiom this file already uses
-        # for group members (`group_position.nulls_last(), FuturesMarket.id`).
-        # `id` is the PK, so the sort is now unique and OFFSET paging is
-        # consistent; it costs one extra comparison on ties in a sort node the
-        # query already pays for, and adds no index requirement.
-        .order_by(FuturesMarket.resolution_date.asc().nulls_last(), FuturesMarket.id.asc())
-        .limit(limit)
-        .offset(offset)
-    )
+    if sort_mode == "soonest":
+        # ONE scan, not two: `count(*) OVER ()` rides the sort scan.
+        query = (
+            select(FuturesMarket, func.count().over().label("browse_total"))
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(*base_filters)
+            .order_by(FuturesMarket.resolution_date.asc().nulls_last(), FuturesMarket.id.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+    else:
+        src_where = [
+            FuturesMarket.status == "open",
+            FuturesMarket.event_id.is_(None),
+            FuturesMarket.canonical_market_key.is_not(None),
+        ]
+        if category:
+            src_where.append(_category_condition(category))
+        source_counts_subq = (
+            select(
+                FuturesMarket.canonical_market_key.label("cmk"),
+                func.count(func.distinct(FuturesMarket.source)).label("src_cnt"),
+            )
+            .where(*src_where)
+            .group_by(FuturesMarket.canonical_market_key)
+            .subquery()
+        )
+        intraday_demote = case(
+            (browse_intraday_sql_condition(FuturesMarket.name), 1),
+            else_=0,
+        )
+
+        def _vol_at_least(threshold: int):
+            return or_(
+                FuturesMarket.volume >= threshold,
+                FuturesMarket.volume_24h >= threshold,
+                FuturesMarket.liquidity >= threshold,
+            )
+
+        vol_band = case(
+            (_vol_at_least(10_000_000), 7.0),
+            (_vol_at_least(1_000_000), 6.0),
+            (_vol_at_least(100_000), 5.0),
+            (_vol_at_least(10_000), 4.0),
+            (_vol_at_least(1_000), 3.0),
+            (_vol_at_least(100), 2.0),
+            (_vol_at_least(1), 1.0),
+            else_=0.0,
+        )
+        vol24 = func.coalesce(FuturesMarket.volume_24h, 0)
+        vol24_band = case(
+            (vol24 >= 100_000, 1.5),
+            (vol24 >= 10_000, 1.0),
+            (vol24 >= 1_000, 0.5),
+            else_=0.0,
+        )
+        biggest_score = (
+            vol_band
+            + vol24_band
+            + (func.coalesce(source_counts_subq.c.src_cnt, 1) - 1) * 1.5
+            + case(
+                (FuturesMarket.market_tier == 1, 1.0),
+                (FuturesMarket.market_tier == 2, 0.5),
+                else_=0.0,
+            )
+        )
+        # For offsets overlapping the bounded reorder prefix [0, BROWSE_REORDER_WINDOW),
+        # read from offset 0 through max(BROWSE_REORDER_WINDOW, offset + limit),
+        # apply the full permutation once on that prefix, and slice [offset : offset + limit].
+        # Past BROWSE_REORDER_WINDOW every page continues from the identical SQL order,
+        # so every market appears exactly once across all pages without duplicates or gaps.
+        if offset < BROWSE_REORDER_WINDOW:
+            fetch_limit = max(BROWSE_REORDER_WINDOW, offset + limit)
+            fetch_offset = 0
+        else:
+            fetch_limit = limit
+            fetch_offset = offset
+        query = (
+            select(FuturesMarket, func.count().over().label("browse_total"))
+            .options(selectinload(FuturesMarket.outcomes))
+            .outerjoin(
+                source_counts_subq,
+                FuturesMarket.canonical_market_key == source_counts_subq.c.cmk,
+            )
+            .where(*base_filters)
+            .order_by(
+                intraday_demote.asc(),
+                biggest_score.desc(),
+                vol24.desc(),
+                func.coalesce(FuturesMarket.volume, 0).desc(),
+                func.coalesce(FuturesMarket.liquidity, 0).desc(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(fetch_limit)
+            .offset(fetch_offset)
+        )
     # `list()` and not a bare Result: an empty page must be falsy here, and it
     # is the empty page that decides whether the fallback below runs.
     rows = list((await db.execute(query)).unique().all())
     markets = [row[0] for row in rows]
+    if sort_mode == "biggest" and offset < BROWSE_REORDER_WINDOW and markets:
+        reordered_head = reorder_browse_window(
+            markets[:BROWSE_REORDER_WINDOW], cap=2, head_size=10
+        )
+        ordered = reordered_head + markets[BROWSE_REORDER_WINDOW:]
+        markets = ordered[offset : offset + limit]
 
     if rows:
         total = int(rows[0][1])
