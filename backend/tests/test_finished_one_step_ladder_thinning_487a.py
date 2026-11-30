@@ -560,7 +560,7 @@ async def test_finished_ladder_result_above_highest_step_and_short_ladders_and_p
     )
     mkt_prot = _make_market(
         id=83002,
-        name="New Orleans Saints vs Cincinnati Bengals: Receiving Yards (Protected)",
+        name="New Orleans Saints vs Cincinnati Bengals: Receiving Yards",
         external_id="KXNFLRECYDSPROT-26NOV29NOSCIN",
     )
     mkt_receptions = _make_market(
@@ -767,3 +767,190 @@ def test_magicmock_markets_and_outcomes_are_safely_ignored():
         has_no_real_price=events_route.has_no_real_price,
     )
     assert out == {99901: [mock_outcome]}
+
+
+@pytest.mark.asyncio
+async def test_finished_ladder_eighty_percent_one_step_ratio_boundary():
+    """Hold the 80% one-step density threshold on both sides (just under stays whole, >=80% thins)."""
+    from app.utils.finished_ladder_thinning import is_one_step_ladder
+
+    # 20 thresholds -> 19 gaps: 15 one-step gaps (0.7895 < 0.80) stays whole.
+    under_80 = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 35, 40, 45]
+    # 21 thresholds -> 20 gaps: 16 one-step gaps (0.8000 >= 0.80) is thinned.
+    at_80 = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 35, 40, 45]
+
+    assert is_one_step_ladder(under_80) is False
+    assert is_one_step_ladder(at_80) is True
+
+    event = _make_nfl_event(
+        status="completed",
+        box_players={
+            "Chris Olave": {"receiving yards": 22},
+            "Chase Brown": {"rushing yards": 22},
+        },
+    )
+    mkt_under = _make_market(
+        id=86001,
+        name="New Orleans Saints vs Cincinnati Bengals: Receiving Yards",
+        external_id="KXNFLANYRECYDS-26NOV29NOSCIN",
+    )
+    mkt_over = _make_market(
+        id=86002,
+        name="New Orleans Saints vs Cincinnati Bengals: Rushing Yards",
+        external_id="KXNFLANYRSHYDS-26NOV29NOSCIN",
+    )
+    outcomes = [
+        _make_prop_outcome(
+            id=15000 + idx,
+            market_id=mkt_under.id,
+            player="Chris Olave",
+            threshold=thr,
+            actual=22,
+        )
+        for idx, thr in enumerate(under_80)
+    ] + [
+        _make_prop_outcome(
+            id=16000 + idx,
+            market_id=mkt_over.id,
+            player="Chase Brown",
+            threshold=thr,
+            actual=22,
+        )
+        for idx, thr in enumerate(at_80)
+    ]
+
+    payload, _, _ = await events_route._build_game_markets(
+        event.id,
+        _mock_db(event, [mkt_under, mkt_over], outcomes),
+        skip_opening_validity=True,
+    )
+    assert _extract_thresholds(payload, "Chris Olave", source_market_id=mkt_under.id) == under_80
+    assert _extract_thresholds(payload, "Chase Brown", source_market_id=mkt_over.id) == [
+        10,
+        20,
+        22,
+        23,
+        30,
+        40,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_finished_game_total_and_spread_ladders_remain_whole():
+    """Finished games keep game-total and spread integer ladders whole while thinning player props."""
+    event = _make_nfl_event(
+        status="completed",
+        box_players={"Chase Brown": {"rushing yards": 17}},
+    )
+    # _make_nfl_event sets home_score=19, away_score=9 -> total=28, home margin=10.
+    mkt_total = _make_market(
+        id=87001,
+        name="New Orleans Saints at Cincinnati Bengals: Total Points",
+        external_id="KXNFLTOTAL-26NOV29NOSCIN",
+        status="resolved",
+    )
+    mkt_spread = _make_market(
+        id=87002,
+        name="New Orleans Saints at Cincinnati Bengals: Spread",
+        external_id="KXNFLSPREAD-26NOV29NOSCIN",
+        status="resolved",
+    )
+    mkt_prop = _make_market(
+        id=87003,
+        name="New Orleans Saints vs Cincinnati Bengals: Rushing Yards",
+        external_id="KXNFLANYRSHYDS-26NOV29NOSCIN",
+    )
+
+    total_thrs = list(range(20, 40))  # 20 consecutive 1-step integers
+    spread_thrs = list(range(1, 21))  # 20 consecutive 1-step integers
+
+    ts = datetime.now(UTC) - timedelta(minutes=10)
+    total_outcomes = [
+        SimpleNamespace(
+            id=17000 + thr,
+            market_id=mkt_total.id,
+            name=f"Over {thr}",
+            team_id=None,
+            current_probability=1.0 if 28 > thr else 0.0,
+            current_american_odds=None,
+            current_yes_bid=1.0 if 28 > thr else 0.0,
+            current_yes_ask=1.0 if 28 > thr else 0.0,
+            opening_probability=0.5,
+            opening_american_odds=None,
+            opening_captured_at=None,
+            calibration_probability=None,
+            probability_change_24h=None,
+            rank=None,
+            rank_change_24h=None,
+            opening_source=None,
+            is_winner=(28 > thr),
+            resolution_source="api_settlement",
+            external_id=f"tot-{thr}",
+            volume=500.0,
+            last_updated=ts,
+            price_changed_at=ts,
+            volume_24h=250.0,
+            volume_24h_at=ts,
+        )
+        for thr in total_thrs
+    ]
+    spread_outcomes = [
+        SimpleNamespace(
+            id=18000 + thr,
+            market_id=mkt_spread.id,
+            name=f"Cincinnati Bengals wins by over {thr} Points",
+            team_id=None,
+            current_probability=1.0 if 10 > thr else 0.0,
+            current_american_odds=None,
+            current_yes_bid=1.0 if 10 > thr else 0.0,
+            current_yes_ask=1.0 if 10 > thr else 0.0,
+            opening_probability=0.5,
+            opening_american_odds=None,
+            opening_captured_at=None,
+            calibration_probability=None,
+            probability_change_24h=None,
+            rank=None,
+            rank_change_24h=None,
+            opening_source=None,
+            is_winner=(10 > thr),
+            resolution_source="api_settlement",
+            external_id=f"spr-{thr}",
+            volume=500.0,
+            last_updated=ts,
+            price_changed_at=ts,
+            volume_24h=250.0,
+            volume_24h_at=ts,
+        )
+        for thr in spread_thrs
+    ]
+    prop_outcomes = [
+        _make_prop_outcome(
+            id=19000 + thr,
+            market_id=mkt_prop.id,
+            player="Chase Brown",
+            threshold=thr,
+            actual=17,
+        )
+        for thr in range(1, 31)
+    ]
+
+    payload, _, _ = await events_route._build_game_markets(
+        event.id,
+        _mock_db(event, [mkt_total, mkt_spread, mkt_prop], total_outcomes + spread_outcomes + prop_outcomes),
+        skip_opening_validity=True,
+    )
+    served_totals = sorted(
+        int(r["threshold"]) for r in payload["totals"] if r.get("_market_id") == mkt_total.id
+    )
+    served_spreads = sorted(
+        int(abs(r["threshold"])) for r in payload["spreads"] if r.get("_market_id") == mkt_spread.id
+    )
+    assert served_totals == total_thrs
+    assert served_spreads == spread_thrs
+    assert _extract_thresholds(payload, "Chase Brown", source_market_id=mkt_prop.id) == [
+        10,
+        17,
+        18,
+        20,
+        30,
+    ]
