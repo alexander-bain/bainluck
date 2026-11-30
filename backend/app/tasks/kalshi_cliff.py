@@ -112,10 +112,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.models import FuturesOddsSnapshot
 from app.tasks.base import get_task_session
+from app.utils import kalshi_retention
 from app.utils.kalshi_retention import (
     AT_RISK_AGE_DAYS,
     AT_RISK_BAND_START_AGE_DAYS,
-    CAPTURE_PLANNING_AGE_DAYS,
     PROVABLY_PURGED_AGE_DAYS,
 )
 
@@ -990,7 +990,7 @@ async def _count_at_risk(
                     {
                         "at_risk_days": AT_RISK_AGE_DAYS,
                         "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
-                        "expiry_edge_days": CAPTURE_PLANNING_AGE_DAYS,
+                        "expiry_edge_days": kalshi_retention.CAPTURE_PLANNING_AGE_DAYS,
                         **_at_risk_cursor_params(state),
                     },
                 )
