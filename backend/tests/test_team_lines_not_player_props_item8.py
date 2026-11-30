@@ -654,3 +654,171 @@ class TestTeamLinesOutOfPlayerProps:
         claims = [str(n.get("claim", "")) for n in oddities]
         assert claims == ["Ja'Marr Chase scores the first touchdown"], claims
         assert not any("Cincinnati scores" in c or "safety" in c.lower() for c in claims)
+
+    async def test_second_rescue_band_admitted_dst_stays_out_of_player_props(self):
+        """Fault 1 (#13973): events.py second rescue `and not _is_team_stat_line(...)`."""
+        now = datetime.now(timezone.utc)
+        event = _make_event(
+            event_id=15176004,
+            home_team="New Orleans Saints",
+            away_team="Cincinnati Bengals",
+            sport_key="americanfootball_nfl",
+            status="live",
+            now=now,
+        )
+        markets = [
+            _make_market(
+                market_id=401,
+                name="New Orleans vs Cincinnati: Both Teams to Score D/ST Touchdowns",
+                event_id=15176004,
+                now=now,
+            ),
+        ]
+        # 0.28 sits cleanly inside Step 9's [0.05, 0.95] band, so only the second
+        # rescue's `_is_team_stat_line` guard keeps this market out of `player_props`.
+        outcomes = [
+            _make_outcome(outcome_id=4001, market_id=401, name="Yes", probability=0.28, now=now),
+        ]
+
+        body = await _fetch_game_markets(event, markets, outcomes)
+        assert body["player_props"] == []
+        assert any(
+            o.get("_market_id") == 401
+            and o["market_name"] == "Both teams to score"
+            and o["outcome_name"] == "Yes"
+            for o in body["other"]
+        )
+
+    async def test_team_total_classified_team_stat_line_keeps_exact_zero_probability(self):
+        """Fault 2 (#13973): `preserve_zero_prob=True` in the `team_total` branch."""
+        from app.routes.events import _classify_game_market, _is_team_stat_line, _leg_names_its_own_subject
+
+        mname = "New Orleans vs Cincinnati: Team Field Goals Total"
+        oname = "Cincinnati: 4+"
+        assert _classify_game_market(mname) == "team_total"
+        assert _leg_names_its_own_subject(oname)
+        assert _is_team_stat_line(mname, oname) is True
+
+        now = datetime.now(timezone.utc)
+        event = _make_event(
+            event_id=15176004,
+            home_team="New Orleans Saints",
+            away_team="Cincinnati Bengals",
+            sport_key="americanfootball_nfl",
+            status="live",
+            now=now,
+        )
+        markets = [_make_market(market_id=402, name=mname, event_id=15176004, now=now)]
+        outcomes = [
+            _make_outcome(outcome_id=40020, market_id=402, name="Cincinnati: 1+", probability=0.68, now=now),
+            _make_outcome(outcome_id=4002, market_id=402, name=oname, probability=0.0, now=now),
+        ]
+
+        body = await _fetch_game_markets(event, markets, outcomes)
+        assert body["player_props"] == []
+        matched = [
+            o for o in body["other"] if o["market_name"] == mname and o["outcome_name"] == oname
+        ]
+        assert len(matched) == 1
+        assert matched[0]["probability"] == 0.0
+
+    async def test_wider_team_total_exclusion_keeps_all_points_total_shapes_out_of_other(self):
+        """Fault 3 (#13973): server's `_TEAM_POINTS_TOTAL_SUFFIX_RE` exclusion."""
+        from app.routes.events import _is_team_stat_line
+
+        for title, outcome in [
+            ("New Orleans vs Cincinnati: Team Total O/U 24.5", "Over"),
+            ("New Orleans vs Cincinnati: Team Total: Saints", "Over 20.5"),
+            ("New Orleans vs Cincinnati: Team Total (Bengals)", "Over 24.5"),
+            ("New Orleans vs Cincinnati: Team Points O/U 21.5", "Over"),
+            ("New Orleans vs Cincinnati: Team Score - Over 20.5", "Yes"),
+        ]:
+            assert _is_team_stat_line(title, outcome) is False, title
+
+        now = datetime.now(timezone.utc)
+        event = _make_event(
+            event_id=15176004,
+            home_team="New Orleans Saints",
+            away_team="Cincinnati Bengals",
+            sport_key="americanfootball_nfl",
+            status="live",
+            now=now,
+        )
+        markets = [
+            _make_market(market_id=403, name="New Orleans vs Cincinnati: Team Total O/U 24.5", event_id=15176004, now=now),
+            _make_market(market_id=404, name="New Orleans vs Cincinnati: Team Total: Saints", event_id=15176004, now=now),
+        ]
+        outcomes = [
+            _make_outcome(outcome_id=4003, market_id=403, name="Cincinnati: Over 24.5", probability=0.52, now=now),
+            _make_outcome(outcome_id=4004, market_id=404, name="Over 20.5", probability=0.49, now=now),
+        ]
+
+        body = await _fetch_game_markets(event, markets, outcomes)
+        team_total_names = {t["market_name"] for t in body["team_totals"]}
+        assert "New Orleans vs Cincinnati: Team Total O/U 24.5" in team_total_names
+        assert "New Orleans vs Cincinnati: Team Total: Saints" in team_total_names
+        other_names = {o["market_name"] for o in body["other"]}
+        assert "New Orleans vs Cincinnati: Team Total O/U 24.5" not in other_names
+        assert "New Orleans vs Cincinnati: Team Total: Saints" not in other_names
+
+    def test_game_nuggets_bare_defense_contender_is_not_treated_as_dst_row(self):
+        """Fault 4 (#13973): `_is_dst_other_row` in `game_nuggets.py` skips stat D/ST only."""
+        now = datetime(2027, 6, 15, 12, 0, tzinfo=timezone.utc)
+        fresh = (now - timedelta(minutes=1)).isoformat()
+        event_info = {
+            "event_id": 15176004,
+            "home_team": "New Orleans Saints",
+            "away_team": "Cincinnati Bengals",
+            "sport": "americanfootball_nfl",
+            "status": "scheduled",
+            "commence_time": (now + timedelta(hours=2)).isoformat(),
+        }
+
+        bare_res = rank_game_nuggets(
+            event_info=event_info,
+            game_markets={
+                "player_props": [],
+                "other": [
+                    {
+                        "_market_id": 910,
+                        "market_name": "New Orleans vs Cincinnati: 1st Touchdown",
+                        "outcome_name": "CIN Bengals D/ST",
+                        "probability": 0.14,
+                        "observed_at": fresh,
+                    }
+                ],
+            },
+            related_futures={},
+            team_progression={},
+            now=now,
+        )
+        # Bare defense contender is NOT intercepted by `_is_dst_other_row`; it
+        # reaches `_plain_oddity_claim`, which drops D/ST scorer claims as unreadable.
+        assert bare_res["excluded_counts"].get("unreadable_claim", 0) == 1
+
+        stat_res = rank_game_nuggets(
+            event_info=event_info,
+            game_markets={
+                "player_props": [],
+                "other": [
+                    {
+                        "_market_id": 911,
+                        "market_name": "New Orleans vs Cincinnati: Fantasy Points",
+                        "outcome_name": "CIN Bengals D/ST: Over 8.4",
+                        "probability": 0.44,
+                        "observed_at": fresh,
+                    },
+                    {
+                        "_market_id": 912,
+                        "market_name": "New Orleans vs Cincinnati: D/ST Touchdown",
+                        "outcome_name": "Yes",
+                        "probability": 0.20,
+                        "observed_at": fresh,
+                    },
+                ],
+            },
+            related_futures={},
+            team_progression={},
+            now=now,
+        )
+        assert stat_res["excluded_counts"].get("unreadable_claim", 0) == 0
