@@ -111,3 +111,22 @@ def test_small_college_state_regional_names_stay_below_nfl_nba_and_power4():
     ]
     ordered = order_sports_all_feed(items, now=NOW)
     assert [card["data"]["id"] for card in ordered] == [6, 5, 1, 2, 3, 4]
+
+
+def test_production_st_abbreviation_and_hyphenated_school_spellings():
+    """Rows 9-14 from production Sunday slate: 'St'/'St.' and '-' spellings keep exact size band."""
+    items = [
+        _live_card(1, sport="basketball_ncaab", home_team="Arkansas St Red Wolves", away_team="Rice Owls", fav_prob=0.87, score=90.0),
+        _live_card(2, sport="basketball_ncaab", home_team="Oregon St Beavers", away_team="Milwaukee Panthers", fav_prob=0.73, score=90.0),
+        _live_card(3, sport="basketball_ncaab", home_team="Texas St Bobcats", away_team="Tennessee St Tigers", fav_prob=0.60, score=90.0),
+        _live_card(4, sport="basketball_ncaab", home_team="Illinois St Redbirds", away_team="Longwood Lancers", fav_prob=0.58, score=90.0),
+        _live_card(5, sport="basketball_ncaab", home_team="Longwood Lancers", away_team="Maryland-Eastern Shore Hawks", fav_prob=0.93, score=90.0),
+        _live_card(6, sport="basketball_ncaab", home_team="Fordham Rams", away_team="Hofstra Pride", fav_prob=0.50, score=30.0),
+        _live_card(7, sport="basketball_ncaab", home_team="Ohio St Buckeyes", away_team="Mississippi St Bulldogs", fav_prob=0.68, score=30.0),
+    ]
+    ordered = order_sports_all_feed(items, now=NOW)
+    ids = [card["data"]["id"] for card in ordered]
+    # Power-4 St.-abbreviated matchup leads, then closeness among small-college (Hofstra @ Fordham 50% first).
+    assert ids[0] == 7
+    assert ids[1] == 6
+    assert ids[2:] == [4, 3, 2, 1, 5]
