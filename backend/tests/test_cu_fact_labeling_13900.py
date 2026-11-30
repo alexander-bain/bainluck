@@ -1957,3 +1957,68 @@ def test_extract_helper_pair_deterministic_and_reports_extra_helpers():
                 "extra_helpers": ["Sam B"],
             }
         ]
+
+
+def test_practice_vermont_honest_date_unknown_and_boca_juniors_and_report_date_unknown():
+    from app.utils.cu_fact_labeling import compute_cu_fact_agreement
+
+    # Vermont House card does not show Nov 7, 2028 -> honest date_unknown counts RIGHT with full-day feedback,
+    # whereas picking Kalshi's May 7, 2029 payout date still FAILS.
+    honest = evaluate_practice_submission(
+        70136122,
+        _sample_label(
+            dataset_split="practice",
+            market_id=70136122,
+            role="helper",
+            subjects_answer={"selection_kind": "none_of_these", "selected": []},
+            event_date=EVENT_DATE_UNKNOWN,
+            geography="local",
+        ),
+    )
+    assert honest is not None and honest["all_facts_matched"] is True
+    day_field = next(f for f in honest["fields"] if f["field"] == "event_date")
+    assert day_field["matched"] is True
+    assert day_field["right_answer"] == "Right. If you are sure of it, the day is Nov 7, 2028"
+
+    trap = evaluate_practice_submission(
+        70136122,
+        _sample_label(
+            dataset_split="practice",
+            market_id=70136122,
+            role="helper",
+            subjects_answer={"selection_kind": "none_of_these", "selected": []},
+            event_date="2029-05-07",
+            geography="local",
+        ),
+    )
+    assert trap is not None and trap["all_facts_matched"] is False
+    assert next(f for f in trap["fields"] if f["field"] == "event_date")["matched"] is False
+
+    # Boca Juniors card explains league-country-under-Where rule clearly.
+    boca = evaluate_practice_submission(
+        61373121,
+        _sample_label(
+            dataset_split="practice",
+            market_id=61373121,
+            role="helper",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Boca Juniors", "Argentina"]},
+            event_date=None,
+            no_single_day=True,
+            geography="country:AR",
+        ),
+    )
+    assert boca is not None and boca["all_facts_matched"] is False
+    assert "where a league or team is based goes under Where, not Names" in boca["rule_sentence"]
+
+    # Agreement report breaks out honest date_unknown vs day disagreements separately.
+    ag = compute_cu_fact_agreement(
+        [
+            _sample_label(market_id=9301, rater="Helper One", role="helper", event_date="2027-03-15"),
+            _sample_label(market_id=9301, rater="Helper Two", role="helper", event_date=EVENT_DATE_UNKNOWN),
+            _sample_label(market_id=9302, rater="Helper One", role="helper", event_date="2027-03-15"),
+            _sample_label(market_id=9302, rater="Helper Two", role="helper", event_date="2027-03-16"),
+        ],
+        split="sealed",
+    )
+    assert ag["event_date_disagreements_total"] == 2
+    assert ag["event_date_unknown_disagreements"] == 1

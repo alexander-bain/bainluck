@@ -289,6 +289,14 @@ export default function CuFactLabelingPage() {
           const updated: CuQueueResponse = {
             ...prev,
             completed_by_rater: prev.completed_by_rater + res.sentCount,
+            ...(prev.own_revision_summary
+              ? {
+                  own_revision_summary: {
+                    ...prev.own_revision_summary,
+                    total_finished: prev.own_revision_summary.total_finished + res.sentCount,
+                  },
+                }
+              : {}),
             items: nextItems,
             remaining: nextItems.length,
             practice_status: res.latestPracticeStatus ?? prev.practice_status,
@@ -812,7 +820,7 @@ export default function CuFactLabelingPage() {
           "Your admin session expired — sign in again to send answers. Your filled card is still here."
         );
       } else {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to save answers");
+        setErrorMsg("That did not save — your answers are still here, tap Save again.");
       }
     } finally {
       setSubmitting(false);
@@ -1217,6 +1225,16 @@ export default function CuFactLabelingPage() {
             </div>
           )}
 
+          {(agreement.event_date_disagreements_total ?? 0) > 0 && (
+            <div
+              data-testid="cu-date-unknown-disagreements"
+              className="text-sm text-text-primary"
+            >
+              <strong>Day disagreements:</strong> {agreement.event_date_unknown_disagreements ?? 0} of{" "}
+              {agreement.event_date_disagreements_total} are one helper giving an answer vs &quot;It has a date, I don&apos;t know it&quot;.
+            </div>
+          )}
+
           {agreement.extra_helper_markets && agreement.extra_helper_markets.length > 0 && (
             <div
               data-testid="cu-extra-helper-markets"
@@ -1610,11 +1628,11 @@ export default function CuFactLabelingPage() {
             <div className="space-y-1">
               <div className="text-base font-bold text-text-primary">1. Names</div>
               <p className="text-sm text-text-primary">
-                Pick every person, team, company, or country named in the title — not the answer options.
+                Pick every named person, team, company, bill, tournament, or country in the title — skip a country that only says where a league or team is based (Where), and skip the answer options.
               </p>
               {showExamples && (
                 <p className="text-sm text-text-primary bg-surface-deep p-2.5 rounded-lg border border-surface-border">
-                  <strong>Examples:</strong> &quot;Cowboys vs Commanders&quot; → keep Cowboys and Add a name Commanders · &quot;Denver weather&quot; or &quot;3rd Largest Company?&quot; → None of these.
+                  <strong>Examples:</strong> &quot;Cowboys vs Commanders&quot; → Cowboys + Add a name Commanders · &quot;Boca Juniors in Liga Profesional Argentina&quot; → Boca Juniors only (Argentina goes under Where) · &quot;Best Actor at the Oscars?&quot; or &quot;Denver weather&quot; → None of these.
                 </p>
               )}
             </div>

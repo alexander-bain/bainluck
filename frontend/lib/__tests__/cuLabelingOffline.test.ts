@@ -774,4 +774,39 @@ describe("cuLabelingOffline", () => {
     removePendingSubmissionByKey(key801, storage);
     expect(getPendingSubmissionsForRater("Alex", storage)).toHaveLength(0);
   });
+
+  it("increments own_revision_summary.total_finished alongside completed_by_rater on save", () => {
+    const baseQueue: CuQueueResponse = {
+      split: "sealed",
+      role: "helper",
+      scope: "shared_100",
+      rater: "Helper One",
+      dataset_file_present: true,
+      dataset_file_missing_message: null,
+      sealed_locked: false,
+      practice_status: {
+        required: 10,
+        completed: 10,
+        correct: 9,
+        unlocked_sealed: true,
+        completed_ids: [],
+        practice_card_ids: [],
+      },
+      own_revision_summary: {
+        total_finished: 1,
+        flagged_unsure_count: 0,
+        cards_revised: 0,
+        answers_changed: 0,
+      },
+      total_in_scope: 100,
+      completed_by_rater: 1,
+      remaining: 2,
+      items: [makeQueueItem(901), makeQueueItem(902)],
+    };
+
+    const next = removeMarketFromQueue(baseQueue, 901, { incrementCompletedOnServer: true });
+    expect(next.completed_by_rater).toBe(2);
+    expect(next.own_revision_summary?.total_finished).toBe(2);
+    expect(next.remaining).toBe(1);
+  });
 });

@@ -415,6 +415,8 @@ export interface CuAgreementResponse {
     by_rater: CuRevisionRaterRow[];
   };
   extra_helper_markets?: CuExtraHelperMarket[];
+  event_date_disagreements_total?: number;
+  event_date_unknown_disagreements?: number;
 }
 
 export const RATER_STORAGE_KEY = "bainluck_cu_fact_rater_name";

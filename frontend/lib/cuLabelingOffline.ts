@@ -330,14 +330,23 @@ export function removeMarketFromQueue(
 ): CuQueueResponse {
   const nextItems = (queue.items || []).filter((item) => item.market_id !== marketId);
   const removed = nextItems.length !== (queue.items || []).length;
+  const bumped = opts.incrementCompletedOnServer && removed;
+  const nextSummary = queue.own_revision_summary
+    ? {
+        ...queue.own_revision_summary,
+        total_finished: bumped
+          ? queue.own_revision_summary.total_finished + 1
+          : queue.own_revision_summary.total_finished,
+      }
+    : undefined;
   return {
     ...queue,
     items: nextItems,
     remaining: nextItems.length,
-    completed_by_rater:
-      opts.incrementCompletedOnServer && removed
-        ? queue.completed_by_rater + 1
-        : queue.completed_by_rater,
+    completed_by_rater: bumped
+      ? queue.completed_by_rater + 1
+      : queue.completed_by_rater,
+    ...(nextSummary ? { own_revision_summary: nextSummary } : {}),
   };
 }
 

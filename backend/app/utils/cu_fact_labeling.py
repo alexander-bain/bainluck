@@ -131,7 +131,7 @@ PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
             "Do not look dates up: when an event happens on one real day you do not know from the card or venue link, choose It has a date, I don't know it."
         ),
         "explanation": (
-            "Actors are only in the answer options so Names is None of these; the ceremony has a day that is not shown here (choose It has a date, I don't know it), and the Oscars are a US show."
+            "Names asks for a named person, team, company, bill, tournament, or country in the title — not a ceremony name or actors listed only in options (None of these). Do not look up the Oscars date (choose It has a date, I don't know it), and put the US show under US."
         ),
     },
     {
@@ -139,12 +139,12 @@ PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
         "trap": "settlement_date_not_event_day",
         "subjects": {"selection_kind": "none_of_these", "selected": []},
         "accepted_subject_sets": (),
-        "event_date": {"mode": "date", "value": "2028-11-07"},
+        "event_date": {"mode": "date", "value": "2028-11-07", "allow_date_unknown": True},
         "geography": "local",
         "typical_stakes": (1, 2),
         "typical_breadth": (1, 2),
         "rule_sentence": (
-            "Pick the real day the event happens (Nov 7, 2028 US Election Day), never a later venue settlement date."
+            "Pick the real day the event happens (Nov 7, 2028 US Election Day) — never a later venue settlement date — or choose It has a date, I don't know it when not shown on the card."
         ),
         "explanation": (
             "No candidate is named in the title (None of these). Vermont's election day is Nov 7, 2028 (Kalshi settles later on May 7, 2029), and a state House district is Local."
@@ -220,9 +220,11 @@ PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
         "geography": "country:AR",
         "typical_stakes": (2, 3),
         "typical_breadth": (2, 3),
-        "rule_sentence": "A domestic league or company in one country outside the US goes under One country.",
+        "rule_sentence": (
+            "Pick the team (Boca Juniors) only — a country that only says where a league or team is based goes under Where, not Names."
+        ),
         "explanation": (
-            "Pick Boca Juniors, choose No single day for the 2026 season, and choose One country -> Argentina (AR) for Argentina's domestic league."
+            "Pick Boca Juniors only — Argentina only says where the league is based, so put it under Where -> One country (Argentina, AR), not Names; choose No single day for the 2026 season."
         ),
     },
 )
@@ -1443,6 +1445,8 @@ def compute_cu_fact_agreement(
     }
     taste_samples: list[dict[str, Any]] = []
     extra_helper_markets: list[dict[str, Any]] = []
+    event_date_disagreement_count = 0
+    event_date_unknown_disagreement_count = 0
 
     for market_id, mrows in sorted(by_market.items()):
         meta = (markets_by_id or {}).get(market_id) or {}
@@ -1510,6 +1514,18 @@ def compute_cu_fact_agreement(
                 counts[field]["agreed"] += 1
             else:
                 has_fact_diff = True
+                if field == "event_date":
+                    event_date_disagreement_count += 1
+                    a_du = (
+                        not a.get("no_single_day")
+                        and str(a.get("event_date_answer") or "").strip().lower() == EVENT_DATE_UNKNOWN
+                    )
+                    b_du = (
+                        not b.get("no_single_day")
+                        and str(b.get("event_date_answer") or "").strip().lower() == EVENT_DATE_UNKNOWN
+                    )
+                    if a_du != b_du:
+                        event_date_unknown_disagreement_count += 1
                 if len(disagreement_examples[field]) < 5:
                     disagreement_examples[field].append(
                         {
@@ -1598,6 +1614,8 @@ def compute_cu_fact_agreement(
         "taste_comparison": taste_comparison,
         "revision_summary": _compute_revision_summary(split_rows),
         "extra_helper_markets": extra_helper_markets,
+        "event_date_disagreements_total": event_date_disagreement_count,
+        "event_date_unknown_disagreements": event_date_unknown_disagreement_count,
     }
 
 
@@ -1933,11 +1951,11 @@ def _normalize_date_score_token(value: str | None) -> str:
     if ("T" in text or " " in text) and len(text) > 10:
         iso_candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
         try:
-            dt = datetime.fromisoformat(iso_candidate)
-            if dt.tzinfo is not None:
-                return dt.astimezone(_ET_ZONE).date().isoformat()
+            dt: datetime | None = datetime.fromisoformat(iso_candidate)
         except ValueError:
-            pass
+            dt = None
+        if dt is not None and dt.tzinfo is not None:
+            return dt.astimezone(_ET_ZONE).date().isoformat()
     if len(text) >= 10 and _DATE_RE.match(text[:10]):
         return text[:10]
     return text
@@ -2228,13 +2246,27 @@ def evaluate_practice_submission(
             else (EVENT_DATE_UNKNOWN if gold_mode == "date_unknown" else gold_date.get("value"))
         ),
     }
-    date_ok = _fact_fields_agree(gold_date_row, submission, "event_date")
+    used_honest_date_unknown = (
+        gold_mode == "date"
+        and bool(gold_date.get("allow_date_unknown"))
+        and not submission.get("no_single_day")
+        and str(submission.get("event_date_answer") or "").strip().lower() == EVENT_DATE_UNKNOWN
+    )
+    date_ok = True if used_honest_date_unknown else _fact_fields_agree(gold_date_row, submission, "event_date")
 
     geo_ok = _fact_fields_agree(
         {"geography_answer": spec["geography"]},
         submission,
         "geography",
     )
+
+    right_date_label = _format_event_date_label(
+        gold_date_row["event_date_answer"],
+        gold_date_row["no_single_day"],
+    )
+    if used_honest_date_unknown and gold_date.get("value"):
+        plain_day = _format_plain_calendar_date(str(gold_date["value"]))
+        right_date_label = f"Right. If you are sure of it, the day is {plain_day}"
 
     fields = [
         {
@@ -2252,10 +2284,7 @@ def evaluate_practice_submission(
                 submission.get("event_date_answer"),
                 bool(submission.get("no_single_day")),
             ),
-            "right_answer": _format_event_date_label(
-                gold_date_row["event_date_answer"],
-                gold_date_row["no_single_day"],
-            ),
+            "right_answer": right_date_label,
         },
         {
             "field": "geography",
