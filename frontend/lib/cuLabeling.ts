@@ -331,8 +331,6 @@ export interface CuQueueResponse {
   dataset_file_missing_message: string | null;
   sealed_locked: boolean;
   practice_status: CuPracticeStatus;
-  check_cards_skipped?: boolean;
-  check_cards_reason?: string;
   own_revision_summary?: {
     total_finished: number;
     flagged_unsure_count: number;
@@ -387,6 +385,14 @@ export interface CuRevisionRaterRow {
   flagged_unsure_count: number;
 }
 
+export interface CuExtraHelperMarket {
+  market_id: number;
+  title?: string | null;
+  helper_names: Array<string | null>;
+  paired_helpers: Array<string | null>;
+  extra_helpers: Array<string | null>;
+}
+
 export interface CuAgreementResponse {
   split: CuSplit;
   protocol_mode?: "two_helpers_facts_owner_taste" | "legacy_dual_rater";
@@ -408,6 +414,7 @@ export interface CuAgreementResponse {
     by_field: Record<string, number>;
     by_rater: CuRevisionRaterRow[];
   };
+  extra_helper_markets?: CuExtraHelperMarket[];
 }
 
 export const RATER_STORAGE_KEY = "bainluck_cu_fact_rater_name";
@@ -535,10 +542,13 @@ export function formatPayoutDateSentence(
   if (Number.isNaN(parsed.getTime())) {
     return `${venue} settles this on ${trimmed}. That is often not the day the thing itself happens.`;
   }
-  const month = MONTH_SHORT[parsed.getUTCMonth()];
-  const day = parsed.getUTCDate();
-  const year = parsed.getUTCFullYear();
-  return `${venue} settles this on ${month} ${day}, ${year}. That is often not the day the thing itself happens.`;
+  const etDate = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(parsed);
+  return `${venue} settles this on ${etDate} (US Eastern). That is often not the day the thing itself happens.`;
 }
 
 export function formatEventStartSentence(raw: string | null | undefined): string | null {
@@ -582,13 +592,16 @@ export function formatRemainingProgress(params: {
   completedCount: number;
   totalInScope: number;
   remainingCount: number;
-  secondsPerCard?: number;
+  secondsPerCard?: number | null;
 }): string {
   const total = Math.max(0, params.totalInScope);
   if (total === 0) return "";
   const currentNum = Math.min(total, Math.max(1, params.completedCount + 1));
+  if (params.secondsPerCard === undefined || params.secondsPerCard === null) {
+    return `Card ${currentNum} of ${total}`;
+  }
   const cardsLeft = Math.max(1, params.remainingCount);
-  const sec = Math.max(8, Math.min(180, params.secondsPerCard ?? 25));
+  const sec = Math.max(8, Math.min(180, params.secondsPerCard));
   const mins = Math.max(1, Math.round((cardsLeft * sec) / 60));
   return `Card ${currentNum} of ${total} · about ${mins} ${mins === 1 ? "minute" : "minutes"} left`;
 }

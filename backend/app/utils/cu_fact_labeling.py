@@ -1170,22 +1170,41 @@ def fact_disagreements(
     ]
 
 
-def _extract_helper_pair(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Pick two distinct `helper` submissions on one market (Ruling 486: B)."""
+def _sorted_distinct_helpers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return distinct `helper` submissions ordered deterministically by normalized rater name."""
     helpers = [r for r in rows if str(r.get("role") or "").strip().lower() == "helper"]
     by_rater: dict[str, dict[str, Any]] = {}
-    for r in helpers:
+    for r in sorted(
+        helpers,
+        key=lambda row: (
+            " ".join(str(row.get("rater") or "").split()).strip().lower(),
+            str(row.get("rater") or ""),
+            str(row.get("updated_at") or ""),
+            str(row.get("id") or ""),
+        ),
+    ):
         key = " ".join(str(r.get("rater") or "").split()).strip().lower()
         if key and key not in by_rater:
             by_rater[key] = r
-    if len(by_rater) >= 2:
-        vals = list(by_rater.values())
-        return (vals[0], vals[1])
+    return [by_rater[k] for k in sorted(by_rater.keys())]
+
+
+def _extract_helper_pair(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Pick two distinct `helper` submissions deterministically (Ruling 486: B)."""
+    helpers = _sorted_distinct_helpers(rows)
+    if len(helpers) >= 2:
+        return (helpers[0], helpers[1])
     return None
 
 
 def _is_helper_protocol(rows: list[dict[str, Any]], *, split: str | None = None) -> bool:
-    """True when `role == 'helper'` is used (Ruling 486: B two helpers on facts, owner on taste)."""
+    """True on `sealed` (Ruling 486: B) or whenever `role == 'helper'` is used.
+
+    On the sealed set, owner `primary` rows never supply fact answers, whether or not
+    any helper has saved a card yet.
+    """
+    if split == "sealed":
+        return True
     return any(str(r.get("role") or "").strip().lower() == "helper" for r in rows)
 
 
@@ -1247,6 +1266,7 @@ def visible_labels_for_rater(
     *,
     role: str,
     rater: str,
+    split: str | None = None,
 ) -> dict[str, Any]:
     """Enforce blind visibility on queue items.
 
@@ -1254,8 +1274,8 @@ def visible_labels_for_rater(
       (if any) plus whether both fact labelers finished this market.
     - Tiebreak raters see both helpers' fact answers (never stakes/breadth) ONLY
       when both helpers finished AND disagree on >= 1 fact field. When an earlier
-      owner (`primary`) pass exists alongside helpers, it is shown ONLY here as
-      `third_opinion` (facts only, Ruling 486: B).
+      owner (`primary`) pass exists alongside helpers (or on `sealed`), it is
+      shown ONLY here as `third_opinion` (facts only, Ruling 486: B).
     """
     norm_rater = " ".join(rater.split()).strip().lower()
     if role not in VALID_ROLES:
@@ -1270,7 +1290,7 @@ def visible_labels_for_rater(
             ),
             None,
         )
-    pair = _extract_distinct_rater_pair(market_rows)
+    pair = _extract_distinct_rater_pair(market_rows, split=split)
     if role in {"helper", "primary", "second"}:
         return {
             "own_label": own_row,
@@ -1302,7 +1322,7 @@ def visible_labels_for_rater(
     owner_primary = next((r for r in market_rows if r.get("role") == "primary"), None)
     third_opinion = (
         _strip_taste(owner_primary)
-        if owner_primary is not None and _is_helper_protocol(market_rows)
+        if owner_primary is not None and _is_helper_protocol(market_rows, split=split)
         else None
     )
 
@@ -1422,12 +1442,23 @@ def compute_cu_fact_agreement(
         for f in TASTE_FIELDS
     }
     taste_samples: list[dict[str, Any]] = []
+    extra_helper_markets: list[dict[str, Any]] = []
 
     for market_id, mrows in sorted(by_market.items()):
         meta = (markets_by_id or {}).get(market_id) or {}
         title = meta.get("title") or meta.get("name")
         owner_row = next((r for r in mrows if r.get("role") == "primary"), None)
-        helpers = [r for r in mrows if r.get("role") == "helper"]
+        helpers = _sorted_distinct_helpers(mrows)
+        if len(helpers) > 2:
+            extra_helper_markets.append(
+                {
+                    "market_id": market_id,
+                    "title": title,
+                    "helper_names": [r.get("rater") for r in helpers],
+                    "paired_helpers": [helpers[0].get("rater"), helpers[1].get("rater")],
+                    "extra_helpers": [r.get("rater") for r in helpers[2:]],
+                }
+            )
 
         if owner_row is not None:
             has_owner_taste = any(isinstance(owner_row.get(f), int) for f in TASTE_FIELDS)
@@ -1566,6 +1597,7 @@ def compute_cu_fact_agreement(
         "fields": field_summary,
         "taste_comparison": taste_comparison,
         "revision_summary": _compute_revision_summary(split_rows),
+        "extra_helper_markets": extra_helper_markets,
     }
 
 
@@ -1896,6 +1928,16 @@ def _normalize_date_score_token(value: str | None) -> str:
     if value is None:
         return ""
     text = str(value).strip()
+    if len(text) == 10 and _DATE_RE.match(text):
+        return text
+    if ("T" in text or " " in text) and len(text) > 10:
+        iso_candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        try:
+            dt = datetime.fromisoformat(iso_candidate)
+            if dt.tzinfo is not None:
+                return dt.astimezone(_ET_ZONE).date().isoformat()
+        except ValueError:
+            pass
     if len(text) >= 10 and _DATE_RE.match(text[:10]):
         return text[:10]
     return text

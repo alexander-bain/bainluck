@@ -99,7 +99,7 @@ const ROLE_LABELS: Record<CuRole, string> = {
 const SPLIT_LABELS: Record<CuSplit, string> = {
   practice: "Practice round (10 cards)",
   sealed: "Shared 100",
-  dev: "Extra practice set (200)",
+  dev: "Development set",
 };
 
 function formatSourceLabel(rawSource: string | null | undefined): string {
@@ -168,10 +168,18 @@ export default function CuFactLabelingPage() {
   const [syncProgress, setSyncProgress] = useState<CuFlushProgress | null>(null);
   const [syncCompleteMsg, setSyncCompleteMsg] = useState<string | null>(null);
 
-  // Rolling pace estimate for "Card X of 100 · about M minutes left"
+  // Rolling pace estimate for "Card X of 100 · about M minutes left" (shown only after pace is measured)
   const cardStartAtRef = useRef<number>(Date.now());
   const durationsSecRef = useRef<number[]>([]);
-  const [secondsPerCard, setSecondsPerCard] = useState<number>(25);
+  const [secondsPerCard, setSecondsPerCard] = useState<number | null>(null);
+  const raterInputRef = useRef<HTMLInputElement | null>(null);
+  const [checkingRater, setCheckingRater] = useState(false);
+  const [pendingRaterConfirm, setPendingRaterConfirm] = useState<{
+    rater: string;
+    sealedFinished: number;
+    practiceCompleted: number;
+    unlockedSealed: boolean;
+  } | null>(null);
 
   const secretRef = useRef(secret);
   secretRef.current = secret;
@@ -186,9 +194,10 @@ export default function CuFactLabelingPage() {
   const restoreRaterSelection = useCallback((raterName: string) => {
     const savedSel = loadLastSelection(raterName);
     if (savedSel) {
-      setSplit(savedSel.split);
+      // Ruling 484: A keeps the held 200 sealed cards off the helper workbench.
+      setSplit(savedSel.split === "dev" ? "practice" : savedSel.split);
       setRole(savedSel.role);
-      setScope(savedSel.scope);
+      setScope("shared_100");
     } else {
       setSplit("practice");
       setRole("helper");
@@ -506,7 +515,28 @@ export default function CuFactLabelingPage() {
     cardStartAtRef.current = Date.now();
   };
 
-  const applyTypedName = (e: React.FormEvent) => {
+  const activateRater = (norm: string, nextSplitOverride?: CuSplit) => {
+    setPendingRaterConfirm(null);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setSyncCompleteMsg(null);
+    durationsSecRef.current = [];
+    setSecondsPerCard(null);
+    setActiveRater(norm);
+    if (nextSplitOverride) {
+      setSplit(nextSplitOverride);
+      setScope("shared_100");
+    } else if (!showOrganizerOptions && role === "helper") {
+      restoreRaterSelection(norm);
+    }
+    try {
+      window.localStorage.setItem(RATER_STORAGE_KEY, norm);
+    } catch {
+      // Non-fatal.
+    }
+  };
+
+  const applyTypedName = async (e: React.FormEvent) => {
     e.preventDefault();
     const norm = normalizeRaterName(raterInput);
     if (!norm || norm.length > 64) {
@@ -514,16 +544,34 @@ export default function CuFactLabelingPage() {
       return;
     }
     setErrorMsg(null);
-    setStatusMsg(null);
-    setSyncCompleteMsg(null);
-    setActiveRater(norm);
-    if (!showOrganizerOptions && role === "helper") {
-      restoreRaterSelection(norm);
+    setPendingRaterConfirm(null);
+    if (!secret || !getBrowserOnlineStatus() || showOrganizerOptions || role !== "helper") {
+      activateRater(norm);
+      return;
     }
+
+    setCheckingRater(true);
     try {
-      window.localStorage.setItem(RATER_STORAGE_KEY, norm);
+      const probe = await adminFetchJSON<CuQueueResponse>(
+        `/api/admin/cu-labeling/queue?split=sealed&role=helper&scope=shared_100&rater=${encodeURIComponent(norm)}&limit=1`,
+        secret
+      );
+      const sealedFinished = probe.completed_by_rater || 0;
+      const practiceCompleted = probe.practice_status?.completed || 0;
+      if (sealedFinished > 0 || practiceCompleted > 0) {
+        setPendingRaterConfirm({
+          rater: norm,
+          sealedFinished,
+          practiceCompleted,
+          unlockedSealed: Boolean(probe.practice_status?.unlocked_sealed),
+        });
+        return;
+      }
+      activateRater(norm, probe.practice_status?.unlocked_sealed ? "sealed" : "practice");
     } catch {
-      // Non-fatal.
+      activateRater(norm);
+    } finally {
+      setCheckingRater(false);
     }
   };
 
@@ -617,6 +665,9 @@ export default function CuFactLabelingPage() {
   const recordCardPace = () => {
     const elapsedSec = Math.max(5, Math.min(240, (Date.now() - cardStartAtRef.current) / 1000));
     durationsSecRef.current = [...durationsSecRef.current.slice(-19), elapsedSec];
+    if (durationsSecRef.current.length < 2) {
+      return;
+    }
     const sorted = [...durationsSecRef.current].sort((a, b) => a - b);
     const mid = sorted[Math.floor(sorted.length / 2)];
     setSecondsPerCard(Math.round(mid));
@@ -847,15 +898,19 @@ export default function CuFactLabelingPage() {
 
       {/* Simple rater identity entry (helper-first) */}
       <div className="bg-surface-card border border-surface-border rounded-xl p-4 space-y-3">
-        <form onSubmit={applyTypedName} className="flex flex-wrap items-end gap-3">
+        <form onSubmit={(e) => void applyTypedName(e)} className="flex flex-wrap items-end gap-3">
           <div className="flex-1 min-w-[220px]">
             <label className="block text-sm font-semibold text-text-primary mb-1">
               Your name
             </label>
             <input
+              ref={raterInputRef}
               type="text"
               value={raterInput}
-              onChange={(e) => setRaterInput(e.target.value)}
+              onChange={(e) => {
+                setRaterInput(e.target.value);
+                if (pendingRaterConfirm) setPendingRaterConfirm(null);
+              }}
               placeholder="Type your name"
               maxLength={64}
               className="w-full min-h-[48px] px-3.5 py-2 text-base bg-surface-deep border border-surface-border rounded-lg text-text-primary focus:outline-none focus:ring-2 focus:ring-accent-brand"
@@ -863,11 +918,53 @@ export default function CuFactLabelingPage() {
           </div>
           <button
             type="submit"
-            className="min-h-[48px] px-5 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90 transition-opacity"
+            disabled={checkingRater}
+            className="min-h-[48px] px-5 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90 disabled:opacity-60 transition-opacity"
           >
-            Start
+            {checkingRater ? "Checking..." : "Start"}
           </button>
         </form>
+
+        {pendingRaterConfirm && (
+          <div
+            data-testid="cu-rater-continue-confirm"
+            className="p-3.5 rounded-lg border border-accent-warning bg-surface-elevated space-y-2.5"
+          >
+            <div className="text-base font-bold text-text-primary">
+              {pendingRaterConfirm.sealedFinished > 0
+                ? `Continue as ${pendingRaterConfirm.rater} (${pendingRaterConfirm.sealedFinished} finished)?`
+                : `Continue as ${pendingRaterConfirm.rater} (${pendingRaterConfirm.practiceCompleted} practice cards finished)?`}
+            </div>
+            <p className="text-sm text-text-primary">
+              Another person with the same name would step on these answers. Pick continue only if those cards are yours.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  activateRater(
+                    pendingRaterConfirm.rater,
+                    pendingRaterConfirm.unlockedSealed ? "sealed" : "practice"
+                  )
+                }
+                className="min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
+              >
+                Continue as {pendingRaterConfirm.rater}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingRaterConfirm(null);
+                  setRaterInput("");
+                  window.setTimeout(() => raterInputRef.current?.focus(), 0);
+                }}
+                className="min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border border-surface-border bg-surface-card text-text-primary hover:border-accent-brand"
+              >
+                Use a different name
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Visible simple set switcher: Practice vs Shared 100 */}
         <div className="flex flex-wrap items-center gap-2">
@@ -908,42 +1005,6 @@ export default function CuFactLabelingPage() {
         {/* Organizer options tucked behind disclosure so helpers only type name and start */}
         {showOrganizerOptions && (
           <div className="pt-3 border-t border-surface-border flex flex-wrap items-center gap-3 text-sm">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-semibold text-text-primary">Set:</span>
-              <button
-                type="button"
-                onClick={() => handleSelectSplit("dev")}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg border ${
-                  split === "dev"
-                    ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
-                    : "bg-surface-deep text-text-primary border-surface-border"
-                }`}
-              >
-                {SPLIT_LABELS.dev}
-              </button>
-              <button
-                type="button"
-                onClick={() => setScope("shared_100")}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg border ${
-                  scope === "shared_100"
-                    ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
-                    : "bg-surface-deep text-text-primary border-surface-border"
-                }`}
-              >
-                Shared 100
-              </button>
-              <button
-                type="button"
-                onClick={() => setScope("all")}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg border ${
-                  scope === "all"
-                    ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
-                    : "bg-surface-deep text-text-primary border-surface-border"
-                }`}
-              >
-                All 300
-              </button>
-            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-semibold text-text-primary">Role:</span>
               {(["helper", "tiebreak", "primary"] as const).map((opt) => (
@@ -1153,6 +1214,26 @@ export default function CuFactLabelingPage() {
               <span>
                 <strong>Flagged not sure:</strong> {agreement.revision_summary.flagged_unsure_count}
               </span>
+            </div>
+          )}
+
+          {agreement.extra_helper_markets && agreement.extra_helper_markets.length > 0 && (
+            <div
+              data-testid="cu-extra-helper-markets"
+              className="pt-3 border-t border-surface-border space-y-2"
+            >
+              <div className="text-sm font-bold text-accent-warning">
+                Markets with more than two helper names ({agreement.extra_helper_markets.length})
+              </div>
+              <ul className="space-y-1 text-xs text-text-primary">
+                {agreement.extra_helper_markets.map((m) => (
+                  <li key={m.market_id}>
+                    <strong>Market #{m.market_id}</strong>
+                    {m.title ? ` (${m.title})` : ""}: paired {m.paired_helpers.join(" & ")}; extra helper:{" "}
+                    {m.extra_helpers.join(", ")}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </div>
@@ -1448,21 +1529,16 @@ export default function CuFactLabelingPage() {
             )}
 
             {activeCard.outcomes.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {activeCard.outcomes.slice(0, 14).map((o, idx) => (
-                  <span
-                    key={`${o.name}-${idx}`}
-                    className="px-2.5 py-1 text-sm rounded-md bg-surface-elevated border border-surface-border text-text-primary"
-                  >
-                    {o.name}
-                  </span>
-                ))}
-                {activeCard.outcomes.length > 14 && (
-                  <span className="px-2.5 py-1 text-sm font-medium text-text-primary">
-                    +{activeCard.outcomes.length - 14} more
-                  </span>
-                )}
-              </div>
+              <p className="text-sm text-text-primary break-words">
+                <span className="font-semibold">Answer options:</span>{" "}
+                {activeCard.outcomes
+                  .slice(0, 14)
+                  .map((o) => o.name)
+                  .join(" · ")}
+                {activeCard.outcomes.length > 14
+                  ? ` (+${activeCard.outcomes.length - 14} more)`
+                  : ""}
+              </p>
             )}
 
             {activeCard.rules_text && (

@@ -118,10 +118,13 @@ describe("cuLabeling", () => {
     expect(codes.has("US")).toBe(false);
 
     expect(formatPayoutDateSentence("2026-11-30T15:00:00+00:00", "polymarket")).toBe(
-      "Polymarket settles this on Nov 30, 2026. That is often not the day the thing itself happens."
+      "Polymarket settles this on Nov 30, 2026 (US Eastern). That is often not the day the thing itself happens."
+    );
+    expect(formatPayoutDateSentence("2027-01-01T00:00:00+00:00", "polymarket")).toBe(
+      "Polymarket settles this on Dec 31, 2026 (US Eastern). That is often not the day the thing itself happens."
     );
     expect(formatPayoutDateSentence("2026-11-30T15:00:00+00:00", "kalshi")).toBe(
-      "Kalshi settles this on Nov 30, 2026. That is often not the day the thing itself happens."
+      "Kalshi settles this on Nov 30, 2026 (US Eastern). That is often not the day the thing itself happens."
     );
     expect(formatEventStartSentence("2026-11-28T20:30:00+00:00")).toBe(
       "Event starts Nov 28, 2026 (US Eastern)."
@@ -177,6 +180,15 @@ describe("cuLabeling", () => {
     expect(restored.draft.eventDateMode).toBe("date_unknown");
     expect(restored.geoPreset).toBe("us");
     expect(restored.draft.flaggedUnsure).toBe(true);
+
+    expect(
+      formatRemainingProgress({
+        completedCount: 36,
+        totalInScope: 100,
+        remainingCount: 34,
+        secondsPerCard: null,
+      })
+    ).toBe("Card 37 of 100");
 
     expect(
       formatRemainingProgress({

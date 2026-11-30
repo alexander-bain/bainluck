@@ -233,7 +233,7 @@ def _build_blind_market_payload(
             "disagreeing_fact_fields": [],
         }
     else:
-        vis = visible_labels_for_rater(market_rows, role=role, rater=rater)
+        vis = visible_labels_for_rater(market_rows, role=role, rater=rater, split=split)
 
     venue_link = build_venue_market_link(market, db_meta_row)
     rules_text = market.get("rules_text") or (db_meta_row or {}).get("description") or ""
@@ -377,8 +377,6 @@ async def cu_labeling_queue(
         "dataset_file_missing_message": None if file_present else DEFAULT_DATASET_MISSING_MESSAGE,
         "sealed_locked": sealed_locked,
         "practice_status": practice_status,
-        "check_cards_skipped": True,
-        "check_cards_reason": "Skipped: 0 settled non-sealed CU answer cards exist (< 20).",
         "own_revision_summary": {
             "total_finished": len(own_rater_rows),
             "flagged_unsure_count": sum(1 for r in own_rater_rows if r.get("flagged_unsure")),

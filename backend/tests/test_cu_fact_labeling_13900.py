@@ -110,8 +110,8 @@ def test_blindness_hides_peer_answers_while_labeling():
 
 def test_tiebreak_rejects_taste_and_requires_written_evidence():
     pair = [
-        _sample_label(rater="labeler-a", role="primary", geography="local"),
-        _sample_label(rater="labeler-b", role="second", geography="us"),
+        _sample_label(rater="labeler-a", role="helper", geography="local"),
+        _sample_label(rater="labeler-b", role="helper", geography="us"),
     ]
     with pytest.raises(ValueError, match="stakes and breadth"):
         validate_label_submission(
@@ -197,6 +197,7 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
         mid = 500 + idx
         rows.append(
             _sample_label(
+                dataset_split="dev",
                 market_id=mid,
                 rater="labeler-a",
                 role="primary",
@@ -218,6 +219,7 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
         )
         rows.append(
             _sample_label(
+                dataset_split="dev",
                 market_id=mid,
                 rater="labeler-b",
                 role="second",
@@ -239,6 +241,7 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
         )
     rows.append(
         _sample_label(
+            dataset_split="dev",
             market_id=500,
             rater="reviewer-c",
             role="tiebreak",
@@ -257,9 +260,10 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
             evidence_note="Confirmed district seat in title.",
         )
     )
-    # Single not_sure market omits entities from scorecard answers.
+    # Single not_sure market omits entities from scorecard answers (legacy dev fixture).
     rows.append(
         _sample_label(
+            dataset_split="dev",
             market_id=599,
             rater="labeler-a",
             role="primary",
@@ -281,7 +285,7 @@ def test_agreement_and_scorecard_answer_key_matching_contract():
     }
     markets_by_id[599] = {"market_id": 599, "source": "polymarket", "category": "other", "outcome_names": ["Yes", "No"]}
 
-    bundle = build_answer_key_bundle(markets_by_id, rows, split="sealed")
+    bundle = build_answer_key_bundle(markets_by_id, rows, split="dev")
     report = bundle["agreement"]
     assert report["paired_markets"] == 5
     assert report["resolved_tiebreaks"] == 1
@@ -322,16 +326,17 @@ def test_fact_field_below_80_pct_is_withheld_with_examples():
     rows = []
     for idx in range(5):
         mid = 600 + idx
-        rows.append(_sample_label(market_id=mid, rater="a", role="primary", geography="us"))
+        rows.append(_sample_label(dataset_split="dev", market_id=mid, rater="a", role="primary", geography="us"))
         rows.append(
             _sample_label(
+                dataset_split="dev",
                 market_id=mid,
                 rater="b",
                 role="second",
                 geography="local" if idx < 2 else "us",
             )
         )
-    bundle = build_answer_key_bundle({}, rows, split="sealed")
+    bundle = build_answer_key_bundle({}, rows, split="dev")
     assert "geography" in bundle["withheld_fields"]
     assert len(bundle["withheld_examples"]["geography"]) == 2
     assert all("geography" not in r["answers"] for r in bundle["rows"])
@@ -455,7 +460,7 @@ def test_claim_frame_cleaning_preserves_raw_and_six_cases():
     for idx, (title, raw_frame, writer_raw) in enumerate(cases, start=1):
         mid = 7000 + idx
         sub = validate_label_submission(
-            _sample_label(market_id=mid, rater="rater-a", role="primary", claim_frame=raw_frame),
+            _sample_label(dataset_split="dev", market_id=mid, rater="rater-a", role="primary", claim_frame=raw_frame),
             market_title=title,
         )
         # Typed text preserved in claim_frame["raw"].
@@ -502,7 +507,7 @@ def test_claim_frame_cleaning_preserves_raw_and_six_cases():
             }
         )
 
-    bundle = build_answer_key_bundle(markets_by_id, label_rows, split="sealed")
+    bundle = build_answer_key_bundle(markets_by_id, label_rows, split="dev")
     assert bundle["unlisted_measure_count"] == 1
     by_mid = {r["market_id"]: r for r in bundle["rows"]}
     assert "frame" not in by_mid[7006]["answers"]
@@ -519,7 +524,7 @@ def test_claim_frame_cleaning_preserves_raw_and_six_cases():
         bundle["rows"],
         predictions,
         as_of="2026-06-15",
-        dataset="sealed",
+        dataset="dev",
     )
     frame_row = next(f for f in scorecard["fields"] if f["field"] == "frame")
     assert frame_row["total"] == {"right": 5, "wrong": 0, "blank": 0, "said_not_known": 0, "total": 5}
@@ -683,8 +688,8 @@ def test_dev_shared_100_ids_checked_in_and_valid():
 
 def test_answer_key_export_respects_tiebreak_override():
     rows = [
-        _sample_label(market_id=42, rater="a", role="primary", geography="us"),
-        _sample_label(market_id=42, rater="b", role="second", geography="local"),
+        _sample_label(market_id=42, rater="h1", role="helper", geography="us"),
+        _sample_label(market_id=42, rater="h2", role="helper", geography="local"),
         _sample_label(
             market_id=42,
             rater="c",
@@ -697,8 +702,8 @@ def test_answer_key_export_respects_tiebreak_override():
     ]
     # Keep field-wide dual-rater geography agreement >= 80% so geography is not withheld.
     for mid in (43, 44, 45, 46):
-        rows.append(_sample_label(market_id=mid, rater="a", role="primary", geography="us"))
-        rows.append(_sample_label(market_id=mid, rater="b", role="second", geography="us"))
+        rows.append(_sample_label(market_id=mid, rater="h1", role="helper", geography="us"))
+        rows.append(_sample_label(market_id=mid, rater="h2", role="helper", geography="us"))
 
     markets_by_id = {
         mid: {"market_id": mid, "source": "kalshi", "category": "politics", "outcome_names": ["Yes", "No"]}
@@ -790,7 +795,12 @@ def test_migration_router_and_sealed_protection(monkeypatch, caplog):
         monkeypatch.setattr(
             admin_cu_labeling,
             "_db_rows_for_split",
-            AsyncMock(return_value=[_sample_label(market_id=888, rater="a", role="primary")]),
+            AsyncMock(
+                return_value=[
+                    _sample_label(market_id=888, rater="h1", role="helper"),
+                    _sample_label(market_id=888, rater="h2", role="helper"),
+                ]
+            ),
         )
         monkeypatch.setattr(
             admin_cu_labeling,
@@ -962,11 +972,17 @@ def test_live_datasets_and_real_score_sealed_route(monkeypatch):
         assert no_labels.json()["status"] == "no_labels_yet"
         assert no_labels.json()["scorecard"] is None
 
-        # Real cu_eval_scorecard + one sealed label runs end-to-end without mocks on _run_sealed_scorecard.
+        # Real cu_eval_scorecard + helper-paired sealed label runs end-to-end without mocks on _run_sealed_scorecard.
         monkeypatch.setattr(
             admin_cu_labeling,
             "_db_rows_for_split",
-            AsyncMock(return_value=[_sample_label(market_id=first_sealed_id, rater="a", role="primary")]),
+            AsyncMock(
+                return_value=[
+                    _sample_label(market_id=first_sealed_id, rater="Alex", role="primary", stakes=4, breadth=5),
+                    _sample_label(market_id=first_sealed_id, rater="h1", role="helper", stakes=1, breadth=1),
+                    _sample_label(market_id=first_sealed_id, rater="h2", role="helper", stakes=2, breadth=2),
+                ]
+            ),
         )
         pred = {
             "market_id": first_sealed_id,
@@ -1010,13 +1026,13 @@ def test_cannot_tell_event_date_validation_agreement_tiebreak_and_scorecard():
         validate_label_submission(_sample_label(event_date=None, no_single_day=False))
 
     sub_a = validate_label_submission(
-        _sample_label(market_id=901, rater="a", role="primary", event_date=EVENT_DATE_CANNOT_TELL, no_single_day=False)
+        _sample_label(market_id=901, rater="h1", role="helper", event_date=EVENT_DATE_CANNOT_TELL, no_single_day=False)
     )
     sub_b = validate_label_submission(
-        _sample_label(market_id=901, rater="b", role="second", event_date=EVENT_DATE_CANNOT_TELL, no_single_day=False)
+        _sample_label(market_id=901, rater="h2", role="helper", event_date=EVENT_DATE_CANNOT_TELL, no_single_day=False)
     )
     sub_nsd = validate_label_submission(
-        _sample_label(market_id=902, rater="b", role="second", event_date=None, no_single_day=True)
+        _sample_label(market_id=902, rater="h2", role="helper", event_date=None, no_single_day=True)
     )
     assert sub_a["event_date_answer"] == EVENT_DATE_CANNOT_TELL
     assert sub_a["no_single_day"] is False
@@ -1090,7 +1106,7 @@ def test_sort_outcomes_for_display_numeric_buckets_thresholds_and_years():
 def test_optional_structure_and_claim_frame_omitted_from_card_submission():
     sub = validate_label_submission(
         {
-            "dataset_split": "sealed",
+            "dataset_split": "dev",
             "market_id": 777,
             "rater": "Grader One",
             "role": "primary",
@@ -1105,7 +1121,7 @@ def test_optional_structure_and_claim_frame_omitted_from_card_submission():
     assert sub["structure_answer"] is None
     assert sub["claim_frame"] is None
 
-    bundle = build_answer_key_bundle({}, [sub], split="sealed")
+    bundle = build_answer_key_bundle({}, [sub], split="dev")
     answers = bundle["rows"][0]["answers"]
     assert "junk_flags" not in answers
     assert "frame" not in answers
@@ -1118,30 +1134,35 @@ def test_none_of_these_subjects_omitted_from_score_and_counted_separately():
 
     rows = [
         _sample_label(
+            dataset_split="dev",
             market_id=950,
             rater="a",
             role="primary",
             subjects_answer={"selection_kind": "none_of_these", "selected": []},
         ),
         _sample_label(
+            dataset_split="dev",
             market_id=950,
             rater="b",
             role="second",
             subjects_answer={"selection_kind": "none_of_these", "selected": []},
         ),
         _sample_label(
+            dataset_split="dev",
             market_id=951,
             rater="a",
             role="primary",
             subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
         ),
         _sample_label(
+            dataset_split="dev",
             market_id=951,
             rater="b",
             role="second",
             subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
         ),
         _sample_label(
+            dataset_split="dev",
             market_id=952,
             rater="a",
             role="primary",
@@ -1159,7 +1180,7 @@ def test_none_of_these_subjects_omitted_from_score_and_counted_separately():
         for mid in (950, 951, 952)
     }
 
-    bundle = build_answer_key_bundle(markets_by_id, rows, split="sealed")
+    bundle = build_answer_key_bundle(markets_by_id, rows, split="dev")
     assert bundle["none_of_these_subjects_count"] == 1
     by_mid = {r["market_id"]: r for r in bundle["rows"]}
     assert by_mid[950]["none_of_these_subjects"] is True
@@ -1822,3 +1843,117 @@ def test_revision_preserves_first_submission_and_practice_retry_returns_missed_c
         assert all(item["is_retry"] is True and item["own_label"] is None for item in body["items"])
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_730pm_eastern_evening_game_date_scoring_and_candidates():
+    from app.utils.cu_eval_scorecard import score_cu_eval_run
+
+    # 7:30 PM EST on Jan 15, 2027 = 2027-01-16T00:30:00+00:00 UTC.
+    cands = extract_date_candidates(
+        {
+            "market_id": 8801,
+            "title": "Knicks at Celtics",
+            "source": "polymarket",
+            "linked_start": "2027-01-16T00:30:00+00:00",
+            "resolution_date": "2027-01-16T04:59:00+00:00",
+            "rules_text": "",
+        }
+    )
+    assert cands == [
+        {
+            "date": "2027-01-15",
+            "label": "Jan 15, 2027",
+            "source": "From scheduled start · Polymarket payout date",
+        }
+    ]
+    assert score_event_date_against_key("2027-01-15", "2027-01-15") is True
+    assert score_event_date_against_key("2027-01-15", "2027-01-16T00:30:00Z") is True
+    assert score_event_date_against_key("2027-01-15", "2027-01-16") is False
+
+    rows = [
+        _sample_label(market_id=8801, rater="h1", role="helper", event_date="2027-01-15"),
+        _sample_label(market_id=8801, rater="h2", role="helper", event_date="2027-01-15"),
+    ]
+    bundle = build_answer_key_bundle(
+        {8801: {"market_id": 8801, "title": "Knicks at Celtics", "source": "polymarket", "category": "sports", "outcome_names": ["Knicks", "Celtics"]}},
+        rows,
+        split="sealed",
+    )
+    sc_right = score_cu_eval_run(
+        bundle["rows"],
+        [{"market_id": 8801, "profile": {"entities": ["Boston Celtics"], "geography": "us", "event_date": "2027-01-16T00:30:00Z", "junk_flags": [], "stakes": 3, "breadth": 3}}],
+        as_of="2027-01-15",
+        dataset="sealed",
+    )
+    sc_wrong = score_cu_eval_run(
+        bundle["rows"],
+        [{"market_id": 8801, "profile": {"entities": ["Boston Celtics"], "geography": "us", "event_date": "2027-01-16", "junk_flags": [], "stakes": 3, "breadth": 3}}],
+        as_of="2027-01-15",
+        dataset="sealed",
+    )
+    assert next(f for f in sc_right["fields"] if f["field"] == "event_date")["total"]["right"] == 1
+    assert next(f for f in sc_wrong["fields"] if f["field"] == "event_date")["total"]["wrong"] == 1
+
+
+def test_sealed_owner_primary_never_supplies_fact_key_before_helpers():
+    # Today's exact state: owner labeled the 100 as role="primary", 0 helpers have started.
+    owner_only_rows = [
+        _sample_label(
+            market_id=m,
+            rater="Alex",
+            role="primary",
+            geography="local",
+            event_date="2027-03-15",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Owner Choice"]},
+            stakes=5,
+            breadth=4,
+        )
+        for m in (9101, 9102)
+    ]
+    markets = {
+        m: {"market_id": m, "title": f"Sealed market {m}", "source": "polymarket", "category": "sports", "outcome_names": ["Yes", "No"]}
+        for m in (9101, 9102)
+    }
+    bundle0 = build_answer_key_bundle(markets, owner_only_rows, split="sealed")
+    assert bundle0["agreement"]["protocol_mode"] == "two_helpers_facts_owner_taste"
+    assert bundle0["agreement"]["paired_markets"] == 0
+    assert bundle0["agreement"]["taste_comparison"]["owner_taste_cards"] == 2
+    assert bundle0["rows"] == []
+
+    # Adding only ONE helper still must NEVER leak owner's primary fact answers into the key.
+    with_one_helper = owner_only_rows + [
+        _sample_label(market_id=9101, rater="Sam", role="helper", geography="us", event_date="2027-03-16"),
+    ]
+    bundle1 = build_answer_key_bundle(markets, with_one_helper, split="sealed")
+    assert bundle1["rows"] == []
+
+
+def test_extract_helper_pair_deterministic_and_reports_extra_helpers():
+    import itertools
+    from app.utils.cu_fact_labeling import _extract_helper_pair, compute_cu_fact_agreement
+
+    sam_b = _sample_label(market_id=9201, rater="Sam B", role="helper", geography="local")
+    sam = _sample_label(market_id=9201, rater="Sam", role="helper", geography="us")
+    jordan = _sample_label(market_id=9201, rater="Jordan", role="helper", geography="us")
+
+    for perm in itertools.permutations([sam_b, sam, jordan]):
+        pair = _extract_helper_pair(list(perm))
+        assert pair is not None
+        assert [pair[0]["rater"], pair[1]["rater"]] == ["Jordan", "Sam"]
+        ag = compute_cu_fact_agreement(
+            list(perm),
+            split="sealed",
+            markets_by_id={9201: {"market_id": 9201, "title": "Three helpers market"}},
+        )
+        geo = next(f for f in ag["fields"] if f["field"] == "geography")
+        assert geo["agreed"] == 1
+        assert geo["total"] == 1
+        assert ag["extra_helper_markets"] == [
+            {
+                "market_id": 9201,
+                "title": "Three helpers market",
+                "helper_names": ["Jordan", "Sam", "Sam B"],
+                "paired_helpers": ["Jordan", "Sam"],
+                "extra_helpers": ["Sam B"],
+            }
+        ]
