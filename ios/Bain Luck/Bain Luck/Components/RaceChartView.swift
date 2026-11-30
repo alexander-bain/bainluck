@@ -48,7 +48,12 @@ nonisolated struct RaceChartData: Equatable, Sendable {
 struct RaceChartView: View {
     let data: RaceChartData
 
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     @State private var range: RaceChartRange
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     init(data: RaceChartData) {
         self.data = data
@@ -97,9 +102,17 @@ struct RaceChartView: View {
         FlowingLegend(spacing: 12) {
             ForEach(data.series) { entry in
                 HStack(spacing: 5) {
-                    Circle()
-                        .fill(Self.color(entry.colorIndex))
-                        .frame(width: 7, height: 7)
+                    if differentiateWithoutColor {
+                        DifferentiateWithoutColorSupport.SeriesShapeMark(
+                            index: entry.colorIndex,
+                            color: Self.color(entry.colorIndex),
+                            size: 8
+                        )
+                    } else {
+                        Circle()
+                            .fill(Self.color(entry.colorIndex))
+                            .frame(width: 7, height: 7)
+                    }
                     Text(RaceChart.legendName(entry.displayName))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(DS.textSecondary)
@@ -124,9 +137,11 @@ struct RaceChartView: View {
     // MARK: Plot
 
     private var plot: some View {
-        Chart {
+        let diffColor = differentiateWithoutColor
+        return Chart {
             ForEach(data.series) { entry in
                 let drawn = RaceChart.points(entry.points, in: range, starts: data.starts)
+                let dash = DifferentiateWithoutColorSupport.seriesDash(index: entry.colorIndex, enabled: diffColor)
                 ForEach(drawn, id: \.date) { point in
                     LineMark(
                         x: .value("Day", Self.date(point.date)),
@@ -134,7 +149,7 @@ struct RaceChartView: View {
                         series: .value("Contender", entry.entityKey)
                     )
                     .foregroundStyle(Self.color(entry.colorIndex))
-                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: diffColor ? .butt : .round, lineJoin: .round, dash: dash))
                     // NO SMOOTHING, EVER. Straight segments between real
                     // observations — movement IS the product and a curve fitter
                     // is a machine for hiding it.
@@ -146,7 +161,8 @@ struct RaceChartView: View {
                         y: .value("Probability", last.probability)
                     )
                     .foregroundStyle(Self.color(entry.colorIndex))
-                    .symbolSize(36)
+                    .symbol(diffColor ? DifferentiateWithoutColorSupport.seriesSymbol(index: entry.colorIndex) : .circle)
+                    .symbolSize(diffColor ? 56 : 36)
                 }
             }
         }

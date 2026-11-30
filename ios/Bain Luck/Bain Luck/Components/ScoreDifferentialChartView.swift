@@ -6,8 +6,12 @@ import Charts
 /// Shows projected score differential (spread) and actual score difference over time.
 /// Y-axis centered at 0. Positive = home team leading, negative = away team leading.
 struct ScoreDifferentialChartView: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     @ScaledMetric(relativeTo: .caption2) private var scaledAxisFontSize: CGFloat = 12
     private var axisFontSize: CGFloat { EventChartTypography.labelSize(scaled: scaledAxisFontSize) }
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
     let history: EventHistoryResponse
     let homeTeam: String
     let awayTeam: String
@@ -154,6 +158,13 @@ struct ScoreDifferentialChartView: View {
                         // its immediate neighbour, for the same two teams.
                         ChartGutterLabel(run: run, width: Self.gutterWidth) {
                             HStack(spacing: 3) {
+                                if differentiateWithoutColor {
+                                    DifferentiateWithoutColorSupport.RoleShapeMark(
+                                        role: .home,
+                                        color: homeTeamColor ?? .blue,
+                                        size: max(6, gutterFont * 0.6)
+                                    )
+                                }
                                 if let url = ChartGutterCrest.resolvedURL(
                                     servedURL: homeTeamLogo, teamName: homeTeam, sportKey: sportKey) {
                                     ChartGutterCrest(url: url)
@@ -167,6 +178,13 @@ struct ScoreDifferentialChartView: View {
                         Spacer()
                         ChartGutterLabel(run: run, width: Self.gutterWidth) {
                             HStack(spacing: 3) {
+                                if differentiateWithoutColor {
+                                    DifferentiateWithoutColorSupport.RoleShapeMark(
+                                        role: .away,
+                                        color: awayTeamColor ?? .red,
+                                        size: max(6, gutterFont * 0.6)
+                                    )
+                                }
                                 if let url = ChartGutterCrest.resolvedURL(
                                     servedURL: awayTeamLogo, teamName: awayTeam, sportKey: sportKey) {
                                     ChartGutterCrest(url: url)
@@ -189,9 +207,18 @@ struct ScoreDifferentialChartView: View {
                 HStack(spacing: 12) {
                     if hasProjected {
                         HStack(spacing: 4) {
-                            RoundedRectangle(cornerRadius: 1)
-                                .fill(Color.orange)
+                            if differentiateWithoutColor {
+                                Path { path in
+                                    path.move(to: CGPoint(x: 0, y: 1.5))
+                                    path.addLine(to: CGPoint(x: 14, y: 1.5))
+                                }
+                                .stroke(Color.orange, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt, dash: [4, 2]))
                                 .frame(width: 14, height: 3)
+                            } else {
+                                RoundedRectangle(cornerRadius: 1)
+                                    .fill(Color.orange)
+                                    .frame(width: 14, height: 3)
+                            }
                             Text("Projected Spread")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
