@@ -413,8 +413,17 @@ class TestTheControlsThatMustNotMove:
         with this rule — a control that passes for the wrong reason.
         """
         scale = 1.30 / FULL_SUM
+        # Give every scaled leg a positive bid so this control models a
+        # genuinely quoted 1.30 overround rather than 11 zero-bid ceilings
+        # whose bid-backed mass (0.77) #13738 intentionally refuses to scale up.
         together = [
-            (name, round(prob * scale, 6), bid, ask, FRESH_AGE)
+            (
+                name,
+                round(prob * scale, 6),
+                round(prob * scale * 0.9, 6) if bid == 0 else bid,
+                ask,
+                FRESH_AGE,
+            )
             for name, prob, bid, ask, _ in RUGBY_3971707
         ]
         detail = _served_staleness_only(together)

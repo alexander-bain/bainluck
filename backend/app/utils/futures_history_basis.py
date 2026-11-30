@@ -397,7 +397,7 @@ def devigged_consensus_by_time(
         point = {
             entry["_key"]: entry["probability"]
             for entry in entries
-            if entry["probability"] is not None
+            if entry["probability"] is not None and not entry.get("kalshi_no_bid")
         }
         if point:
             series[captured_at] = point
