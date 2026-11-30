@@ -53,7 +53,7 @@ import { validateSnapshot } from "./data";
 import { useReplayJournal } from "./replayJournal";
 import { remainingEvents, transfersSince } from "./liveTransfers";
 import { crossesSegment, eventText, WALK_PER_STATION_MS, useEventPlayer } from "./playback";
-import { factoryTabTitle, floorReadingState, floorVerdict, releaseStallText, type FloorVerdict } from "./verdict";
+import { appBuildWaitText, factoryTabTitle, floorReadingState, floorVerdict, releaseStallText, type FloorVerdict } from "./verdict";
 import {
   stations,
   stationNames,
@@ -262,7 +262,8 @@ export default function FactoryFloor(initial: {
   const pauseBays = readingState === "failed" || readingState === "last-known";
   const motion = !behind && tabVisible && reducedMotion === false;
   const verdict = floorVerdict(data, readFailed, now, activity);
-  const releaseStall = data ? releaseStallText(data, now, activity) : undefined;
+  const releaseStall = data && readingState === "current" ? releaseStallText(data, now, activity) : undefined;
+  const appBuildWait = data ? appBuildWaitText(data) : undefined;
   const tabTitle = factoryTabTitle(verdict);
   const today = pacificDay(now);
   const light = workshopLight(now);
@@ -761,6 +762,7 @@ export default function FactoryFloor(initial: {
           <p>{releaseStall}</p>
         </div>
       )}
+      {appBuildWait && <p className={styles.sectionNote} data-app-build-wait>{appBuildWait}</p>}
       <section className={styles.floorCard} aria-labelledby="floor-heading">
         <div className={styles.sectionHeading}>
           <h2 id="floor-heading">The floor</h2>
