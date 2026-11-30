@@ -284,7 +284,11 @@ from app.utils.search_cache import (
     search_response_ttl_seconds,
     shed_answer_ttl_seconds,
 )
-from app.utils.open_futures_outcomes import market_ids_with_outcome, outcome_ids_named
+from app.utils.open_futures_outcomes import (
+    market_ids_with_outcome,
+    outcome_ids_named,
+    outcome_ids_named_for_markets,
+)
 from app.utils.participant_images import participant_images_for_event
 from app.utils.search_collections import (
     attach_search_collections,
@@ -9209,7 +9213,7 @@ def _headline_arm_bound_ms(deadline: float | None, budget_ms: int) -> int | None
     return None if bound_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS else bound_ms
 
 
-def _headline_contender_outcome_clause(pattern):
+def _headline_contender_outcome_clause(pattern, *, any_tier=False, hoist_ids=None):
     """The outcome half of the headline-contender rule, as SQL.
 
     ONE helper for BOTH call sites (`/search` and `/typeahead`) on purpose. The
@@ -9256,17 +9260,35 @@ def _headline_contender_outcome_clause(pattern):
     # match runs over open markets' outcomes there and this reads only those
     # candidates, by primary key; the price floor and the team anchor below are
     # still judged on the real rows. An InitPlan array, as `_market_has_outcome`.
+    # #13573: filter candidate market attributes (open status, volume floor,
+    # headline tier when `not any_tier`, and `hoist_ids` when scoped) alongside
+    # `open_futures_outcomes` so thousands of low-volume/tier-5 player props are
+    # never probed on `futures_outcomes`/`teams` PKs only to be discarded later.
     candidates = outcome_ids_named(named)
+    if candidates is not None:
+        candidates = outcome_ids_named_for_markets(
+            named,
+            market_where=lambda fm: (
+                fm.status == _FUTURES_OPEN_STATUS_SQL,
+                fm.volume >= MIN_CONTENDER_VOLUME,
+                *(() if any_tier else (fm.market_tier == HEADLINE_MARKET_TIER,)),
+                *((fm.id.in_(hoist_ids),) if hoist_ids else ()),
+            ),
+        )
     narrowed = (
         ()
         if candidates is None
         else (FuturesOutcome.id == any_(func.array(candidates.scalar_subquery())),)
+    )
+    market_scope = (
+        (FuturesOutcome.market_id.in_(hoist_ids),) if hoist_ids else ()
     )
     return FuturesMarket.id.in_(
         select(FuturesOutcome.market_id)
         .outerjoin(Team, Team.id == FuturesOutcome.team_id)
         .where(
             *narrowed,
+            *market_scope,
             named,
             FuturesOutcome.current_probability.isnot(None),
             or_(
@@ -9280,7 +9302,9 @@ def _headline_contender_outcome_clause(pattern):
     )
 
 
-def _headline_contender_statement(patterns, open_now, *, limit, options=(), any_tier=False):
+def _headline_contender_statement(
+    patterns, open_now, *, limit, options=(), any_tier=False, hoist_ids=None
+):
     """The headline-contender lane's SELECT, for BOTH call sites.
 
     `any_tier` (#10230 r2) drops the tier-1 clause and orders tier-1 rows FIRST,
@@ -9360,7 +9384,12 @@ def _headline_contender_statement(patterns, open_now, *, limit, options=(), any_
             *(() if any_tier else (is_headline_tier,)),
             FuturesMarket.volume >= MIN_CONTENDER_VOLUME,
             # SELECTIVE FIRST — see the plan note above.
-            *[_headline_contender_outcome_clause(pattern) for pattern in patterns],
+            *[
+                _headline_contender_outcome_clause(
+                    pattern, any_tier=any_tier, hoist_ids=hoist_ids
+                )
+                for pattern in patterns
+            ],
             *open_now,
         )
         # Volume desc is the #993 "real-interest signal" the reranker already
@@ -14330,6 +14359,7 @@ async def search_events(
                     selectinload(FuturesMarket.outcomes),
                 ),
                 any_tier=_headline_any_tier,
+                hoist_ids=_headline_hoist_ids or None,
             )
             if _headline_hoist_ids:
                 # #9587: the hoist arm may only answer about rows already shipped.
@@ -42959,23 +42989,47 @@ async def _search_container_parent_ids(
         return base_parent_ids
     await _apply_search_statement_timeout(db, deadline)
     savepoint = await db.begin_nested()
+    def _polymarket_parent_where(batch: dict) -> list:
+        grouped_legs: set = set()
+        grouped_groups: set[str] = set()
+        ungrouped_legs: set = set()
+        for grp, legs in batch.values():
+            if grp:
+                grouped_groups.add(grp)
+                grouped_legs.update(legs)
+            else:
+                ungrouped_legs.update(legs)
+        if grouped_groups and not ungrouped_legs:
+            return [
+                FuturesMarket.source == "polymarket",
+                FuturesMarket.external_id.in_(grouped_legs),
+                FuturesMarket.group_id.in_(sorted(grouped_groups)),
+            ]
+        if grouped_groups and ungrouped_legs:
+            return [
+                FuturesMarket.source == "polymarket",
+                or_(
+                    and_(
+                        FuturesMarket.group_id.in_(sorted(grouped_groups)),
+                        FuturesMarket.external_id.in_(grouped_legs),
+                    ),
+                    FuturesMarket.external_id.in_(ungrouped_legs),
+                ),
+            ]
+        return [
+            FuturesMarket.source == "polymarket",
+            FuturesMarket.external_id.in_(grouped_legs | ungrouped_legs),
+        ]
+
     rows: list = []
     named_rows: list = []
     try:
         if candidates:
-            leg_ids = set().union(*(legs for _, legs in candidates.values()))
-            cand_groups = sorted({g for g, _ in candidates.values() if g})
-            cand_where = [
-                FuturesMarket.source == "polymarket",
-                FuturesMarket.external_id.in_(leg_ids),
-            ]
-            if cand_groups and all(g for g, _ in candidates.values()):
-                cand_where.append(FuturesMarket.group_id.in_(cand_groups))
             rows = (
                 await db.execute(
                     select(
                         FuturesMarket.id, FuturesMarket.group_id, FuturesMarket.external_id
-                    ).where(*cand_where)
+                    ).where(*_polymarket_parent_where(candidates))
                 )
             ).all()
         # CERT-3491 follow-up: when both reads run, the second gets what is LEFT
@@ -42987,14 +43041,6 @@ async def _search_container_parent_ids(
             else:
                 await _apply_search_statement_timeout(db, deadline)
         if unlinked:
-            unlinked_leg_ids = set().union(*(legs for _, legs in unlinked.values()))
-            unlinked_groups = sorted({g for g, _ in unlinked.values() if g})
-            unlinked_where = [
-                FuturesMarket.source == "polymarket",
-                FuturesMarket.external_id.in_(unlinked_leg_ids),
-            ]
-            if unlinked_groups and all(g for g, _ in unlinked.values()):
-                unlinked_where.append(FuturesMarket.group_id.in_(unlinked_groups))
             named_rows = (
                 await db.execute(
                     select(
@@ -43004,7 +43050,7 @@ async def _search_container_parent_ids(
                         FuturesOutcome.name,
                     )
                     .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
-                    .where(*unlinked_where)
+                    .where(*_polymarket_parent_where(unlinked))
                 )
             ).all()
     except Exception as exc:  # noqa: BLE001
