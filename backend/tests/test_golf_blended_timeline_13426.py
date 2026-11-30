@@ -2196,7 +2196,7 @@ def test_golf_timeline_budget_and_threshold_constants_pinned():
     assert golf_route.GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
     assert GOLF_TIMELINE_FINISHED_ANCHOR_COUNT == 10
     assert GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS == 36
-    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v6:")
+    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v7:")
 
 
 @pytest.mark.asyncio
@@ -3508,6 +3508,322 @@ def test_is_range_play_cleanly_settled_guards_partial_multi_market_and_wrong_win
     # Two drawn markets: both must be settled at result
     two_mkts = {1: (mon_ts, 1.0), 2: (mon_ts, 0.0), 11: (mon_ts, 0.99), 12: (mon_ts, 0.0)}
     assert golf_route._is_range_play_cleanly_settled(two_mkts, [[1, 2], [11, 12]], end_day, {1, 11}) is False
+
+
+def _make_dg_field_market(
+    mid: int = 9700,
+    *,
+    source: str = "datagolf",
+    commence_time: datetime | None = None,
+):
+    names = [
+        "Rory McIlroy",
+        "Cameron Young",
+        "Scottie Scheffler",
+        "Jon Rahm",
+        "Sam Burns",
+        "Justin Rose",
+        "Xander Schauffele",
+        "Bryson DeChambeau",
+        "Matt Fitzpatrick",
+        *[f"Tour Entrant {i:02d}" for i in range(1, 22)],
+    ]
+    outs = [_outcome(name, 1.0 / len(names)) for name in names]
+    ext = f"{source}:pga:14:win" if source == "datagolf" else f"{source}-MASTERS-26"
+    mkt = _market(mid, source, ext, outs, name="Masters Tournament - Winner")
+    if commence_time is not None:
+        mkt.commence_time = commence_time
+    return mkt, {o.name: o for o in outs}
+
+
+def _dg_batch(
+    by_name: dict[str, SimpleNamespace],
+    ts: datetime,
+    dist: dict[str, float],
+    *,
+    valid_h: int = 36,
+) -> list[SnapshotReading]:
+    rem = max(0.0, 1.0 - sum(dist.values()))
+    rest = [n for n in by_name if n not in dist]
+    per = rem / max(1, len(rest))
+    return [
+        SnapshotReading(
+            outcome_id=by_name[n].id,
+            captured_at=ts,
+            valid_until=ts + timedelta(hours=valid_h),
+            probability=dist.get(n, per),
+            yes_bid=None,
+            yes_ask=None,
+        )
+        for n in by_name
+    ]
+
+
+def test_filter_datagolf_pre_tournament_overwrites_item3_masters_and_s2_and_controls():
+    """#13426 Item 3 + Fable S2: reject diffuse pre-tournament / next-week overwrites & pre-tee replays while preserving real swings (196-A)."""
+    from app.utils.golf_blended_timeline import filter_datagolf_pre_tournament_overwrites
+
+    commence = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+    mkt, by_name = _make_dg_field_market(9700, source="datagolf", commence_time=commence)
+    pre_dist = {
+        "Scottie Scheffler": 0.122,
+        "Jon Rahm": 0.073,
+        "Rory McIlroy": 0.060,
+        "Xander Schauffele": 0.053,
+        "Bryson DeChambeau": 0.045,
+    }
+
+    # 1. Masters shape: Sat night Young 32.2% / Rory 31.6% -> pre-tournament step-back at 02:50Z -> Tue 17:26Z win 1.0
+    snaps_masters = [
+        *_dg_batch(by_name, datetime(2026, 4, 7, 18, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 11, 21, 15, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.632, "Cameron Young": 0.136, "Jon Rahm": 0.073},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 1, 45, tzinfo=timezone.utc),
+            {"Cameron Young": 0.322, "Rory McIlroy": 0.316, "Sam Burns": 0.140, "Jon Rahm": 0.073},
+        ),
+        *_dg_batch(by_name, datetime(2026, 4, 12, 2, 50, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc),
+            {"Rory McIlroy": 1.0, **{n: 0.0 for n in by_name if n != "Rory McIlroy"}},
+        ),
+    ]
+    kept = filter_datagolf_pre_tournament_overwrites([mkt], snaps_masters, commence_time=commence)
+    kept_times = sorted({s.captured_at for s in kept})
+    assert datetime(2026, 4, 12, 2, 50, tzinfo=timezone.utc) not in kept_times
+    assert kept_times == [
+        datetime(2026, 4, 7, 18, 0, tzinfo=timezone.utc),
+        datetime(2026, 4, 11, 21, 15, tzinfo=timezone.utc),  # real Rory 63%->32% swing preserved
+        datetime(2026, 4, 12, 1, 45, tzinfo=timezone.utc),
+        datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc),  # real settlement preserved
+    ]
+
+    # 2. S2 Monday & Tuesday next-week rewrites (even >48h after last in-play point), no win reading
+    snaps_s2 = [
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 18, 0, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.45, "Justin Rose": 0.25},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 22, 30, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.78, "Justin Rose": 0.18},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 13, 15, 0, tzinfo=timezone.utc),
+            {"Scottie Scheffler": 0.14, "Matt Fitzpatrick": 0.06, "Rory McIlroy": 0.01},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 14, 23, 0, tzinfo=timezone.utc),
+            {"Scottie Scheffler": 0.15, "Matt Fitzpatrick": 0.06, "Rory McIlroy": 0.01},
+        ),
+    ]
+    kept_s2 = filter_datagolf_pre_tournament_overwrites([mkt], snaps_s2, commence_time=commence)
+    assert sorted({s.captured_at for s in kept_s2}) == [
+        datetime(2026, 4, 12, 18, 0, tzinfo=timezone.utc),
+        datetime(2026, 4, 12, 22, 30, tzinfo=timezone.utc),
+    ]
+
+    # 3. Condition B: exact pre-tee replay during early/mid play (even before top3 >= 0.50)
+    mid_play = {
+        "Scottie Scheffler": 0.22,
+        "Jon Rahm": 0.11,
+        "Rory McIlroy": 0.09,
+        "Xander Schauffele": 0.04,
+        "Bryson DeChambeau": 0.03,
+    }
+    snaps_replay = [
+        *_dg_batch(by_name, datetime(2026, 4, 7, 18, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(by_name, datetime(2026, 4, 10, 15, 0, tzinfo=timezone.utc), mid_play),
+        *_dg_batch(by_name, datetime(2026, 4, 10, 16, 0, tzinfo=timezone.utc), pre_dist),
+    ]
+    kept_replay = filter_datagolf_pre_tournament_overwrites([mkt], snaps_replay, commence_time=commence)
+    assert sorted({s.captured_at for s in kept_replay}) == [
+        datetime(2026, 4, 7, 18, 0, tzinfo=timezone.utc),
+        datetime(2026, 4, 10, 15, 0, tzinfo=timezone.utc),
+    ]
+
+    # 4. Negative controls (196-A): real 5-way / 6-way ties & early R1/R2 volatility must NOT be dropped.
+    snaps_real_ties = [
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 19, 0, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.48, "Cameron Young": 0.22, "Justin Rose": 0.14},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 19, 15, tzinfo=timezone.utc),
+            {
+                "Rory McIlroy": 0.18,
+                "Cameron Young": 0.18,
+                "Justin Rose": 0.18,
+                "Sam Burns": 0.18,
+                "Scottie Scheffler": 0.18,
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 19, 30, tzinfo=timezone.utc),
+            {
+                "Rory McIlroy": 0.15,
+                "Cameron Young": 0.15,
+                "Justin Rose": 0.15,
+                "Sam Burns": 0.15,
+                "Scottie Scheffler": 0.15,
+                "Jon Rahm": 0.15,
+            },
+        ),
+    ]
+    kept_ties = filter_datagolf_pre_tournament_overwrites([mkt], snaps_real_ties, commence_time=commence)
+    assert len({s.captured_at for s in kept_ties}) == 3
+
+    # 5. Kalshi markets pass through untouched even with sharp changes, and in a
+    # multi-source blend only the contaminated datagolf batch is dropped.
+    kal_mkt, kal_by_name = _make_dg_field_market(9701, source="kalshi", commence_time=commence)
+    snaps_kal = [
+        *_dg_batch(
+            kal_by_name,
+            datetime(2026, 4, 12, 1, 45, tzinfo=timezone.utc),
+            {"Cameron Young": 0.50, "Rory McIlroy": 0.40},
+        ),
+        *_dg_batch(kal_by_name, datetime(2026, 4, 12, 2, 50, tzinfo=timezone.utc), pre_dist),
+    ]
+    kept_kal = filter_datagolf_pre_tournament_overwrites([kal_mkt], snaps_kal, commence_time=commence)
+    assert len({s.captured_at for s in kept_kal}) == 2
+
+    dg_oids = {o.id for o in by_name.values()}
+    kal_oids = {o.id for o in kal_by_name.values()}
+    kept_mixed = filter_datagolf_pre_tournament_overwrites(
+        [mkt, kal_mkt], [*snaps_masters, *snaps_kal], commence_time=commence
+    )
+    ts_bad = datetime(2026, 4, 12, 2, 50, tzinfo=timezone.utc)
+    assert not [s for s in kept_mixed if s.outcome_id in dg_oids and s.captured_at == ts_bad]
+    assert len([s for s in kept_mixed if s.outcome_id in kal_oids and s.captured_at == ts_bad]) == len(kal_oids)
+
+
+def test_resolve_golf_timeline_end_cap_b7_b5_b3_followup_guards():
+    """#14004 follow-ups: pin B7 (market without end borrows tournament's), B5 (empty markets fallback), B3 (end < commence_dt dropped)."""
+    commence = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+
+    # B7: market with resolution_date=None borrows tournament resolution_date when schedule end_date absent.
+    m_no_end = SimpleNamespace(commence_time=commence, resolution_date=None)
+    cap_b7, day_b7 = golf_route._resolve_golf_timeline_end_cap(
+        {"commence_time": commence.isoformat(), "resolution_date": "2026-04-12"},
+        [m_no_end],
+        commence_dt=commence,
+        is_completed=True,
+    )
+    assert cap_b7 == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    assert day_b7 == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    # B5: tourn_markets == [] falls back to tournament dates.
+    cap_b5, day_b5 = golf_route._resolve_golf_timeline_end_cap(
+        {"start_date": "2026-04-09", "end_date": "2026-04-12"},
+        [],
+        commence_dt=commence,
+        is_completed=True,
+    )
+    assert cap_b5 == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    assert day_b5 == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    # B3: computed end_cap before commence_dt is discarded -> (None, None).
+    m_too_early = SimpleNamespace(
+        commence_time=datetime(2026, 4, 2, 0, 0, tzinfo=timezone.utc),
+        resolution_date=datetime(2026, 4, 5, 0, 0, tzinfo=timezone.utc),
+    )
+    cap_b3, day_b3 = golf_route._resolve_golf_timeline_end_cap(
+        {"start_date": "2026-04-09"},
+        [m_too_early],
+        commence_dt=commence,
+        is_completed=True,
+    )
+    assert (cap_b3, day_b3) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_route_end_cap_uses_active_markets_not_withheld_or_yesno_b18(monkeypatch):
+    """#14004 follow-up B18: route passes active_markets to _resolve_golf_timeline_end_cap so an early yes/no prop cannot truncate the chart."""
+    o_rory = _outcome("Rory McIlroy", 1.0)
+    o_young = _outcome("Cameron Young", 0.0)
+    o_rory.is_winner = True
+    o_young.is_winner = False
+    m_win = _market(9801, "datagolf", "datagolf:pga:14:win", [o_rory, o_young], name="Masters Tournament - Winner")
+    m_win.status = "resolved"
+    m_win.commence_time = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+    m_win.resolution_date = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    o_yes = _outcome("Yes", 1.0)
+    o_no = _outcome("No", 0.0)
+    m_yn = _market(9802, "kalshi", "KXHOI-26", [o_yes, o_no], name="Masters Hole in One")
+    m_yn.status = "resolved"
+    m_yn.commence_time = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+    # Earlier resolution_date on a non-drawn yes/no market would shift min(windows) back to Apr 12 05:00Z if passed in.
+    m_yn.resolution_date = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+
+    tourn_entry = {
+        "key": "masters",
+        "name": "Masters Tournament",
+        "slug": "the-masters",
+        "schedule_status": "completed",
+        "start_date": "2026-04-09",
+        "end_date": "2026-04-12",
+        "winner_market_id": m_win.id,
+        "market_ids": [m_win.id, m_yn.id],
+        "market_sources": ["datagolf"],
+        "golfers": [
+            {"name": "Rory McIlroy", "probability": 1.0},
+            {"name": "Cameron Young", "probability": 0.0},
+        ],
+        "_all_golfers": [
+            {"name": "Rory McIlroy", "probability": 1.0},
+            {"name": "Cameron Young", "probability": 0.0},
+        ],
+    }
+
+    t1 = datetime(2026, 4, 11, 22, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc)
+    snap_rows = [
+        SimpleNamespace(outcome_id=o_rory.id, captured_at=t1, valid_until=t1 + timedelta(hours=48), probability=0.40, yes_bid=None, yes_ask=None),
+        SimpleNamespace(outcome_id=o_young.id, captured_at=t1, valid_until=t1 + timedelta(hours=48), probability=0.60, yes_bid=None, yes_ask=None),
+        SimpleNamespace(outcome_id=o_rory.id, captured_at=t2, valid_until=t2 + timedelta(hours=48), probability=1.0, yes_bid=None, yes_ask=None),
+        SimpleNamespace(outcome_id=o_young.id, captured_at=t2, valid_until=t2 + timedelta(hours=48), probability=0.0, yes_bid=None, yes_ask=None),
+    ]
+
+    async def fake_get_golf(db=None):
+        return {"tournaments": []}
+
+    async def fake_completed(slug, db, golf_data=None):
+        return dict(tourn_entry) if slug == "the-masters" else None
+
+    monkeypatch.setattr(golf_route, "get_golf", fake_get_golf)
+    monkeypatch.setattr(golf_route, "_build_completed_tournament", fake_completed)
+
+    fake_db = _FakeAsyncDB([m_win, m_yn], snap_rows)
+
+    async def override_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = override_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r = await ac.get(
+                "/api/golf/tournaments/the-masters/probability-timeline",
+                params={"top": 20, "hours": 168, "range": "full"},
+            )
+        assert r.status_code == 200
+        stamps = [pt["timestamp"][:16] for pt in r.json()["timeline"]]
+        assert "2026-04-14T17:15" in stamps
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
 
 
 

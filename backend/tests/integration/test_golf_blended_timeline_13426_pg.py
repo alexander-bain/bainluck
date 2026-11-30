@@ -3310,5 +3310,261 @@ async def test_pg_s4_99c_for_a_day_then_swing_then_win_matches_early_stop_off(mo
         assert len(early_play_chunks) < len(off_play_chunks) == planned_total
 
 
+_FABLE_NAMES = [
+    "Rory McIlroy",
+    "Cameron Young",
+    "Scottie Scheffler",
+    "Justin Rose",
+    "Jon Rahm",
+    "Matt Fitzpatrick",
+    *[f"Tour Entrant {i:02d}" for i in range(1, 51)],
+]
+
+
+def _fable_market(
+    mid: int,
+    base_oid: int,
+    *,
+    source: str,
+    ext: str,
+    name: str,
+    commence: datetime,
+    resolution: datetime,
+    winner: str,
+):
+    oid_map = {n: base_oid + i for i, n in enumerate(_FABLE_NAMES)}
+    mkt = FuturesMarket(
+        id=mid,
+        source=source,
+        external_id=ext,
+        name=name,
+        llm_sport_category="golf",
+        status="resolved",
+        mutually_exclusive=True,
+        market_type="field",
+        commence_time=commence,
+        resolution_date=resolution,
+        outcomes=[
+            FuturesOutcome(
+                id=oid_map[n],
+                external_id=f"{ext}:{i}",
+                name=n,
+                current_probability=1.0 if n == winner else 0.0,
+                opening_probability=0.05,
+                is_winner=(n == winner),
+                resolution_source="leaderboard",
+            )
+            for i, n in enumerate(_FABLE_NAMES)
+        ],
+    )
+    return mkt, oid_map
+
+
+def _fable_rows(
+    oid_map: dict[str, int],
+    bookmaker: str,
+    ts: datetime,
+    dist: dict[str, float],
+    *,
+    valid_h: int = 36,
+) -> list[dict]:
+    rem = max(0.0, 1.0 - sum(dist.values()))
+    rest = [n for n in _FABLE_NAMES if n not in dist]
+    per = rem / max(1, len(rest))
+    return [
+        {
+            "outcome_id": oid_map[n],
+            "bookmaker": bookmaker,
+            "probability": dist.get(n, per),
+            "captured_at": ts,
+            "valid_until": ts + timedelta(hours=valid_h),
+        }
+        for n in _FABLE_NAMES
+    ]
+
+
+async def _call_fable_chart(monkeypatch, session_factory, slug: str, schedule: list[dict]):
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+    from app.services import get_db
+    from app.utils.golf_blended_timeline import reset_timeline_cache_for_tests
+
+    async def _sched():
+        return schedule
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", _sched)
+    monkeypatch.setattr(golf_route, "_get_datagolf_schedule", _sched)
+
+    async def _override_db():
+        async with session_factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        reset_timeline_cache_for_tests()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            return await ac.get(
+                f"/api/golf/tournaments/{slug}/probability-timeline",
+                params={"top": 20, "hours": 168, "range": "full"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+_MASTERS_SCHED_2027 = [
+    {
+        "key": "masters",
+        "name": "Masters Tournament",
+        "start_date": "2027-04-08",
+        "end_date": "2027-04-11",
+        "status": "upcoming",
+        "venue": "Augusta National",
+    }
+]
+
+
+async def test_pg_s1_masters_saturday_pre_tournament_step_back_excluded_and_win_preserved(monkeypatch):
+    """Fable S1 (real PG route): Masters Saturday night 02:45Z pre-tournament step-back is excluded while Sunday/Monday gap & Tuesday 17:15Z win stay."""
+    u = timezone.utc
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as sf:
+        m, oid = _fable_market(
+            9601,
+            96_000,
+            source="datagolf",
+            ext="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+            commence=datetime(2026, 4, 9, tzinfo=u),
+            resolution=datetime(2026, 4, 12, tzinfo=u),
+            winner="Matt Fitzpatrick",
+        )
+        rows = []
+        for h, d in [
+            (datetime(2026, 4, 10, 22, 0, tzinfo=u), {"Scottie Scheffler": 0.2, "Rory McIlroy": 0.15}),
+            (datetime(2026, 4, 11, 22, 30, tzinfo=u), {"Rory McIlroy": 0.41, "Cameron Young": 0.30}),
+            (datetime(2026, 4, 12, 1, 45, tzinfo=u), {"Cameron Young": 0.32, "Rory McIlroy": 0.32}),
+            (datetime(2026, 4, 12, 2, 45, tzinfo=u), {"Scottie Scheffler": 0.12, "Jon Rahm": 0.07, "Rory McIlroy": 0.06}),
+            (datetime(2026, 4, 14, 17, 26, tzinfo=u), {"Rory McIlroy": 1.0, "Cameron Young": 0.0}),
+            (datetime(2026, 4, 16, 16, 0, tzinfo=u), {"Matt Fitzpatrick": 0.45, "Scottie Scheffler": 0.2, "Rory McIlroy": 0.01}),
+            (datetime(2026, 4, 19, 22, 22, tzinfo=u), {"Matt Fitzpatrick": 1.0, "Rory McIlroy": 0.0}),
+        ]:
+            rows += _fable_rows(oid, "datagolf_model", h, d)
+        async with sf() as db:
+            db.add(m)
+            await db.flush()
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), rows)
+            await db.commit()
+
+        r = await _call_fable_chart(monkeypatch, sf, "the-masters", _MASTERS_SCHED_2027)
+        assert r.status_code == 200
+        body = r.json()
+        legend = {o["name"]: o["current_probability"] for o in body["outcomes"] if o["name"] != "Field"}
+        assert legend.get("Rory McIlroy") == pytest.approx(1.0)
+        tl = body["timeline"]
+        stamps = [pt["timestamp"][:16] for pt in tl]
+        assert "2026-04-12T02:45" not in stamps
+        assert stamps[-2] == "2026-04-12T01:45"
+        assert stamps[-1] == "2026-04-14T17:15"
+        assert tl[-1]["outcomes"]["Rory McIlroy"] == pytest.approx(1.0, abs=1e-4)
+        assert not [s for s in stamps if "2026-04-12T03" <= s < "2026-04-14T17"]
+        assert not any(s > "2026-04-15T05:00" for s in stamps)
+
+
+async def test_pg_s2_monday_tuesday_next_week_rewrite_inside_wider_window_excluded(monkeypatch):
+    """Fable S2 (real PG route): Monday/Tuesday next-week pre-tournament rewrites inside +77h without a win reading are excluded."""
+    u = timezone.utc
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as sf:
+        m, oid = _fable_market(
+            9602,
+            97_000,
+            source="datagolf",
+            ext="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+            commence=datetime(2026, 4, 9, tzinfo=u),
+            resolution=datetime(2026, 4, 12, tzinfo=u),
+            winner="Rory McIlroy",
+        )
+        rows = []
+        for h, d in [
+            (datetime(2026, 4, 11, 22, 30, tzinfo=u), {"Rory McIlroy": 0.41, "Cameron Young": 0.30}),
+            (datetime(2026, 4, 12, 18, 0, tzinfo=u), {"Rory McIlroy": 0.45, "Justin Rose": 0.25}),
+            (datetime(2026, 4, 12, 22, 30, tzinfo=u), {"Rory McIlroy": 0.78, "Justin Rose": 0.18}),
+            (datetime(2026, 4, 13, 15, 0, tzinfo=u), {"Scottie Scheffler": 0.14, "Matt Fitzpatrick": 0.06, "Rory McIlroy": 0.01}),
+            (datetime(2026, 4, 14, 15, 0, tzinfo=u), {"Scottie Scheffler": 0.15, "Matt Fitzpatrick": 0.06, "Rory McIlroy": 0.01}),
+        ]:
+            rows += _fable_rows(oid, "datagolf_model", h, d)
+        async with sf() as db:
+            db.add(m)
+            await db.flush()
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), rows)
+            await db.commit()
+
+        r = await _call_fable_chart(monkeypatch, sf, "the-masters", _MASTERS_SCHED_2027)
+        assert r.status_code == 200
+        body = r.json()
+        legend = {o["name"]: o["current_probability"] for o in body["outcomes"] if o["name"] != "Field"}
+        assert legend.get("Rory McIlroy") == pytest.approx(1.0)
+        tl = body["timeline"]
+        stamps = [pt["timestamp"][:16] for pt in tl]
+        assert stamps == ["2026-04-11T22:30", "2026-04-12T18:00", "2026-04-12T22:30"]
+        assert tl[-1]["outcomes"]["Rory McIlroy"] >= 0.75
+        assert tl[-1]["outcomes"]["Justin Rose"] >= 0.15
+
+
+async def test_pg_s3_rsm_monday_finish_market_end_two_weeks_later_kills_b6(monkeypatch):
+    """Fable S3 / #14004 follow-up B6 (real PG route): schedule end_date tightens market resolution_date two weeks later so Monday finish is kept and two-day 100% tail trims cleanly."""
+    u = timezone.utc
+    sched = [
+        {
+            "key": "rsm_classic",
+            "name": "The RSM Classic",
+            "start_date": "2026-11-19",
+            "end_date": "2026-11-22",
+            "status": "completed",
+            "venue": "Sea Island",
+        }
+    ]
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as sf:
+        m, oid = _fable_market(
+            9603,
+            98_000,
+            source="kalshi",
+            ext="KXPGARSM-26",
+            name="The RSM Classic Winner",
+            commence=datetime(2026, 11, 16, 19, 20, 1, tzinfo=u),
+            resolution=datetime(2026, 12, 6, tzinfo=u),
+            winner="Cameron Young",
+        )
+        pts = [
+            (datetime(2026, 11, 22, 20, 0, tzinfo=u), {"Rory McIlroy": 0.30, "Justin Rose": 0.22}),
+            (datetime(2026, 11, 23, 4, 45, tzinfo=u), {"Rory McIlroy": 0.315, "Justin Rose": 0.215}),
+            (datetime(2026, 11, 23, 16, 0, tzinfo=u), {"Cameron Young": 0.40, "Rory McIlroy": 0.20}),
+            (datetime(2026, 11, 23, 19, 30, tzinfo=u), {"Cameron Young": 0.83, "Rory McIlroy": 0.05}),
+            (datetime(2026, 11, 23, 20, 0, tzinfo=u), {"Cameron Young": 1.0}),
+        ]
+        pts += [
+            (datetime(2026, 11, 23, 20, 0, tzinfo=u) + timedelta(hours=6 * k), {"Cameron Young": 1.0})
+            for k in range(1, 9)
+        ]
+        rows = []
+        for h, d in pts:
+            dd = dict(d)
+            if dd.get("Cameron Young") == 1.0:
+                dd.update({n: 0.0 for n in _FABLE_NAMES if n != "Cameron Young"})
+            rows += _fable_rows(oid, "kalshi", h, dd)
+        async with sf() as db:
+            db.add(m)
+            await db.flush()
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), rows)
+            await db.commit()
+
+        r = await _call_fable_chart(monkeypatch, sf, "the-rsm-classic", sched)
+        assert r.status_code == 200
+        tl = r.json()["timeline"]
+        assert len(tl) == 5
+        assert tl[-1]["timestamp"] == "2026-11-23T20:00:00+00:00"
+        assert tl[-1]["outcomes"]["Cameron Young"] == pytest.approx(1.0, abs=1e-4)
+
+
+
 
 

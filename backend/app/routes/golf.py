@@ -52,6 +52,7 @@ from app.utils.golf_blended_timeline import (
     build_golf_blended_timeline,
     closed_bucket_cache_key,
     detach_winner_market,
+    filter_datagolf_pre_tournament_overwrites,
     get_closed_bucket_cache,
     get_or_build_cached_timeline,
     history_fetch_floor,
@@ -6674,6 +6675,7 @@ def compute_golf_anchor_summaries(
     max_reading_age: timedelta,
     peak_probs_out: dict[str, float] | None = None,
     peak_floor: datetime | None = None,
+    commence_time: datetime | None = None,
 ) -> list[_TimelineAnchorSummary]:
     """Compute full-field overround & tail summaries across anchor instants."""
     from app.utils.outcome_display import _FIELD_SUM_MAX, display_divisor_mass, is_venue_floor_price
@@ -6692,6 +6694,12 @@ def compute_golf_anchor_summaries(
     merged_snaps = sorted(
         [*drawn_readings, *anchor_rest_readings],
         key=lambda s: _ensure_utc(s.captured_at),
+    )
+    merged_snaps = filter_datagolf_pre_tournament_overwrites(
+        tourn_markets,
+        merged_snaps,
+        commence_time=commence_time,
+        max_reading_age=max_reading_age,
     )
     ordered_anchors = sorted({_ensure_utc(dt) for dt in anchor_eval_ats})
 
@@ -8433,6 +8441,7 @@ async def get_golf_tournament_probability_timeline(
                             if commence_dt is not None
                             else None
                         ),
+                        commence_time=commence_dt,
                     )
                     if peak_probs:
                         ranked_all = _rank_golfers_by_peak(golfers_list, peak_probs)
@@ -8461,6 +8470,7 @@ async def get_golf_tournament_probability_timeline(
                             [r for r in a_rds if r.outcome_id not in drawn_set],
                             sel_drawn,
                             max_reading_age=PREGAME_READING_MAX_AGE,
+                            commence_time=commence_dt,
                         )
                         return sel_drawn, sel_rest
                     return [], []
@@ -8676,6 +8686,7 @@ async def get_golf_tournament_probability_timeline(
                         anchor_readings,
                         drawn_outcome_ids,
                         max_reading_age=PREGAME_READING_MAX_AGE,
+                        commence_time=commence_dt,
                     )
                 )
                 if anchors:
