@@ -135,14 +135,14 @@ final class NFLReaderBuild65Feedback11285Tests: XCTestCase {
         XCTAssertFalse(header.contains(".font(.system(size:"), "the stat header is a fixed point size again")
     }
 
-    /// Each row keeps its track (the dense graphic), and accessibility sizes
+    /// Each row keeps its track (the dense graphic), and `.xLarge` and up
     /// move it under the words rather than squeezing them.
     func testTheRungRowKeepsItsTrackAndStacksItAtAccessibilitySizes() throws {
         let card = try source("Components/PlayerPropsCardView.swift")
         let start = try XCTUnwrap(card.range(of: "private func rungRow("))
         let end = try XCTUnwrap(card.range(of: "private func lookupActualValue(", range: start.upperBound..<card.endIndex))
         let body = String(card[start.upperBound..<end.lowerBound])
-        XCTAssertTrue(body.contains("if typeSize.isAccessibilitySize {"))
+        XCTAssertTrue(body.contains("if typeSize >= .xLarge {"))
         XCTAssertTrue(body.contains("PlayerPropsScript.tickFraction("), "the pregame tick is gone")
         XCTAssertTrue(body.contains("PlayerPropsPricing.displayPercent(rung.probability)"), "#5137's rounding")
         XCTAssertTrue(body.contains(".frame(minWidth: figureColumn, alignment: .trailing)"))
