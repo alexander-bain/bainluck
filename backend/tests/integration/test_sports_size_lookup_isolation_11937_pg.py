@@ -19,7 +19,7 @@ import logging
 import os
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.models import (
@@ -50,6 +50,7 @@ pytestmark = pytest.mark.skipif(
 
 OUTER_TIMEOUT = "31s"
 NOW = datetime(2027, 4, 10, 19, 0, 0, tzinfo=timezone.utc)
+UNIQUE_SPORT_KEY = "basketball_nba"
 
 _TABLES = [
     Sport.__table__,
@@ -66,27 +67,46 @@ _TABLES = [
 
 @pytest.fixture
 async def pg_session():
+    """Yield a real AsyncSession without ever dropping shared CI tables."""
     engine = create_async_engine(DB_URL)
     async with engine.begin() as conn:
-        await conn.run_sync(lambda sc: Base.metadata.drop_all(sc, tables=_TABLES))
-        await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=_TABLES))
+        await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=_TABLES, checkfirst=True))
 
     maker = async_sessionmaker(engine, expire_on_commit=False)
+    created_event_ids: list[int] = []
+    created_sport_id: int | None = None
     async with maker() as session:
-        yield session
+        session._test_created_event_ids = created_event_ids  # type: ignore[attr-defined]
+        session._test_created_sport_holder = [None]  # type: ignore[attr-defined]
+        try:
+            yield session
+        finally:
+            await session.rollback()
+            if created_event_ids:
+                await session.execute(
+                    delete(OddsSnapshot).where(OddsSnapshot.event_id.in_(created_event_ids))
+                )
+                await session.execute(delete(Event).where(Event.id.in_(created_event_ids)))
+            created_sport_id = session._test_created_sport_holder[0]  # type: ignore[attr-defined]
+            if created_sport_id is not None:
+                await session.execute(delete(Sport).where(Sport.id == created_sport_id))
+            await session.commit()
 
-    async with engine.begin() as conn:
-        await conn.run_sync(lambda sc: Base.metadata.drop_all(sc, tables=_TABLES))
     await engine.dispose()
 
 
 async def _seed_live_and_askable_events(session) -> tuple[Event, Event, list[dict]]:
-    sport = Sport(key="basketball_nba", name="NBA")
-    session.add(sport)
-    await session.flush()
+    sport_row = (
+        await session.execute(select(Sport).where(Sport.key == UNIQUE_SPORT_KEY))
+    ).scalars().first()
+    if sport_row is None:
+        sport_row = Sport(key=UNIQUE_SPORT_KEY, name="NBA")
+        session.add(sport_row)
+        await session.flush()
+        session._test_created_sport_holder[0] = sport_row.id
 
     live_ev = Event(
-        sport_id=sport.id,
+        sport_id=sport_row.id,
         home_team_name="Boston Celtics",
         away_team_name="New York Knicks",
         commence_time=NOW - timedelta(minutes=30),
@@ -94,7 +114,7 @@ async def _seed_live_and_askable_events(session) -> tuple[Event, Event, list[dic
         win_probability_sources={"betting": 0.62},
     )
     askable_ev = Event(
-        sport_id=sport.id,
+        sport_id=sport_row.id,
         home_team_name="Miami Heat",
         away_team_name="Chicago Bulls",
         commence_time=NOW - timedelta(hours=5),
@@ -103,6 +123,7 @@ async def _seed_live_and_askable_events(session) -> tuple[Event, Event, list[dic
     )
     session.add_all([live_ev, askable_ev])
     await session.flush()
+    session._test_created_event_ids.extend([live_ev.id, askable_ev.id])
 
     for idx in range(21):
         session.add(
