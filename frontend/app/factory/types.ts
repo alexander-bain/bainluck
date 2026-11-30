@@ -25,6 +25,19 @@ export interface LaneUpdate {
   text: string;
 }
 
+export interface ServerTurn {
+  turn: number;
+  builder: NamedBuilder;
+  number: number;
+  merging_at?: string;
+  merged_at?: string;
+}
+
+export interface ServerDockSignal {
+  at: string;
+  turns: ServerTurn[];
+}
+
 export const factoryMoods = [
   "working", "carrying", "waiting", "celebrating", "stuck", "asleep",
 ] as const;
@@ -210,6 +223,7 @@ export interface FactoryData {
     tests: string;
     testflight: string;
     now_lines_issue?: number;
+    server_dock?: ServerDockSignal;
     checks_queue?: ChecksQueue;
     tests_at?: string;
     oldest_running_ci_at?: string | null;

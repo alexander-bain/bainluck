@@ -1511,6 +1511,7 @@ private struct PlayoffJourneyCard: View {
     private let onStageTap: (Int) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     init(journey: PlayoffJourney, onStageTap: @escaping (Int) -> Void) {
         self.journey = journey
@@ -1688,6 +1689,7 @@ private struct TeamFuturesSection: View {
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .caption2) private var groupLabelSize12312: CGFloat = 10
 
     private static let initialShow = 8
@@ -1768,7 +1770,7 @@ private struct TeamFuturesSection: View {
 
             if allFlat.count + data.journeys.count > Self.initialShow {
                 Button {
-                    withAnimation { expanded.toggle() }
+                    ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { expanded.toggle() }
                 } label: {
                     Text(expanded ? "Show less" : "See all \(uniqueCount) markets →")
                         .font(.caption)

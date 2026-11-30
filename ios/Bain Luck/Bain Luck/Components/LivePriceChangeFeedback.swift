@@ -113,16 +113,17 @@ private struct LivePriceFeedbackFlash: View {
             reset.disablesAnimations = true
             withTransaction(reset) { progress = 1 }
             guard show else { return }
+            let reduced = ReduceMotionSupport.isReduced(reduceMotion)
             // Reduce Motion keeps a brief static numeric highlight, with no ring or movement.
-            if reduceMotion && isEndpoint { return }
+            if reduced && isEndpoint { return }
             withTransaction(reset) { progress = 0 }
-            if !reduceMotion {
+            if !reduced {
                 // Let the leaf's initial flash render before its one-shot fade;
                 // otherwise SwiftUI can coalesce both writes into the invisible end state.
                 do { try await Task.sleep(for: .milliseconds(20)) }
                 catch { return }
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.6)) { progress = 1 }
+                ReduceMotionSupport.withMotion(.easeOut(duration: 0.6), reduceMotion: reduced) { progress = 1 }
             }
             do { try await Task.sleep(for: .milliseconds(600)) }
             catch { return }
@@ -173,7 +174,7 @@ struct LivePriceMovementCaption: View {
                 do { try await Task.sleep(for: .seconds(2)) }
                 catch { return }
                 guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                ReduceMotionSupport.withMotion(.easeOut(duration: 0.2), reduceMotion: reduceMotion) {
                     shownText = nil
                 }
             }

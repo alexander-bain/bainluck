@@ -19,7 +19,7 @@ struct EkgHeartbeatView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let presentation = EkgHeartbeat.present(tracker, status: status, now: asOf ?? context.date)
-            Self.drawn(EkgHeartbeat.drawing(presentation, reduceMotion: reduceMotion))
+            Self.drawn(EkgHeartbeat.drawing(presentation, reduceMotion: ReduceMotionSupport.isReduced(reduceMotion)))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(presentation.label)
                 .accessibilityIdentifier("ekg-heartbeat")

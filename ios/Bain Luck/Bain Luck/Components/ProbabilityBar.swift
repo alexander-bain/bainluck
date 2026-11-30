@@ -16,6 +16,7 @@ struct ProbabilityBar: View {
     /// crisp notch across the bar so the reader sees where the game started
     /// against where the bar sits now.
     var notchProb: Double? = nil
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     /// #12616 (187-A) — segment order on a three-way soccer bar puts `.draw`
     /// in the middle (`[.away, .draw, .home]`), on both cards and game pages.
@@ -104,7 +105,7 @@ struct ProbabilityBar: View {
             }
         }
         .frame(height: height)
-        .animation(animated ? .easeInOut(duration: 0.5) : nil, value: awayProb)
-        .animation(animated ? .easeInOut(duration: 0.5) : nil, value: homeProb)
+        .motionAnimation(.easeInOut(duration: 0.5), value: awayProb, reduceMotion: !animated || accessibilityReduceMotion)
+        .motionAnimation(.easeInOut(duration: 0.5), value: homeProb, reduceMotion: !animated || accessibilityReduceMotion)
     }
 }

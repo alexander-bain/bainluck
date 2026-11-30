@@ -1498,6 +1498,17 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   border-color: #be5360;
   color: #ffcbc9;
 }
+.dockTurns {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0.25rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.dockTurns p { margin: 0; }
+.dockTurns a { color: inherit; text-decoration: underline; }
 .dockLight {
   width: 6px;
   height: 6px;

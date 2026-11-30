@@ -21,6 +21,7 @@ import SwiftUI
 /// data was there the whole time — `/api/golf/tournaments/biltmore-championship-asheville`
 /// answered 200 with 132 golfers while the phone was printing an error.
 struct GolfTournamentView: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     let slug: String
     let displayName: String
 
@@ -217,7 +218,7 @@ struct GolfTournamentView: View {
             // control so the reader knows what they are asking for.
             if presentation.field.count > GolfTournamentPresentation.initiallyShown {
                 Button {
-                    withAnimation { showingWholeField.toggle() }
+                    ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showingWholeField.toggle() }
                 } label: {
                     Text(showingWholeField
                          ? "Show less"

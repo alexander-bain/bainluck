@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SpecialEventMarketsView: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     let markets: [GameMarketOther]
     let eventStatus: String?
     /// #6595 native half — the clock ``PreKickoffCertainty`` needs to tell a row
@@ -639,7 +640,7 @@ struct SpecialEventMarketsView: View {
             }
             if sorted.count > Self.outcomeDisplayCap {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                         if isOpen { openCards.remove(item.id) } else { openCards.insert(item.id) }
                     }
                 } label: {
