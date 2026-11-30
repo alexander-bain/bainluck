@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// #11666 (Step E3) — Native event-page atlas story cards: mark-grammar keys,
-/// settled winner/verdict badges (`✓ Won`, `✓ HIT` / `✗ MISS`), `"No recent probability"`
+/// settled winner/verdict badges (`✓ Won`, `✓ Happened` / `✗ Did not happen`), `"No recent probability"`
 /// staleness copy, and shared `EventAtlasDetailsSheet11666` wiring for finish,
 /// player milestone, and NBA ladder cards, gated behind
 /// `ReleaseSurfaces.isEventPageAtlasEnabled()`.
@@ -29,7 +29,14 @@ nonisolated enum EventAtlasStoryCards11666 {
     /// Accessibility summary string for a story card's mark-grammar key.
     static func markKeyAccessibilitySummary(_ items: [MarkKeyItem11666]) -> String {
         guard !items.isEmpty else { return "" }
-        return "Mark key: \(items.map(\.label).joined(separator: ", "))"
+        let spoken = items.map { item -> String in
+            item.label
+                .replacingOccurrences(of: "✓ Happened / ✗ Did not happen", with: "happened or did not happen")
+                .replacingOccurrences(of: "✓ Won / ✗ Lost", with: "won or lost")
+                .replacingOccurrences(of: "✓ ", with: "")
+                .replacingOccurrences(of: "✗ ", with: "")
+        }
+        return "Mark key: \(spoken.joined(separator: ", "))"
     }
 
     /// Builds the mark-grammar key items for a finish card (`NFLFinishCard9483`).
@@ -67,7 +74,7 @@ nonisolated enum EventAtlasStoryCards11666 {
             items.append(MarkKeyItem11666(glyph: .verticalBar, label: "Actual"))
         }
         if card.rungs.contains(where: { $0.hit != nil }) {
-            items.append(MarkKeyItem11666(glyph: .hitMissVerdict, label: "✓ HIT / ✗ MISS"))
+            items.append(MarkKeyItem11666(glyph: .hitMissVerdict, label: "✓ Happened / ✗ Did not happen"))
         }
         return items
     }
@@ -77,7 +84,7 @@ nonisolated enum EventAtlasStoryCards11666 {
         basis == .pregamePrice ? "No recent probability" : "No pregame chance"
     }
 
-    /// Verdict label for a milestone rung under Atlas (`✓ HIT` / `✗ MISS`).
+    /// Verdict label for a milestone rung under Atlas (`✓ Happened` / `✗ Did not happen`).
     static func milestoneVerdict(
         _ rung: NFLMilestoneCard9483.Rung,
         basis: NFLMilestoneCard9483.Basis,
@@ -86,9 +93,9 @@ nonisolated enum EventAtlasStoryCards11666 {
         let more = expanded ? " · details" : ""
         switch rung.hit {
         case true?:
-            return "✓ HIT" + more
+            return "✓ Happened" + more
         case false?:
-            return "✗ MISS" + more
+            return "✗ Did not happen" + more
         case nil:
             if rung.chance == nil {
                 return !expanded ? "" : (basis == .pregamePrice ? "Last quote in details" : "Details")
@@ -113,12 +120,12 @@ nonisolated enum EventAtlasStoryCards11666 {
             items.append(MarkKeyItem11666(glyph: .hollowSquare, label: "Projected"))
         }
         if card.points.contains(where: { $0.result != nil }) {
-            items.append(MarkKeyItem11666(glyph: .hitMissVerdict, label: "✓ HIT / ✗ MISS"))
+            items.append(MarkKeyItem11666(glyph: .hitMissVerdict, label: "✓ Happened / ✗ Did not happen"))
         }
         return items
     }
 
-    /// Readout `(main, sub)` for an NBA ladder option under Atlas (`✓ HIT` / `✗ MISS`
+    /// Readout `(main, sub)` for an NBA ladder option under Atlas (`✓ Happened` / `✗ Did not happen`
     /// and `"No recent probability"`).
     static func ladderReadout(
         _ card: NBALadderCard9483,
@@ -137,7 +144,7 @@ nonisolated enum EventAtlasStoryCards11666 {
             parts.append("Pregame chance unavailable")
         }
         if let result = point.result {
-            parts.append(result ? "✓ HIT" : "✗ MISS")
+            parts.append(result ? "✓ Happened" : "✗ Did not happen")
         }
         if let now = point.now {
             parts.append("now \(formatProbability(now))")
@@ -205,7 +212,7 @@ nonisolated enum EventAtlasStoryCards11666 {
         if let hit {
             primaryLabel = "Result"
             let actualPart = (prop?.actual ?? card?.actual).map { " · Final \(NFLFinishCardView9483.points($0))" } ?? ""
-            primaryValue = (hit ? "✓ HIT" : "✗ MISS") + actualPart
+            primaryValue = (hit ? "✓ Happened" : "✗ Did not happen") + actualPart
         } else if let quote = prop?.overProbability ?? (card?.basis == .pregamePrice ? rung?.chance : nil) {
             primaryLabel = "Last quote"
             primaryValue = formatProbability(quote)
@@ -270,7 +277,7 @@ nonisolated enum EventAtlasStoryCards11666 {
         if let result = detail.result {
             primaryLabel = "Result"
             let actualPart = card?.actual.map { " · Final \(card?.words($0) ?? "")" } ?? ""
-            primaryValue = (result ? "✓ HIT" : "✗ MISS") + actualPart
+            primaryValue = (result ? "✓ Happened" : "✗ Did not happen") + actualPart
         } else if let now = point?.now ?? detail.quoted {
             primaryLabel = "Last quote"
             primaryValue = formatProbability(now)

@@ -403,6 +403,10 @@ enum EventState {
     ///
     /// A graded group is unchanged in every case: there the ✓/– marks carry the
     /// settled meaning exactly as the original note describes.
+    ///
+    /// **490: B (#14033, Alex Nov 30):** Present-tense threshold ladders read
+    /// `"chance of at least"` (never `"chance of hitting"`), so the row reads as
+    /// a sentence with its number (`"chance of at least 250"`).
     static func propsChanceCaption(
         _ status: String?,
         commenceTime: Date?,
@@ -415,7 +419,7 @@ enum EventState {
         if isFinished(status) && !hasGradedRung {
             return "last quoted chance"
         }
-        return "chance of hitting"
+        return "chance of at least"
     }
 
     /// Which grid section a status belongs to.

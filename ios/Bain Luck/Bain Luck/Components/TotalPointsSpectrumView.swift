@@ -742,6 +742,7 @@ struct TotalPointsSpectrumView: View {
                         .background(Self.verdictColor(result).opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .frame(width: 50)
+                        .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
                 } else {
                     // #9392 — `>99%` like the hero, on ONE line. The old bare
                     // 32 pt frame had no `lineLimit` and held neither `100%`

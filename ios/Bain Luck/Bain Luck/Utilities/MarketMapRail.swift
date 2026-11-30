@@ -746,18 +746,24 @@ enum MarketMapRail {
         return home + away
     }
 
-    /// The word a graded row prints in the value column.
+    /// The mark a graded row prints in the value column.
     ///
-    /// All four characters wide, deliberately: the column they share with
-    /// `"100%"` is a fixed 32 pt (``MarketMapLadderLayout/valueColumnWidth``) and
-    /// the font is monospaced, so a four-character verdict provably fits wherever
-    /// a four-character percentage already does. `MarketMapLadderTests` measures
-    /// that rather than trusting this sentence.
+    /// Four characters or fewer so it fits cleanly inside the shared
+    /// `"100%"` monospaced column (`MarketMapLadderLayout/valueColumnWidth`).
+    /// `MarketMapLadderTests` measures that rather than trusting this sentence.
     static func totalLadderResultLabel(_ result: TotalLadderResult) -> String {
         switch result {
-        case .over: return "HIT"
-        case .under: return "MISS"
+        case .over: return "✓"
+        case .under: return "✗"
         case .push: return "PUSH"
+        }
+    }
+
+    static func totalLadderResultAccessibilityLabel(_ result: TotalLadderResult) -> String {
+        switch result {
+        case .over: return "happened"
+        case .under: return "did not happen"
+        case .push: return "push"
         }
     }
 

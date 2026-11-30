@@ -954,6 +954,7 @@ struct PlayerPropsCardView: View {
             Image(systemName: isHit ? "checkmark" : "minus")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(isHit ? .green : .secondary)
+                .accessibilityLabel(isHit ? "happened" : "did not happen")
 
             Spacer(minLength: 0)
         }
@@ -1011,6 +1012,7 @@ struct PlayerPropsCardView: View {
                 Image(systemName: isHit ? "checkmark" : "minus")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(isHit ? .green : .secondary)
+                    .accessibilityLabel(isHit ? "happened" : "did not happen")
             }
         }
         // #12581 — the same quiet ring after every rung's number, as served.

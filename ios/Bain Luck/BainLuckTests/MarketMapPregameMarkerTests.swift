@@ -82,11 +82,11 @@ final class MarketMapPregameMarkerTests: XCTestCase {
 
         let verdict = MarketMapRail.totalLadderResult(threshold: 5.5, finalTotal: awayFinal)
         XCTAssertEqual(
-            MarketMapRail.totalLadderResultLabel(verdict), "MISS",
-            "`Nationals +5.5` is a MISS — and the PRE-GAME tile was pointing at it"
+            MarketMapRail.totalLadderResultLabel(verdict), "✗",
+            "`Nationals +5.5` did not happen — and the PRE-GAME tile was pointing at it"
         )
 
-        // And the rung the card grades HIT is the one the tile passed over.
+        // And the rung the card grades happened is the one the tile passed over.
         let homeFinal = MarketMapRail.sideFinalMargin(
             gameMargin: specimenGameMargin, isHome: true
         )
@@ -94,7 +94,7 @@ final class MarketMapPregameMarkerTests: XCTestCase {
             MarketMapRail.totalLadderResultLabel(
                 MarketMapRail.totalLadderResult(threshold: 1.5, finalTotal: homeFinal)
             ),
-            "HIT"
+            "✓"
         )
     }
 
