@@ -68,8 +68,9 @@ async def test_pg_q1_isolates_ofo_and_tail_scan_and_fk_hits():
     name_sqls = [s for s in sqls if "Los Angeles Lakers" in s]
     assert len(name_sqls) == 1
     qname = name_sqls[0]
-    assert "WITH ofo_hits AS MATERIALIZED" in qname
-    assert "JOIN futures_markets ON futures_markets.id = open_futures_outcomes.market_id" in qname
+    assert "WITH ofo_raw AS MATERIALIZED" in qname
+    assert "ofo_hits AS MATERIALIZED" in qname
+    assert "JOIN futures_markets ON futures_markets.id = ofo_raw.market_id" in qname
     assert "tail_scan AS MATERIALIZED" in qname
     assert "WHERE futures_outcomes.id > 4000000" in qname
     # Critical: tail_scan itself must NOT carry ILIKE (no 8.8M GIN scan); ILIKE filters tail_scan in tail_hits.
