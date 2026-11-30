@@ -16,17 +16,24 @@ Redis degrades transparently to cold DB reads without opening new pools.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 import os
 import threading
 import time
+import zlib
 from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, Sequence
 
+from sqlalchemy import ARRAY, Integer, Text, and_, any_, bindparam, func, literal, or_, select
+
+from app.models.models import FuturesMarket, FuturesOutcome
 from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
 
 logger = logging.getLogger(__name__)
@@ -34,6 +41,10 @@ logger = logging.getLogger(__name__)
 TEAM_FUTURES_SHARED_CACHE_ENV = "TEAM_FUTURES_SHARED_CACHE_ENABLED"
 AWARD_Q2_TTL_SECONDS = 60.0
 OPEN_FK_MARKETS_L1_TTL_SECONDS = 60.0
+OPEN_FK_INDEX_L1_TTL_SECONDS = 60.0
+OPEN_FK_INDEX_L2_TTL_SECONDS = 900.0
+OPEN_FK_INDEX_MAX_BYTES = 2_000_000
+_OPEN_FK_INDEX_MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 MARKET_CACHE_TTL_SEASON_SECONDS = 60.0
 MARKET_CACHE_TTL_EVENT_SECONDS = 15.0
 TEAM_FUTURES_REDIS_DEADLINE_MS = 250
@@ -41,14 +52,70 @@ TEAM_FUTURES_REDIS_DEADLINE_MS = 250
 _AWARD_Q2_L2_KEY = "team_futures:award_q2:v1"
 _MKT_STATS_L2_PREFIX = "team_futures:mkt_stats:v1:"
 _MKT_SCREEN_L2_PREFIX = "team_futures:mkt_screen:v1:"
+OPEN_FK_INDEX_L2_KEY = "team_futures:open_fk_index:v1"
+_OPEN_FK_INDEX_PREFIX = "z1:"
+_OPEN_FK_INDEX_FORMAT_VERSION = 1
+
+# Shared award market keywords used by both the 5-minute index builder and
+# routes/user.py's award_q2 fallback so the two paths stay in exact lockstep.
+TEAM_FUTURES_AWARD_KEYWORDS: tuple[str, ...] = (
+    "MVP",
+    "Player of the Year",
+    "Rookie of the Year",
+    "Defensive Player",
+    "Coach of the Year",
+    "Cy Young",
+    "Heisman",
+    "Most Improved",
+    "Sixth Man",
+    "Clutch",
+    # Note: "Finals MVP" is subsumed by "%MVP%" and is omitted from the PG pattern list.
+    "All-Star",
+)
 
 _L1_MARKET_MAX_ENTRIES = 4096
 _L1_OPEN_FK_MARKETS_MAX_ENTRIES = 8
+_L1_OPEN_FK_INDEX_MAX_ENTRIES = 4
 
 _l1_lock = threading.Lock()
 _l1_stats: OrderedDict[tuple[int, int], tuple[float, int, float | None, float]] = OrderedDict()
 _l1_screen: OrderedDict[tuple[int, int], tuple[float, frozenset[int], float]] = OrderedDict()
 _l1_open_fk_markets: OrderedDict[int, tuple[float, dict[str | None, tuple[int, ...]]]] = OrderedDict()
+_l1_open_fk_index: OrderedDict[int, tuple[float, "OpenFkIndexSnapshot"]] = OrderedDict()
+
+
+@dataclass(frozen=True, slots=True)
+class OpenFkIndexSnapshot:
+    """Derived expiring IDs for open standalone team-linked outcomes and award markets.
+
+    Carries ZERO reader/user data and ZERO prices/quotes/names — only market/outcome
+    IDs, non-null sport categories, team-to-(outcome_id, market_id) postings, and
+    the build watermarks used by live tail queries.
+    """
+
+    built_at: float
+    market_watermark: int
+    outcome_watermark: int
+    award_mids: tuple[int, ...]
+    cat_by_mid: dict[int, str | None]
+    team_outcomes: dict[int, tuple[tuple[int, int], ...]]
+
+    def outcome_ids_for_teams(
+        self,
+        team_ids: Sequence[int],
+        foreign_sport_cats: Sequence[str],
+    ) -> list[int]:
+        """Return sorted deduplicated indexed outcome IDs compatible with team sports."""
+        foreign_set = set(foreign_sport_cats)
+        cat_by_mid = self.cat_by_mid
+        seen: set[int] = set()
+        for tid in team_ids:
+            for oid, mid in self.team_outcomes.get(int(tid), ()):
+                cat = cat_by_mid.get(mid)
+                if cat is not None and cat in foreign_set:
+                    continue
+                seen.add(oid)
+        return sorted(seen)
 
 
 def team_futures_shared_cache_enabled() -> bool:
@@ -62,11 +129,12 @@ def _redis_configured() -> bool:
 
 
 def clear_team_futures_shared_cache() -> None:
-    """Clear process-local L1 market stats, screen, and open-FK market caches (tests)."""
+    """Clear process-local L1 market stats, screen, open-FK market, and index caches (tests)."""
     with _l1_lock:
         _l1_stats.clear()
         _l1_screen.clear()
         _l1_open_fk_markets.clear()
+        _l1_open_fk_index.clear()
 
 
 def read_open_fk_markets_l1(scope_key: int) -> dict[str | None, tuple[int, ...]] | None:
@@ -461,3 +529,344 @@ async def write_market_stats_and_screen(
         )
     except Exception:
         logger.debug("team_futures market L2 write failed", exc_info=True)
+
+
+def serialize_open_fk_index(snap: OpenFkIndexSnapshot) -> bytes:
+    """Encode an ``OpenFkIndexSnapshot`` as zlib-compressed ASCII ``z1:<base64>`` bytes."""
+    payload = {
+        "v": _OPEN_FK_INDEX_FORMAT_VERSION,
+        "ts": float(snap.built_at),
+        "mw": int(snap.market_watermark),
+        "ow": int(snap.outcome_watermark),
+        "am": [int(m) for m in snap.award_mids],
+        "cm": {str(int(m)): cat for m, cat in snap.cat_by_mid.items() if cat is not None},
+        "to": {
+            str(int(tid)): [val for pair in pairs for val in (int(pair[0]), int(pair[1]))]
+            for tid, pairs in sorted(snap.team_outcomes.items())
+            if pairs
+        },
+    }
+    raw_json = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    compressed = zlib.compress(raw_json, level=6)
+    encoded = base64.b64encode(compressed).decode("ascii")
+    return f"{_OPEN_FK_INDEX_PREFIX}{encoded}".encode("ascii")
+
+
+def deserialize_open_fk_index(
+    raw: Any,
+    *,
+    now: float | None = None,
+) -> OpenFkIndexSnapshot | None:
+    """Decode and validate an ``OpenFkIndexSnapshot`` payload if fresh within L2 TTL."""
+    if raw is None:
+        return None
+    if isinstance(raw, memoryview):
+        raw_bytes = raw.tobytes()
+    elif isinstance(raw, (bytes, bytearray)):
+        raw_bytes = bytes(raw)
+    elif isinstance(raw, str):
+        raw_bytes = raw.encode("ascii", errors="strict") if raw.isascii() else b""
+    else:
+        return None
+
+    prefix_bytes = _OPEN_FK_INDEX_PREFIX.encode("ascii")
+    if not raw_bytes.startswith(prefix_bytes):
+        return None
+    try:
+        compressed = base64.b64decode(raw_bytes[len(prefix_bytes) :], validate=True)
+        decompressor = zlib.decompressobj()
+        raw_json = decompressor.decompress(compressed, _OPEN_FK_INDEX_MAX_UNCOMPRESSED_BYTES)
+        if decompressor.unconsumed_tail or not decompressor.eof:
+            return None
+        parsed = json.loads(raw_json.decode("utf-8"))
+    except (binascii.Error, zlib.error, UnicodeDecodeError, ValueError):
+        return None
+
+    if not isinstance(parsed, dict) or parsed.get("v") != _OPEN_FK_INDEX_FORMAT_VERSION:
+        return None
+    ts = parsed.get("ts")
+    mw = parsed.get("mw")
+    ow = parsed.get("ow")
+    am_raw = parsed.get("am")
+    cm_raw = parsed.get("cm")
+    to_raw = parsed.get("to")
+    if (
+        isinstance(ts, bool)
+        or not isinstance(ts, (int, float))
+        or isinstance(mw, bool)
+        or not isinstance(mw, int)
+        or mw < 0
+        or isinstance(ow, bool)
+        or not isinstance(ow, int)
+        or ow < 0
+        or not isinstance(am_raw, list)
+        or not isinstance(cm_raw, dict)
+        or not isinstance(to_raw, dict)
+    ):
+        return None
+
+    now_wall = time.time() if now is None else float(now)
+    age = max(0.0, now_wall - float(ts))
+    if age >= OPEN_FK_INDEX_L2_TTL_SECONDS:
+        return None
+
+    award_mids: list[int] = []
+    for mid in am_raw:
+        if isinstance(mid, bool) or not isinstance(mid, int):
+            return None
+        award_mids.append(mid)
+
+    cat_by_mid: dict[int, str | None] = {}
+    for mid_s, cat in cm_raw.items():
+        if not isinstance(mid_s, str) or (cat is not None and not isinstance(cat, str)):
+            return None
+        try:
+            cat_by_mid[int(mid_s)] = cat
+        except ValueError:
+            return None
+
+    team_outcomes: dict[int, tuple[tuple[int, int], ...]] = {}
+    for tid_s, flat_pairs in to_raw.items():
+        if not isinstance(tid_s, str) or not isinstance(flat_pairs, list) or len(flat_pairs) % 2 != 0:
+            return None
+        try:
+            tid = int(tid_s)
+        except ValueError:
+            return None
+        pairs: list[tuple[int, int]] = []
+        for idx in range(0, len(flat_pairs), 2):
+            oid = flat_pairs[idx]
+            mid = flat_pairs[idx + 1]
+            if (
+                isinstance(oid, bool)
+                or not isinstance(oid, int)
+                or isinstance(mid, bool)
+                or not isinstance(mid, int)
+            ):
+                return None
+            pairs.append((oid, mid))
+        if pairs:
+            team_outcomes[tid] = tuple(pairs)
+
+    return OpenFkIndexSnapshot(
+        built_at=float(ts),
+        market_watermark=mw,
+        outcome_watermark=ow,
+        award_mids=tuple(award_mids),
+        cat_by_mid=cat_by_mid,
+        team_outcomes=team_outcomes,
+    )
+
+
+def read_open_fk_index_l1(scope_key: int) -> OpenFkIndexSnapshot | None:
+    """Return process-local cached ``OpenFkIndexSnapshot`` if fresh within L1 & L2 TTLs."""
+    if not team_futures_shared_cache_enabled():
+        return None
+    now_mono = time.monotonic()
+    with _l1_lock:
+        entry = _l1_open_fk_index.get(scope_key)
+        if entry is None:
+            return None
+        expires_at, snap = entry
+        if expires_at <= now_mono:
+            del _l1_open_fk_index[scope_key]
+            return None
+        _l1_open_fk_index.move_to_end(scope_key)
+        return snap
+
+
+def write_open_fk_index_l1(scope_key: int, snap: OpenFkIndexSnapshot) -> None:
+    """Store ``OpenFkIndexSnapshot`` in process-local L1 bounded by remaining L2 TTL."""
+    if not team_futures_shared_cache_enabled():
+        return
+    age = max(0.0, time.time() - float(snap.built_at))
+    rem_l2 = OPEN_FK_INDEX_L2_TTL_SECONDS - age
+    if rem_l2 <= 0.0:
+        return
+    expires_at = time.monotonic() + min(OPEN_FK_INDEX_L1_TTL_SECONDS, rem_l2)
+    with _l1_lock:
+        if (
+            len(_l1_open_fk_index) >= _L1_OPEN_FK_INDEX_MAX_ENTRIES
+            and scope_key not in _l1_open_fk_index
+        ):
+            _l1_open_fk_index.popitem(last=False)
+        _l1_open_fk_index[scope_key] = (expires_at, snap)
+        _l1_open_fk_index.move_to_end(scope_key)
+
+
+async def read_open_fk_index_cache(
+    scope_key: int,
+) -> tuple[OpenFkIndexSnapshot | None, str]:
+    """Read shared ``open_fk_index`` from L1 or Redis L2, returning ``(snap, src)``."""
+    if not team_futures_shared_cache_enabled():
+        return None, "miss"
+    l1 = read_open_fk_index_l1(scope_key)
+    if l1 is not None:
+        return l1, "l1"
+    if not _redis_configured():
+        return None, "miss"
+    try:
+        client = await get_shared_async_redis()
+        res = await bounded_redis_call(
+            lambda: client.get(OPEN_FK_INDEX_L2_KEY),
+            deadline_ms=TEAM_FUTURES_REDIS_DEADLINE_MS,
+        )
+    except Exception:
+        logger.debug("team_futures open_fk_index L2 read failed", exc_info=True)
+        return None, "miss"
+    if not res.is_ok or res.value is None:
+        return None, "miss"
+    snap = deserialize_open_fk_index(res.value)
+    if snap is None:
+        return None, "miss"
+    write_open_fk_index_l1(scope_key, snap)
+    return snap, "l2"
+
+
+async def warm_open_fk_index_l1(engine: Any) -> str:
+    """Best-effort lifespan warm-up loading ``open_fk_index`` (and L2 award snapshot) into L1."""
+    if not team_futures_shared_cache_enabled() or not _redis_configured():
+        return "disabled"
+    sync_engine = getattr(engine, "sync_engine", None)
+    scope_key = id(sync_engine if sync_engine is not None else engine)
+    try:
+        snap, src = await read_open_fk_index_cache(scope_key)
+        return src if snap is not None else "miss"
+    except Exception:
+        logger.debug("startup open_fk_index warm skipped", exc_info=True)
+        return "error"
+
+
+def publish_open_fk_index_sync(
+    rc: Any,
+    snap: OpenFkIndexSnapshot,
+) -> tuple[bool, int, str | None]:
+    """Publish compressed ``OpenFkIndexSnapshot`` to Redis with size ceiling guard."""
+    encoded = serialize_open_fk_index(snap)
+    nbytes = len(encoded)
+    if nbytes > OPEN_FK_INDEX_MAX_BYTES:
+        return False, nbytes, f"payload {nbytes}B exceeds {OPEN_FK_INDEX_MAX_BYTES}B cap"
+    rc.setex(OPEN_FK_INDEX_L2_KEY, int(OPEN_FK_INDEX_L2_TTL_SECONDS), encoded)
+    return True, nbytes, None
+
+
+async def build_open_fk_index(
+    db: Any,
+    *,
+    chunk_size: int = 5000,
+    outcome_watermark_cap: int | None = None,
+) -> tuple[OpenFkIndexSnapshot, dict[str, int]]:
+    """Scan open standalone markets and team-linked outcomes once for the shared index."""
+    market_wm = int(
+        (await db.execute(select(func.coalesce(func.max(FuturesMarket.id), 0)))).scalar_one()
+        or 0
+    )
+    raw_outcome_wm = int(
+        (await db.execute(select(func.coalesce(func.max(FuturesOutcome.id), 0)))).scalar_one()
+        or 0
+    )
+    outcome_wm = (
+        min(raw_outcome_wm, int(outcome_watermark_cap))
+        if outcome_watermark_cap is not None
+        else raw_outcome_wm
+    )
+
+    is_pg = False
+    try:
+        bind = db.get_bind()
+        is_pg = getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+    except Exception:
+        is_pg = False
+
+    award_pats = [f"%{kw}%" for kw in TEAM_FUTURES_AWARD_KEYWORDS]
+    if is_pg:
+        is_award_expr = FuturesMarket.name.ilike(any_(literal(award_pats, ARRAY(Text))))
+    else:
+        is_award_expr = or_(*(FuturesMarket.name.ilike(p) for p in award_pats))
+
+    market_rows = (
+        await db.execute(
+            select(
+                FuturesMarket.id,
+                FuturesMarket.llm_sport_category,
+                is_award_expr.label("is_award"),
+            )
+            .where(
+                FuturesMarket.status == "open",
+                FuturesMarket.event_id.is_(None),
+                ~FuturesMarket.name.ilike("% vs %"),
+                ~FuturesMarket.name.ilike("% vs. %"),
+            )
+            .order_by(FuturesMarket.id.asc())
+        )
+    ).all()
+
+    open_mids: list[int] = []
+    full_cat_by_mid: dict[int, str | None] = {}
+    award_mids: list[int] = []
+    for mid, cat, is_award in market_rows:
+        mid_i = int(mid)
+        open_mids.append(mid_i)
+        if cat is not None:
+            full_cat_by_mid[mid_i] = cat
+        if bool(is_award):
+            award_mids.append(mid_i)
+
+    team_outcomes_mut: dict[int, list[tuple[int, int]]] = {}
+    team_mids_with_hits: set[int] = set()
+    team_outcome_count = 0
+    step = max(1, int(chunk_size))
+    for i in range(0, len(open_mids), step):
+        chunk = open_mids[i : i + step]
+        if is_pg:
+            chunk_param = bindparam("open_fk_chunk", value=chunk, type_=ARRAY(Integer))
+            mid_cond = FuturesOutcome.market_id == any_(chunk_param)
+        else:
+            mid_cond = FuturesOutcome.market_id.in_(chunk)
+        o_rows = (
+            await db.execute(
+                select(
+                    FuturesOutcome.team_id,
+                    FuturesOutcome.id,
+                    FuturesOutcome.market_id,
+                ).where(
+                    and_(
+                        FuturesOutcome.team_id.isnot(None),
+                        mid_cond,
+                    )
+                )
+            )
+        ).all()
+        for tid, oid, mid in o_rows:
+            tid_i = int(tid)
+            oid_i = int(oid)
+            mid_i = int(mid)
+            team_outcomes_mut.setdefault(tid_i, []).append((oid_i, mid_i))
+            team_mids_with_hits.add(mid_i)
+            team_outcome_count += 1
+
+    cat_by_mid = {
+        mid: full_cat_by_mid[mid]
+        for mid in team_mids_with_hits
+        if mid in full_cat_by_mid
+    }
+    team_outcomes = {
+        tid: tuple(sorted(pairs))
+        for tid, pairs in team_outcomes_mut.items()
+    }
+    snap = OpenFkIndexSnapshot(
+        built_at=time.time(),
+        market_watermark=market_wm,
+        outcome_watermark=outcome_wm,
+        award_mids=tuple(award_mids),
+        cat_by_mid=cat_by_mid,
+        team_outcomes=team_outcomes,
+    )
+    counts = {
+        "open_markets": len(open_mids),
+        "team_markets": len(team_mids_with_hits),
+        "team_outcomes": team_outcome_count,
+        "teams": len(team_outcomes),
+        "award_markets": len(award_mids),
+    }
+    return snap, counts

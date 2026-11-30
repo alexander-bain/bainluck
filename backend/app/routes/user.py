@@ -90,8 +90,10 @@ from app.utils.statement_timeout import is_statement_timeout
 from app.utils.team_futures_shared_cache import (
     MARKET_CACHE_TTL_EVENT_SECONDS,
     MARKET_CACHE_TTL_SEASON_SECONDS,
+    TEAM_FUTURES_AWARD_KEYWORDS,
     read_award_outcomes_cache,
     read_market_stats_and_screen,
+    read_open_fk_index_cache,
     read_open_fk_markets_l1,
     team_futures_shared_cache_enabled,
     write_award_outcomes_cache,
@@ -2049,20 +2051,7 @@ _AWARD_OUTCOMES_CACHE_MAX = 4
 _award_outcomes_cache: dict[int, tuple[float, list]] = {}
 _inflight_locks: dict[tuple, asyncio.Lock] = {}
 
-_AWARD_KEYWORDS: tuple[str, ...] = (
-    "MVP",
-    "Player of the Year",
-    "Rookie of the Year",
-    "Defensive Player",
-    "Coach of the Year",
-    "Cy Young",
-    "Heisman",
-    "Most Improved",
-    "Sixth Man",
-    "Clutch",
-    # Note: "Finals MVP" is subsumed by "%MVP%" and is omitted from the PG pattern list.
-    "All-Star",
-)
+_AWARD_KEYWORDS = TEAM_FUTURES_AWARD_KEYWORDS
 
 
 def _is_postgresql_session(db: Any) -> bool:
@@ -2273,6 +2262,7 @@ _TEAM_FUTURES_STAGE_ORDER = (
     "favorites",
     "teams_load",
     "tim_counts",
+    "open_fk_index",
     "open_fk_ids",
     "fk_stmt",
     "name_stmt",
@@ -2287,6 +2277,7 @@ _TEAM_FUTURES_STAGE_ORDER = (
     "shared_cache_write",
 )
 _TEAM_FUTURES_COUNT_ORDER = (
+    "fk_index_oids",
     "open_fk_count",
     "open_fk_chunks",
     "ofo_floor_set",
@@ -2296,6 +2287,9 @@ _TEAM_FUTURES_COUNT_ORDER = (
     "screen_waves",
 )
 _VALID_TEAM_FUTURES_STAGES = frozenset(_TEAM_FUTURES_STAGE_ORDER)
+_VALID_FK_PATHS = frozenset({"index", "tail_only", "db_fallback"})
+_VALID_INDEX_SRCS = frozenset({"l1", "l2", "miss"})
+_VALID_AWARD_MIDS_PATHS = frozenset({"index", "db_fallback"})
 
 
 def _format_team_futures_stage_timings(meta: dict[str, Any], total_ms: int) -> str:
@@ -2313,6 +2307,15 @@ def _format_team_futures_stage_timings(meta: dict[str, Any], total_ms: int) -> s
             active_ms = round((time.perf_counter() - active_t0) * 1000)
     if isinstance(active_ms, (int, float)) and not isinstance(active_ms, bool):
         parts.append(f"active_stage_ms={int(active_ms)}")
+    fk_path = meta.get("fk_path")
+    if isinstance(fk_path, str) and fk_path in _VALID_FK_PATHS:
+        parts.append(f"fk_path={fk_path}")
+    index_src = meta.get("index_src")
+    if isinstance(index_src, str) and index_src in _VALID_INDEX_SRCS:
+        parts.append(f"index_src={index_src}")
+    award_mids_path = meta.get("award_mids_path")
+    if isinstance(award_mids_path, str) and award_mids_path in _VALID_AWARD_MIDS_PATHS:
+        parts.append(f"award_mids_path={award_mids_path}")
     for key in _TEAM_FUTURES_STAGE_ORDER:
         val = meta.get(key)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -2728,56 +2731,119 @@ async def _query_team_futures(
             return stmt
 
         _tq = time.perf_counter()
+        fk_index_snap = None
         if is_pg:
             if is_real_pg_engine(db):
-                _t_stage = _stage_enter("open_fk_ids")
-                open_fk_ids = await _load_open_fk_market_ids(
-                    db, market_base_filters, foreign_sport_cats
+                _t_stage = _stage_enter("open_fk_index")
+                fk_index_snap, fk_index_src = await read_open_fk_index_cache(
+                    _cache_scope_key(db)
                 )
-                _stage_exit("open_fk_ids", _t_stage)
+                _stage_exit("open_fk_index", _t_stage)
                 if timings is not None:
-                    timings["open_fk_count"] = len(open_fk_ids)
-                if not open_fk_ids:
-                    rows1 = []
-                else:
-                    # Keep each `market_id = ANY(...)` array bounded (<= 5,000 IDs) so
-                    # multi-team My Stuff reads never cross Postgres's BitmapAnd cost cliff
-                    # and fall back to scanning historical closed `futures_outcomes` rows
-                    # when `ix_fo_team_market_id` is absent or bypassed.
-                    fk_chunks = [
-                        open_fk_ids[i : i + _FK_MARKET_ID_CHUNK_SIZE]
-                        for i in range(0, len(open_fk_ids), _FK_MARKET_ID_CHUNK_SIZE)
-                    ]
+                    timings["index_src"] = fk_index_src
+                if fk_index_snap is not None:
+                    indexed_oids = fk_index_snap.outcome_ids_for_teams(
+                        team_ids, foreign_sport_cats
+                    )
                     if timings is not None:
-                        timings["open_fk_chunks"] = len(fk_chunks)
-                    if len(fk_chunks) == 1:
-                        open_fk_param = bindparam(
-                            "open_fk_ids", value=fk_chunks[0], type_=ARRAY(Integer)
+                        timings["fk_index_oids"] = len(indexed_oids)
+                    fk_tail = (
+                        select(FuturesOutcome.id.label("outcome_id"))
+                        .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                        .where(
+                            FuturesOutcome.id > fk_index_snap.outcome_watermark,
+                            FuturesOutcome.team_id.in_(team_ids),
+                            *market_base_filters,
+                            *fk_sport_filters,
+                        )
+                    )
+                    if indexed_oids:
+                        if timings is not None:
+                            timings["fk_path"] = "index"
+                        idx_param = bindparam(
+                            "fk_index_oids", value=indexed_oids, type_=ARRAY(Integer)
                         )
                         fk_hits_source = select(
-                            FuturesOutcome.id.label("outcome_id")
-                        ).where(
-                            FuturesOutcome.team_id.in_(team_ids),
-                            FuturesOutcome.market_id == any_(open_fk_param),
-                        )
+                            func.unnest(idx_param).label("outcome_id")
+                        ).union(fk_tail)
                     else:
-                        fk_arms = []
-                        for idx, chunk in enumerate(fk_chunks):
-                            chunk_param = bindparam(
-                                f"open_fk_ids_{idx}", value=chunk, type_=ARRAY(Integer)
-                            )
-                            fk_arms.append(
-                                select(FuturesOutcome.id.label("outcome_id")).where(
-                                    FuturesOutcome.team_id.in_(team_ids),
-                                    FuturesOutcome.market_id == any_(chunk_param),
-                                )
-                            )
-                        fk_hits_source = union_all(*fk_arms)
+                        if timings is not None:
+                            timings["fk_path"] = "tail_only"
+                        fk_hits_source = fk_tail
                     fk_hits = fk_hits_source.cte("fk_hits").prefix_with("MATERIALIZED")
-                    fk_stmt = _q1_from_hits(fk_hits)
+                    fk_stmt = (
+                        select(
+                            FuturesOutcome,
+                            FuturesMarket,
+                            Sport.key.label("market_sport_key"),
+                        )
+                        .join(fk_hits, FuturesOutcome.id == fk_hits.c.outcome_id)
+                        .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                        .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
+                        .where(
+                            *market_base_filters,
+                            FuturesOutcome.team_id.in_(team_ids),
+                            *fk_sport_filters,
+                        )
+                        .order_by(*_order_by)
+                        .limit(limit * 5)
+                    )
+                    if isinstance(db, AsyncSession):
+                        fk_stmt = fk_stmt.options(_outcome_load_opts, _market_load_opts)
                     _t_stage = _stage_enter("fk_stmt")
                     rows1 = list((await db.execute(fk_stmt)).all())
                     _stage_exit("fk_stmt", _t_stage)
+                else:
+                    if timings is not None:
+                        timings["fk_path"] = "db_fallback"
+                    _t_stage = _stage_enter("open_fk_ids")
+                    open_fk_ids = await _load_open_fk_market_ids(
+                        db, market_base_filters, foreign_sport_cats
+                    )
+                    _stage_exit("open_fk_ids", _t_stage)
+                    if timings is not None:
+                        timings["open_fk_count"] = len(open_fk_ids)
+                    if not open_fk_ids:
+                        rows1 = []
+                    else:
+                        # Keep each `market_id = ANY(...)` array bounded (<= 5,000 IDs) so
+                        # multi-team My Stuff reads never cross Postgres's BitmapAnd cost cliff
+                        # and fall back to scanning historical closed `futures_outcomes` rows
+                        # when `ix_fo_team_market_id` is absent or bypassed.
+                        fk_chunks = [
+                            open_fk_ids[i : i + _FK_MARKET_ID_CHUNK_SIZE]
+                            for i in range(0, len(open_fk_ids), _FK_MARKET_ID_CHUNK_SIZE)
+                        ]
+                        if timings is not None:
+                            timings["open_fk_chunks"] = len(fk_chunks)
+                        if len(fk_chunks) == 1:
+                            open_fk_param = bindparam(
+                                "open_fk_ids", value=fk_chunks[0], type_=ARRAY(Integer)
+                            )
+                            fk_hits_source = select(
+                                FuturesOutcome.id.label("outcome_id")
+                            ).where(
+                                FuturesOutcome.team_id.in_(team_ids),
+                                FuturesOutcome.market_id == any_(open_fk_param),
+                            )
+                        else:
+                            fk_arms = []
+                            for idx, chunk in enumerate(fk_chunks):
+                                chunk_param = bindparam(
+                                    f"open_fk_ids_{idx}", value=chunk, type_=ARRAY(Integer)
+                                )
+                                fk_arms.append(
+                                    select(FuturesOutcome.id.label("outcome_id")).where(
+                                        FuturesOutcome.team_id.in_(team_ids),
+                                        FuturesOutcome.market_id == any_(chunk_param),
+                                    )
+                                )
+                            fk_hits_source = union_all(*fk_arms)
+                        fk_hits = fk_hits_source.cte("fk_hits").prefix_with("MATERIALIZED")
+                        fk_stmt = _q1_from_hits(fk_hits)
+                        _t_stage = _stage_enter("fk_stmt")
+                        rows1 = list((await db.execute(fk_stmt)).all())
+                        _stage_exit("fk_stmt", _t_stage)
             else:
                 fk_hits = (
                     select(FuturesOutcome.id.label("outcome_id"))
@@ -2937,13 +3003,33 @@ async def _query_team_futures(
                                     # Two-step pre-filter keeps PG from scanning futures_outcomes
                                     # by current_probability DESC before filtering award markets.
                                     _t_award_mids = _stage_enter("award_mids")
-                                    award_mids = list(
-                                        (
-                                            await db.execute(
-                                                select(FuturesMarket.id).where(*market_base_filters, award_cond)
-                                            )
-                                        ).scalars().all()
-                                    )
+                                    if fk_index_snap is not None:
+                                        if timings is not None:
+                                            timings["award_mids_path"] = "index"
+                                        tail_award_mids = list(
+                                            (
+                                                await db.execute(
+                                                    select(FuturesMarket.id).where(
+                                                        FuturesMarket.id > fk_index_snap.market_watermark,
+                                                        *market_base_filters,
+                                                        award_cond,
+                                                    )
+                                                )
+                                            ).scalars().all()
+                                        )
+                                        award_mids = sorted(
+                                            set(fk_index_snap.award_mids) | set(tail_award_mids)
+                                        )
+                                    else:
+                                        if timings is not None:
+                                            timings["award_mids_path"] = "db_fallback"
+                                        award_mids = list(
+                                            (
+                                                await db.execute(
+                                                    select(FuturesMarket.id).where(*market_base_filters, award_cond)
+                                                )
+                                            ).scalars().all()
+                                        )
                                     _stage_exit("award_mids", _t_award_mids)
                                     if not award_mids:
                                         raw_award = []
@@ -2955,7 +3041,10 @@ async def _query_team_futures(
                                             select(FuturesOutcome, FuturesMarket, Sport.key.label("market_sport_key"))
                                             .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
                                             .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
-                                            .where(FuturesOutcome.market_id == any_(award_mids_param))
+                                            .where(
+                                                FuturesOutcome.market_id == any_(award_mids_param),
+                                                *market_base_filters,
+                                            )
                                             .order_by(
                                                 FuturesOutcome.current_probability.desc().nulls_last(),
                                                 FuturesOutcome.id.asc(),
