@@ -40,6 +40,7 @@ from app.utils.golf_blended_timeline import (
     history_fetch_floor,
     pick_anchor_eval_times,
     plan_probe_eval_times,
+    plan_range_play_chunks,
     reset_timeline_cache_for_tests,
     resolve_timeline_window_bounds,
     select_drawn_outcome_ids,
@@ -3451,6 +3452,58 @@ async def test_fast_resolver_completed_path_forwards_schedule_dates_into_reconci
     by_name = {g["name"]: g for g in tourn["_all_golfers"]}
     assert by_name["Rory McIlroy"]["probability"] == 1.0
     assert by_name["Matt Fitzpatrick"]["probability"] == 0.0
+
+
+def test_plan_range_play_chunks_contiguity_alignment_and_outcome_scaling():
+    """Chunking splits long Thu-Mon windows on 900s boundaries without gaps and scales by outcomes."""
+    start = datetime(2026, 11, 19, 0, 0, tzinfo=timezone.utc)
+    end_short = datetime(2026, 11, 19, 18, 30, tzinfo=timezone.utc)
+    assert plan_range_play_chunks(end_short, start, outcome_count=20) == []
+    assert plan_range_play_chunks(start, end_short, outcome_count=20) == [(start, end_short)]
+
+    end_mon = datetime(2026, 11, 23, 20, 0, tzinfo=timezone.utc)
+    chunks_20 = plan_range_play_chunks(start, end_mon, outcome_count=20)
+    assert len(chunks_20) == 5  # 24h chunks across 116h Thu-Mon
+    assert chunks_20[0][0] == start
+    assert chunks_20[-1][1] == end_mon
+    for idx, (c_start, c_end) in enumerate(chunks_20):
+        assert c_start <= c_end
+        if idx > 0:
+            assert int(c_start.timestamp()) % 900 == 0
+            assert chunks_20[idx - 1][1] + timedelta(microseconds=1) == c_start
+
+    # 40 drawn outcomes (2 sources) -> 12h chunks; 80+ outcomes -> clamped at 6h min
+    chunks_40 = plan_range_play_chunks(start, end_mon, outcome_count=40)
+    assert len(chunks_40) == 10
+    assert (chunks_40[1][0] - chunks_40[0][0]) == timedelta(hours=12)
+
+    chunks_80 = plan_range_play_chunks(start, end_mon, outcome_count=80)
+    assert (chunks_80[1][0] - chunks_80[0][0]) == timedelta(hours=6)
+
+
+def test_is_range_play_cleanly_settled_guards_partial_multi_market_and_wrong_winner():
+    """Early-stop requires every drawn market group to show settled winner >=0.99 and losers <=0.01."""
+    end_day = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
+    mon_ts = datetime(2026, 11, 23, 20, 0, tzinfo=timezone.utc)
+    sun_ts = datetime(2026, 11, 21, 23, 45, tzinfo=timezone.utc)
+
+    clean = {1: (mon_ts, 1.0), 2: (mon_ts, 0.0), 3: (mon_ts, 0.005)}
+    assert golf_route._is_range_play_cleanly_settled(clean, [[1, 2, 3]], end_day, {1}) is True
+
+    # Before end_day cannot stop early
+    assert golf_route._is_range_play_cleanly_settled({1: (sun_ts, 1.0), 2: (sun_ts, 0.0)}, [[1, 2]], end_day, {1}) is False
+
+    # Partial settlement (e.g. another contender still 0.471) cannot stop early
+    partial = {1: (mon_ts, 1.0), 2: (mon_ts, 0.471)}
+    assert golf_route._is_range_play_cleanly_settled(partial, [[1, 2]], end_day, {1}) is False
+
+    # Conflicting reconciled winner_id must not stop early
+    assert golf_route._is_range_play_cleanly_settled(clean, [[1, 2, 3]], end_day, {2}) is False
+
+    # Two drawn markets: both must be settled
+    two_mkts = {1: (mon_ts, 1.0), 2: (mon_ts, 0.0), 11: (mon_ts, 0.65), 12: (mon_ts, 0.35)}
+    assert golf_route._is_range_play_cleanly_settled(two_mkts, [[1, 2], [11, 12]], end_day, {1, 11}) is False
+
 
 
 

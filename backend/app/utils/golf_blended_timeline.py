@@ -59,6 +59,10 @@ GOLF_TIMELINE_COALESCE_WAIT_S = 8.0
 GOLF_TIMELINE_MAX_SQL_ROWS = 350_000
 GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT = 45
 GOLF_TIMELINE_PROBE_BUCKET_CHUNK = 192
+GOLF_TIMELINE_RANGE_PLAY_TARGET_ROWS_PER_CHUNK = 2_000
+GOLF_TIMELINE_RANGE_PLAY_MAX_CHUNK_HOURS = 24
+GOLF_TIMELINE_RANGE_PLAY_MIN_CHUNK_HOURS = 6
+GOLF_TIMELINE_PRE_RANGE_MAX_DAYS = 7
 GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT = 6
 GOLF_TIMELINE_FINISHED_ANCHOR_COUNT = 10
 
@@ -636,6 +640,49 @@ def plan_probe_eval_times(
                 play_set.add(e_at)
 
     return sorted(pre_set), sorted(play_set)
+
+
+def plan_range_play_chunks(
+    range_start: datetime,
+    range_end: datetime,
+    *,
+    outcome_count: int,
+    step_seconds: int = GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
+    target_rows: int = GOLF_TIMELINE_RANGE_PLAY_TARGET_ROWS_PER_CHUNK,
+    min_hours: int = GOLF_TIMELINE_RANGE_PLAY_MIN_CHUNK_HOURS,
+    max_hours: int = GOLF_TIMELINE_RANGE_PLAY_MAX_CHUNK_HOURS,
+) -> list[tuple[datetime, datetime]]:
+    """Split ``[range_start, range_end]`` into bucket-aligned sub-windows.
+
+    Keeps each PostgreSQL ``_TIMELINE_RANGE_PLAY_SQL`` execution well below
+    ``GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS`` while preventing bucket splits
+    across chunk boundaries.
+    """
+    cur = _ensure_utc(range_start)
+    end_utc = _ensure_utc(range_end)
+    if cur > end_utc:
+        return []
+
+    step_s = max(60, int(step_seconds))
+    buckets_per_hour = max(1, 3600 // step_s)
+    eff_outcomes = max(1, int(outcome_count))
+    raw_hours = max(1, int(target_rows)) // max(1, eff_outcomes * buckets_per_hour)
+    chunk_hours = max(int(min_hours), min(int(max_hours), raw_hours))
+
+    base_bk = (int(cur.timestamp()) // step_s) * step_s
+    chunk_span_s = chunk_hours * 3600
+    next_ts = base_bk + chunk_span_s
+
+    chunks: list[tuple[datetime, datetime]] = []
+    while cur <= end_utc:
+        boundary_dt = datetime.fromtimestamp(next_ts, tz=timezone.utc)
+        if boundary_dt > end_utc:
+            chunks.append((cur, end_utc))
+            break
+        chunks.append((cur, boundary_dt - timedelta(microseconds=1)))
+        cur = boundary_dt
+        next_ts += chunk_span_s
+    return chunks
 
 
 def pick_anchor_eval_times(
