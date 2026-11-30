@@ -3515,8 +3515,9 @@ def _make_dg_field_market(
     *,
     source: str = "datagolf",
     commence_time: datetime | None = None,
+    total_players: int = 30,
 ):
-    names = [
+    core = [
         "Rory McIlroy",
         "Cameron Young",
         "Scottie Scheffler",
@@ -3526,7 +3527,11 @@ def _make_dg_field_market(
         "Xander Schauffele",
         "Bryson DeChambeau",
         "Matt Fitzpatrick",
-        *[f"Tour Entrant {i:02d}" for i in range(1, 22)],
+    ]
+    extra = max(0, total_players - len(core))
+    names = [
+        *core,
+        *[f"Tour Entrant {i:02d}" for i in range(1, extra + 1)],
     ]
     outs = [_outcome(name, 1.0 / len(names)) for name in names]
     ext = f"{source}:pga:14:win" if source == "datagolf" else f"{source}-MASTERS-26"
@@ -3823,6 +3828,353 @@ async def test_route_end_cap_uses_active_markets_not_withheld_or_yesno_b18(monke
         assert "2026-04-14T17:15" in stamps
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_filter_datagolf_sunday_collapse_confirmation_and_boundary_guards():
+    """PR #14026 Fable CHANGES + mutant killers for filter_datagolf_pre_tournament_overwrites."""
+    from app.utils.golf_blended_timeline import filter_datagolf_pre_tournament_overwrites
+
+    commence = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+    mkt, by_name = _make_dg_field_market(
+        9850, source="datagolf", commence_time=commence, total_players=56
+    )
+    pre_dist = {
+        "Scottie Scheffler": 0.14,
+        "Rory McIlroy": 0.08,
+        "Jon Rahm": 0.07,
+        "Xander Schauffele": 0.05,
+        "Bryson DeChambeau": 0.05,
+        "Tour Entrant 01": 0.002,
+        "Tour Entrant 02": 0.002,
+        "Tour Entrant 03": 0.002,
+        "Tour Entrant 04": 0.002,
+    }
+
+    # 1. Fable's 8-batch 56-player Sunday collapse:
+    #    60% leader (top3=0.83) -> gap -> 8x 15m bunched ~16% (top3=0.40) -> 45% surge.
+    bunched = {
+        "Rory McIlroy": 0.16,
+        "Scottie Scheffler": 0.13,
+        "Jon Rahm": 0.11,
+        "Xander Schauffele": 0.05,
+        "Sam Burns": 0.05,
+    }
+    collapse_snaps = [
+        *_dg_batch(by_name, datetime(2026, 4, 8, 12, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 18, 0, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.60, "Scottie Scheffler": 0.15, "Jon Rahm": 0.08},
+        ),
+    ]
+    for step in range(8):
+        collapse_snaps.extend(
+            _dg_batch(
+                by_name,
+                datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc) + timedelta(minutes=15 * step),
+                bunched,
+            )
+        )
+    surge_ts = datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc)
+    collapse_snaps.extend(
+        _dg_batch(
+            by_name,
+            surge_ts,
+            {"Scottie Scheffler": 0.45, "Rory McIlroy": 0.14, "Jon Rahm": 0.11},
+        )
+    )
+    kept_collapse = filter_datagolf_pre_tournament_overwrites(
+        [mkt], collapse_snaps, commence_time=commence
+    )
+    kept_collapse_times = sorted({s.captured_at for s in kept_collapse})
+    assert len(kept_collapse_times) == 11  # pre + 60% + all 8 bunched + 45% surge
+    assert surge_ts in kept_collapse_times
+
+    # 2. Fable's single 21:30Z bunched batch (~19%) followed in 15m by a DIFFERENT player surging to 45%
+    #    must be preserved; contrast with a 2m #7935 saw-tooth snapback that reverts to pre-collapse.
+    single_collapse_snaps = [
+        *_dg_batch(by_name, datetime(2026, 4, 8, 12, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 21, 15, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.60, "Scottie Scheffler": 0.18, "Jon Rahm": 0.05},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 21, 30, tzinfo=timezone.utc),
+            {
+                "Rory McIlroy": 0.19,
+                "Xander Schauffele": 0.12,
+                "Sam Burns": 0.10,
+                "Justin Rose": 0.05,
+                "Cameron Young": 0.05,
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 21, 45, tzinfo=timezone.utc),
+            {
+                "Xander Schauffele": 0.45,
+                "Rory McIlroy": 0.16,
+                "Sam Burns": 0.10,
+                "Justin Rose": 0.05,
+                "Cameron Young": 0.05,
+            },
+        ),
+    ]
+    kept_single = filter_datagolf_pre_tournament_overwrites(
+        [mkt], single_collapse_snaps, commence_time=commence
+    )
+    assert datetime(2026, 4, 12, 21, 30, tzinfo=timezone.utc) in {s.captured_at for s in kept_single}
+
+    snapback_snaps = [
+        *_dg_batch(by_name, datetime(2026, 4, 8, 12, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 21, 15, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.60, "Scottie Scheffler": 0.18, "Jon Rahm": 0.05},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 21, 20, tzinfo=timezone.utc),
+            pre_dist,
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 21, 25, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.61, "Scottie Scheffler": 0.17, "Jon Rahm": 0.05},
+        ),
+    ]
+    kept_snapback = filter_datagolf_pre_tournament_overwrites(
+        [mkt], snapback_snaps, commence_time=commence
+    )
+    assert datetime(2026, 4, 12, 21, 20, tzinfo=timezone.utc) not in {
+        s.captured_at for s in kept_snapback
+    }
+
+    # 3. Fable's late-Sunday 62% -> 80% surge while 4 longshots (<0.5% pre-tee) drop back to 0.2%:
+    #    must NOT trigger Condition B.
+    surge80_ts = datetime(2026, 4, 12, 22, 15, tzinfo=timezone.utc)
+    late_surge_snaps = [
+        *_dg_batch(by_name, datetime(2026, 4, 8, 12, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 21, 30, tzinfo=timezone.utc),
+            {
+                "Rory McIlroy": 0.62,
+                "Scottie Scheffler": 0.12,
+                "Jon Rahm": 0.08,
+                "Tour Entrant 01": 0.02,
+                "Tour Entrant 02": 0.02,
+                "Tour Entrant 03": 0.02,
+                "Tour Entrant 04": 0.02,
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            surge80_ts,
+            {
+                "Rory McIlroy": 0.80,
+                "Scottie Scheffler": 0.08,
+                "Jon Rahm": 0.05,
+                "Tour Entrant 01": 0.002,
+                "Tour Entrant 02": 0.002,
+                "Tour Entrant 03": 0.002,
+                "Tour Entrant 04": 0.002,
+            },
+        ),
+    ]
+    kept_late_surge = filter_datagolf_pre_tournament_overwrites(
+        [mkt], late_surge_snaps, commence_time=commence
+    )
+    assert surge80_ts in {s.captured_at for s in kept_late_surge}
+
+    # 4. Mutant 1 (settlement >=0.90 & Condition B curr_top1=0.52 > 0.45 cap)
+    pre_rich = {
+        "Scottie Scheffler": 0.20,
+        "Jon Rahm": 0.14,
+        "Xander Schauffele": 0.10,
+        "Bryson DeChambeau": 0.08,
+        "Justin Rose": 0.06,
+        "Sam Burns": 0.05,
+        "Rory McIlroy": 0.05,
+    }
+    ts_mid_conc = datetime(2026, 4, 12, 19, 30, tzinfo=timezone.utc)
+    ts_settle_92 = datetime(2026, 4, 12, 22, 45, tzinfo=timezone.utc)
+    guard_b_snaps = [
+        *_dg_batch(by_name, datetime(2026, 4, 8, 12, 0, tzinfo=timezone.utc), pre_rich),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 18, 0, tzinfo=timezone.utc),
+            {
+                "Rory McIlroy": 0.65,
+                "Scottie Scheffler": 0.05,
+                "Jon Rahm": 0.04,
+                "Xander Schauffele": 0.04,
+                "Bryson DeChambeau": 0.04,
+                "Justin Rose": 0.02,
+                "Sam Burns": 0.02,
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            ts_mid_conc,
+            {
+                "Rory McIlroy": 0.52,
+                "Scottie Scheffler": 0.20,
+                "Jon Rahm": 0.14,
+                "Xander Schauffele": 0.02,
+                "Bryson DeChambeau": 0.02,
+                "Justin Rose": 0.02,
+                "Sam Burns": 0.02,
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            ts_settle_92,
+            {
+                "Rory McIlroy": 0.92,
+                "Scottie Scheffler": 0.02,
+                "Jon Rahm": 0.01,
+                "Xander Schauffele": 0.01,
+                "Bryson DeChambeau": 0.01,
+                "Justin Rose": 0.01,
+                "Sam Burns": 0.01,
+            },
+        ),
+    ]
+    kept_guard_b = filter_datagolf_pre_tournament_overwrites(
+        [mkt], guard_b_snaps, commence_time=commence
+    )
+    kept_guard_times = {s.captured_at for s in kept_guard_b}
+    assert ts_mid_conc in kept_guard_times
+    assert ts_settle_92 in kept_guard_times
+
+    # 5. Mutant 3 (Condition A near-boundary drop 0.16 < 0.25 preserved)
+    ts_mod_drop = datetime(2026, 4, 12, 19, 0, tzinfo=timezone.utc)
+    mod_drop_snaps = [
+        *_dg_batch(by_name, datetime(2026, 4, 8, 12, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 18, 0, tzinfo=timezone.utc),
+            {
+                "Rory McIlroy": 0.28,
+                "Scottie Scheffler": 0.15,
+                "Jon Rahm": 0.12,  # prev_top3 = 0.55
+                "Xander Schauffele": 0.05,
+                "Bryson DeChambeau": 0.05,  # prev_top5 = 0.65
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            ts_mod_drop,
+            {
+                "Rory McIlroy": 0.22,
+                "Scottie Scheffler": 0.09,
+                "Jon Rahm": 0.08,  # curr_top3 = 0.39 (drop 0.16 < 0.25)
+                "Xander Schauffele": 0.05,
+                "Bryson DeChambeau": 0.05,  # curr_top5 = 0.49 (drop 0.16 < 0.25)
+            },
+        ),
+    ]
+    kept_mod_drop = filter_datagolf_pre_tournament_overwrites(
+        [mkt], mod_drop_snaps, commence_time=commence
+    )
+    assert ts_mod_drop in {s.captured_at for s in kept_mod_drop}
+
+    # 6. Mutant 4 (Condition A near-boundary curr_top1 = 0.30 > 0.25 preserved even with large top3 drop)
+    ts_top1_30 = datetime(2026, 4, 12, 19, 15, tzinfo=timezone.utc)
+    top1_30_snaps = [
+        *_dg_batch(by_name, datetime(2026, 4, 8, 12, 0, tzinfo=timezone.utc), pre_dist),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 18, 0, tzinfo=timezone.utc),
+            {
+                "Rory McIlroy": 0.50,
+                "Scottie Scheffler": 0.16,
+                "Jon Rahm": 0.12,  # prev_top3 = 0.78
+                "Xander Schauffele": 0.04,
+                "Bryson DeChambeau": 0.03,  # prev_top5 = 0.85
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            ts_top1_30,
+            {
+                "Rory McIlroy": 0.30,  # > 0.25 cap
+                "Scottie Scheffler": 0.06,
+                "Jon Rahm": 0.04,  # curr_top3 = 0.40 (drop 0.38 >= 0.25)
+                "Xander Schauffele": 0.03,
+                "Bryson DeChambeau": 0.03,  # curr_top5 = 0.46 (drop 0.39 >= 0.25)
+            },
+        ),
+    ]
+    kept_top1_30 = filter_datagolf_pre_tournament_overwrites(
+        [mkt], top1_30_snaps, commence_time=commence
+    )
+    assert ts_top1_30 in {s.captured_at for s in kept_top1_30}
+
+
+def test_compute_golf_anchor_summaries_filters_datagolf_pre_tournament_overwrites():
+    """PR #14026 Mutant 2 killer: anchor/peak helper directly drops #7935 DataGolf overwrites."""
+    commence = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+    mkt, by_name = _make_dg_field_market(9860, source="datagolf", commence_time=commence)
+    drawn_names = {"Rory McIlroy", "Cameron Young", "Scottie Scheffler"}
+    drawn_ids = [by_name[n].id for n in sorted(drawn_names)]
+
+    snaps = [
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 7, 18, 0, tzinfo=timezone.utc),
+            {
+                "Scottie Scheffler": 0.24,
+                "Jon Rahm": 0.12,
+                "Rory McIlroy": 0.08,
+                "Xander Schauffele": 0.07,
+                "Bryson DeChambeau": 0.06,
+            },
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 11, 21, 15, tzinfo=timezone.utc),
+            {"Rory McIlroy": 0.62, "Cameron Young": 0.20, "Scottie Scheffler": 0.02},
+        ),
+        *_dg_batch(
+            by_name,
+            datetime(2026, 4, 12, 2, 50, tzinfo=timezone.utc),
+            {
+                "Scottie Scheffler": 0.24,
+                "Jon Rahm": 0.12,
+                "Rory McIlroy": 0.08,
+                "Xander Schauffele": 0.07,
+                "Bryson DeChambeau": 0.06,
+            },
+        ),
+    ]
+    drawn_set = set(drawn_ids)
+    drawn_snaps = [s for s in snaps if s.outcome_id in drawn_set]
+    rest_snaps = [s for s in snaps if s.outcome_id not in drawn_set]
+
+    peaks: dict[str, float] = {}
+    summaries = golf_route.compute_golf_anchor_summaries(
+        "masters",
+        [mkt],
+        [
+            datetime(2026, 4, 11, 21, 30, tzinfo=timezone.utc),
+            datetime(2026, 4, 12, 3, 0, tzinfo=timezone.utc),
+        ],
+        drawn_snaps,
+        rest_snaps,
+        drawn_ids,
+        max_reading_age=timedelta(hours=48),
+        peak_probs_out=peaks,
+        peak_floor=commence,
+        commence_time=commence,
+    )
+    assert len(summaries) == 2
+    assert peaks["scottie scheffler"] == pytest.approx(0.02, abs=0.005)
+    assert peaks["rory mcilroy"] == pytest.approx(0.62, abs=0.005)
+
 
 
 

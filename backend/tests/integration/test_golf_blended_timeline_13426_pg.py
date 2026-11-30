@@ -3565,6 +3565,78 @@ async def test_pg_s3_rsm_monday_finish_market_end_two_weeks_later_kills_b6(monke
         assert tl[-1]["outcomes"]["Cameron Young"] == pytest.approx(1.0, abs=1e-4)
 
 
+async def test_pg_fable_56_player_sunday_collapse_preserved_through_route(monkeypatch):
+    """PR #14026 Fable CHANGES (real PG route): 56-player 8-batch Sunday collapse (60% -> 8x 16% -> 45% -> 100%) stays intact."""
+    u = timezone.utc
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as sf:
+        m, oid = _fable_market(
+            9604,
+            99_000,
+            source="datagolf",
+            ext="datagolf:pga:14:win",
+            name="Masters Tournament - Winner",
+            commence=datetime(2026, 4, 9, 12, 0, tzinfo=u),
+            resolution=datetime(2026, 4, 12, 0, 0, tzinfo=u),
+            winner="Scottie Scheffler",
+        )
+        bunched = {
+            "Rory McIlroy": 0.16,
+            "Scottie Scheffler": 0.13,
+            "Jon Rahm": 0.11,
+            "Xander Schauffele": 0.05,
+            "Sam Burns": 0.05,
+        }
+        pts: list[tuple[datetime, dict[str, float]]] = [
+            (
+                datetime(2026, 4, 8, 12, 0, tzinfo=u),
+                {"Scottie Scheffler": 0.14, "Rory McIlroy": 0.08, "Jon Rahm": 0.07},
+            ),
+            (
+                datetime(2026, 4, 12, 18, 0, tzinfo=u),
+                {"Rory McIlroy": 0.60, "Scottie Scheffler": 0.15, "Jon Rahm": 0.08},
+            ),
+        ]
+        for step in range(8):
+            pts.append(
+                (datetime(2026, 4, 12, 20, 0, tzinfo=u) + timedelta(minutes=15 * step), bunched)
+            )
+        pts.append(
+            (
+                datetime(2026, 4, 12, 22, 0, tzinfo=u),
+                {"Scottie Scheffler": 0.45, "Rory McIlroy": 0.14, "Jon Rahm": 0.11},
+            )
+        )
+        pts.append(
+            (
+                datetime(2026, 4, 13, 0, 15, tzinfo=u),
+                {"Scottie Scheffler": 1.0, **{n: 0.0 for n in _FABLE_NAMES if n != "Scottie Scheffler"}},
+            )
+        )
+        rows = []
+        for h, d in pts:
+            rows += _fable_rows(oid, "datagolf_live", h, d)
+        async with sf() as db:
+            db.add(m)
+            await db.flush()
+            await db.execute(FuturesOddsSnapshot.__table__.insert(), rows)
+            await db.commit()
+
+        r = await _call_fable_chart(monkeypatch, sf, "the-masters", _MASTERS_SCHED_2027)
+        assert r.status_code == 200
+        tl = r.json()["timeline"]
+        by_ts = {pt["timestamp"][:16]: pt["outcomes"] for pt in tl}
+        for step in range(8):
+            stamp = (datetime(2026, 4, 12, 20, 0, tzinfo=u) + timedelta(minutes=15 * step)).strftime(
+                "%Y-%m-%dT%H:%M"
+            )
+            assert stamp in by_ts, f"Collapsed Sunday live bucket {stamp} was wrongly dropped"
+            assert by_ts[stamp]["Rory McIlroy"] == pytest.approx(0.16, abs=0.02)
+            assert by_ts[stamp]["Scottie Scheffler"] == pytest.approx(0.13, abs=0.02)
+        assert by_ts["2026-04-12T22:00"]["Scottie Scheffler"] >= 0.42
+        assert tl[-1]["outcomes"]["Scottie Scheffler"] == pytest.approx(1.0, abs=1e-4)
+
+
+
 
 
 

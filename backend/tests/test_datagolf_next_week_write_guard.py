@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -1036,4 +1037,47 @@ def test_pre_tournament_defers_overnight_and_post_last_day_when_owner_key_absent
     assert live_stats["snapshots_written"] == 1
     assert outs_mon[(10, "dg_28237")].current_probability == 0.85
     assert [o for o in live_sess.added if isinstance(o, FuturesOddsSnapshot)] != []
+
+
+def test_pre_tournament_allows_sunday_midday_date_only_before_24h_grace(monkeypatch):
+    """PR #14026 Mutant 5 killer: date-only final day keeps +24h UTC grace through Sunday midday."""
+    # Direct helper check works regardless of wall-clock UTC time of day
+    sun_date_only = datetime(2026, 4, 12, 0, 0, 0, tzinfo=timezone.utc)
+    mkt_stub = SimpleNamespace(resolution_date=sun_date_only)
+    assert datagolf._is_market_past_last_day(mkt_stub, datetime(2026, 4, 12, 16, 0, tzinfo=timezone.utc)) is False
+    assert datagolf._is_market_past_last_day(mkt_stub, datetime(2026, 4, 13, 0, 0, 1, tzinfo=timezone.utc)) is True
+
+    # End-to-end _poll_datagolf_markets write on date-only final day before play begins
+    now = datetime.now(timezone.utc)
+    today_date_only = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    fut_start = now + timedelta(hours=2)
+    sched_today = DataGolfTournament(
+        event_id="14",
+        event_name="Masters Tournament",
+        course="Augusta National",
+        start_date=today_date_only.strftime("%Y-%m-%d"),
+        end_date=today_date_only.strftime("%Y-%m-%d"),
+        status="scheduled",
+        tour="pga",
+    )
+    mkts, outs, snaps = _seed_tour_markets(
+        "pga",
+        "14",
+        "Masters Tournament",
+        commence_time=fut_start,
+        resolution_date=today_date_only,
+    )
+    stats, _sess = _run_markets(
+        monkeypatch,
+        schedules={"pga": [sched_today]},
+        players={"pga": [_win_player(28237, "Rory McIlroy", 0.08)]},
+        infos={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets=mkts,
+        outcomes=outs,
+        snapshots=snaps,
+    )
+    assert stats.get("post_end_pre_tournament_writes_refused", 0) == 0
+    assert stats["snapshots_written"] == 1
+    assert outs[(10, "dg_28237")].current_probability == 0.08
+
 
