@@ -302,6 +302,13 @@ async def request_profile(
     last_pass = "last_pass_ids" in payload
     saved = previous.get("content") if previous is not None else None
     replace_unreadable = False
+    replace_stale = (
+        last_pass
+        and previous is not None
+        and budget.paid_timeout_answer_is_stale(
+            previous, model=model, prompt_sha256=digest
+        )
+    )
     if (
         last_pass
         and market_id == budget.UNREADABLE_ANSWER_MARKET
@@ -314,7 +321,7 @@ async def request_profile(
             replace_unreadable = True
     if (
         previous is not None
-        and not replace_unreadable
+        and not (replace_unreadable or replace_stale)
         and (
             (last_pass and saved is not None)
             or (not last_pass and previous["status"] == "charged")

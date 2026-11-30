@@ -415,7 +415,16 @@ async def test_last_pass_ledger_refuses_to_rebuy_a_saved_answer(
 ):
     mid = 1
     await save_paid_answer(journal, mid, '{"topic":"weather"}')
-    replacement = budget.Reservation(mid, _today(), worker.MODEL, "a" * 64, 1000)
+    await budget.record_left_out(
+        journal.session,
+        market_id=mid,
+        reason="market write statement timed out",
+        launch_id="previous",
+    )
+    original = journal.entries[budget.attempt_identity(mid)].payload
+    replacement = budget.Reservation(
+        mid, _today(), worker.MODEL, original["prompt_sha256"], 1000
+    )
 
     with pytest.raises(exception, match=message):
         await budget.reserve(
@@ -498,6 +507,8 @@ async def test_last_pass_ledger_respects_the_elevated_daily_limit(journal):
 
 async def test_last_pass_leaves_a_non_timeout_omission_in_place(journal, market_block):
     reason = "input changed after a paid call for 1"
+    await save_paid_answer(journal, 1, '{"topic":"weather"}')
+    market_block.titles[1] = "1: Changed fixture"
     await budget.record_left_out(
         journal.session,
         market_id=1,
@@ -509,6 +520,35 @@ async def test_last_pass_leaves_a_non_timeout_omission_in_place(journal, market_
     assert market_block.calls == {2: 1}
     assert result["left_out"] == [{"id": 1, "reason": reason}]
     assert result["new_left_out_count"] == 0
+
+
+async def test_last_pass_replaces_a_stale_paid_timeout_answer_once(
+    journal, market_block
+):
+    mid = 1
+    await save_paid_answer(journal, mid, '{"topic":"weather"}')
+    await budget.record_left_out(
+        journal.session,
+        market_id=mid,
+        reason="market write statement timed out",
+        launch_id="previous",
+    )
+    market_block.titles[mid] = "1: Changed fixture"
+
+    result = await market_block.run(mid, 2, last_pass_ids=[mid])
+    replay = await market_block.run(mid, 2, last_pass_ids=[mid])
+
+    assert result["counts"] == {"written": 1}
+    assert replay["counts"] == {"already_written": 1}
+    assert market_block.calls == {mid: 1}
+    assert result["actual_usd"] == replay["actual_usd"] == 0.0002
+    prior = journal.entries[f"{budget.attempt_identity(mid)}:before-last-pass"].payload
+    assert prior["left_out_reason"] == "market write statement timed out"
+    assert prior["content"] == '{"topic":"weather"}'
+    assert (
+        journal.entries[budget.attempt_identity(mid)].payload["prompt_sha256"]
+        != (prior["prompt_sha256"])
+    )
 
 
 @pytest.mark.parametrize("response", ['{"topic":"weather"}', '{"topic":'])

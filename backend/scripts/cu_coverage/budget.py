@@ -67,6 +67,21 @@ def unanswered_requests(attempt: dict[str, Any] | None) -> int:
     return attempt.get("unanswered_requests", int(attempt["status"] == "abandoned"))
 
 
+def paid_timeout_answer_is_stale(
+    attempt: dict[str, Any], *, model: str, prompt_sha256: str
+) -> bool:
+    return (
+        attempt.get("status") == "left_out"
+        and attempt.get("left_out_reason", "").endswith("timed out")
+        and not attempt.get("last_pass")
+        and not attempt.get("last_pass_left_out")
+        and attempt.get("content") is not None
+        and attempt.get("model") == model
+        and bool(attempt.get("prompt_sha256"))
+        and attempt["prompt_sha256"] != prompt_sha256
+    )
+
+
 async def _load(db: AsyncSession, identity: str) -> DurableEnvelope | None:
     result = await read_snapshot(
         db, identity, expected_version=SCHEMA, max_age_s=JOURNAL_MAX_AGE_SECONDS
@@ -186,12 +201,17 @@ async def reserve(
             raise CoverageBudgetStopped("there is no reconciled provider slot")
         if last_pass:
             previous = old.payload if old is not None else {}
+            replace_saved = replace_unreadable or paid_timeout_answer_is_stale(
+                previous,
+                model=reservation.model,
+                prompt_sha256=reservation.prompt_sha256,
+            )
             if (
                 previous.get("last_pass")
                 or previous.get("last_pass_left_out")
                 or previous.get("status")
                 in {"in_flight", "uncertain", "over_reservation"}
-                or (previous.get("content") is not None and not replace_unreadable)
+                or (previous.get("content") is not None and not replace_saved)
                 or (replace_unreadable and previous.get("content") is None)
             ):
                 raise CoverageBudgetStopped(
