@@ -4,6 +4,8 @@ Categories on the website Search tab open on their biggest markets first
 (derived from already-stored volume, liquidity, cross-source coverage, and
 tier), while demoting short-horizon intraday up-or-down contracts and capping
 repeated market templates to at most two entries in the first ten results.
+
+Note: when Builder E's shared size number from the ranking program lands, Browse should read that instead.
 """
 
 from __future__ import annotations
@@ -12,22 +14,52 @@ import re
 from collections import Counter
 from typing import Any, Callable, Sequence, TypeVar
 
-from app.utils.feed_market_quality import (
-    is_daily_direction_filler,
-    is_intraday_asset_direction,
-)
+from sqlalchemy import and_, or_
+
+from app.utils.feed_market_quality import is_daily_direction_filler
 
 T = TypeVar("T")
 
-# Broader intraday/short-window up-or-down detection for browse ranking so that
-# 15-minute FX, commodity, and crypto contracts never flood Economics slots 1-10
-# regardless of whether their ticker is in feed_market_quality's asset list.
+#: Bounded prefix window within which template diversity / intraday demotion
+#: permutes rows while preserving an exact bijection over all browse pages.
+BROWSE_REORDER_WINDOW = 100
+
+# Single definition of 15-minute / short-horizon up-or-down markets shared
+# between the SQL ORDER BY demotion and the Python browse helper so neither can
+# disagree about which markets move to the end (handles ASCII `-`, en-dash `–`,
+# and em-dash `—` time ranges as well as explicit duration labels).
+_UP_OR_DOWN_LIKE = "%up or down%"
+_SHORT_WINDOW_LIKE_PATTERNS: tuple[str, ...] = (
+    "%15 min%",
+    "%5 min%",
+    "%10 min%",
+    "%30 min%",
+    "%1 min%",
+    "%15m%",
+    "%5m%",
+    "%30m%",
+    "%1 hour%",
+    "%hourly%",
+    "%am-%am%",
+    "%am-%pm%",
+    "%pm-%am%",
+    "%pm-%pm%",
+    "%am\u2013%am%",
+    "%am\u2013%pm%",
+    "%pm\u2013%am%",
+    "%pm\u2013%pm%",
+    "%am\u2014%am%",
+    "%am\u2014%pm%",
+    "%pm\u2014%am%",
+    "%pm\u2014%pm%",
+)
 _UP_OR_DOWN_RE = re.compile(r"\bup\s+or\s+down\b", re.IGNORECASE)
-_SHORT_WINDOW_RE = re.compile(
-    r"(\b\d+\s*(?:min(?:ute)?s?|m|hr|hour)\b"
-    r"|\bhourly\b"
-    r"|\b\d{1,2}:\d{2}\s*(?:am|pm)\s*[-–—]\s*\d{1,2}:\d{2}\s*(?:am|pm)\b)",
-    re.IGNORECASE,
+_SHORT_WINDOW_LIKE_REGEXES: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(
+        ".*".join(re.escape(part) for part in pattern.split("%")),
+        re.IGNORECASE | re.DOTALL,
+    )
+    for pattern in _SHORT_WINDOW_LIKE_PATTERNS
 )
 
 _NAMED_TEMPLATES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -77,13 +109,22 @@ _NUMBER_RE = re.compile(r"\$?\d+(?:[.,:/-]\d+)*%?")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
+def browse_intraday_sql_condition(name_column: Any):
+    """Return the SQLAlchemy filter matching intraday / 15-minute up-or-down titles."""
+    return and_(
+        name_column.ilike(_UP_OR_DOWN_LIKE),
+        or_(*(name_column.ilike(pattern) for pattern in _SHORT_WINDOW_LIKE_PATTERNS)),
+    )
+
+
 def is_browse_intraday_up_or_down(name: str | None) -> bool:
-    """Return True if *name* is an intraday / 15-minute up-or-down market."""
+    """Return True if *name* matches the shared intraday / 15-minute up-or-down rule."""
     if not name:
         return False
-    if is_intraday_asset_direction(name):
-        return True
-    return bool(_UP_OR_DOWN_RE.search(name) and _SHORT_WINDOW_RE.search(name))
+    lower = name.lower()
+    if "up or down" not in lower:
+        return False
+    return any(regex.search(lower) for regex in _SHORT_WINDOW_LIKE_REGEXES)
 
 
 def _normalize_token(text: str) -> str:
@@ -135,23 +176,23 @@ def browse_template_key(market: Any) -> str:
     return f"tpl:name:{skeleton}"
 
 
-def apply_browse_first_ten_cap(
+def reorder_browse_window(
     markets: Sequence[T],
     *,
-    limit: int,
     cap: int = 2,
     head_size: int = 10,
     is_intraday: Callable[[T], bool] | None = None,
     template_key: Callable[[T], str] = browse_template_key,
 ) -> list[T]:
-    """Enforce template diversity and intraday demotion on page 1 without shrinking output.
+    """Permute *markets* for template diversity & intraday demotion without dropping items.
 
     * Preserves relative biggest-first order inside every bucket.
     * Demotes intraday up-or-down contracts behind all primary markets.
     * Fills the first *head_size* (10) slots with at most *cap* (2) items per template.
-    * Appends deferred primary items and then intraday items so ``len(result) == min(limit, len(markets))``.
+    * Returns a full permutation (``len(result) == len(markets)``) so every page slice
+      over ``[0, BROWSE_REORDER_WINDOW)`` yields every market exactly once.
     """
-    if not markets or limit <= 0:
+    if not markets:
         return []
 
     check_intraday = is_intraday or (lambda m: is_browse_intraday_up_or_down(getattr(m, "name", None)))
@@ -177,5 +218,25 @@ def apply_browse_first_ten_cap(
         else:
             deferred.append(item)
 
-    ordered: list[T] = head + deferred + primary[idx:] + intraday
-    return ordered[:limit]
+    return head + deferred + primary[idx:] + intraday
+
+
+def apply_browse_first_ten_cap(
+    markets: Sequence[T],
+    *,
+    limit: int,
+    cap: int = 2,
+    head_size: int = 10,
+    is_intraday: Callable[[T], bool] | None = None,
+    template_key: Callable[[T], str] = browse_template_key,
+) -> list[T]:
+    """Slice *limit* items from :func:`reorder_browse_window`."""
+    if not markets or limit <= 0:
+        return []
+    return reorder_browse_window(
+        markets,
+        cap=cap,
+        head_size=head_size,
+        is_intraday=is_intraday,
+        template_key=template_key,
+    )[:limit]

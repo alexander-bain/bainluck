@@ -218,7 +218,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
               className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                 sort === "biggest"
                   ? "bg-surface-card text-text-primary border border-surface-border shadow-sm"
-                  : "text-text-muted hover:text-text-primary border border-transparent"
+                  : "text-text-secondary hover:text-text-primary border border-transparent"
               }`}
             >
               Biggest
@@ -230,7 +230,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
               className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
                 sort === "soonest"
                   ? "bg-surface-card text-text-primary border border-surface-border shadow-sm"
-                  : "text-text-muted hover:text-text-primary border border-transparent"
+                  : "text-text-secondary hover:text-text-primary border border-transparent"
               }`}
             >
               Ending soon

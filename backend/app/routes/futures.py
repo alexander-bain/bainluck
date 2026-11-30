@@ -1335,7 +1335,11 @@ async def browse_futures(
     15-minute up-or-down demotion and <=2 markets per template in the first ten
     (Ruling 480: A); `sort=soonest` restores soonest-ending-first order.
     """
-    from app.utils.browse_ranking import apply_browse_first_ten_cap
+    from app.utils.browse_ranking import (
+        BROWSE_REORDER_WINDOW,
+        browse_intraday_sql_condition,
+        reorder_browse_window,
+    )
 
     sort_value = sort if isinstance(sort, str) else None
     sort_mode = "soonest" if (sort_value or "").strip().lower() == "soonest" else "biggest"
@@ -1388,24 +1392,7 @@ async def browse_futures(
             .subquery()
         )
         intraday_demote = case(
-            (
-                and_(
-                    FuturesMarket.name.ilike("%up or down%"),
-                    or_(
-                        FuturesMarket.name.ilike("%15 min%"),
-                        FuturesMarket.name.ilike("%5 min%"),
-                        FuturesMarket.name.ilike("%15m%"),
-                        FuturesMarket.name.ilike("%30 min%"),
-                        FuturesMarket.name.ilike("%1 hour%"),
-                        FuturesMarket.name.ilike("%hourly%"),
-                        FuturesMarket.name.ilike("%pm-%pm%"),
-                        FuturesMarket.name.ilike("%am-%am%"),
-                        FuturesMarket.name.ilike("%am-%pm%"),
-                        FuturesMarket.name.ilike("%pm-%am%"),
-                    ),
-                ),
-                1,
-            ),
+            (browse_intraday_sql_condition(FuturesMarket.name), 1),
             else_=0,
         )
 
@@ -1443,9 +1430,17 @@ async def browse_futures(
                 else_=0.0,
             )
         )
-        # Over-fetch only on offset=0 so template diversity can pick top 10
-        # cleanly without shrinking or changing total.
-        fetch_limit = min(200, max(limit, 100)) if offset == 0 else limit
+        # For offsets overlapping the bounded reorder prefix [0, BROWSE_REORDER_WINDOW),
+        # read from offset 0 through max(BROWSE_REORDER_WINDOW, offset + limit),
+        # apply the full permutation once on that prefix, and slice [offset : offset + limit].
+        # Past BROWSE_REORDER_WINDOW every page continues from the identical SQL order,
+        # so every market appears exactly once across all pages without duplicates or gaps.
+        if offset < BROWSE_REORDER_WINDOW:
+            fetch_limit = max(BROWSE_REORDER_WINDOW, offset + limit)
+            fetch_offset = 0
+        else:
+            fetch_limit = limit
+            fetch_offset = offset
         query = (
             select(FuturesMarket, func.count().over().label("browse_total"))
             .options(selectinload(FuturesMarket.outcomes))
@@ -1463,14 +1458,18 @@ async def browse_futures(
                 FuturesMarket.id.asc(),
             )
             .limit(fetch_limit)
-            .offset(offset)
+            .offset(fetch_offset)
         )
     # `list()` and not a bare Result: an empty page must be falsy here, and it
     # is the empty page that decides whether the fallback below runs.
     rows = list((await db.execute(query)).unique().all())
     markets = [row[0] for row in rows]
-    if sort_mode == "biggest" and offset == 0 and markets:
-        markets = apply_browse_first_ten_cap(markets, limit=limit, cap=2, head_size=10)
+    if sort_mode == "biggest" and offset < BROWSE_REORDER_WINDOW and markets:
+        reordered_head = reorder_browse_window(
+            markets[:BROWSE_REORDER_WINDOW], cap=2, head_size=10
+        )
+        ordered = reordered_head + markets[BROWSE_REORDER_WINDOW:]
+        markets = ordered[offset : offset + limit]
 
     if rows:
         total = int(rows[0][1])
