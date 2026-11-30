@@ -27,22 +27,28 @@ class FakeDB:
         self.rows = list(rows)
         self.added = []
         self.statements = []
+        self.committed = False
 
     async def execute(self, stmt):
         self.statements.append(stmt)
-        sql = str(stmt)
-        if sql.lstrip().upper().startswith("SELECT RANKING_GRADES.ITEM_KEY") and self.rows:
-            # get_size_pairs selects RankingGrade.item_key
-            items = [r.item_key for r in self.rows if r.surface == admin.SURFACE_SIZE_PAIRS]
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: items))
+        params = stmt.compile().params
         rows = list(self.rows)
+        if "surface_1" in params:
+            rows = [r for r in rows if r.surface == params["surface_1"]]
+        if "slate_id_1" in params:
+            rows = [r for r in rows if r.slate_id == params["slate_id_1"]]
+        if "item_key_1" in params:
+            rows = [r for r in rows if r.item_key == params["item_key_1"]]
+        if "lower_1" in params:
+            rows = [r for r in rows if str(r.grader).lower() == str(params["lower_1"]).lower()]
         return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
 
     def add(self, row):
         self.added.append(row)
+        self.rows.append(row)
 
     async def commit(self):
-        pass
+        self.committed = True
 
 
 SAMPLE_DATA = {
@@ -54,22 +60,34 @@ SAMPLE_DATA = {
             "id": "sp-001",
             "index": 1,
             "kind": "game",
-            "a": {"key": "event:1", "title": "Chiefs at Bills", "subtitle": "NFL", "size_score": 88.5},
-            "b": {"key": "event:2", "title": "Mercyhurst at Wagner", "subtitle": "NCAA", "size_score": 12.0},
+            "a": {
+                "key": "event:1",
+                "title": "Chiefs at Bills",
+                "subtitle": "NFL",
+                "meta": {"sport_key": "americanfootball_nfl"},
+                "size_score": 88.5,
+            },
+            "b": {
+                "key": "event:2",
+                "title": "Mercyhurst at Wagner",
+                "subtitle": "International Basketball",
+                "meta": {"sport_key": "basketball_other"},
+                "size_score": 12.0,
+            },
         },
         {
             "id": "sp-002",
             "index": 2,
             "kind": "team",
             "a": {"key": "team:1", "title": "Los Angeles Lakers", "subtitle": "NBA", "size_score": 76.0},
-            "b": {"key": "team:2", "title": "Siena Saints", "subtitle": "NCAA", "size_score": 18.0},
+            "b": {"key": "team:2", "title": "Siena Saints", "subtitle": "NCAA", "size_score": 70.1},
         },
         {
             "id": "sp-003",
             "index": 3,
             "kind": "market",
             "a": {"key": "market:1", "title": "Presidential Winner", "subtitle": "Politics", "size_score": 91.0},
-            "b": {"key": "market:2", "title": "Local City Council", "subtitle": "Politics", "size_score": 9.0},
+            "b": {"key": "market:2", "title": "Local City Council", "subtitle": "Politics", "size_score": 79.0},
         },
     ],
 }
@@ -84,14 +102,17 @@ def wired(monkeypatch, tmp_path):
     return path
 
 
-async def test_size_pairs_response_strips_scores_and_keys(wired):
+async def test_size_pairs_response_strips_scores_keys_and_catchall_intl_label(wired):
     out = await admin.get_size_pairs(_request(), slate="size-pairs-v1", secret=None, db=FakeDB())
     assert out["slate_id"] == "size-pairs-v1"
     assert out["pass_threshold"] == 90
     assert len(out["pairs"]) == 3
     raw = json.dumps(out)
-    for forbidden in ("size_score", "88.5", "12.0", "event:1", "team:2", "market:1"):
+    for forbidden in ("size_score", "88.5", "12.0", "event:1", "team:2", "market:1", "International Basketball"):
         assert forbidden not in raw
+    p1 = out["pairs"][0]
+    subtitles = {p1["left"]["subtitle"], p1["right"]["subtitle"]}
+    assert subtitles == {"NFL", "Basketball"}
 
 
 async def test_size_pairs_resumes_skipping_graded_ids_from_header(wired):
@@ -113,6 +134,7 @@ async def test_size_pairs_resumes_skipping_graded_ids_from_header(wired):
         db=FakeDB(rows=[prior]),
     )
     assert out["graded_ids"] == ["sp-001"]
+    assert out["last_graded_id"] == "sp-001"
 
 
 async def test_post_size_pair_pick_stores_lossless_meaning_and_rejects_repeat(wired):
@@ -154,7 +176,70 @@ async def test_post_size_pair_pick_stores_lossless_meaning_and_rejects_repeat(wi
     assert exc.value.status_code == 409
 
 
-async def test_get_size_pair_picks_scores_agreement_and_pass_threshold(wired):
+async def test_undo_last_size_pair_pick_soft_retracts_only_latest_and_allows_repick(wired):
+    t1 = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 11, 30, 12, 1, tzinfo=timezone.utc)
+    r1 = RankingGrade(
+        id=1,
+        slate_id="size-pairs-v1",
+        surface=admin.SURFACE_SIZE_PAIRS,
+        grader="Alex",
+        expert=True,
+        position=1,
+        item_key="size-pair:sp-001",
+        grade=admin._SIZE_PAIR_TO_DB_GRADE["a"],
+        graded_at=t1,
+    )
+    r2 = RankingGrade(
+        id=2,
+        slate_id="size-pairs-v1",
+        surface=admin.SURFACE_SIZE_PAIRS,
+        grader="Alex",
+        expert=True,
+        position=2,
+        item_key="size-pair:sp-002",
+        grade=admin._SIZE_PAIR_TO_DB_GRADE["b"],
+        graded_at=t2,
+    )
+    db = FakeDB(rows=[r1, r2])
+
+    with pytest.raises(HTTPException) as exc:
+        await admin.undo_last_size_pair_pick(
+            admin.SizePairUndoIn(slate_id="size-pairs-v1", pair_id="sp-001", grader="Alex"),
+            _request(),
+            secret=None,
+            db=db,
+        )
+    assert exc.value.status_code == 409
+
+    res = await admin.undo_last_size_pair_pick(
+        admin.SizePairUndoIn(slate_id="size-pairs-v1", pair_id="sp-002", grader="Alex"),
+        _request(),
+        secret=None,
+        db=db,
+    )
+    assert res == {"status": "undone", "pair_id": "sp-002"}
+    assert r2.surface == admin.SURFACE_SIZE_PAIRS_UNDONE
+
+    deck_after = await admin.get_size_pairs(
+        _request(grader="Alex"), slate="size-pairs-v1", secret=None, db=db
+    )
+    assert deck_after["graded_ids"] == ["sp-001"]
+    assert deck_after["last_graded_id"] == "sp-001"
+
+    repick = await admin.post_size_pair_pick(
+        admin.SizePairPickIn(slate_id="size-pairs-v1", pair_id="sp-002", grader="Alex", choice="same"),
+        _request(),
+        secret=None,
+        db=db,
+    )
+    assert repick == {"status": "ok", "pair_id": "sp-002"}
+
+
+async def test_get_size_pair_picks_same_tolerance_disagreements_and_grader_filter(wired):
+    # sp-001: 88.5 vs 12.0 -> "a" agrees
+    # sp-002: 76.0 vs 70.1 (gap 5.9 <= 10.0) -> "same" AGREES and counts in same_count
+    # sp-003: 91.0 vs 79.0 (gap 12.0 > 10.0) -> "same" DISAGREES and counts in same_count + disagreements
     r1 = RankingGrade(
         id=1,
         slate_id="size-pairs-v1",
@@ -174,26 +259,61 @@ async def test_get_size_pair_picks_scores_agreement_and_pass_threshold(wired):
         expert=True,
         position=2,
         item_key="size-pair:sp-002",
-        grade=admin._SIZE_PAIR_TO_DB_GRADE["b"],  # disagrees: a > b
+        grade=admin._SIZE_PAIR_TO_DB_GRADE["same"],
+        graded_at=datetime.now(timezone.utc),
+    )
+    r3 = RankingGrade(
+        id=3,
+        slate_id="size-pairs-v1",
+        surface=admin.SURFACE_SIZE_PAIRS,
+        grader="Alex",
+        expert=True,
+        position=3,
+        item_key="size-pair:sp-003",
+        grade=admin._SIZE_PAIR_TO_DB_GRADE["same"],
+        graded_at=datetime.now(timezone.utc),
+    )
+    other = RankingGrade(
+        id=4,
+        slate_id="size-pairs-v1",
+        surface=admin.SURFACE_SIZE_PAIRS,
+        grader="Other",
+        expert=True,
+        position=1,
+        item_key="size-pair:sp-001",
+        grade=admin._SIZE_PAIR_TO_DB_GRADE["b"],
         graded_at=datetime.now(timezone.utc),
     )
     out = await admin.get_size_pair_picks(
         _request(),
         slate_id="size-pairs-v1",
+        grader="alex",
         days=30,
         secret=None,
-        db=FakeDB(rows=[r1, r2]),
+        db=FakeDB(rows=[r1, r2, r3, other]),
     )
-    assert out["summary"]["graded_count"] == 2
-    assert out["summary"]["agree_count"] == 1
+    assert out["summary"]["graded_count"] == 3
+    assert out["summary"]["agree_count"] == 2
     assert out["summary"]["disagree_count"] == 1
+    assert out["summary"]["same_count"] == 2
     assert out["summary"]["passes"] is False
-    assert out["summary"]["by_grader"]["Alex"]["agree_count"] == 1
+    assert out["summary"]["by_grader"]["Alex"]["same_count"] == 2
+    assert len(out["disagreements"]) == 1
+    d = out["disagreements"][0]
+    assert d["pair_id"] == "sp-003"
+    assert d["picked_title"] == "About the same"
+    assert d["expected_title"] == "Presidential Winner"
+    assert d["score_gap"] == 12.0
+
+    # Exact tolerance edges around SIZE_PAIR_SAME_TOLERANCE (10.0)
+    assert admin._score_size_pair_pick("same", 50.0, 40.0)[1] is True
+    assert admin._score_size_pair_pick("same", 50.0, 39.9)[1] is False
 
 
 def test_get_grades_excludes_surface_size_pairs():
     src = inspect.getsource(admin.get_grades)
     assert "RankingGrade.surface != SURFACE_SIZE_PAIRS" in src
+    assert "RankingGrade.surface != SURFACE_SIZE_PAIRS_UNDONE" in src
 
 
 def test_frozen_size_pairs_v1_dataset_invariants():

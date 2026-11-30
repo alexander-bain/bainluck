@@ -37,7 +37,43 @@ export interface SizePairsDeck {
   pass_threshold: number;
   total_pairs: number;
   graded_ids?: string[];
+  last_graded_id?: string | null;
   pairs: SizePairEntry[];
+}
+
+export interface SizePairPickResult {
+  pair_id: string;
+  index: number;
+  kind: string;
+  grader: string;
+  pick: string;
+  expected: string;
+  picked_title: string;
+  expected_title: string;
+  agrees: boolean;
+  a_title: string;
+  b_title: string;
+  a_score: number;
+  b_score: number;
+  score_gap: number;
+}
+
+export interface SizePairsResultsSummary {
+  graded_count: number;
+  agree_count: number;
+  disagree_count: number;
+  same_count: number;
+  agreement_pct: number;
+  passes: boolean;
+}
+
+export interface SizePairsResultsResponse {
+  slate_id: string;
+  total_pairs: number;
+  pass_threshold: number;
+  same_tolerance?: number;
+  disagreements: SizePairPickResult[];
+  summary: SizePairsResultsSummary;
 }
 
 const SLATE_REF = /^[A-Za-z0-9-]{1,64}$/;
@@ -50,6 +86,11 @@ export function sizePairsSlateFromSearch(search: string): string | null {
 export function sizePairsPath(slate: string | null = null): string {
   if (!slate) return "/api/admin/ranking/size-pairs";
   return `/api/admin/ranking/size-pairs?${new URLSearchParams({ slate }).toString()}`;
+}
+
+export function sizePairsPicksPath(slateId: string, grader: string): string {
+  const params = new URLSearchParams({ slate_id: slateId, grader });
+  return `/api/admin/ranking/size-pairs-picks?${params.toString()}`;
 }
 
 export function sizePairsInit(grader: string | null): RequestInit | undefined {

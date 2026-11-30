@@ -17,10 +17,12 @@ import {
   sizePairKindLabel,
   sizePairsInit,
   sizePairsPath,
+  sizePairsPicksPath,
   sizePairsSlateFromSearch,
   type SizePairChoice,
   type SizePairSide,
   type SizePairsDeck,
+  type SizePairsResultsResponse,
 } from "@/lib/ranking/sizePairSession";
 
 const GRADER_KEY = "bainluck_grader_name";
@@ -63,8 +65,12 @@ function SizePairsSession() {
   const [activeGrader, setActiveGrader] = useState("");
   const [editingGrader, setEditingGrader] = useState(false);
   const [completedIds, setCompletedIds] = useState<Set<string>>(() => new Set());
+  const [lastPickedId, setLastPickedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [results, setResults] = useState<SizePairsResultsResponse | null>(null);
+  const [resultsLoading, setResultsLoading] = useState(false);
+  const [resultsError, setResultsError] = useState<string | null>(null);
 
   useEffect(() => {
     setSlateParam(sizePairsSlateFromSearch(window.location.search));
@@ -89,6 +95,8 @@ function SizePairsSession() {
         if (cancelled) return;
         setDeck(d);
         setCompletedIds(new Set(d.graded_ids ?? []));
+        setLastPickedId(d.last_graded_id ?? null);
+        setResults(null);
         setError(null);
       })
       .catch((e: unknown) => {
@@ -110,6 +118,30 @@ function SizePairsSession() {
 
   const currentPair = deck && currentIdx < deck.pairs.length ? deck.pairs[currentIdx] : null;
   const completedCount = deck ? deck.pairs.filter((p) => completedIds.has(p.id)).length : 0;
+  const allDone = Boolean(deck && deck.pairs.length > 0 && completedCount >= deck.pairs.length);
+
+  useEffect(() => {
+    const cleanGrader = normalizeGraderName(activeGrader);
+    if (!deck || !allDone || !cleanGrader) return;
+    let cancelled = false;
+    setResultsLoading(true);
+    setResultsError(null);
+    adminFetchJSON<SizePairsResultsResponse>(sizePairsPicksPath(deck.slate_id, cleanGrader), secret)
+      .then((res) => {
+        if (cancelled) return;
+        setResults(res);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setResultsError(e instanceof Error ? e.message : "Could not load your final score.");
+      })
+      .finally(() => {
+        if (!cancelled) setResultsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deck, allDone, activeGrader, secret]);
 
   const confirmGraderName = () => {
     const clean = normalizeGraderName(graderInput);
@@ -156,6 +188,7 @@ function SizePairsSession() {
       );
       if (res.status === 409) {
         setCompletedIds((prev) => new Set(prev).add(currentPair.id));
+        setLastPickedId(currentPair.id);
         setStatusMessage("Already recorded earlier — moved to the next pair.");
         return;
       }
@@ -164,6 +197,7 @@ function SizePairsSession() {
         return;
       }
       setCompletedIds((prev) => new Set(prev).add(currentPair.id));
+      setLastPickedId(currentPair.id);
     } catch {
       setError("Not saved: the network dropped. Try again.");
     } finally {
@@ -171,8 +205,48 @@ function SizePairsSession() {
     }
   };
 
+  const undoLast = async () => {
+    const cleanGrader = normalizeGraderName(activeGrader || graderInput);
+    if (!deck || !lastPickedId || !cleanGrader || saving) return;
+    const targetId = lastPickedId;
+    setSaving(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const res = await adminFetch("/api/admin/ranking/size-pairs-picks/undo", secret, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slate_id: deck.slate_id,
+          pair_id: targetId,
+          grader: cleanGrader,
+        }),
+      });
+      if (!res.ok) {
+        setError(`Could not undo (${res.status}): ${(await res.text()).slice(0, 200)}`);
+        return;
+      }
+      const undonePair = deck.pairs.find((p) => p.id === targetId);
+      setCompletedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+      setLastPickedId(null);
+      setResults(null);
+      setStatusMessage(
+        undonePair ? `Undid Pair ${undonePair.index} — choose again.` : "Undid last pick — choose again.",
+      );
+    } catch {
+      setError("Could not undo: the network dropped. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (saving || !currentPair || editingGrader || !normalizeGraderName(activeGrader)) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
@@ -283,29 +357,128 @@ function SizePairsSession() {
             <SideCard label="Right" side={currentPair.right} />
           </div>
 
-          <div className="sticky bottom-[64px] z-40 mt-4 grid grid-cols-3 gap-2 bg-surface-deep py-2 md:bottom-0 md:gap-3">
-            {SIZE_PAIR_CHOICES.map((c, idx) => (
-              <button
-                key={c}
-                type="button"
-                disabled={!readyToPick}
-                className="rounded-lg border border-surface-border bg-surface-elevated px-2 py-3 text-xs font-semibold text-text-primary transition hover:border-accent-brand disabled:opacity-50 md:px-4 md:text-sm"
-                onClick={() => void pick(c)}
-              >
-                <span className="mr-1 text-text-muted">{idx + 1}. </span>
-                {SIZE_PAIR_CHOICE_LABELS[c]}
-              </button>
-            ))}
+          <div className="sticky bottom-[64px] z-40 mt-4 bg-surface-deep py-2 md:bottom-0">
+            <div className="grid grid-cols-3 gap-2 md:gap-3">
+              {SIZE_PAIR_CHOICES.map((c, idx) => (
+                <button
+                  key={c}
+                  type="button"
+                  disabled={!readyToPick}
+                  className="rounded-lg border border-surface-border bg-surface-elevated px-2 py-3 text-xs font-semibold text-text-primary transition hover:border-accent-brand disabled:opacity-50 md:px-4 md:text-sm"
+                  onClick={() => void pick(c)}
+                >
+                  <span className="mr-1 text-text-muted">{idx + 1}. </span>
+                  {SIZE_PAIR_CHOICE_LABELS[c]}
+                </button>
+              ))}
+            </div>
+            {lastPickedId ? (
+              <div className="mt-2 flex justify-end">
+                <button
+                  type="button"
+                  disabled={saving}
+                  className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-text-secondary transition hover:border-accent-brand hover:text-text-primary disabled:opacity-50"
+                  onClick={() => void undoLast()}
+                >
+                  Undo last pick
+                </button>
+              </div>
+            ) : null}
           </div>
         </div>
       ) : (
-        <div className="mt-6 rounded-xl border border-surface-border bg-surface-card p-6 text-center">
-          <p className="text-base font-semibold text-text-primary">
-            All {totalPairs} pairs graded.
-          </p>
-          <p className="mt-1 text-sm text-text-secondary">
-            Thank you{activeGrader ? `, ${activeGrader}` : ""} — your picks are saved cleanly on the server.
-          </p>
+        <div className="mt-6 space-y-4">
+          <div className="rounded-xl border border-surface-border bg-surface-card p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="text-base font-semibold text-text-primary">
+                  All {totalPairs} pairs graded{activeGrader ? ` · ${activeGrader}` : ""}
+                </p>
+                {results ? (
+                  <p className="mt-1 text-sm text-text-secondary">
+                    <span
+                      className={
+                        results.summary.passes
+                          ? "font-semibold text-accent-brand"
+                          : "font-semibold text-accent-danger"
+                      }
+                    >
+                      {results.summary.passes ? "PASS" : "BELOW BAR"}
+                    </span>{" "}
+                    · Agreed on {results.summary.agree_count} of {results.summary.graded_count} ({results.summary.agreement_pct}% · pass line {results.pass_threshold})
+                  </p>
+                ) : resultsLoading ? (
+                  <p className="mt-1 text-sm text-text-muted animate-pulse">Calculating results…</p>
+                ) : resultsError ? (
+                  <p className="mt-1 text-sm text-text-secondary">{resultsError}</p>
+                ) : null}
+              </div>
+              {lastPickedId ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  className="rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-text-secondary transition hover:border-accent-brand hover:text-text-primary disabled:opacity-50"
+                  onClick={() => void undoLast()}
+                >
+                  Undo last pick
+                </button>
+              ) : null}
+            </div>
+
+            {results ? (
+              <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg border border-surface-border bg-surface-elevated p-2.5">
+                  <div className="text-lg font-semibold text-accent-brand">
+                    {results.summary.agree_count}
+                  </div>
+                  <div className="text-xs text-text-secondary">Agreed</div>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-elevated p-2.5">
+                  <div className="text-lg font-semibold text-accent-danger">
+                    {results.summary.disagree_count}
+                  </div>
+                  <div className="text-xs text-text-secondary">Differed</div>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-elevated p-2.5">
+                  <div className="text-lg font-semibold text-text-primary">
+                    {results.summary.same_count}
+                  </div>
+                  <div className="text-xs text-text-secondary">About the same</div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {results ? (
+            <div className="rounded-xl border border-surface-border bg-surface-card p-5">
+              <h2 className="text-sm font-semibold text-text-primary">
+                Where you and the score differed ({results.disagreements.length})
+              </h2>
+              {results.disagreements.length === 0 ? (
+                <p className="mt-2 text-sm text-text-secondary">Zero disagreements.</p>
+              ) : (
+                <ul className="mt-3 divide-y divide-surface-border">
+                  {results.disagreements.map((d) => (
+                    <li key={d.pair_id} className="py-3 first:pt-0 last:pb-0">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-text-muted">
+                        <span className="font-semibold text-text-primary">
+                          Pair {d.index} · {sizePairKindLabel(d.kind)}
+                        </span>
+                        <span>Gap {d.score_gap.toFixed(1)} pts</span>
+                      </div>
+                      <p className="mt-1 text-sm text-text-primary">
+                        {d.a_title} ({d.a_score.toFixed(1)}) vs {d.b_title} ({d.b_score.toFixed(1)})
+                      </p>
+                      <p className="mt-1 text-xs text-text-secondary">
+                        You picked: <span className="font-semibold text-text-primary">{d.picked_title}</span> · Score picked:{" "}
+                        <span className="font-semibold text-text-primary">{d.expected_title}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
         </div>
       )}
 

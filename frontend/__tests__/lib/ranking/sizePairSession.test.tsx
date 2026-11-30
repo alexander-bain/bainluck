@@ -8,6 +8,7 @@ import {
   sizePairKindLabel,
   sizePairsInit,
   sizePairsPath,
+  sizePairsPicksPath,
   sizePairsSlateFromSearch,
   type SizePairEntry,
 } from "@/lib/ranking/sizePairSession";
@@ -54,6 +55,9 @@ describe("sizePairSession (#11937)", () => {
   it("builds safe slate paths and encoded grader headers", () => {
     expect(sizePairsPath(null)).toBe("/api/admin/ranking/size-pairs");
     expect(sizePairsPath("size-pairs-v1")).toBe("/api/admin/ranking/size-pairs?slate=size-pairs-v1");
+    expect(sizePairsPicksPath("size-pairs-v1", "Alex Bain")).toBe(
+      "/api/admin/ranking/size-pairs-picks?slate_id=size-pairs-v1&grader=Alex+Bain",
+    );
     expect(sizePairsSlateFromSearch("?slate=size-pairs-v1")).toBe("size-pairs-v1");
     expect(sizePairsSlateFromSearch("?slate=../../etc")).toBeNull();
     expect(sizePairsInit("Alex Bain")).toEqual({
@@ -65,7 +69,7 @@ describe("sizePairSession (#11937)", () => {
     expect(sizePairKindLabel("market")).toBe("Market");
   });
 
-  it("page wires required GA4 hooks and uses light-mode design tokens only", () => {
+  it("page wires required GA4 hooks, ignores key repeat, supports undo and unblinded end summary only after 100", () => {
     const pageSrc = fs.readFileSync(
       path.join(__dirname, "../../../app/grade/size-pairs/page.tsx"),
       "utf-8",
@@ -74,6 +78,12 @@ describe("sizePairSession (#11937)", () => {
     expect(pageSrc).toContain("useScrollDepth(");
     expect(pageSrc).toContain("useEngagementTime(");
     expect(pageSrc).toContain("Which of these two is bigger?");
+    expect(pageSrc).toContain("if (e.repeat) return;");
+    expect(pageSrc).toContain("Undo last pick");
+    expect(pageSrc).toContain("/api/admin/ranking/size-pairs-picks/undo");
+    expect(pageSrc).toContain("Where you and the score differed");
+    expect(pageSrc).toContain("About the same");
+    expect(pageSrc).toContain("if (!deck || !allDone || !cleanGrader) return;");
     const withoutComments = pageSrc.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(withoutComments).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(withoutComments).not.toMatch(/\bdark:/);

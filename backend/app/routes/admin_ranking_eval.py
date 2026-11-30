@@ -574,6 +574,7 @@ async def get_grades(
         RankingGrade.surface != SURFACE_PAIR,
         # #11937: 100 frozen size-pair picks live on /size-pairs-picks, never /grades.
         RankingGrade.surface != SURFACE_SIZE_PAIRS,
+        RankingGrade.surface != SURFACE_SIZE_PAIRS_UNDONE,
         # 227-A point 6: a whole-screen look is not a card grade either (/screen-grades).
         RankingGrade.surface != SURFACE_SCREENS,
         RankingGrade.surface != SURFACE_SCREENS_UNDONE,
@@ -1703,10 +1704,12 @@ async def get_pair_picks(
 # ── #11937: 100 frozen blind size-pairs ("which of these two is bigger?") ──
 
 SURFACE_SIZE_PAIRS = "size_pairs"
+SURFACE_SIZE_PAIRS_UNDONE = "size_pairs_undone"
 SIZE_PAIRS_PATH = Path(__file__).resolve().parents[1] / "data" / "size_pairs_v1.json"
 DEFAULT_SIZE_PAIRS_SLATE_ID = "size-pairs-v1"
 SIZE_PAIR_CHOICES = ("left", "right", "same")
 SIZE_PAIR_PASS_THRESHOLD = 90
+SIZE_PAIR_SAME_TOLERANCE = 10.0
 # Lossless 1-to-1 bijection into RankingGrade.grade's CHECK constraint
 # ('shareable', 'interesting', 'neither') so zero migrations are needed.
 _SIZE_PAIR_TO_DB_GRADE: dict[str, str] = {
@@ -1715,6 +1718,29 @@ _SIZE_PAIR_TO_DB_GRADE: dict[str, str] = {
     "b": "neither",
 }
 _DB_TO_SIZE_PAIR_PICK: dict[str, str] = {v: k for k, v in _SIZE_PAIR_TO_DB_GRADE.items()}
+_CATCHALL_SPORT_LABELS: dict[str, str] = {
+    "basketball": "Basketball",
+    "americanfootball": "Football",
+    "icehockey": "Hockey",
+    "baseball": "Baseball",
+    "soccer": "Soccer",
+    "tennis": "Tennis",
+    "golf": "Golf",
+    "mma": "MMA",
+    "boxing": "Boxing",
+    "esports": "Esports",
+    "handball": "Handball",
+    "cricket": "Cricket",
+    "rugby": "Rugby",
+}
+
+
+def _size_ts_key(dt: datetime | None) -> float:
+    if dt is None:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
 
 
 def load_size_pairs(path: Path | None = None) -> dict[str, Any]:
@@ -1732,11 +1758,22 @@ def size_pair_a_on_left(slate_id: str, pair_id: str) -> bool:
     return digest[0] % 2 == 0
 
 
+def _blind_size_subtitle(item: Mapping[str, Any]) -> str:
+    """Catch-all keys (e.g. basketball_other) print only the sport name so mis-tags never bias the pick."""
+    meta = item.get("meta") if isinstance(item.get("meta"), Mapping) else {}
+    signals = item.get("signals") if isinstance(item.get("signals"), Mapping) else {}
+    sport_key = str(signals.get("sport_key") or meta.get("sport_key") or "").strip().lower()
+    if sport_key.endswith("_other"):
+        prefix = sport_key.removesuffix("_other")
+        return _CATCHALL_SPORT_LABELS.get(prefix, prefix.replace("_", " ").title())
+    return str(item.get("subtitle") or "")
+
+
 def _blind_size_item(item: Mapping[str, Any]) -> dict[str, str]:
     """Return only human-readable title/subtitle; never size scores, signals, or keys."""
     return {
         "title": str(item.get("title") or ""),
-        "subtitle": str(item.get("subtitle") or ""),
+        "subtitle": _blind_size_subtitle(item),
     }
 
 
@@ -1763,11 +1800,12 @@ async def get_size_pairs(
         raise HTTPException(status_code=404, detail=f"no size-pairs slate {slate!r}")
 
     graded_ids: list[str] = []
+    last_graded_id: str | None = None
     grader = _active_grader_from_request(request)
     if grader:
         rows = (
             await db.execute(
-                select(RankingGrade.item_key).where(
+                select(RankingGrade).where(
                     RankingGrade.surface == SURFACE_SIZE_PAIRS,
                     RankingGrade.slate_id == slate,
                     func.lower(RankingGrade.grader) == grader.lower(),
@@ -1775,11 +1813,12 @@ async def get_size_pairs(
             )
         ).scalars().all()
         seen_ids: set[str] = set()
-        for ik in rows:
-            pid = str(ik).removeprefix("size-pair:")
+        for r in sorted(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0)):
+            pid = str(r.item_key).removeprefix("size-pair:")
             if pid not in seen_ids:
                 seen_ids.add(pid)
                 graded_ids.append(pid)
+            last_graded_id = pid
 
     blind_pairs: list[dict[str, Any]] = []
     for p in pairs:
@@ -1805,6 +1844,7 @@ async def get_size_pairs(
         "pass_threshold": int(data.get("pass_threshold") or SIZE_PAIR_PASS_THRESHOLD),
         "total_pairs": len(blind_pairs),
         "graded_ids": graded_ids,
+        "last_graded_id": last_graded_id,
         "pairs": blind_pairs,
     }
 
@@ -1814,6 +1854,12 @@ class SizePairPickIn(BaseModel):
     pair_id: str = Field(..., min_length=1, max_length=64)
     grader: str = Field(..., min_length=1, max_length=40)
     choice: str
+
+
+class SizePairUndoIn(BaseModel):
+    slate_id: str = Field(..., min_length=1, max_length=64)
+    pair_id: str = Field(..., min_length=1, max_length=64)
+    grader: str = Field(..., min_length=1, max_length=40)
 
 
 @router.post("/size-pairs-picks")
@@ -1875,10 +1921,69 @@ async def post_size_pair_pick(
     return {"status": "ok", "pair_id": body.pair_id}
 
 
+@router.post("/size-pairs-picks/undo")
+async def undo_last_size_pair_pick(
+    body: SizePairUndoIn,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Soft-retract only the grader's single most recent active size-pair pick."""
+    _check_admin_secret(secret, request=request)
+    grader = " ".join(body.grader.split())
+    if not grader:
+        raise HTTPException(status_code=422, detail="grader needs a name")
+    data = load_size_pairs()
+    pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
+    if not data or data.get("slate_id") != body.slate_id:
+        raise HTTPException(status_code=404, detail=f"no size-pairs slate {body.slate_id!r}")
+    if not any(str(p.get("id")) == body.pair_id for p in pairs):
+        raise HTTPException(status_code=404, detail="no such pair for this slate")
+
+    rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_SIZE_PAIRS,
+                RankingGrade.slate_id == body.slate_id,
+                func.lower(RankingGrade.grader) == grader.lower(),
+            )
+        )
+    ).scalars().all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="no pick to undo")
+    latest = max(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0))
+    if latest.item_key != f"size-pair:{body.pair_id}":
+        raise HTTPException(
+            status_code=409,
+            detail="only the last pick can be undone; earlier picks stand",
+        )
+    latest.surface = SURFACE_SIZE_PAIRS_UNDONE
+    await db.commit()
+    return {"status": "undone", "pair_id": body.pair_id}
+
+
+def _score_size_pair_pick(meaning: str, a_score: float, b_score: float) -> tuple[str, bool, float]:
+    """Score one blind pick: 'same' agrees within SIZE_PAIR_SAME_TOLERANCE points."""
+    gap = round(abs(a_score - b_score), 1)
+    expected = "a" if a_score > b_score else ("b" if b_score > a_score else "same")
+    if meaning == "same":
+        return expected, abs(a_score - b_score) <= SIZE_PAIR_SAME_TOLERANCE, gap
+    return expected, meaning == expected, gap
+
+
+def _pick_label(code: str, a_title: str, b_title: str) -> str:
+    if code == "a":
+        return a_title
+    if code == "b":
+        return b_title
+    return "About the same"
+
+
 @router.get("/size-pairs-picks")
 async def get_size_pair_picks(
     request: Request,
     slate_id: str = Query(DEFAULT_SIZE_PAIRS_SLATE_ID, max_length=64),
+    grader: str | None = Query(None, max_length=40),
     days: int = Query(30, ge=1, le=90),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
@@ -1893,18 +1998,18 @@ async def get_size_pair_picks(
     pairs_by_id = {str(p["id"]): p for p in pairs}
 
     now = datetime.now(timezone.utc)
-    rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_SIZE_PAIRS,
-                RankingGrade.slate_id == slate_id,
-                RankingGrade.graded_at >= now - timedelta(days=days),
-            )
-        )
-    ).scalars().all()
+    stmt = select(RankingGrade).where(
+        RankingGrade.surface == SURFACE_SIZE_PAIRS,
+        RankingGrade.slate_id == slate_id,
+        RankingGrade.graded_at >= now - timedelta(days=days),
+    )
+    clean_grader = " ".join(grader.split()) if grader else ""
+    if clean_grader:
+        stmt = stmt.where(func.lower(RankingGrade.grader) == clean_grader.lower())
+    rows = (await db.execute(stmt)).scalars().all()
 
     first: dict[tuple[str, str], RankingGrade] = {}
-    for r in sorted(rows, key=lambda r: (r.graded_at or datetime.min.replace(tzinfo=timezone.utc), r.id or 0)):
+    for r in sorted(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0)):
         first.setdefault((str(r.grader).lower(), str(r.item_key)), r)
 
     picks_out: list[dict[str, Any]] = []
@@ -1921,10 +2026,11 @@ async def get_size_pair_picks(
         meaning = _DB_TO_SIZE_PAIR_PICK.get(str(r.grade), str(r.grade))
         a_item = pair.get("a") or {}
         b_item = pair.get("b") or {}
+        a_title = str(a_item.get("title") or "")
+        b_title = str(b_item.get("title") or "")
         a_score = float(a_item.get("size_score") or 0.0)
         b_score = float(b_item.get("size_score") or 0.0)
-        expected = "a" if a_score > b_score else ("b" if b_score > a_score else "same")
-        agrees = meaning == expected
+        expected, agrees, score_gap = _score_size_pair_pick(meaning, a_score, b_score)
         if agrees:
             agree_count += 1
         if meaning == "same":
@@ -1958,22 +2064,29 @@ async def get_size_pair_picks(
                 "grader": g_name,
                 "pick": meaning,
                 "expected": expected,
+                "picked_title": _pick_label(meaning, a_title, b_title),
+                "expected_title": _pick_label(expected, a_title, b_title),
                 "agrees": agrees,
-                "a_title": a_item.get("title"),
-                "b_title": b_item.get("title"),
+                "a_title": a_title,
+                "b_title": b_title,
                 "a_score": a_score,
                 "b_score": b_score,
+                "score_gap": score_gap,
                 "graded_at": r.graded_at.isoformat() if r.graded_at else None,
             }
         )
 
     graded_count = len(picks_out)
+    sorted_picks = sorted(picks_out, key=lambda p: (p["index"], p["grader"]))
+    disagreements = [p for p in sorted_picks if not p["agrees"]]
     return {
         "slate_id": slate_id,
         "surface": SURFACE_SIZE_PAIRS,
         "total_pairs": len(pairs),
         "pass_threshold": pass_threshold,
-        "picks": sorted(picks_out, key=lambda p: (p["index"], p["grader"])),
+        "same_tolerance": SIZE_PAIR_SAME_TOLERANCE,
+        "picks": sorted_picks,
+        "disagreements": disagreements,
         "summary": {
             "graded_count": graded_count,
             "agree_count": agree_count,
