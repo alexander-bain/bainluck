@@ -3589,6 +3589,213 @@ async def roundup_feed_items(
     return items
 
 
+def _project_public_set_summary(
+    item: Mapping[str, Any],
+    *,
+    producer: Optional[RoundupProducer] = None,
+) -> Optional[dict[str, Any]]:
+    """Project a Discover bundle card into a lightweight Browse set summary (496: A)."""
+    if not isinstance(item, Mapping) or item.get("type") != "bundle":
+        return None
+    data = item.get("data")
+    if not isinstance(data, Mapping):
+        return None
+    collection_ref = (
+        data.get("collection_ref")
+        if isinstance(data.get("collection_ref"), Mapping)
+        else {}
+    )
+    slug = str(
+        collection_ref.get("slug")
+        or _roundup_item_slug(item)
+        or (producer.slug if producer is not None else "")
+    ).strip()
+    if not slug or not _is_machinery_producer_slug(slug):
+        return None
+    title = str(
+        collection_ref.get("name")
+        or data.get("title")
+        or (producer.name if producer is not None else "")
+    ).strip()
+    if not title:
+        return None
+
+    raw_count = collection_ref.get("collection_count")
+    if not isinstance(raw_count, int) or isinstance(raw_count, bool) or raw_count <= 0:
+        raw_count = data.get("item_count")
+    items_seq = data.get("items")
+    fallback_count = (
+        len(items_seq)
+        if isinstance(items_seq, Sequence) and not isinstance(items_seq, (str, bytes))
+        else 0
+    )
+    market_count = (
+        int(raw_count)
+        if isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count > 0
+        else fallback_count
+    )
+    if market_count <= 0:
+        return None
+
+    roundup = data.get("roundup") if isinstance(data.get("roundup"), Mapping) else {}
+    raw_kicker = roundup.get("kicker") or (producer.kicker if producer is not None else None)
+    kicker = str(raw_kicker).strip() if isinstance(raw_kicker, str) and raw_kicker.strip() else None
+
+    raw_cat = producer.category if producer is not None else data.get("category")
+    category = str(raw_cat).strip().lower() if isinstance(raw_cat, str) and raw_cat.strip() else None
+
+    raw_href = collection_ref.get("href") or f"/collections/{slug}"
+    href = str(raw_href).strip() or f"/collections/{slug}"
+
+    raw_img = data.get("image_url")
+    image_url = str(raw_img).strip() if isinstance(raw_img, str) and raw_img.strip() else None
+    raw_pres = data.get("image_presentation")
+    image_presentation = (
+        str(raw_pres).strip() if isinstance(raw_pres, str) and raw_pres.strip() else None
+    )
+    raw_mono = data.get("image_monogram")
+    image_monogram = copy.deepcopy(raw_mono) if isinstance(raw_mono, Mapping) else None
+
+    return {
+        "slug": slug,
+        "title": title,
+        "kicker": kicker,
+        "category": category,
+        "market_count": market_count,
+        "image_url": image_url,
+        "image_presentation": image_presentation,
+        "image_monogram": image_monogram,
+        "href": href,
+    }
+
+
+async def list_public_sets(
+    db: Any,
+    *,
+    limit: int = 24,
+    now: Optional[float | datetime] = None,
+    budget_seconds: float = 1.5,
+    evaluate_uncached: Optional[bool] = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Return lightweight public ``machinery-*`` set summaries for Browse (496: A).
+
+    Reads warm process-local and batched Redis ``MGET`` copies first (0 DB queries),
+    respecting feature flags, scheduling windows, and clean-empty/retired markers,
+    so Browse never fetches a full Discover feed.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.routes.containers import containers_read_enabled
+    from app.utils.container_machinery import container_machinery_enabled
+    from app.utils.discover_image_policy import apply_discover_image_policy_in_place
+    from app.utils.discover_opening_mix import apply_discover_opening_mix
+
+    if limit <= 0 or not containers_read_enabled() or not container_machinery_enabled():
+        return [], 0
+
+    ensure_optional_roundup_candidates()
+    ts, now_dt = _normalize_roundup_now(now)
+    producers = [
+        p
+        for p in ROUNDUP_PRODUCERS.values()
+        if _is_machinery_producer_slug(p.slug)
+        and getattr(p, "stage", "public") == "public"
+        and (p.enabled is None or p.enabled())
+        and (p.valid_from is None or ts >= p.valid_from)
+        and (p.valid_until is None or ts < p.valid_until)
+    ]
+    if not producers:
+        return [], 0
+
+    prefetched, shared_read_ok = await _prefetch_shared_roundup_entries(producers, db)
+    collected: list[tuple[RoundupProducer, dict[str, Any]]] = []
+    cold_producers: list[RoundupProducer] = []
+    for producer in producers:
+        quiet_meta: dict[str, Any] = {}
+        warm = await _load_last_good_roundup_copy(
+            producer,
+            db,
+            now=now,
+            local_only=False,
+            fail_closed_on_shared_error=False,
+            prefetched_shared=prefetched.get(producer.slug),
+            shared_read_ok=shared_read_ok,
+            quiet_out=quiet_meta,
+        )
+        if warm is not None:
+            fi_warm, _cp_warm, _age_warm, _keep_warm = warm
+            collected.append((producer, fi_warm))
+        elif quiet_meta.get("clean_empty") is True or quiet_meta.get("nothing_to_show") is True:
+            continue
+        else:
+            cold_producers.append(producer)
+
+    should_eval_cold = (
+        bool(evaluate_uncached)
+        if evaluate_uncached is not None
+        else isinstance(db, AsyncSession)
+    )
+    if should_eval_cold and cold_producers and budget_seconds > 0:
+        deadline = time.monotonic() + budget_seconds
+        for producer in cold_producers:
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0.02:
+                break
+            try:
+                fi_cold, cp_cold = await asyncio.wait_for(
+                    evaluate_roundup_producer(
+                        producer,
+                        db,
+                        now=now,
+                        stale_while_revalidate_seconds=ROUNDUP_PAGE_SWR_MAX_AGE_S,
+                        trigger_bg_refresh=False,
+                    ),
+                    timeout=min(remaining_s, ROUNDUP_PRODUCER_TIMEOUT_SECONDS),
+                )
+            except Exception:  # noqa: BLE001 — fail open, never break sets list
+                logger.debug("list_public_sets: cold candidate %s skipped", producer.slug, exc_info=True)
+                continue
+            if fi_cold is not None and cp_cold is not None:
+                collected.append((producer, fi_cold))
+
+    if not collected:
+        return [], 0
+
+    producer_by_slug: dict[str, RoundupProducer] = {}
+    items_for_ordering: list[dict[str, Any]] = []
+    for producer, raw_item in collected:
+        item_copy = copy.deepcopy(raw_item)
+        apply_discover_image_policy_in_place(item_copy)
+        producer_by_slug[producer.slug] = producer
+        items_for_ordering.append(item_copy)
+
+    items_for_ordering.sort(
+        key=lambda it: (
+            -float(it.get("score") or 0.0),
+            str(_roundup_item_slug(it) or ""),
+        )
+    )
+    if len(items_for_ordering) > 1:
+        items_for_ordering = apply_discover_opening_mix(
+            items_for_ordering,
+            now=now_dt,
+            page_window=max(20, len(items_for_ordering)),
+        )
+
+    summaries: list[dict[str, Any]] = []
+    seen_slugs: set[str] = set()
+    for item in items_for_ordering:
+        item_slug = str(_roundup_item_slug(item) or "").strip()
+        prod = producer_by_slug.get(item_slug)
+        summary = _project_public_set_summary(item, producer=prod)
+        if summary is None or summary["slug"] in seen_slugs:
+            continue
+        seen_slugs.add(summary["slug"])
+        summaries.append(summary)
+
+    return summaries[:limit], len(summaries)
+
+
 def roundup_feed_enabled(
     *,
     mode: Optional[str],
