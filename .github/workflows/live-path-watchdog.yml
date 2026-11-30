@@ -2512,6 +2512,10 @@ jobs:
       id: db_13426_golf_blended_timeline_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh golf13426 tests/integration/test_golf_blended_timeline_13426_pg.py
+    - name: "#14002 single-outcome futures history parity and extrema (real Postgres)"
+      id: db_14002_futures_history_single_outcome_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-12612-pg-gates.sh hist14002 tests/integration/test_route_futures_history_single_outcome_14002_pg.py
 
     - name: "#12252 shared tail \u2014 upload this attempt's 55-A retries for the flake sentinel"
       id: db_flaky_retries_upload

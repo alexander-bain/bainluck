@@ -328,7 +328,7 @@ private struct MyStuffLandingBody295A: View {
 
                         Button(action: onOpenDiscover) {
                             Group {
-                                if dynamicTypeSize >= .xxxLarge {
+                                if dynamicTypeSize.isAccessibilitySize {
                                     VStack(alignment: .leading, spacing: 8) {
                                         HStack {
                                             Spacer()
@@ -344,6 +344,7 @@ private struct MyStuffLandingBody295A: View {
                                     HStack(spacing: 8) {
                                         Text("See all on Discover")
                                             .font(.subheadline.weight(.semibold))
+                                            .fixedSize(horizontal: false, vertical: true)
                                         Spacer()
                                         Image(systemName: "arrow.right")
                                             .font(.subheadline.weight(.semibold))
@@ -352,7 +353,7 @@ private struct MyStuffLandingBody295A: View {
                             }
                             .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                             .padding(.horizontal, 16)
-                            .padding(.vertical, dynamicTypeSize >= .xxxLarge ? 14 : 0)
+                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : (dynamicTypeSize >= .xLarge ? 10 : 0))
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                             .overlay(
@@ -368,7 +369,7 @@ private struct MyStuffLandingBody295A: View {
                 } else {
                     Button(action: onOpenDiscover) {
                         Group {
-                            if dynamicTypeSize >= .xxxLarge {
+                            if dynamicTypeSize.isAccessibilitySize {
                                 VStack(alignment: .leading, spacing: 8) {
                                     HStack(spacing: 8) {
                                         Image(systemName: "safari")
@@ -385,6 +386,7 @@ private struct MyStuffLandingBody295A: View {
                                 HStack(spacing: 8) {
                                     Label("See all on Discover", systemImage: "safari")
                                         .font(.subheadline.weight(.semibold))
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 8)
                                     Image(systemName: "arrow.right")
                                         .font(.subheadline.weight(.semibold))
@@ -393,7 +395,7 @@ private struct MyStuffLandingBody295A: View {
                         }
                         .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, dynamicTypeSize >= .xxxLarge ? 14 : 0)
+                        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : (dynamicTypeSize >= .xLarge ? 10 : 0))
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                         .overlay(

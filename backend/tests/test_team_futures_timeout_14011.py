@@ -274,6 +274,172 @@ async def test_slow_200_logs_stage_timings_and_fast_200_does_not(monkeypatch, ca
     slow_sh = [m for m in msgs if m.startswith("shared/team-futures slow")]
     slow_me = [m for m in msgs if m.startswith("me/team-futures slow")]
     assert len(slow_sh) == 1
+    assert "active_stage=none" in slow_sh[0]
     assert "total_ms=1800" in slow_sh[0] and "fk_stmt=1800ms" in slow_sh[0]
     assert len(slow_me) == 1
+    assert "active_stage=none" in slow_me[0]
     assert "total_ms=1800" in slow_me[0] and "fk_stmt=1800ms" in slow_me[0]
+
+
+def test_open_fk_index_snapshot_roundtrip_expiry_and_foreign_filter(monkeypatch):
+    """Compressed open_fk_index payload validates bounds, expiry, zero price leakage, and sport scoping."""
+    now = 1_800_000_000.0
+    snap = sc_mod.OpenFkIndexSnapshot(
+        built_at=now,
+        market_watermark=28_500,
+        outcome_watermark=5_000_000,
+        award_mids=(10, 20),
+        cat_by_mid={101: "basketball", 102: "hockey", 104: "entertainment"},
+        team_outcomes={
+            49: ((1001, 101), (1002, 102), (1003, 103), (1004, 104)),
+            100: ((1005, 101), (1001, 101)),
+        },
+    )
+    encoded = sc_mod.serialize_open_fk_index(snap)
+    assert encoded.startswith(b"z1:")
+    assert b"probability" not in encoded and b"email" not in encoded
+
+    decoded_bytes = sc_mod.deserialize_open_fk_index(encoded, now=now + 60.0)
+    assert decoded_bytes == snap
+    decoded_str = sc_mod.deserialize_open_fk_index(encoded.decode("ascii"), now=now + 60.0)
+    assert decoded_str == snap
+
+    # Expired or corrupt payloads return None
+    assert (
+        sc_mod.deserialize_open_fk_index(
+            encoded, now=now + sc_mod.OPEN_FK_INDEX_L2_TTL_SECONDS + 1.0
+        )
+        is None
+    )
+    assert sc_mod.deserialize_open_fk_index(b"bad-prefix") is None
+    assert sc_mod.deserialize_open_fk_index("z1:not_valid_base64!") is None
+
+    # Excludes known foreign sports while preserving matching, None, and non-sport categories
+    assert snap.outcome_ids_for_teams([49, 100], ["hockey", "baseball"]) == [
+        1001,
+        1003,
+        1004,
+        1005,
+    ]
+
+    # L1 TTL caps cleanly and clears on clear_team_futures_shared_cache
+    monkeypatch.setattr(sc_mod.time, "time", lambda: now + 10.0)
+    sc_mod.write_open_fk_index_l1(777, snap)
+    assert sc_mod.read_open_fk_index_l1(777) == snap
+    sc_mod.clear_team_futures_shared_cache()
+    assert sc_mod.read_open_fk_index_l1(777) is None
+
+
+def test_format_team_futures_stage_timings_emits_allowlisted_path_tokens():
+    """Log formatter includes index/fallback path tokens and skips unknown values."""
+    line = user_route._format_team_futures_stage_timings(
+        {
+            "active_stage": "none",
+            "fk_path": "index",
+            "index_src": "l2",
+            "award_mids_path": "index",
+            "open_fk_index": 4,
+            "fk_stmt": 95,
+            "fk_index_oids": 142,
+        },
+        210,
+    )
+    assert "fk_path=index" in line
+    assert "index_src=l2" in line
+    assert "award_mids_path=index" in line
+    assert "open_fk_index=4ms" in line
+    assert "fk_index_oids=142" in line
+
+    bad = user_route._format_team_futures_stage_timings(
+        {"fk_path": "secret=1", "index_src": "bad", "award_mids_path": "nope"},
+        10,
+    )
+    assert "fk_path=" not in bad and "index_src=" not in bad and "award_mids_path=" not in bad
+
+
+@pytest.mark.asyncio
+async def test_publish_open_fk_index_logs_loudly_and_never_clobbers_state(monkeypatch, caplog):
+    """Index build failures/empties/oversize are logged loudly without clearing main STATE_KEY."""
+    from unittest.mock import patch
+
+    import app.tasks.open_futures_outcomes as ofo_task
+
+    class _FakeRedis:
+        def __init__(self):
+            self.data = {
+                sc_mod.OPEN_FK_INDEX_L2_KEY: b"existing-index",
+                ofo_task.STATE_KEY: '{"kept": true}',
+            }
+
+        def setex(self, k, ttl, v):
+            self.data[k] = v
+
+    class _DummySession:
+        def __init__(self):
+            self.commits = 0
+            self.rollbacks = 0
+
+        async def commit(self):
+            self.commits += 1
+
+        async def rollback(self):
+            self.rollbacks += 1
+
+    caplog.set_level(logging.INFO, logger=ofo_task.logger.name)
+    rc = _FakeRedis()
+    sess = _DummySession()
+
+    # 1) DB build error: loud exception log + keeps prior Redis key and STATE_KEY
+    with patch.object(sc_mod, "build_open_fk_index", side_effect=RuntimeError("db blip")):
+        out_err = await ofo_task._publish_open_fk_index(sess, rc)
+    assert out_err["status"] == "error" and out_err["error"] == "RuntimeError"
+    assert sess.rollbacks == 1
+    assert rc.data[sc_mod.OPEN_FK_INDEX_L2_KEY] == b"existing-index"
+    assert ofo_task.STATE_KEY in rc.data
+    assert any("open_fk_index refresh failed" in r.getMessage() for r in caplog.records)
+
+    # 2) Empty build: loud warning + does not overwrite prior index
+    empty_snap = sc_mod.OpenFkIndexSnapshot(
+        built_at=100.0,
+        market_watermark=1,
+        outcome_watermark=1,
+        award_mids=(),
+        cat_by_mid={},
+        team_outcomes={},
+    )
+    caplog.clear()
+    with patch.object(
+        sc_mod,
+        "build_open_fk_index",
+        return_value=(
+            empty_snap,
+            {"open_markets": 0, "team_markets": 0, "team_outcomes": 0, "teams": 0, "award_markets": 0},
+        ),
+    ):
+        out_empty = await ofo_task._publish_open_fk_index(sess, rc)
+    assert out_empty["status"] == "empty"
+    assert rc.data[sc_mod.OPEN_FK_INDEX_L2_KEY] == b"existing-index"
+    assert any("open_fk_index refresh built nothing" in r.getMessage() for r in caplog.records)
+
+    # 3) Success: publishes compressed z1 payload and logs counts + bytes
+    good_snap = sc_mod.OpenFkIndexSnapshot(
+        built_at=100.0,
+        market_watermark=50,
+        outcome_watermark=500,
+        award_mids=(11,),
+        cat_by_mid={10: "basketball"},
+        team_outcomes={49: ((101, 10),)},
+    )
+    caplog.clear()
+    with patch.object(
+        sc_mod,
+        "build_open_fk_index",
+        return_value=(
+            good_snap,
+            {"open_markets": 1, "team_markets": 1, "team_outcomes": 1, "teams": 1, "award_markets": 1},
+        ),
+    ):
+        out_ok = await ofo_task._publish_open_fk_index(sess, rc)
+    assert out_ok["status"] == "ok" and out_ok["bytes"] > 0
+    assert rc.data[sc_mod.OPEN_FK_INDEX_L2_KEY].startswith(b"z1:")
+    assert any("open_fk_index published:" in r.getMessage() for r in caplog.records)

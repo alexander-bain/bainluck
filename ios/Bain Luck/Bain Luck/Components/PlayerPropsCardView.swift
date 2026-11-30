@@ -333,7 +333,7 @@ struct PlayerPropsCardView: View {
                 if !allPlayerCards.isEmpty {
                     // Team filter — full width. #12578: away first, the page
                     // title's order ("NE vs DET" → All / Patriots / Lions).
-                    if typeSize >= .xxxLarge {
+                    if typeSize >= .xLarge {
                         VStack(spacing: 4) {
                             teamFilterButtons
                         }
@@ -399,13 +399,13 @@ struct PlayerPropsCardView: View {
         } label: {
             Text(label)
                 .font(.subheadline.weight(isActive ? .semibold : .medium))
-                .lineLimit(typeSize >= .xxxLarge ? nil : 1)
-                .minimumScaleFactor(typeSize >= .xxxLarge ? 1.0 : 0.85)
-                .multilineTextAlignment(typeSize >= .xxxLarge ? .center : .leading)
-                .fixedSize(horizontal: false, vertical: typeSize >= .xxxLarge)
+                .lineLimit(typeSize >= .xLarge ? nil : 1)
+                .minimumScaleFactor(typeSize >= .xLarge ? 1.0 : 0.85)
+                .multilineTextAlignment(typeSize >= .xLarge ? .center : .leading)
+                .fixedSize(horizontal: false, vertical: typeSize >= .xLarge)
                 .foregroundStyle(isActive ? .white : .secondary)
                 .padding(.horizontal, 10)
-                .padding(.vertical, typeSize >= .xxxLarge ? 8 : 0)
+                .padding(.vertical, typeSize >= .xLarge ? 8 : 0)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(isActive ? Color.blue : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -470,13 +470,13 @@ struct PlayerPropsCardView: View {
                         color: item.card.color,
                         stat: spokenStat(item))
                 }
-                let ruleRowLayout = typeSize >= .xxxLarge
+                let ruleRowLayout = typeSize >= .xLarge
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                     : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
                 ruleRowLayout {
                     targetRow(item, chosen: target?.index)
                     if item.protectedRule {
-                        participationRuleButton(item, compact: typeSize < .xxxLarge)
+                        participationRuleButton(item, compact: typeSize < .xLarge)
                     }
                 }
             } else {
@@ -689,9 +689,9 @@ struct PlayerPropsCardView: View {
             Label(compact ? "Rule" : PlayerPropsFamily.participationRuleTitle, systemImage: "info.circle")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.blue)
-                .lineLimit(typeSize >= .xxxLarge ? nil : 1)
+                .lineLimit(typeSize >= .xLarge ? nil : 1)
                 .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: typeSize < .xxxLarge, vertical: true)
+                .fixedSize(horizontal: typeSize < .xLarge, vertical: true)
                 .padding(.horizontal, compact ? 6 : 0)
                 .padding(.trailing, compact ? 0 : 12)
                 .frame(minWidth: 44, minHeight: 44, alignment: compact ? .center : .leading)
@@ -909,7 +909,7 @@ struct PlayerPropsCardView: View {
             : []
 
         return VStack(alignment: .leading, spacing: 3) {
-            let unpricedHeaderLayout = typeSize >= .xxxLarge
+            let unpricedHeaderLayout = typeSize >= .xLarge
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 4))
             unpricedHeaderLayout {
@@ -920,15 +920,15 @@ struct PlayerPropsCardView: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
                 if isDone, let final = group.finalValue {
-                    if typeSize < .xxxLarge {
+                    if typeSize < .xLarge {
                         Spacer(minLength: 2)
                     }
                     Text("Final \(Self.formatStatValue(final))")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(typeSize >= .xxxLarge ? nil : 1)
-                        .fixedSize(horizontal: typeSize < .xxxLarge, vertical: typeSize >= .xxxLarge)
+                        .lineLimit(typeSize >= .xLarge ? nil : 1)
+                        .fixedSize(horizontal: typeSize < .xLarge, vertical: typeSize >= .xLarge)
                         .layoutPriority(1)
                 }
             }
@@ -1049,7 +1049,7 @@ struct PlayerPropsCardView: View {
         .frame(height: 8)
 
         return Group {
-            if typeSize >= .xxxLarge {
+            if typeSize >= .xLarge {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         threshold

@@ -114,12 +114,12 @@ struct NativeTournamentDiscoverCard: View {
                         }
                     }
 
-                    let relaxed = dynamicTypeSize >= .xxxLarge || isNarrowTwoColumn
+                    let relaxed = dynamicTypeSize >= .xLarge || isNarrowTwoColumn
                     Text(properTitleCase(data.name))
                         .font(.headline.bold())
                         .foregroundStyle(.white)
                         .lineLimit(relaxed ? nil : 2)
-                        .minimumScaleFactor(dynamicTypeSize >= .xxxLarge ? 0.78 : 1.0)
+                        .minimumScaleFactor(dynamicTypeSize >= .xLarge ? 0.78 : 1.0)
                         .fixedSize(horizontal: false, vertical: true)
 
                     if let leader {
@@ -256,7 +256,7 @@ struct NativeTournamentDiscoverCard: View {
                 Text(context)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .lineLimit((dynamicTypeSize >= .xxxLarge || isNarrowTwoColumn) ? nil : 2)
+                    .lineLimit((dynamicTypeSize >= .xLarge || isNarrowTwoColumn) ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)

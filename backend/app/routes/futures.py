@@ -21,6 +21,10 @@ from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.services import get_db, OddsAPIService
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils import futures_price_screen, movement_pool, probability_to_american
+from app.utils.futures_single_outcome_history import (
+    fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
+    session_is_postgres as _session_is_postgres,
+)
 from app.utils.durable_venue_receipt import log_durable_venue_serve
 from app.utils.event_awards import (
     GRAMMY_TIE_LABEL,
@@ -9097,17 +9101,33 @@ async def get_futures_history(
     # them a 205-outcome row count would answer a different question.
 
     # Fetch snapshots for the initial window
-    snapshot_query = (
-        select(FuturesOddsSnapshot)
-        .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-        .where(
-            FuturesOutcome.market_id == market.id,
-            FuturesOddsSnapshot.captured_at >= cutoff,
+    _single_outcome_target_ts: set[datetime] | None = None
+    _all_field_outcome_ids = [o.id for o in (market.outcomes or ())]
+    if (
+        outcome_id is not None
+        and hours > 168
+        and not full_range
+        and _session_is_postgres(db)
+    ):
+        field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
+            db,
+            target_outcome_id=outcome_id,
+            all_outcome_ids=_all_field_outcome_ids,
+            cutoff=cutoff,
+            hours=hours,
         )
-        .order_by(FuturesOddsSnapshot.captured_at)
-    )
-    result = await db.execute(snapshot_query)
-    field_rows = list(result.scalars().all())
+    else:
+        snapshot_query = (
+            select(FuturesOddsSnapshot)
+            .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+            .where(
+                FuturesOutcome.market_id == market.id,
+                FuturesOddsSnapshot.captured_at >= cutoff,
+            )
+            .order_by(FuturesOddsSnapshot.captured_at)
+        )
+        result = await db.execute(snapshot_query)
+        field_rows = list(result.scalars().all())
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
@@ -9199,7 +9219,12 @@ async def get_futures_history(
         )
 
     charted_ids = set(outcome_ids)
-    snapshots = [r for r in _supported_field if r.outcome_id in charted_ids]
+    snapshots = [
+        r
+        for r in _supported_field
+        if r.outcome_id in charted_ids
+        and (_single_outcome_target_ts is None or r.captured_at in _single_outcome_target_ts)
+    ]
 
     # #7351 — same seam, same rules, as `get_probability_timeline` above: the
     # identity-bound venue history for this market's own contracts, read from
@@ -9316,20 +9341,35 @@ async def get_futures_history(
             and extended_hours > actual_hours
         ):
             extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
-            ext_query = (
-                select(FuturesOddsSnapshot)
-                .join(
-                    FuturesOutcome,
-                    FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+            ext_target_ts: set[datetime] | None = None
+            if (
+                outcome_id is not None
+                and extended_hours > 168
+                and not full_range
+                and _session_is_postgres(db)
+            ):
+                extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
+                    db,
+                    target_outcome_id=outcome_id,
+                    all_outcome_ids=_all_field_outcome_ids,
+                    cutoff=extended_cutoff,
+                    hours=extended_hours,
                 )
-                .where(
-                    FuturesOutcome.market_id == market.id,
-                    FuturesOddsSnapshot.captured_at >= extended_cutoff,
+            else:
+                ext_query = (
+                    select(FuturesOddsSnapshot)
+                    .join(
+                        FuturesOutcome,
+                        FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                    )
+                    .where(
+                        FuturesOutcome.market_id == market.id,
+                        FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at)
                 )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
-            ext_result = await db.execute(ext_query)
-            extended_field = list(ext_result.scalars().all())
+                ext_result = await db.execute(ext_query)
+                extended_field = list(ext_result.scalars().all())
             # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
             # the selection is about to be re-derived and it needs to see every leg
             # this window can honestly draw, not just the ones the narrow window
@@ -9361,7 +9401,10 @@ async def get_futures_history(
                 )
             ext_charted_ids = set(ext_outcome_ids)
             extended_snapshots = [
-                r for r in extended_supported if r.outcome_id in ext_charted_ids
+                r
+                for r in extended_supported
+                if r.outcome_id in ext_charted_ids
+                and (ext_target_ts is None or r.captured_at in ext_target_ts)
             ]
             # #8000 — the field's whole population for the verdict, exactly as
             # the first read does. The drawn subset is not taken here either: the
@@ -9410,6 +9453,7 @@ async def get_futures_history(
                 # consumer of `outcome_ids` must get the window that was served.
                 outcome_ids = ext_outcome_ids
                 charted_ids = ext_charted_ids
+                _single_outcome_target_ts = ext_target_ts
 
     # Group snapshots by outcome, then aggregate per-bookmaker snapshots
     # at the same timestamp into a single consensus value.
