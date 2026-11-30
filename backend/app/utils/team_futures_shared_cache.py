@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 TEAM_FUTURES_SHARED_CACHE_ENV = "TEAM_FUTURES_SHARED_CACHE_ENABLED"
 AWARD_Q2_TTL_SECONDS = 60.0
+OPEN_FK_MARKETS_L1_TTL_SECONDS = 60.0
 MARKET_CACHE_TTL_SEASON_SECONDS = 60.0
 MARKET_CACHE_TTL_EVENT_SECONDS = 15.0
 TEAM_FUTURES_REDIS_DEADLINE_MS = 250
@@ -42,10 +43,12 @@ _MKT_STATS_L2_PREFIX = "team_futures:mkt_stats:v1:"
 _MKT_SCREEN_L2_PREFIX = "team_futures:mkt_screen:v1:"
 
 _L1_MARKET_MAX_ENTRIES = 4096
+_L1_OPEN_FK_MARKETS_MAX_ENTRIES = 8
 
 _l1_lock = threading.Lock()
 _l1_stats: OrderedDict[tuple[int, int], tuple[float, int, float | None, float]] = OrderedDict()
 _l1_screen: OrderedDict[tuple[int, int], tuple[float, frozenset[int], float]] = OrderedDict()
+_l1_open_fk_markets: OrderedDict[int, tuple[float, dict[str | None, tuple[int, ...]]]] = OrderedDict()
 
 
 def team_futures_shared_cache_enabled() -> bool:
@@ -59,10 +62,44 @@ def _redis_configured() -> bool:
 
 
 def clear_team_futures_shared_cache() -> None:
-    """Clear process-local L1 market stats and screen caches (tests)."""
+    """Clear process-local L1 market stats, screen, and open-FK market caches (tests)."""
     with _l1_lock:
         _l1_stats.clear()
         _l1_screen.clear()
+        _l1_open_fk_markets.clear()
+
+
+def read_open_fk_markets_l1(scope_key: int) -> dict[str | None, tuple[int, ...]] | None:
+    """Return process-local open standalone futures market IDs grouped by sport category."""
+    if not team_futures_shared_cache_enabled():
+        return None
+    now = time.monotonic()
+    with _l1_lock:
+        entry = _l1_open_fk_markets.get(scope_key)
+        if entry is None:
+            return None
+        expires_at, by_cat = entry
+        if expires_at <= now:
+            del _l1_open_fk_markets[scope_key]
+            return None
+        _l1_open_fk_markets.move_to_end(scope_key)
+        return by_cat
+
+
+def write_open_fk_markets_l1(
+    scope_key: int,
+    by_cat: dict[str | None, tuple[int, ...]],
+) -> None:
+    """Store process-local open standalone futures market IDs for 60s (no Redis write)."""
+    if not team_futures_shared_cache_enabled():
+        return
+    expires_at = time.monotonic() + OPEN_FK_MARKETS_L1_TTL_SECONDS
+    frozen = {cat: tuple(mids) for cat, mids in by_cat.items()}
+    with _l1_lock:
+        if len(_l1_open_fk_markets) >= _L1_OPEN_FK_MARKETS_MAX_ENTRIES and scope_key not in _l1_open_fk_markets:
+            _l1_open_fk_markets.popitem(last=False)
+        _l1_open_fk_markets[scope_key] = (expires_at, frozen)
+        _l1_open_fk_markets.move_to_end(scope_key)
 
 
 def _stats_l2_key(market_id: int) -> str:
