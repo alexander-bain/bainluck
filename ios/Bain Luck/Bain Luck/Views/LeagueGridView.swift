@@ -7,6 +7,7 @@ struct LeagueGridView: View {
     @StateObject private var viewModel: LeagueGridViewModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var showAllUpcoming = false
     @State private var showAllRecent = false
 
@@ -311,7 +312,7 @@ struct LeagueGridView: View {
             }
             if games.count > limit {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                         expanded.wrappedValue.toggle()
                     }
                 } label: {

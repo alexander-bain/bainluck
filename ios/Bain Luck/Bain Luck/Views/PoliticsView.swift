@@ -29,6 +29,7 @@ struct PoliticsView: View {
     @StateObject private var viewModel = PoliticsViewModel()
     @State private var selectedTab = "All"
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var contentMaxWidth: CGFloat {
         #if os(macOS)
@@ -265,7 +266,7 @@ struct PoliticsView: View {
             HStack(spacing: 6) {
                 ForEach(filterTabs, id: \.self) { tab in
                     Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
+                        ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                             selectedTab = tab
                         }
                     } label: {

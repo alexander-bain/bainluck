@@ -287,14 +287,18 @@ extension StatusBadge {
 }
 
 private struct PulseAnimation: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var animating = false
 
     func body(content: Content) -> some View {
+        let reduceMotion = ReduceMotionSupport.isReduced(accessibilityReduceMotion)
         content
-            .scaleEffect(animating ? 1.3 : 1.0)
-            .opacity(animating ? 0.6 : 1.0)
-            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: animating)
-            .onAppear { animating = true }
+            .scaleEffect(reduceMotion ? 1.0 : (animating ? 1.3 : 1.0))
+            .opacity(reduceMotion ? 1.0 : (animating ? 0.6 : 1.0))
+            .motionAnimation(ReduceMotionSupport.pulseAnimation(reduceMotion: reduceMotion), value: animating, reduceMotion: reduceMotion)
+            .onAppear {
+                animating = !reduceMotion
+            }
     }
 }
 

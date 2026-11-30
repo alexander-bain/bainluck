@@ -322,6 +322,7 @@ struct MachineryShowAllButton: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .caption) private var fontSize: CGFloat = 13
 
     private var effectiveFontSize: CGFloat {
@@ -550,6 +551,7 @@ struct MachineryHistoryChartCardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.timeZone) private var timeZone
     @ScaledMetric(relativeTo: .caption) private var titleSize: CGFloat = 13
     @ScaledMetric(relativeTo: .caption2) private var metaSize: CGFloat = 11
@@ -874,6 +876,7 @@ private struct MachineryHistoryChartSectionView: View {
     var members: [ContainerHubMember] = []
     let limit: Int
     var columnCount: Int = 1
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var expanded = false
 
     var body: some View {
@@ -887,7 +890,7 @@ private struct MachineryHistoryChartSectionView: View {
                 totalCount: items.count,
                 visibleLimit: limit,
                 noun: "charts",
-                onToggle: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                onToggle: { ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() } }
             )
         }
     }
@@ -901,6 +904,7 @@ private struct MachineryCoinFlipSectionView: View {
     @State private var expanded = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var teamSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var metaSize: CGFloat = 12
 
@@ -1060,7 +1064,7 @@ private struct MachineryCoinFlipSectionView: View {
                 totalCount: items.count,
                 visibleLimit: limit,
                 noun: "games",
-                onToggle: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                onToggle: { ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() } }
             )
         }
     }
@@ -1073,6 +1077,7 @@ private struct MachineryMatchupSlateSectionView: View {
     var columnCount: Int = 1
     @State private var expanded = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var eventMembers: [ContainerHubMember] {
         members.filter { member in
@@ -1119,7 +1124,7 @@ private struct MachineryMatchupSlateSectionView: View {
                     totalCount: eventMembers.count,
                     visibleLimit: limit,
                     noun: "games",
-                    onToggle: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                    onToggle: { ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() } }
                 )
             }
         } else if !fallbackItems.isEmpty {
@@ -1133,6 +1138,7 @@ private struct MachineryDuelBarSectionView: View {
     var members: [ContainerHubMember] = []
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var nameSize: CGFloat = 15
     @ScaledMetric(relativeTo: .title3) private var pctSize: CGFloat = 21
 
@@ -1278,6 +1284,7 @@ private struct MachineryContenderSpotlightSectionView: View {
     @State private var expanded = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var labelSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 12
 
@@ -1374,7 +1381,7 @@ private struct MachineryContenderSpotlightSectionView: View {
                 totalCount: lead.outcomes.count,
                 visibleLimit: limit,
                 noun: "outcomes",
-                onToggle: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                onToggle: { ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() } }
             )
         }
     }
@@ -1485,7 +1492,7 @@ private struct MachineryContenderSpotlightSectionView: View {
                 totalCount: lead.outcomes.count,
                 visibleLimit: 3,
                 noun: "contenders",
-                onToggle: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                onToggle: { ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() } }
             )
         }
     }
@@ -1776,6 +1783,7 @@ private struct MachinerySiblingFieldsSectionView: View {
     @State private var expanded = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .subheadline) private var ordinaryTitleSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var ordinaryRowSize: CGFloat = 13
@@ -1896,7 +1904,7 @@ private struct MachinerySiblingFieldsSectionView: View {
                 totalCount: items.count,
                 visibleLimit: limit,
                 noun: "markets",
-                onToggle: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                onToggle: { ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() } }
             )
         }
     }
@@ -1909,6 +1917,7 @@ private struct MachineryBenchmarkStripSectionView: View {
     var itemNoun: String = "markets"
     @State private var expanded = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .caption) private var rowSize: CGFloat = 13
 
     private var cardBgColor: Color {
@@ -1985,7 +1994,7 @@ private struct MachineryBenchmarkStripSectionView: View {
                 totalCount: items.count,
                 visibleLimit: limit,
                 noun: itemNoun,
-                onToggle: { withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() } }
+                onToggle: { ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() } }
             )
         }
     }
@@ -2072,6 +2081,7 @@ struct MachineryDiscoverCardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.machineryPreloadedImages12288) private var preloadedImages
     @Environment(\.discoverCardLikeAction420D) private var likeAction
     @ScaledMetric(relativeTo: .caption2) private var ordinaryKickerSize: CGFloat = 11

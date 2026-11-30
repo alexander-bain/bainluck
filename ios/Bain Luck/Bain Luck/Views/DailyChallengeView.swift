@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DailyChallengeView: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @StateObject private var vm = DailyChallengeViewModel()
 
     var body: some View {
@@ -111,7 +112,7 @@ struct DailyChallengeView: View {
                 Rectangle()
                     .fill(Color.orange)
                     .frame(width: geo.size.width * vm.progress)
-                    .animation(.easeInOut(duration: 0.3), value: vm.progress)
+                    .motionAnimation(.easeInOut(duration: 0.3), value: vm.progress, reduceMotion: accessibilityReduceMotion)
             }
         }
         .frame(height: 4)
