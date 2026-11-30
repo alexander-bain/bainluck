@@ -452,3 +452,230 @@ class TestOtherWithheldAndScaleParityCases:
 
         assert history["venue_history"]["points_served"] == 0
         assert chart_probs["Georgia"] == pytest.approx(detail_probs["Georgia"], abs=1e-7)
+
+
+class TestMarket181ProductionShapeParity:
+    """Exact Nov 30 production shape of market 181: 12 bid-backed (0.990) + 41 zero-bid (39 ungradeable_result + 2 NULL)."""
+
+    @staticmethod
+    def _build_prod_181_board(*, georgia_prob: float = 0.385, notre_dame_prob: float = 0.185):
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        ungradeable_bid_backed = [
+            (973, "Georgia", georgia_prob, round(georgia_prob - 0.005, 4), round(georgia_prob + 0.005, 4)),
+            (988, "Notre Dame", notre_dame_prob, round(notre_dame_prob - 0.005, 4), round(notre_dame_prob + 0.005, 4)),
+            (977, "Texas", 0.125, 0.12, 0.13),
+            (994, "Miami (FL)", 0.075, 0.07, 0.08),
+            (969, "Utah", 0.045, 0.04, 0.05),
+            (1000, "Indiana", 0.045, 0.04, 0.05),
+            (978, "Tennessee", 0.035, 0.03, 0.04),
+            (976, "Texas Tech", 0.015, 0.01, 0.02),
+            (999, "Iowa", 0.015, 0.01, 0.02),
+            (1008, "BYU", 0.015, 0.01, 0.02),
+            (1014, "Alabama", 0.015, 0.01, 0.02),
+        ]
+        null_bid_backed = [
+            (1015, "Oregon St.", 0.035, 0.03, 0.04),
+        ]
+        null_zero_bid = [
+            (235955303, "Mississippi St."),
+            (254415640, "UCLA"),
+        ]
+
+        outcomes = [
+            _outcome(
+                oid,
+                name,
+                prob,
+                yes_bid=bid,
+                yes_ask=ask,
+                last_updated=now,
+                resolution_source="ungradeable_result",
+                is_winner=False,
+            )
+            for oid, name, prob, bid, ask in ungradeable_bid_backed
+        ]
+        for oid, name, prob, bid, ask in null_bid_backed:
+            outcomes.append(
+                _outcome(
+                    oid,
+                    name,
+                    prob,
+                    yes_bid=bid,
+                    yes_ask=ask,
+                    last_updated=now,
+                    resolution_source=None,
+                    is_winner=None,
+                )
+            )
+        # First of ungradeable_zero_bid is (965, "Washington")
+        outcomes.append(
+            _outcome(
+                965,
+                "Washington",
+                0.01,
+                yes_bid=0.0,
+                yes_ask=0.01,
+                last_updated=now,
+                resolution_source="ungradeable_result",
+                is_winner=False,
+            )
+        )
+        for idx in range(38):
+            outcomes.append(
+                _outcome(
+                    2000 + idx,
+                    f"Team {idx}",
+                    0.01,
+                    yes_bid=0.0,
+                    yes_ask=0.01,
+                    last_updated=now,
+                    resolution_source="ungradeable_result",
+                    is_winner=False,
+                )
+            )
+        for oid, name in null_zero_bid:
+            outcomes.append(
+                _outcome(
+                    oid,
+                    name,
+                    0.01,
+                    yes_bid=0.0,
+                    yes_ask=0.01,
+                    last_updated=now,
+                    resolution_source=None,
+                    is_winner=None,
+                )
+            )
+
+        market = _market(outcomes)
+        t1 = now - timedelta(hours=3)
+        t2 = now - timedelta(minutes=1)
+        snaps = []
+        for ts in (t1, t2):
+            for o in outcomes:
+                snaps.append(
+                    _snap(
+                        o.id,
+                        ts,
+                        float(o.current_probability),
+                        yes_bid=float(o.current_yes_bid),
+                        yes_ask=float(o.current_yes_ask),
+                        last_price=float(o.current_probability),
+                    )
+                )
+        return market, snaps, t1, t2
+
+    async def test_market_181_production_shape_page_and_chart_agree_and_no_bid_chart_empty(
+        self, monkeypatch
+    ):
+        market, snaps, _t1, _t2 = self._build_prod_181_board()
+        detail, history = await _detail_and_chart(monkeypatch, market, snaps, top_n=10)
+        detail_probs = _detail_by_name(detail)
+        chart_probs = _last_by_name(history)
+
+        assert detail["prices_withheld"] == 41
+        no_bid_rows = [r for r in detail["outcomes"] if r.get("kalshi_no_bid")]
+        assert len(no_bid_rows) == 41
+        assert all(r["probability"] is None for r in no_bid_rows)
+
+        assert detail_probs["Georgia"] == pytest.approx(0.385, abs=1e-7)
+        for team in ("Georgia", "Notre Dame", "Texas", "Miami (FL)"):
+            assert chart_probs[team] == pytest.approx(detail_probs[team], abs=1e-7)
+
+        # Georgia single-outcome chart also ends at 0.385 (matching the page).
+        _, georgia_single = await _detail_and_chart(
+            monkeypatch, market, snaps, outcome_id=973, top_n=10
+        )
+        assert _last_by_name(georgia_single)["Georgia"] == pytest.approx(0.385, abs=1e-7)
+
+        # Withheld zero-bid legs (both NULL and 'ungradeable_result') do not print 0.01 on their own charts.
+        for no_bid_oid in (254415640, 235955303, 965):
+            _, single = await _detail_and_chart(
+                monkeypatch, market, snaps, outcome_id=no_bid_oid, top_n=10
+            )
+            assert _last_by_name(single) == {}
+            assert all(not entry["history"] for entry in single["outcomes"])
+
+    async def test_no_bid_outcome_keeps_prior_bid_backed_points_and_drops_zero_bid_tail(
+        self, monkeypatch
+    ):
+        market, snaps, t1, t2 = self._build_prod_181_board()
+        # UCLA (254415640) had a real two-sided quote at t1, then went zero-bid at t2.
+        snaps = [
+            _snap(254415640, t1, 0.025, yes_bid=0.02, yes_ask=0.03, last_price=0.025)
+            if (s.outcome_id == 254415640 and s.captured_at == t1)
+            else s
+            for s in snaps
+        ]
+        # Give t1 a 0.990 + 0.015? Wait: at t1 UCLA has yes_bid=0.02, total = 0.990 + 0.025 = 1.015 (over 100%, downward scale applies cleanly!).
+        _, ucla_single = await _detail_and_chart(
+            monkeypatch, market, snaps, outcome_id=254415640, top_n=10
+        )
+        ucla_pts = next(e["history"] for e in ucla_single["outcomes"] if e["outcome_id"] == 254415640)
+        assert len(ucla_pts) == 1
+        assert ucla_pts[0]["timestamp"] == t1.isoformat()
+        assert ucla_pts[0]["probability"] == pytest.approx(0.025 / 1.015, abs=1e-7)
+        assert all(pt["timestamp"] != t2.isoformat() for pt in ucla_pts)
+
+    async def test_ungradeable_result_zero_bid_excluded_from_downward_scale_divisor(
+        self, monkeypatch
+    ):
+        # 12 bid-backed legs summing to 1.150 (Georgia 0.485, Notre Dame 0.245, rest 0.420)
+        # + 39 ungradeable_result zero-bid + 2 NULL zero-bid.
+        # Both page and chart must divide by 1.150 (NOT 1.150 + 0.390 = 1.540).
+        market, snaps, _t1, _t2 = self._build_prod_181_board(
+            georgia_prob=0.485, notre_dame_prob=0.245
+        )
+        detail, history = await _detail_and_chart(monkeypatch, market, snaps, top_n=10)
+        detail_probs = _detail_by_name(detail)
+        chart_probs = _last_by_name(history)
+
+        assert detail["prices_withheld"] == 41
+        assert detail_probs["Georgia"] == pytest.approx(0.485 / 1.15, abs=1e-7)
+        assert chart_probs["Georgia"] == pytest.approx(detail_probs["Georgia"], abs=1e-7)
+        assert chart_probs["Notre Dame"] == pytest.approx(0.245 / 1.15, abs=1e-7)
+
+        _, wash_single = await _detail_and_chart(
+            monkeypatch, market, snaps, outcome_id=965, top_n=10
+        )
+        assert _last_by_name(wash_single) == {}
+
+    async def test_genuinely_graded_outcome_not_treated_as_open_no_bid(self, monkeypatch):
+        from app.utils.outcome_display import open_kalshi_yes_bid
+
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        graded_loser = _outcome(
+            1, "GradedLoser", 0.0, yes_bid=0.0, yes_ask=0.01, last_updated=now,
+            resolution_source="api_settlement", is_winner=False,
+        )
+        ungradeable_zero = _outcome(
+            2, "UngradeableZero", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now,
+            resolution_source="ungradeable_result", is_winner=False,
+        )
+        open_market = _market([graded_loser, ungradeable_zero])
+        assert open_kalshi_yes_bid(open_market, graded_loser) is None
+        assert open_kalshi_yes_bid(open_market, ungradeable_zero) == 0.0
+
+        # Settled market preserves its historical settled journey (even at yes_bid=0.0).
+        settled_winner = _outcome(
+            10, "Champion", 1.0, yes_bid=0.0, yes_ask=0.0, last_updated=now,
+            resolution_source="api_settlement", is_winner=True,
+        )
+        settled_loser = _outcome(
+            11, "RunnerUp", 0.0, yes_bid=0.0, yes_ask=0.0, last_updated=now,
+            resolution_source="api_settlement", is_winner=False,
+        )
+        settled_market = _market([settled_winner, settled_loser])
+        settled_market.status = "resolved"
+        t1 = now - timedelta(hours=3)
+        snaps = [
+            _snap(10, t1, 0.99, yes_bid=0.98, yes_ask=1.0, last_price=0.99),
+            _snap(11, t1, 0.01, yes_bid=0.0, yes_ask=0.01, last_price=0.01),
+        ]
+        _, settled_history = await _detail_and_chart(monkeypatch, settled_market, snaps, top_n=10)
+        chart_probs = _last_by_name(settled_history)
+        assert chart_probs["Champion"] == pytest.approx(1.0, abs=1e-7)
+        assert chart_probs["RunnerUp"] == pytest.approx(0.0, abs=1e-7)
+        runner_pts = next(e["history"] for e in settled_history["outcomes"] if e["outcome_id"] == 11)
+        assert len(runner_pts) == 2
+        assert runner_pts[0]["probability"] == pytest.approx(0.01, abs=1e-7)
