@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import inspect
 import json
 from types import SimpleNamespace
@@ -177,8 +177,9 @@ async def test_post_size_pair_pick_stores_lossless_meaning_and_rejects_repeat(wi
 
 
 async def test_undo_last_size_pair_pick_soft_retracts_only_latest_and_allows_repick(wired):
-    t1 = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
-    t2 = datetime(2026, 11, 30, 12, 1, tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    t1 = now - timedelta(minutes=2)
+    t2 = now - timedelta(minutes=1)
     r1 = RankingGrade(
         id=1,
         slate_id="size-pairs-v1",
