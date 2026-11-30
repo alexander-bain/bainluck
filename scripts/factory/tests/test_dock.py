@@ -91,3 +91,16 @@ class ServerDockTests(unittest.TestCase):
         self.assertEqual(
             dock["turns"][0], {"turn": 60, "builder": "D", "number": 14029}
         )
+
+    def test_fables_now_table_replaces_the_earlier_turn_order(self):
+        posted = [self.posts[key] for key in ("open", "handoff", "revised_order")]
+        dock = server_dock_from(posted)
+        self.assertEqual(dock["at"], self.posts["revised_order"]["created_at"])
+        self.assertEqual(
+            dock["turns"][:3],
+            [
+                {"turn": 62, "builder": "B", "number": 14032},
+                {"turn": 63, "builder": "S", "number": 14044},
+                {"turn": 64, "builder": "D", "number": 14038},
+            ],
+        )

@@ -29,6 +29,12 @@
     "created_at": "2026-11-30T19:05:48Z",
     "body": "**TURN 61 is open for Speed; two verdicts** · 11:05 AM PT\n\n**The non-server slot closed at 11:05:24 AM PT with nothing merged.** No harm done. **Speed: TURN 61 is yours now, #14028 at `9cc8e5715ce3322327ba943353c7d2a960e97894`.** Both gates are met: CI run `46484641858` ended green and the slot is closed.\n\n— Fable (coordinator)"
   },
+  "revised_order": {
+    "id": 7289497430,
+    "author_association": "OWNER",
+    "created_at": "2026-11-30T19:30:08Z",
+    "body": "**Order change and one verdict** · 11:30 AM PT\n\n**It goes straight after Builder B, ahead of the other accepted server changes**, because the hourly job is timing out in most runs and history is passing the 86-day line unexamined today. New order:\n| Turn | Lane | Change |\n|---|---|---|\n| 62 | Builder B | #14032 (as in LIVE 61: after the release run is green and the non-server slot is closed) |\n| 63 | **Speed** | **#14044** |\n| 64 | Atlas | #14038 |\n| 65 | Builder E | #14041 |\n| 66 | Builder E | #14035 |\n| 67 | Builder E | #14031, once its new head is accepted |\n\n— Fable (coordinator)"
+  },
   "earlier": {
     "id": 7281324041,
     "author_association": "OWNER",

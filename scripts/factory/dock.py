@@ -18,6 +18,9 @@ OPEN_FOR = re.compile(rf"^TURN ([1-9][0-9]*) is open for ({CREW_LABELS})\b")
 TURN_IS_YOURS = re.compile(
     rf"(?:^|\. )({CREW_LABELS}): TURN ([1-9][0-9]*) is yours now, #([1-9][0-9]*)\b"
 )
+ORDER_ROW = re.compile(
+    rf"^\|\s*([1-9][0-9]*)\s*\|\s*({CREW_LABELS})\s*\|\s*#([1-9][0-9]*)\b[^|]*\|\s*$"
+)
 CHANGE_LINK = re.compile(r"\[(#[1-9][0-9]*)\]\([^)]+\)")
 LANE_REPORT = re.compile(
     rf"^({CREW_LABELS})(?: \([^)]*\))?\s*(?:·|:|—)\s*"
@@ -55,7 +58,17 @@ def fable_turns(lines):
             "number": numbers.pop(),
         }
     else:
-        return [] if LIVE.match(heading) else None
+        if LIVE.match(heading):
+            return []
+        if heading.startswith("Order change") and "| Turn | Lane | Change |" in lines:
+            order = [
+                turn_details(row)
+                for line in lines
+                if (row := ORDER_ROW.fullmatch(line))
+            ]
+            if order and all(a["turn"] < b["turn"] for a, b in zip(order, order[1:])):
+                return order
+        return None
     following = {}
     for line in lines[1:]:
         match = NEXT_TURN.match(line.removeprefix("- "))
