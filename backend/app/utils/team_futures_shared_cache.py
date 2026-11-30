@@ -191,6 +191,8 @@ def _serialize_award_rows(rows: Sequence[tuple[Any, Any, Any]]) -> list[list[Any
     for o, m, sk in rows:
         res_date = getattr(m, "resolution_date", None)
         res_iso = res_date.isoformat() if isinstance(res_date, datetime) else res_date
+        upd_at = getattr(m, "updated_at", None)
+        upd_iso = upd_at.isoformat() if isinstance(upd_at, datetime) else upd_at
         o_dict = {
             "id": o.id,
             "market_id": o.market_id,
@@ -219,6 +221,7 @@ def _serialize_award_rows(rows: Sequence[tuple[Any, Any, Any]]) -> list[list[Any
             "resolution_date": res_iso,
             "canonical_market_key": m.canonical_market_key,
             "market_metadata": getattr(m, "market_metadata", None),
+            "updated_at": upd_iso,
         }
         out.append([o_dict, m_dict, sk])
     return out
@@ -235,14 +238,15 @@ def _deserialize_award_rows(encoded_rows: Any) -> list[tuple[SimpleNamespace, Si
         if not isinstance(o_dict, dict) or not isinstance(m_dict, dict):
             return None
         m_copy = dict(m_dict)
-        res_raw = m_copy.get("resolution_date")
-        if isinstance(res_raw, str):
-            try:
-                m_copy["resolution_date"] = datetime.fromisoformat(res_raw)
-            except ValueError:
+        for dt_key in ("resolution_date", "updated_at"):
+            raw_val = m_copy.get(dt_key)
+            if isinstance(raw_val, str):
+                try:
+                    m_copy[dt_key] = datetime.fromisoformat(raw_val)
+                except ValueError:
+                    return None
+            elif raw_val is not None and not isinstance(raw_val, datetime):
                 return None
-        elif res_raw is not None and not isinstance(res_raw, datetime):
-            return None
         out.append((SimpleNamespace(**o_dict), SimpleNamespace(**m_copy), sk))
     return out
 
