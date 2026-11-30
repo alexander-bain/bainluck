@@ -51,6 +51,10 @@ LIVE_NUMBER = re.compile(
     r"^LIVE\s+\d+\b[^#\n]*#([1-9][0-9]*)\b(?:(?!\bTURN\b).)*\bis live\b", re.I
 )
 RESULT = re.compile(r"^Result:\s*not fixed\b", re.I)
+ISSUE_SYMPTOM = re.compile(
+    r"^Slow read:|\btakes? (?:over|more than) (?:\d+|a|an|one) (?:seconds?|minutes?)\b",
+    re.I,
+)
 
 
 def visible_lines(body: str):
@@ -222,9 +226,9 @@ def issue_copy(api, repo, numbers):
     return {
         number: sentence
         for number in numbers
-        if (row := issues.get(f"i{number}"))
-        and (title := row.get("title"))
-        and (sentence := plain_sentence(title))
+        if (row := issues.get(f"i{number}")) and (title := row.get("title"))
+        # An old timing complaint would read as a new measurement in the live list.
+        and not ISSUE_SYMPTOM.search(title) and (sentence := plain_sentence(title))
     }
 
 

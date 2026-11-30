@@ -58,6 +58,7 @@ class ShipSummaryTests(unittest.TestCase):
         }
         self.assertTrue({14016, 14024, 14027, 14015}.isdisjoint(visible))
         self.assertEqual(visible[14014], "A change to team lists.")
+        self.assertEqual(visible[14023], "A change to game pages.")
         self.assertEqual(
             visible[14004],
             "Golf tournament chart: draw the history in the same measure as the current number.",
