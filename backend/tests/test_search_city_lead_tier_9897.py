@@ -134,6 +134,11 @@ GIANTS_ROWS = [
     _team(201, "San Francisco Giants", "baseball_mlb", ["Giants", "SF Giants"]),
 ]
 
+TWO_SCHOOLS_NO_PRO_ROWS = [
+    _team(300, "Albany Great Danes", "basketball_ncaab", ["Great Danes", "Albany"]),
+    _team(301, "Albany State Golden Rams", "basketball_wncaab", ["Golden Rams", "Albany"]),
+]
+
 CHICAGO_WITH_SCHOOLS = [
     *CHICAGO,
     _team(900, "Chicago State Cougars", "basketball_wncaab", ["Chicago State"]),
@@ -161,18 +166,19 @@ def _compile_pg(expr) -> str:
     ],
 )
 def test_city_lead_48h_key_arms_for_bare_cities(rows, query, expected_sports):
-    """Ruling 479: B (#13992): bare city queries arm the 5-bucket 48h CASE."""
+    """Ruling 483: A (#13992): bare city queries arm the 4-bucket 48h CASE with CFB/MBB live in group 0."""
     fixed_now = datetime(2025, 1, 15, 21, 0, tzinfo=timezone.utc)
     expr = _city_lead_tier_order_key(
         rows, query, live_scheduled_settled_order(fixed_now), fixed_now
     )
     assert expr is not None
     sql = _compile_pg(expr)
-    for sport_key in expected_sports:
+    for sport_key in (*expected_sports, "americanfootball_ncaaf", "basketball_ncaab"):
         assert sport_key in sql, sql
     assert "2025-01-17 21:00:00" in sql
-    for bucket in ("THEN 0", "THEN 1", "THEN 2", "THEN 3", "ELSE 4"):
+    for bucket in ("THEN 0", "THEN 1", "THEN 2", "ELSE 3"):
         assert bucket in sql, sql
+    assert "THEN 3" not in sql and "ELSE 4" not in sql
 
 
 @pytest.mark.parametrize(
@@ -184,12 +190,14 @@ def test_city_lead_48h_key_arms_for_bare_cities(rows, query, expected_sports):
         (CHICAGO_WITH_SCHOOLS, "bulls"),
         (TEXAS_ROWS, "texas"),
         (GIANTS_ROWS, "giants"),
+        (TWO_SCHOOLS_NO_PRO_ROWS, "albany"),
         (BOSTON_WITH_SCHOOLS, "bos"),
     ],
 )
 def test_city_lead_48h_key_disarms_for_schools_clubs_and_texas(rows, query):
-    """Explicit schools, single clubs, shared nicknames, partial tokens, and
-    `texas` (#9897) keep today's status-first ordering untouched (`None`)."""
+    """Explicit schools, two-school towns without major-league clubs (C8), single
+    clubs, shared nicknames, partial tokens, and `texas` (#9897) keep today's
+    status-first ordering untouched (`None`)."""
     fixed_now = datetime(2025, 1, 15, 21, 0, tzinfo=timezone.utc)
     expr = _city_lead_tier_order_key(
         rows, query, live_scheduled_settled_order(fixed_now), fixed_now

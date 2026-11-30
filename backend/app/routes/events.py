@@ -3771,23 +3771,24 @@ def _city_lead_tier_order_key(
     status_order,
     now: datetime,
 ):
-    """#13992 (ruling 479: B): on a bare city search, major-league games inside
-    48 hours outrank live games in minor or college leagues.
+    """#13992 (ruling 483: A, updating 479: B): on a bare city search, major-league
+    games inside 48 hours outrank live games outside marquee pro / top college
+    classes.
 
     Armed only when the card's lead tier resolves two or more franchises whose
     names each open with the typed words (`_alias_restates_name_prefix`) and
     whose leagues are all marquee pro (`_is_marquee_team_sport_key`), without
     requiring a non-lead Team row in `team_rows`. That keeps single-club queries
     (`bulls`), explicit school queries (`boston college`, `boston university`,
-    `chicago state`), shared nicknames (`giants`), and `texas` (#9897) on
-    today's `status_order` order; no game is dropped.
+    `chicago state`), shared nicknames (`giants`), two-school towns without
+    major-league clubs, and `texas` (#9897) on today's `status_order` order; no
+    game is dropped.
 
-    Returns five buckets:
-      0 = live lead-tier game (`status_order == 0` and in `city_lead_keys`)
-      1 = lead-tier game starting within 48 hours (`status_order == 1`)
-      2 = other live game (`status_order == 0`)
-      3 = today's finished game (`completed`/`closed` inside recent-final window)
-      4 = the rest
+    Returns four buckets:
+      0 = live major-league lead-tier or live college football / men's basketball
+      1 = major-league lead-tier game starting within 48 hours
+      2 = every other live game
+      3 = everything else in today's order
     """
     keyed = _team_card_keyed(team_rows, query, cap=None)
     if not keyed:
@@ -3823,26 +3824,13 @@ def _city_lead_tier_order_key(
         return None
 
     is_lead = Sport.key.in_(sorted(city_lead_keys))
+    is_major_college = Sport.key.in_(sorted(_COLLEGE_SPORT_AUDIENCE_RANK))
     cutoff = now + _CITY_LEAD_UPCOMING_WINDOW
-    eastern = ZoneInfo(_EASTERN_TZ_NAME)
-    today = now.astimezone(eastern).date()
-    day_start = _recent_final_window_start(now)
-    day_end = datetime.combine(
-        today + timedelta(days=1), datetime.min.time(), tzinfo=eastern
-    )
     return case(
-        (and_(status_order == 0, is_lead), 0),
+        (and_(status_order == 0, or_(is_lead, is_major_college)), 0),
         (and_(status_order == 1, is_lead, Event.commence_time <= cutoff), 1),
         (status_order == 0, 2),
-        (
-            and_(
-                Event.status.in_(["completed", "closed"]),
-                Event.commence_time >= day_start.astimezone(timezone.utc),
-                Event.commence_time < day_end.astimezone(timezone.utc),
-            ),
-            3,
-        ),
-        else_=4,
+        else_=3,
     )
 
 

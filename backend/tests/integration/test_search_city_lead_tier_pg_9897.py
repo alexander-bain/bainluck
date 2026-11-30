@@ -1,13 +1,15 @@
-"""#9897 & #13992 (ruling 479: B) — city lead-tier contracts proved through the
+"""#9897 & #13992 (ruling 483: A, updating 479: B) — city lead-tier contracts proved through the
 route on real Postgres.
 
-Why changed for #13992 (ruling 479: B): bare city queries now also rank lead-tier
-major-league games starting within 48 hours ahead of live non-lead/small-college
-games (`live lead-tier -> lead-tier <= 48h -> other live -> today's finished -> rest`),
-so live college basketball games (`Boston Terriers`, `Chicago State`, `Loyola Chicago`)
-no longer push Celtics/Bruins/Blackhawks/Bulls games inside two days down the list,
-while explicit school queries (`"boston college"`, `"chicago state"`) and `"texas"`
-keep today's status-first order.
+Why changed for #13992 (ruling 483: A): bare city queries now rank four buckets:
+`live major-league or live college football / men's basketball -> major-league <= 48h ->
+other live -> everything else in today's order` (no "today's finished" bucket),
+so live small-college games (`Boston Terriers`, `Chicago State`, `Loyola Chicago`,
+`Houston Christian`) no longer push Celtics/Bruins/Blackhawks/Bulls/Rockets/Texans
+games inside two days down the list, while live FBS/MBB games (`Boston College`,
+`Indiana`, `Houston`), `"kansas city"` on a quiet day, two-school towns without
+major-league clubs (C8), explicit school queries, and `"texas"` keep their expected
+ordering.
 
 Original #9897 record:
 Production 2026-09-30 17:4xZ, `/api/events/search?q=chicago` at 390px: the TEAMS
@@ -308,21 +310,21 @@ async def _seed_boston_and_controls(session):
 
 
 async def test_boston_48h_lead_tier_beats_live_small_college(maker, search):
-    """#13992 (ruling 479: B): Boston Celtics & Bruins <= 48h rank above live Boston Terriers."""
+    """#13992 (ruling 483: A): live Celtics & live BC football share group 0;
+    Bruins/Celtics <= 48h sit in group 1 above live Boston Terriers (group 2);
+    remaining upcoming & today's finished stay in today's order (group 3)."""
     async with maker() as session:
         await _seed_boston_and_controls(session)
 
     games = _games_in_order(await search("boston"))
-    assert games[:7] == [
+    assert games == [
         "Boston Celtics @ San Antonio Spurs",
+        "Boston College Eagles @ Duke Blue Devils",
         "Vancouver Canucks @ Boston Bruins",
         "Boston Celtics @ Dallas Mavericks",
-        "Boston College Eagles @ Duke Blue Devils",
         "Boston Terriers @ Bryant Bulldogs",
         "Boston Bruins @ Montreal Canadiens",
         "Boston Celtics @ Orlando Magic",
-    ], games
-    assert games[7:] == [
         "Syracuse Orange @ Boston College Eagles",
         "Fordham Rams @ Boston Terriers",
     ], games
@@ -376,3 +378,140 @@ async def test_explicit_schools_and_texas_keep_status_first_order(maker, search)
         "Texas Longhorns @ Georgia Bulldogs",
         "Texas Rangers @ Houston Astros",
     ], tx
+
+
+async def _seed_city_scenario(session, teams, games):
+    from app.models.models import Event, Sport, Team
+
+    now = datetime.now(timezone.utc)
+    sports = {}
+    for key in {k for k, _, _ in teams} | {k for k, _, _, _, _ in games}:
+        sports[key] = Sport(key=key, name=key)
+    session.add_all(sports.values())
+    await session.flush()
+    for key, name, aliases in teams:
+        session.add(Team(sport_id=sports[key].id, name=name, alternate_names=aliases))
+    for key, away, home, offset, status in games:
+        live = status == "live"
+        session.add(
+            Event(
+                sport_id=sports[key].id,
+                away_team_name=away,
+                home_team_name=home,
+                commence_time=now + offset,
+                status=status,
+                home_score=42 if live else None,
+                away_score=40 if live else None,
+                event_tags=["provenance:source:espn"],
+            )
+        )
+    await session.commit()
+
+
+async def test_e1_kansas_city_quiet_day_keeps_todays_order_without_finished_bump(
+    maker, search, monkeypatch
+):
+    """483: A (E1): on a quiet day with no pro game inside 48h, "kansas city" keeps
+    today's order verbatim (next upcoming NFL game above today's completed game)."""
+    from app.routes import events as ev
+
+    h = timedelta
+    teams = [
+        ("americanfootball_nfl", "Kansas City Chiefs", ["Chiefs", "Kansas City"]),
+        ("baseball_mlb", "Kansas City Royals", ["Royals", "Kansas City"]),
+        ("basketball_wncaab", "Kansas City Roos", ["Roos", "Kansas City"]),
+    ]
+    games = [
+        ("americanfootball_nfl", "Denver Broncos", "Kansas City Chiefs", h(hours=-5), "completed"),
+        ("americanfootball_nfl", "Kansas City Chiefs", "Las Vegas Raiders", h(hours=144), "scheduled"),
+        ("basketball_wncaab", "Kansas City Roos", "Omaha Mavericks", h(hours=-0.7), "live"),
+        ("basketball_wncaab", "Drake Bulldogs", "Kansas City Roos", h(hours=20), "scheduled"),
+    ]
+    async with maker() as session:
+        await _seed_city_scenario(session, teams, games)
+
+    new_order = _games_in_order(await search("kansas city"))
+    monkeypatch.setattr(ev, "_city_lead_tier_order_key", lambda *a, **k: None)
+    todays_order = _games_in_order(await search("kansas city"))
+    assert new_order == todays_order, (new_order, todays_order)
+    assert new_order.index("Kansas City Chiefs @ Las Vegas Raiders") < new_order.index(
+        "Denver Broncos @ Kansas City Chiefs"
+    )
+
+
+async def test_e2_indiana_live_flagship_mbb_then_pacers_48h_then_illinois(maker, search):
+    """483: A (E2): live Hoosiers (NCAAB) stays first ahead of Pacers <= 48h, then later Hoosiers."""
+    h = timedelta
+    teams = [
+        ("basketball_nba", "Indiana Pacers", ["Pacers", "Indiana"]),
+        ("basketball_wnba", "Indiana Fever", ["Fever", "Indiana"]),
+        ("basketball_ncaab", "Indiana Hoosiers", ["Hoosiers", "Indiana"]),
+        ("basketball_ncaab", "Indiana State Sycamores", ["Sycamores", "Indiana State"]),
+    ]
+    games = [
+        ("basketball_ncaab", "Purdue Boilermakers", "Indiana Hoosiers", h(hours=-1), "live"),
+        ("basketball_nba", "Indiana Pacers", "Milwaukee Bucks", h(hours=26), "scheduled"),
+        ("basketball_nba", "Chicago Bulls", "Indiana Pacers", h(hours=47), "scheduled"),
+        ("basketball_ncaab", "Indiana Hoosiers", "Illinois Fighting Illini", h(hours=70), "scheduled"),
+    ]
+    async with maker() as session:
+        await _seed_city_scenario(session, teams, games)
+
+    assert _games_in_order(await search("indiana")) == [
+        "Purdue Boilermakers @ Indiana Hoosiers",
+        "Indiana Pacers @ Milwaukee Bucks",
+        "Chicago Bulls @ Indiana Pacers",
+        "Indiana Hoosiers @ Illinois Fighting Illini",
+    ]
+
+
+async def test_e3_houston_live_cougars_then_rockets_and_texans_then_live_wncaab(maker, search):
+    """483: A (E3): live Cougars (NCAAB) leads group 0; Rockets/Texans <= 48h beat live Houston Christian."""
+    h = timedelta
+    teams = [
+        ("americanfootball_nfl", "Houston Texans", ["Texans", "Houston"]),
+        ("basketball_nba", "Houston Rockets", ["Rockets", "Houston"]),
+        ("baseball_mlb", "Houston Astros", ["Astros", "Houston"]),
+        ("basketball_ncaab", "Houston Cougars", ["Cougars", "Houston"]),
+        ("basketball_wncaab", "Houston Christian Huskies", ["Huskies", "Houston Christian"]),
+    ]
+    games = [
+        ("basketball_ncaab", "Kansas Jayhawks", "Houston Cougars", h(hours=-1), "live"),
+        ("basketball_wncaab", "Houston Christian Huskies", "Lamar Cardinals", h(hours=-0.5), "live"),
+        ("basketball_nba", "Houston Rockets", "Dallas Mavericks", h(hours=5), "scheduled"),
+        ("americanfootball_nfl", "Houston Texans", "Tennessee Titans", h(hours=22), "scheduled"),
+    ]
+    async with maker() as session:
+        await _seed_city_scenario(session, teams, games)
+
+    assert _games_in_order(await search("houston")) == [
+        "Kansas Jayhawks @ Houston Cougars",
+        "Houston Rockets @ Dallas Mavericks",
+        "Houston Texans @ Tennessee Titans",
+        "Houston Christian Huskies @ Lamar Cardinals",
+    ]
+
+
+async def test_c8_two_schools_for_one_town_no_major_club_rule_off(maker, search, monkeypatch):
+    """483: A (C8 control): two schools named for one town with no major-league club leave the rule off."""
+    from app.routes import events as ev
+
+    h = timedelta
+    teams = [
+        ("basketball_ncaab", "Albany Great Danes", ["Great Danes", "Albany"]),
+        ("basketball_wncaab", "Albany State Golden Rams", ["Golden Rams", "Albany"]),
+    ]
+    games = [
+        ("basketball_wncaab", "Albany State Golden Rams", "Clark Atlanta Panthers", h(hours=-0.5), "live"),
+        ("basketball_ncaab", "Albany Great Danes", "Vermont Catamounts", h(hours=4), "scheduled"),
+    ]
+    async with maker() as session:
+        await _seed_city_scenario(session, teams, games)
+
+    new_order = _games_in_order(await search("albany"))
+    monkeypatch.setattr(ev, "_city_lead_tier_order_key", lambda *a, **k: None)
+    todays_order = _games_in_order(await search("albany"))
+    assert new_order == todays_order == [
+        "Albany State Golden Rams @ Clark Atlanta Panthers",
+        "Albany Great Danes @ Vermont Catamounts",
+    ]
