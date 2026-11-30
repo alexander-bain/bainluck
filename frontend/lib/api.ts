@@ -2064,12 +2064,14 @@ export async function fetchMarchMadness(type: 'mens' | 'womens'): Promise<MarchM
 export async function fetchFuturesBrowse(params: {
   category?: string;
   q?: string;
+  sort?: "biggest" | "soonest";
   limit?: number;
   offset?: number;
 }): Promise<FuturesBrowseResponse> {
   const searchParams = new URLSearchParams();
   if (params.category) searchParams.set("category", params.category);
   if (params.q) searchParams.set("q", params.q);
+  if (params.sort) searchParams.set("sort", params.sort);
   if (params.limit) searchParams.set("limit", params.limit.toString());
   if (params.offset) searchParams.set("offset", params.offset.toString());
 
