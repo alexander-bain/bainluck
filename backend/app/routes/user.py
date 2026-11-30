@@ -2268,6 +2268,62 @@ class TeamFuturesTimeoutError(TeamFuturesScreenUnavailableError):
         super().__init__(detail=detail)
 
 
+_TEAM_FUTURES_SLOW_LOG_MS = 1500
+_TEAM_FUTURES_STAGE_ORDER = (
+    "favorites",
+    "teams_load",
+    "tim_counts",
+    "open_fk_ids",
+    "fk_stmt",
+    "name_stmt",
+    "q1",
+    "award_cache",
+    "award_mids",
+    "award_q2",
+    "q2",
+    "shared_cache_read",
+    "stats",
+    "screen",
+    "shared_cache_write",
+)
+_TEAM_FUTURES_COUNT_ORDER = (
+    "open_fk_count",
+    "open_fk_chunks",
+    "ofo_floor_set",
+    "rows1",
+    "rows2",
+    "screened",
+    "screen_waves",
+)
+_VALID_TEAM_FUTURES_STAGES = frozenset(_TEAM_FUTURES_STAGE_ORDER)
+
+
+def _format_team_futures_stage_timings(meta: dict[str, Any], total_ms: int) -> str:
+    """Render allowlisted integer stage durations/counts and active stage for logs."""
+    parts: list[str] = [f"total_ms={int(total_ms)}"]
+    active = meta.get("active_stage")
+    active_safe = (
+        active if isinstance(active, str) and active in _VALID_TEAM_FUTURES_STAGES else "none"
+    )
+    parts.append(f"active_stage={active_safe}")
+    active_ms = meta.get("active_stage_ms")
+    if active_ms is None and active_safe != "none":
+        active_t0 = meta.get("_active_stage_t0")
+        if isinstance(active_t0, (int, float)) and not isinstance(active_t0, bool):
+            active_ms = round((time.perf_counter() - active_t0) * 1000)
+    if isinstance(active_ms, (int, float)) and not isinstance(active_ms, bool):
+        parts.append(f"active_stage_ms={int(active_ms)}")
+    for key in _TEAM_FUTURES_STAGE_ORDER:
+        val = meta.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            parts.append(f"{key}={int(val)}ms")
+    for key in _TEAM_FUTURES_COUNT_ORDER:
+        val = meta.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            parts.append(f"{key}={val}")
+    return " ".join(parts)
+
+
 async def _load_open_fk_market_ids(
     db: AsyncSession,
     market_base_filters: list[Any],
@@ -2342,6 +2398,22 @@ async def _query_team_futures(
     if not team_ids:
         return {"items": [], "teams": [], "total_count": 0}
 
+    def _stage_enter(name: str) -> float:
+        t0 = time.perf_counter()
+        if timings is not None:
+            timings["active_stage"] = name
+            timings["_active_stage_t0"] = t0
+        return t0
+
+    def _stage_exit(name: str, t0: float) -> int:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000)
+        if timings is not None:
+            timings[name] = elapsed_ms
+            if timings.get("active_stage") == name:
+                timings["active_stage"] = "none"
+                timings.pop("_active_stage_t0", None)
+        return elapsed_ms
+
     is_pg = _is_postgresql_session(db)
     async with _pg_capped_tx(db, is_pg, _TEAM_FUTURES_PG_QUERY_TIMEOUT_MS):
 
@@ -2365,7 +2437,9 @@ async def _query_team_futures(
                     Team.roster_players,
                 )
             )
+        _t_stage = _stage_enter("teams_load")
         team_result = await db.execute(team_stmt)
+        _stage_exit("teams_load", _t_stage)
         teams: dict[int, Team] = {}
         # team_id → sport category (e.g., "hockey", "baseball")
         team_sport_categories: dict[int, str] = {}
@@ -2397,11 +2471,13 @@ async def _query_team_futures(
         if len(teams) > 1:
             # One query for identity-mapping row counts across all loaded team ids.
             tim_counts: dict[int, int] = {}
+            _t_stage = _stage_enter("tim_counts")
             tim_result = await db.execute(
                 select(TeamIdentityMapping.team_id, func.count().label("n"))
                 .where(TeamIdentityMapping.team_id.in_(list(teams.keys())))
                 .group_by(TeamIdentityMapping.team_id)
             )
+            _stage_exit("tim_counts", _t_stage)
             for _tid, _n in tim_result.all():
                 tim_counts[_tid] = _n
 
@@ -2654,9 +2730,13 @@ async def _query_team_futures(
         _tq = time.perf_counter()
         if is_pg:
             if is_real_pg_engine(db):
+                _t_stage = _stage_enter("open_fk_ids")
                 open_fk_ids = await _load_open_fk_market_ids(
                     db, market_base_filters, foreign_sport_cats
                 )
+                _stage_exit("open_fk_ids", _t_stage)
+                if timings is not None:
+                    timings["open_fk_count"] = len(open_fk_ids)
                 if not open_fk_ids:
                     rows1 = []
                 else:
@@ -2668,6 +2748,8 @@ async def _query_team_futures(
                         open_fk_ids[i : i + _FK_MARKET_ID_CHUNK_SIZE]
                         for i in range(0, len(open_fk_ids), _FK_MARKET_ID_CHUNK_SIZE)
                     ]
+                    if timings is not None:
+                        timings["open_fk_chunks"] = len(fk_chunks)
                     if len(fk_chunks) == 1:
                         open_fk_param = bindparam(
                             "open_fk_ids", value=fk_chunks[0], type_=ARRAY(Integer)
@@ -2693,7 +2775,9 @@ async def _query_team_futures(
                         fk_hits_source = union_all(*fk_arms)
                     fk_hits = fk_hits_source.cte("fk_hits").prefix_with("MATERIALIZED")
                     fk_stmt = _q1_from_hits(fk_hits)
+                    _t_stage = _stage_enter("fk_stmt")
                     rows1 = list((await db.execute(fk_stmt)).all())
+                    _stage_exit("fk_stmt", _t_stage)
             else:
                 fk_hits = (
                     select(FuturesOutcome.id.label("outcome_id"))
@@ -2710,10 +2794,14 @@ async def _query_team_futures(
                     FuturesOutcome.id
                     == any_(func.array(select(fk_hits.c.outcome_id).scalar_subquery()))
                 )
+                _t_stage = _stage_enter("fk_stmt")
                 rows1 = list((await db.execute(fk_stmt)).all())
+                _stage_exit("fk_stmt", _t_stage)
         else:
             fk_stmt = _q1(FuturesOutcome.team_id.in_(team_ids))
+            _t_stage = _stage_enter("fk_stmt")
             rows1 = list((await db.execute(fk_stmt)).all())
+            _stage_exit("fk_stmt", _t_stage)
         if team_patterns:
             if is_pg:
                 from app.utils.open_futures_outcomes import open_outcomes_floor
@@ -2721,6 +2809,8 @@ async def _query_team_futures(
                 pats = [f"%{p}%" for p in team_patterns]
                 pats_expr = literal(pats, ARRAY(Text))
                 floor = open_outcomes_floor()
+                if timings is not None:
+                    timings["ofo_floor_set"] = 1 if floor is not None else 0
                 if floor is not None:
                     ofo_hits = (
                         select(OpenFuturesOutcome.outcome_id.label("outcome_id"))
@@ -2797,7 +2887,9 @@ async def _query_team_futures(
                     *[FuturesOutcome.name.ilike(f"%{p}%") for p in team_patterns]
                 )
                 name_stmt = _q1(name_cond)
+            _t_stage = _stage_enter("name_stmt")
             name_rows = (await db.execute(name_stmt)).all()
+            _stage_exit("name_stmt", _t_stage)
             _seen_oids = {o.id for o, _m, _sk in rows1}
             rows1.extend(r for r in name_rows if r[0].id not in _seen_oids)
         if timings is not None:
@@ -2824,11 +2916,13 @@ async def _query_team_futures(
                             _award_wall_ts, rows2 = cached_award[1], cached_award[2]
                         else:
                             _shared_cache_on_q2 = is_real_pg_engine(db) and team_futures_shared_cache_enabled()
+                            _t_award_cache = _stage_enter("award_cache")
                             shared_award = (
                                 await read_award_outcomes_cache(_eng_key)
                                 if _shared_cache_on_q2
                                 else None
                             )
+                            _stage_exit("award_cache", _t_award_cache)
                             if shared_award is not None:
                                 _award_wall_ts, rows2 = shared_award
                                 _age = max(0.0, time.time() - _award_wall_ts)
@@ -2842,6 +2936,7 @@ async def _query_team_futures(
                                 if is_real_pg_engine(db):
                                     # Two-step pre-filter keeps PG from scanning futures_outcomes
                                     # by current_probability DESC before filtering award markets.
+                                    _t_award_mids = _stage_enter("award_mids")
                                     award_mids = list(
                                         (
                                             await db.execute(
@@ -2849,6 +2944,7 @@ async def _query_team_futures(
                                             )
                                         ).scalars().all()
                                     )
+                                    _stage_exit("award_mids", _t_award_mids)
                                     if not award_mids:
                                         raw_award = []
                                     else:
@@ -2867,7 +2963,9 @@ async def _query_team_futures(
                                             .limit(500)
                                             .options(_outcome_load_opts, _market_load_opts)
                                         )
+                                        _t_award_q2 = _stage_enter("award_q2")
                                         raw_award = (await db.execute(query2)).all()
+                                        _stage_exit("award_q2", _t_award_q2)
                                 else:
                                     query2 = (
                                         select(FuturesOutcome, FuturesMarket, Sport.key.label("market_sport_key"))
@@ -2881,7 +2979,9 @@ async def _query_team_futures(
                                         .limit(500)
                                         .options(_outcome_load_opts, _market_load_opts)
                                     )
+                                    _t_award_q2 = _stage_enter("award_q2")
                                     raw_award = (await db.execute(query2)).all()
+                                    _stage_exit("award_q2", _t_award_q2)
                                 rows2 = _snapshot_award_rows(raw_award)
                                 _award_wall_ts = time.time()
                                 if len(_award_outcomes_cache) >= _AWARD_OUTCOMES_CACHE_MAX:
@@ -2908,8 +3008,10 @@ async def _query_team_futures(
                 )
                 if isinstance(db, AsyncSession):
                     query2 = query2.options(_outcome_load_opts, _market_load_opts)
+                _t_award_q2 = _stage_enter("award_q2")
                 result2 = await db.execute(query2)
                 rows2 = result2.all()
+                _stage_exit("award_q2", _t_award_q2)
             if timings is not None:
                 timings["q2"] = round((time.perf_counter() - _tq) * 1000)
 
@@ -3244,9 +3346,11 @@ async def _query_team_futures(
                 and (futures_route.withheld_price_outcome_ids_for_markets is _CANONICAL_WITHHELD_PRICE_FN)
             )
             if _shared_cache_on:
+                _t_scr_cache = _stage_enter("shared_cache_read")
                 _cached_stats_hits, _cached_screen_hits = await read_market_stats_and_screen(
                     _eng_key_mkt, _mkt_ids, include_screen=_use_screen_cache
                 )
+                _stage_exit("shared_cache_read", _t_scr_cache)
                 for _mid, (_tot, _fsum, _wts) in _cached_stats_hits.items():
                     _market_stats[_mid] = (_tot, _fsum)
                     _cached_stats_ts_by_mid[_mid] = _wts
@@ -3255,7 +3359,7 @@ async def _query_team_futures(
                     _cached_screen_ts_by_mid[_mid] = _wts
 
             if _single_wave_pg:
-                _tq_scr = time.perf_counter()
+                _tq_scr = _stage_enter("screen")
                 _miss_ids_single: list[int] = []
                 for _mid in _mkt_ids:
                     if _mid in _cached_screen_verdicts:
@@ -3274,14 +3378,16 @@ async def _query_team_futures(
                     if await _screen_db_miss_wave(_miss_ids_single):
                         _screened_mids.update(_miss_ids_single)
                 _screen_elapsed_ms = (time.perf_counter() - _tq_scr) * 1000
+                _stage_exit("screen", _tq_scr)
 
                 _post_stats_ids = [
                     _mid for _mid in _mkt_ids if _mid in _screened_mids and _mid not in _market_stats
                 ]
                 if _post_stats_ids:
-                    _tq_st = time.perf_counter()
+                    _tq_st = _stage_enter("stats")
                     await _fetch_missing_stats(_post_stats_ids)
                     _stats_elapsed_ms = (time.perf_counter() - _tq_st) * 1000
+                    _stage_exit("stats", _tq_st)
                 for _mid in _screened_mids:
                     if _mid in _cached_stats_ts_by_mid:
                         _used_cache_timestamps.append(_cached_stats_ts_by_mid[_mid])
@@ -3290,7 +3396,7 @@ async def _query_team_futures(
                             + _market_ttl_by_id.get(_mid, MARKET_CACHE_TTL_SEASON_SECONDS)
                         )
             else:
-                _tq_st = time.perf_counter()
+                _tq_st = _stage_enter("stats")
                 if not is_pg:
                     _upfront_stats_ids = [_mid for _mid in _mkt_ids if _mid not in _market_stats]
                 else:
@@ -3308,6 +3414,7 @@ async def _query_team_futures(
                             )
                 await _fetch_missing_stats(_upfront_stats_ids)
                 _stats_elapsed_ms = (time.perf_counter() - _tq_st) * 1000
+                _stage_exit("stats", _tq_st)
 
         # Pre-build per-row candidate item stubs (reused across early-stop checks + final build).
         candidate_items: list[tuple[int, int, dict]] = []
@@ -3576,9 +3683,10 @@ async def _query_team_futures(
             {it["market_id"] for it in items if it.get("total_outcomes") is None and it["market_id"] not in _market_stats}
         )
         if _missing_surviving_mids:
-            _tq_st2 = time.perf_counter()
+            _tq_st2 = _stage_enter("stats")
             await _fetch_missing_stats(_missing_surviving_mids)
             _stats_elapsed_ms += (time.perf_counter() - _tq_st2) * 1000
+            _stage_exit("stats", _tq_st2)
         for it in items:
             _mid = it["market_id"]
             if it.get("total_outcomes") is None and _mid in _market_stats:
@@ -3592,12 +3700,14 @@ async def _query_team_futures(
                 )
 
     if _shared_cache_on and (_stats_to_write or _screen_to_write):
+        _t_scr_write = _stage_enter("shared_cache_write")
         await write_market_stats_and_screen(
             _eng_key_mkt,
             stats_entries=_stats_to_write,
             screen_entries=_screen_to_write,
             ttl_by_mid=_market_ttl_by_id,
         )
+        _stage_exit("shared_cache_write", _t_scr_write)
 
     if timings is not None:
         timings["stats"] = round(_stats_elapsed_ms)
@@ -3678,7 +3788,11 @@ async def get_team_futures(
         if cached is not None:
             return cached
 
+        route_meta: dict[str, Any] = {}
+        _route_t0 = time.perf_counter()
+        _fav_t0 = _route_t0
         try:
+            route_meta["active_stage"] = "favorites"
             fav_result = await db.execute(
                 select(UserFavorite.team_id)
                 .where(
@@ -3689,22 +3803,35 @@ async def get_team_futures(
                 )
                 .distinct()
             )
+            route_meta["favorites"] = round((time.perf_counter() - _fav_t0) * 1000)
+            route_meta["active_stage"] = "none"
             team_ids = [row[0] for row in fav_result.all()]
 
             if not team_ids:
                 return {"items": [], "team_ids": [], "total_count": 0}
 
-            route_meta: dict[str, Any] = {}
             data = await _query_team_futures(team_ids, db, limit=eff_limit, timings=route_meta)
         except Exception as exc:
             if is_statement_timeout(exc):
+                total_ms = round((time.perf_counter() - _route_t0) * 1000)
+                if route_meta.get("active_stage") == "favorites" and "active_stage_ms" not in route_meta:
+                    route_meta["active_stage_ms"] = round((time.perf_counter() - _fav_t0) * 1000)
                 logger.warning(
-                    "me/team-futures timed out (user_id=%s limit=%s)",
+                    "me/team-futures timed out (user_id=%s limit=%s %s)",
                     user.id,
                     eff_limit,
+                    _format_team_futures_stage_timings(route_meta, total_ms),
                 )
                 raise TeamFuturesTimeoutError() from exc
             raise
+        total_ms = round((time.perf_counter() - _route_t0) * 1000)
+        if total_ms >= _TEAM_FUTURES_SLOW_LOG_MS:
+            logger.warning(
+                "me/team-futures slow (user_id=%s limit=%s %s)",
+                user.id,
+                eff_limit,
+                _format_team_futures_stage_timings(route_meta, total_ms),
+            )
         if not route_meta.get("screen_incomplete") and not data.get("partial"):
             _now = time.time()
             award_ts = route_meta.get("_award_cached_at")
@@ -3754,17 +3881,28 @@ async def get_shared_team_futures(
             return cached
 
         route_meta: dict[str, Any] = {}
+        _route_t0 = time.perf_counter()
         try:
             data = await _query_team_futures(parsed_ids, db, limit=eff_limit, timings=route_meta)
         except Exception as exc:
             if is_statement_timeout(exc):
+                total_ms = round((time.perf_counter() - _route_t0) * 1000)
                 logger.warning(
-                    "shared/team-futures timed out (team_count=%s limit=%s)",
+                    "shared/team-futures timed out (team_count=%s limit=%s %s)",
                     len(parsed_ids),
                     eff_limit,
+                    _format_team_futures_stage_timings(route_meta, total_ms),
                 )
                 raise TeamFuturesTimeoutError() from exc
             raise
+        total_ms = round((time.perf_counter() - _route_t0) * 1000)
+        if total_ms >= _TEAM_FUTURES_SLOW_LOG_MS:
+            logger.warning(
+                "shared/team-futures slow (team_count=%s limit=%s %s)",
+                len(parsed_ids),
+                eff_limit,
+                _format_team_futures_stage_timings(route_meta, total_ms),
+            )
         if not route_meta.get("screen_incomplete") and not data.get("partial"):
             _now = time.time()
             award_ts = route_meta.get("_award_cached_at")
