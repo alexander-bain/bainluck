@@ -26,6 +26,27 @@ const data = {
   coverage: [],
 } as FactoryData;
 
+it("keeps a whole-floor truck count out of the Server truck bay", () => {
+  const caption = "106 crates on the truck.";
+  const reading: FactoryData = {
+    ...data,
+    notes: {
+      snapshot_at: data.generated_at,
+      source: "counts",
+      floor: "",
+      stations: { Truck: caption },
+    },
+  };
+  const html = renderToStaticMarkup(
+    <FactoryFloor data={reading} lastGoodAt={reading.generated_at} renderedAt={reading.generated_at} />,
+  );
+  const mobileNotes = html.split("Station notes for all three lines</summary>")[1]?.split("</details>")[0];
+  const serverTruck = html.split('data-line="Server" data-bay="Ship"')[1]?.split('data-line="Server" data-bay="Live"')[0];
+  expect(mobileNotes).toContain("<dt>Truck</dt><dd>" + caption + "</dd>");
+  expect(serverTruck).toBeDefined();
+  expect(serverTruck).not.toContain(caption);
+});
+
 it("shows real bay states while keeping a quiet floor motionless", () => {
   const renderedAt = "2026-11-18T17:50:00Z";
   const html = renderToStaticMarkup(

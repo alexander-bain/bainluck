@@ -517,6 +517,11 @@ export default function FactoryFloor(initial: {
   const testFlightPost = data.signals.testflight_post;
   const notes =
     data.notes?.snapshot_at === data.generated_at ? data.notes : null;
+  const stationNotes = stations.flatMap(station => {
+    const name = stationNames[station];
+    const text = notes?.stations[name];
+    return text ? [{ name, text }] : [];
+  });
   const noteCredit =
     notes?.source === "model"
       ? "Written by a model from the counts on this page"
@@ -824,6 +829,19 @@ export default function FactoryFloor(initial: {
             </div>
           </details>
         )}
+        {stationNotes.length > 0 && (
+          <details className={styles.mobileStationNotes}>
+            <summary className={styles.summary}>Station notes for all three lines</summary>
+            <dl>
+              {stationNotes.map(({ name, text }) => (
+                <div key={name}>
+                  <dt>{name}</dt>
+                  <dd>{text}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )}
         <div className={styles.floorScroll} tabIndex={0} role="region" aria-label="Factory floor">
           <div className={styles.floorGrid}>
             <div className={styles.stationHeadings}>
@@ -940,9 +958,6 @@ export default function FactoryFloor(initial: {
                               <span>{engineering[station]}</span>
                               {lineIndex === 0 && station === "Review" && (
                                 <span>{nameEditor.custom.Fable?.trim() ? names.Fable : "Foreman"}</span>
-                              )}
-                              {lineIndex === 0 && notes?.stations[stationNames[station]] && (
-                                <p>{notes.stations[stationNames[station]]}</p>
                               )}
                             </div>
                           </div>

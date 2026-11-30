@@ -824,6 +824,15 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   margin: 2px 0;
 }
 .compactStation { display: none; }
+.mobileStationNotes {
+  display: none;
+  margin: 0 var(--floor-inset) 0.5rem;
+  overflow-wrap: anywhere;
+}
+.mobileStationNotes dl { margin: 0; padding: 0 0.75rem 0.5rem; }
+.mobileStationNotes dl > div { margin-block: 0.25rem; }
+.mobileStationNotes dt { font-weight: 700; }
+.mobileStationNotes dd { margin-inline-start: 0; }
 @keyframes belt {
   to {
     transform: translateX(25px);
@@ -2805,6 +2814,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .floorScroll { overflow: visible; }
   .floorGrid { min-width: 0; }
   .stationHeadings { display: none; }
+  .mobileStationNotes { display: block; }
   .lineRow { grid-template-columns: minmax(0, 1fr); margin-block-end: 16px; }
   .lineRail { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .lineRail::before, .lineRail::after { display: none; }
@@ -2822,8 +2832,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .compactStation > svg { flex: none; }
   .compactStation > div { min-width: 0; }
   .compactStation strong { display: block; font-size: 13px; }
-  .compactStation span, .compactStation p { display: block; margin: 0; font-size: 10px; }
-  .compactStation p { margin-block-start: 3px; }
+  .compactStation span { display: block; margin: 0; font-size: 10px; }
   .machineTop > .stationObject { display: none; }
   .belts { inset-inline: 0; }
 }
