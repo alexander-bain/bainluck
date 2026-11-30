@@ -4112,6 +4112,42 @@ def _schedule_anonymous_stale_feed_refresh(
     return True
 
 
+async def _load_live_sports_size_scores(
+    db: AsyncSession,
+    feed_items: list[dict],
+) -> dict[int, float]:
+    """Compute stored #11937 game size scores for live event cards on Sports 'All'."""
+    live_ids: list[int] = []
+    seen: set[int] = set()
+    for item in feed_items:
+        if item.get("type") != "event":
+            continue
+        data = item.get("data")
+        if not isinstance(data, dict):
+            continue
+        status = str(data.get("status") or "").strip().lower()
+        if status not in ("live", "in_progress"):
+            continue
+        eid = data.get("id")
+        if isinstance(eid, int) and not isinstance(eid, bool) and eid not in seen:
+            seen.add(eid)
+            live_ids.append(eid)
+    if not live_ids or db is None:
+        return {}
+    try:
+        from app.utils.size_score import compute_game_size_scores
+
+        events = (
+            await db.execute(select(Event).where(Event.id.in_(live_ids)))
+        ).scalars().all()
+        if not events:
+            return {}
+        return await compute_game_size_scores(db, events)
+    except Exception as exc:
+        logger.debug("Sports live size score lookup skipped: %s", exc)
+        return {}
+
+
 @router.get("")
 async def get_feed(
     response: Response,
@@ -6981,6 +7017,7 @@ async def get_feed(
                 else None
             )
             if include_futures:
+                _live_size_scores = await _load_live_sports_size_scores(db, feed_items)
                 feed_items = order_sports_all_feed(
                     feed_items,
                     now=now,
@@ -6988,6 +7025,7 @@ async def get_feed(
                     pinned_event_ids=(
                         set(ctx.pinned_event_ids) if ctx.pinned_event_ids else None
                     ),
+                    game_size_scores=_live_size_scores or None,
                 )
                 if _capture is not None:
                     _capture.abandon("sports_all_order")

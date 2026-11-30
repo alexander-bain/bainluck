@@ -307,3 +307,12 @@ def order_my_stuff_team_buckets(
             break
         depth += 1
     return items
+
+
+from app.utils.size_score import (  # noqa: E402, F401
+    GameSizeSignals,
+    MarketSizeSignals,
+    TeamSizeSignals,
+    how_big_is_this,
+    size_band_from_score,
+)
