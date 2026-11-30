@@ -42,46 +42,36 @@ export function TeamSeasonJourney({
     () => pickJourneyFuture(futures, championshipPath),
     [futures, championshipPath],
   );
-  const pickMarketId = pick?.marketId ?? null;
-  const pickOutcomeId = pick?.outcomeId ?? null;
   const [outcome, setOutcome] = useState<FuturesOutcomeHistory | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    if (pickMarketId === null || pickOutcomeId === null) {
-      setOutcome(null);
+    if (!pick) {
       setLoaded(true);
       return;
     }
-    const controller = new AbortController();
+    let cancelled = false;
     setLoaded(false);
-    fetchFuturesHistory(
-      pickMarketId,
-      SEASON_HOURS,
-      pickOutcomeId,
-      undefined,
-      undefined,
-      { signal: controller.signal, maxRetries: 0 },
-    )
+    fetchFuturesHistory(pick.marketId, SEASON_HOURS, pick.outcomeId)
       .then((res) => {
-        if (controller.signal.aborted) return;
+        if (cancelled) return;
         // The endpoint may return the whole field even with outcome_id set —
         // filter to the team's line so the chart draws exactly one series.
         const mine =
-          res.outcomes.find((o) => o.outcome_id === pickOutcomeId) ??
+          res.outcomes.find((o) => o.outcome_id === pick.outcomeId) ??
           (res.outcomes.length === 1 ? res.outcomes[0] : null);
         setOutcome(mine ?? null);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setOutcome(null);
+        if (!cancelled) setOutcome(null);
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoaded(true);
+        if (!cancelled) setLoaded(true);
       });
     return () => {
-      controller.abort();
+      cancelled = true;
     };
-  }, [pickMarketId, pickOutcomeId]);
+  }, [pick]);
 
   const realPoints = outcome
     ? outcome.history.filter((p) => p.probability !== null).length

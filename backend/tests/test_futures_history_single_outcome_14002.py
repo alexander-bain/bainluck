@@ -1,4 +1,4 @@
-"""Guard tests for single-outcome futures history slicing (#14002)."""
+"""Parity and cost-guard tests for single-outcome futures history (#14002)."""
 
 from __future__ import annotations
 
@@ -11,11 +11,21 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from app.routes import futures as futures_route
-from app.utils.futures_history_basis import single_outcome_consensus_by_time
 from app.utils.kalshi_archive_reader import ArchiveHistory
 
 
-def _outcome(oid: int, market_id: int, prob: float = 0.1) -> SimpleNamespace:
+def _outcome(
+    oid: int,
+    market_id: int,
+    prob: float = 0.1,
+    *,
+    last_updated: datetime | None = None,
+    bid: float | None = None,
+    ask: float | None = None,
+    volume_24h: float | None = None,
+    volume_24h_at: datetime | None = None,
+) -> SimpleNamespace:
+    stamp = last_updated or (datetime.now(timezone.utc) - timedelta(minutes=5))
     return SimpleNamespace(
         id=oid,
         market_id=market_id,
@@ -25,19 +35,26 @@ def _outcome(oid: int, market_id: int, prob: float = 0.1) -> SimpleNamespace:
         probability=prob,
         resolution_source=None,
         is_winner=None,
-        current_yes_bid=None,
-        current_yes_ask=None,
-        last_updated=datetime(2026, 11, 29, 23, 0, tzinfo=timezone.utc),
+        current_yes_bid=prob if bid is None else bid,
+        current_yes_ask=prob if ask is None else ask,
+        last_updated=stamp,
         price_changed_at=None,
+        volume_24h=volume_24h,
+        volume_24h_at=volume_24h_at,
     )
 
 
-def _large_market(market_id: int = 3, count: int = 50) -> SimpleNamespace:
-    outcomes = [_outcome(100 + i, market_id, prob=round(1.0 / count, 4)) for i in range(count)]
+def _market(
+    market_id: int,
+    outcomes: list[SimpleNamespace],
+    *,
+    source: str = "odds_api",
+    name: str = "Championship Winner",
+) -> SimpleNamespace:
     return SimpleNamespace(
         id=market_id,
-        name="NCAAB Championship Winner",
-        source="odds_api",
+        name=name,
+        source=source,
         status="open",
         mutually_exclusive=True,
         outcomes=outcomes,
@@ -54,6 +71,10 @@ def _snapshot(
     captured_at: datetime,
     prob: float,
     bookmaker: str = "draftkings",
+    *,
+    bid: float | None = None,
+    ask: float | None = None,
+    last_price: float | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=sid,
@@ -61,9 +82,9 @@ def _snapshot(
         bookmaker=bookmaker,
         probability=prob,
         captured_at=captured_at,
-        yes_bid=None,
-        yes_ask=None,
-        last_price=None,
+        yes_bid=bid,
+        yes_ask=ask,
+        last_price=last_price,
     )
 
 
@@ -106,127 +127,21 @@ class _RecordingSession:
         return _Result(rows=[])
 
 
-@pytest.mark.asyncio
-async def test_large_market_single_outcome_skips_siblings_and_full_field_helpers():
-    market = _large_market(market_id=3, count=50)
-    target_id = market.outcomes[0].id
-    sibling_id = market.outcomes[1].id
-    now = datetime.now(timezone.utc)
-    # Seed 12 timestamps with enough points to avoid extend tiers (plus sibling rows if a buggy
-    # mock returns everything — production SQL filters them out cleanly).
-    rows = []
-    for i in range(12):
-        ts = now - timedelta(hours=i + 1)
-        rows.append(_snapshot(i * 2 + 1, target_id, ts, 0.20, "draftkings"))
-        rows.append(_snapshot(i * 2 + 2, target_id, ts, 0.24, "fanduel"))
-        rows.append(_snapshot(1000 + i, sibling_id, ts, 0.78, "draftkings"))
-
-    db = _RecordingSession(market, [rows])
-    withheld_spy = AsyncMock(side_effect=AssertionError("must not call _withheld_price_outcome_ids"))
-    archive_spy = AsyncMock(return_value=ArchiveHistory())
-    venue_spy = AsyncMock(return_value=futures_route._GenericVenueHistory())
-
-    with (
-        patch.object(futures_route, "_withheld_price_outcome_ids", withheld_spy),
-        patch.object(futures_route, "load_archive_history", archive_spy),
-        patch.object(futures_route, "_load_generic_venue_history", venue_spy),
-        patch.object(futures_route, "add_history_steps", AsyncMock()),
-    ):
-        payload = await futures_route.get_futures_history(
-            3, outcome_id=target_id, hours=4320, top_n=10, champion=None, db=db
-        )
-
-    assert withheld_spy.await_count == 0
-    assert len(db.compiled_snapshot_sqls) == 1
-    snap_sql = db.compiled_snapshot_sqls[0]
-    assert f"futures_odds_snapshots.outcome_id = {target_id}" in snap_sql
-    assert "JOIN futures_outcomes" not in snap_sql
-
-    assert archive_spy.await_count == 1
-    assert archive_spy.await_args.args[2] == [target_id]
-
-    assert venue_spy.await_count == 1
-    assert venue_spy.await_args.kwargs.get("outcome_id_filter") == target_id
-
-    assert len(payload["outcomes"]) == 1
-    out = payload["outcomes"][0]
-    assert out["outcome_id"] == target_id
-    assert len(out["history"]) == 12
-    # Must stay on ~0.22 consensus, never normalized up to 1.0.
-    assert all(pt["probability"] == pytest.approx(0.22) for pt in out["history"])
-
-
-@pytest.mark.asyncio
-async def test_unknown_outcome_id_issues_zero_snapshot_queries():
-    market = _large_market(market_id=181, count=53)
-    db = _RecordingSession(market, [[]])
-
+async def _run_both_views(
+    market: SimpleNamespace,
+    rows: list[SimpleNamespace],
+    target_id: int,
+    *,
+    hours: int = 168,
+    top_n: int = 10,
+    withheld: set[int] | None = None,
+):
     with (
         patch.object(
             futures_route,
             "_withheld_price_outcome_ids",
-            AsyncMock(side_effect=AssertionError("must not screen siblings")),
+            AsyncMock(return_value=set(withheld or ())),
         ),
-        patch.object(futures_route, "add_history_steps", AsyncMock()),
-    ):
-        payload = await futures_route.get_futures_history(
-            181, outcome_id=999999999, hours=4320, top_n=10, champion=None, db=db
-        )
-
-    assert db.compiled_snapshot_sqls == []
-    assert payload["outcomes"] == []
-    assert payload["total_data_points"] == 0
-
-
-@pytest.mark.asyncio
-async def test_auto_extend_single_outcome_also_scopes_to_target_outcome():
-    market = _large_market(market_id=23502, count=29)
-    target_id = market.outcomes[0].id
-    now = datetime.now(timezone.utc)
-    older_rows = [
-        _snapshot(i + 1, target_id, now - timedelta(hours=300 + i), 0.31, "kalshi")
-        for i in range(12)
-    ]
-    db = _RecordingSession(market, [[], older_rows])
-
-    with (
-        patch.object(futures_route, "load_archive_history", AsyncMock(return_value=ArchiveHistory())),
-        patch.object(
-            futures_route,
-            "_load_generic_venue_history",
-            AsyncMock(return_value=futures_route._GenericVenueHistory()),
-        ),
-        patch.object(futures_route, "add_history_steps", AsyncMock()),
-    ):
-        payload = await futures_route.get_futures_history(
-            23502, outcome_id=target_id, hours=24, top_n=10, champion=None, db=db
-        )
-
-    assert len(db.compiled_snapshot_sqls) >= 2
-    for snap_sql in db.compiled_snapshot_sqls:
-        assert f"futures_odds_snapshots.outcome_id = {target_id}" in snap_sql
-        assert "JOIN futures_outcomes" not in snap_sql
-    assert payload.get("auto_extended") is True
-    assert len(payload["outcomes"]) == 1
-    assert len(payload["outcomes"][0]["history"]) == 12
-
-
-@pytest.mark.asyncio
-async def test_239_outcome_guard_siblings_unread_and_large_history_fast():
-    market = _large_market(market_id=3, count=239)
-    target_id = market.outcomes[0].id
-    sibling_ids = [o.id for o in market.outcomes[1:]]
-    now = datetime.now(timezone.utc)
-
-    # 2,500 timestamps × 2 sportsbooks = 5,000 target snapshots.
-    rows = []
-    for idx in range(2500):
-        ts = now - timedelta(hours=1 + idx * 0.5)
-        rows.append(_snapshot(idx * 2 + 1, target_id, ts, 0.32, "draftkings"))
-        rows.append(_snapshot(idx * 2 + 2, target_id, ts, 0.36, "fanduel"))
-
-    db_single = _RecordingSession(market, [rows])
-    with (
         patch.object(futures_route, "load_archive_history", AsyncMock(return_value=ArchiveHistory())),
         patch.object(
             futures_route,
@@ -237,28 +152,209 @@ async def test_239_outcome_guard_siblings_unread_and_large_history_fast():
         patch.object(futures_route, "out_legs_by_market", AsyncMock(return_value={})),
         patch.object(futures_route, "grammy_nominee_fields", AsyncMock(return_value={})),
     ):
-        t0 = perf_counter()
-        payload = await futures_route.get_futures_history(
-            3, outcome_id=target_id, hours=4320, top_n=10, champion=None, db=db_single
+        db_full = _RecordingSession(market, [rows])
+        full_payload = await futures_route.get_futures_history(
+            market.id, outcome_id=None, hours=hours, top_n=top_n, champion=None, db=db_full
         )
-        elapsed = perf_counter() - t0
+        db_single = _RecordingSession(market, [rows])
+        single_payload = await futures_route.get_futures_history(
+            market.id, outcome_id=target_id, hours=hours, top_n=top_n, champion=None, db=db_single
+        )
+    return full_payload, single_payload, db_full, db_single
+
+
+def _assert_same_outcome_series(
+    full_payload: dict,
+    single_payload: dict,
+    target_id: int,
+) -> list[dict]:
+    full_entry = next(o for o in full_payload["outcomes"] if o["outcome_id"] == target_id)
+    assert len(single_payload["outcomes"]) == 1
+    single_entry = single_payload["outcomes"][0]
+    assert single_entry["outcome_id"] == target_id
+    assert single_entry["history"] == full_entry["history"]
+    assert single_payload.get("venue_history") == full_payload.get("venue_history")
+    assert single_payload.get("archive_history") == full_payload.get("archive_history")
+    return single_entry["history"]
+
+
+@pytest.mark.asyncio
+async def test_single_outcome_parity_across_two_books_with_different_column_totals():
+    now = datetime.now(timezone.utc)
+    # 4 teams; DK column sums 1.25 (0.375/1.25 = 0.30), FD column sums 1.20 (0.36/1.20 = 0.30).
+    dk_probs = [0.375, 0.3125, 0.3125, 0.25]
+    fd_probs = [0.36, 0.30, 0.30, 0.24]
+    outcomes = [_outcome(100 + i, 10, dk_probs[i] / 1.25, last_updated=now) for i in range(4)]
+    market = _market(10, outcomes, source="odds_api")
+    rows = []
+    sid = 1
+    for h in range(12):
+        ts = now - timedelta(hours=h + 1)
+        for i in range(4):
+            rows.append(_snapshot(sid, outcomes[i].id, ts, dk_probs[i], "draftkings"))
+            sid += 1
+            rows.append(_snapshot(sid, outcomes[i].id, ts, fd_probs[i], "fanduel"))
+            sid += 1
+
+    full_payload, single_payload, _, _ = await _run_both_views(market, rows, outcomes[0].id)
+    series = _assert_same_outcome_series(full_payload, single_payload, outcomes[0].id)
+    assert len(series) == 12
+    assert all(pt["probability"] == pytest.approx(0.30, abs=1e-6) for pt in series)
+
+
+@pytest.mark.asyncio
+async def test_single_outcome_parity_one_book_with_49_team_long_tail():
+    now = datetime.now(timezone.utc)
+    # 49 teams summing to 1.45: target 0.1102 / 1.45 = 0.076, 48 siblings split the remaining 1.3398.
+    target_raw = 0.1102
+    tail_raw = (1.45 - target_raw) / 48.0
+    outcomes = [_outcome(200, 3, 0.076, last_updated=now)] + [
+        _outcome(200 + i, 3, round(tail_raw / 1.45, 4), last_updated=now) for i in range(1, 49)
+    ]
+    market = _market(3, outcomes, source="odds_api")
+    rows = []
+    sid = 1
+    for h in range(12):
+        ts = now - timedelta(hours=h + 1)
+        rows.append(_snapshot(sid, outcomes[0].id, ts, target_raw, "draftkings"))
+        sid += 1
+        for sibling in outcomes[1:]:
+            rows.append(_snapshot(sid, sibling.id, ts, tail_raw, "draftkings"))
+            sid += 1
+
+    full_payload, single_payload, _, _ = await _run_both_views(market, rows, outcomes[0].id)
+    series = _assert_same_outcome_series(full_payload, single_payload, outcomes[0].id)
+    assert len(series) == 12
+    assert all(pt["probability"] == pytest.approx(0.076, abs=1e-4) for pt in series)
+
+
+@pytest.mark.asyncio
+async def test_single_outcome_parity_kalshi_field_over_100_complete_and_withheld_and_missing_sibling():
+    now = datetime.now(timezone.utc)
+    # 4 outcomes on Kalshi totaling 1.38: target 0.38502 / 1.38 = 0.279.
+    raw_probs = [0.38502, 0.34498, 0.34, 0.31]
+    outcomes = [
+        _outcome(300 + i, 181, raw_probs[i], last_updated=now, bid=raw_probs[i], ask=raw_probs[i])
+        for i in range(4)
+    ]
+    market = _market(181, outcomes, source="kalshi")
+
+    # Case 3: Kalshi field > 100% with every outcome present.
+    complete_rows = []
+    sid = 1
+    for h in range(12):
+        ts = now - timedelta(hours=h + 1)
+        for i, p in enumerate(raw_probs):
+            complete_rows.append(
+                _snapshot(sid, outcomes[i].id, ts, p, "kalshi", bid=p, ask=p, last_price=p)
+            )
+            sid += 1
+
+    full_k, single_k, _, _ = await _run_both_views(market, complete_rows, outcomes[0].id)
+    k_series = _assert_same_outcome_series(full_k, single_k, outcomes[0].id)
+    assert all(pt["probability"] == pytest.approx(0.279, abs=1e-4) for pt in k_series)
+
+    # Case 4: One sibling price withheld -> both stay on raw 0.38502.
+    full_w, single_w, _, _ = await _run_both_views(
+        market, complete_rows, outcomes[0].id, withheld={outcomes[3].id}
+    )
+    w_series = _assert_same_outcome_series(full_w, single_w, outcomes[0].id)
+    assert all(pt["probability"] == pytest.approx(0.38502, abs=1e-5) for pt in w_series)
+
+    # Case 5: Initial instant missing sibling (cannot carry back), later instants complete.
+    mixed_rows = []
+    sid = 1
+    earliest = now - timedelta(hours=13)
+    for i in range(3):  # outcome[3] missing at earliest instant
+        p = raw_probs[i]
+        mixed_rows.append(
+            _snapshot(sid, outcomes[i].id, earliest, p, "kalshi", bid=p, ask=p, last_price=p)
+        )
+        sid += 1
+    for h in range(12, 0, -1):
+        ts = now - timedelta(hours=h)
+        for i, p in enumerate(raw_probs):
+            mixed_rows.append(
+                _snapshot(sid, outcomes[i].id, ts, p, "kalshi", bid=p, ask=p, last_price=p)
+            )
+            sid += 1
+
+    full_m, single_m, _, _ = await _run_both_views(market, mixed_rows, outcomes[0].id)
+    m_series = _assert_same_outcome_series(full_m, single_m, outcomes[0].id)
+    assert m_series[0]["probability"] == pytest.approx(0.38502, abs=1e-5)
+    assert all(pt["probability"] == pytest.approx(0.279, abs=1e-4) for pt in m_series[1:])
+
+
+@pytest.mark.asyncio
+async def test_cost_guard_long_window_thins_in_sql_and_aligns_large_markets_fast():
+    now = datetime.now(timezone.utc)
+
+    # 1) Polymarket 50 outcomes, 5,000 unaligned rows across 180 days (hours=4320).
+    poly_outcomes = [_outcome(400 + i, 58420055, round(1.0 / 50, 4), last_updated=now) for i in range(50)]
+    poly_market = _market(58420055, poly_outcomes, source="polymarket")
+    poly_rows = []
+    for idx in range(5000):
+        oid = poly_outcomes[idx % 50].id
+        ts = now - timedelta(minutes=10 + idx * 50)
+        poly_rows.append(
+            _snapshot(idx + 1, oid, ts, 0.02, "polymarket", bid=0.02, ask=0.02, last_price=0.02)
+        )
+    poly_rows.reverse()
+
+    t0 = perf_counter()
+    full_poly, single_poly, db_full, db_single = await _run_both_views(
+        poly_market, poly_rows, poly_outcomes[0].id, hours=4320
+    )
+    elapsed_poly = perf_counter() - t0
 
     assert len(db_single.compiled_snapshot_sqls) == 1
-    snap_sql = db_single.compiled_snapshot_sqls[0]
-    assert f"futures_odds_snapshots.outcome_id = {target_id}" in snap_sql
-    assert "JOIN futures_outcomes" not in snap_sql
-    assert "american_odds" not in snap_sql
-    for sib_id in sibling_ids[:10]:
-        assert f"= {sib_id}" not in snap_sql
+    single_sql = db_single.compiled_snapshot_sqls[0]
+    assert "DISTINCT ON" in single_sql
+    assert "JOIN futures_outcomes" not in single_sql
+    assert "american_odds" not in single_sql
+    poly_series = _assert_same_outcome_series(full_poly, single_poly, poly_outcomes[0].id)
+    assert 0 < len(poly_series) <= 180
+    assert elapsed_poly < 1.5, f"50-outcome 4320h full+single took {elapsed_poly:.3f}s"
 
-    assert len(payload["outcomes"]) == 1
-    hist = payload["outcomes"][0]["history"]
-    assert len(hist) == 2500
-    assert hist[0]["probability"] == pytest.approx(0.34)
-    assert elapsed < 1.0, f"single-outcome 239-outcome query took {elapsed:.3f}s"
+    # 2) Short window (hours=168) stays unthinned.
+    _, _, _, db_short = await _run_both_views(
+        poly_market, poly_rows[:200], poly_outcomes[0].id, hours=168
+    )
+    assert "DISTINCT ON" not in db_short.compiled_snapshot_sqls[0]
 
-    # Control: full-field call (outcome_id=None) still reads via futures_outcomes join.
-    db_full = _RecordingSession(market, [rows])
+    # 3) NCAAB 239 outcomes, 5 sportsbooks across 45 buckets.
+    ncaab_outcomes = [_outcome(1000 + i, 3, round(1.0 / 239, 5), last_updated=now) for i in range(239)]
+    ncaab_market = _market(3, ncaab_outcomes, source="odds_api")
+    ncaab_rows = []
+    sid = 1
+    books = ("draftkings", "fanduel", "betmgm", "caesars", "betrivers")
+    for b_idx in range(45):
+        ts = now - timedelta(hours=4 * 24 * b_idx + 1)
+        for o in ncaab_outcomes:
+            for bk in books:
+                ncaab_rows.append(_snapshot(sid, o.id, ts, 1.2 / 239, bk))
+                sid += 1
+
+    t1 = perf_counter()
+    full_ncaab, single_ncaab, _, _ = await _run_both_views(
+        ncaab_market, ncaab_rows, ncaab_outcomes[0].id, hours=4320
+    )
+    elapsed_ncaab = perf_counter() - t1
+
+    ncaab_series = _assert_same_outcome_series(full_ncaab, single_ncaab, ncaab_outcomes[0].id)
+    assert len(ncaab_series) == 45
+    assert all(pt["probability"] == pytest.approx(1.0 / 239, abs=1e-5) for pt in ncaab_series)
+    assert elapsed_ncaab < 1.5, f"239-outcome 5-book 4320h full+single took {elapsed_ncaab:.3f}s"
+
+
+@pytest.mark.asyncio
+async def test_unknown_outcome_id_returns_empty_without_failing():
+    now = datetime.now(timezone.utc)
+    outcomes = [_outcome(100 + i, 181, 0.25, last_updated=now) for i in range(4)]
+    market = _market(181, outcomes, source="kalshi")
+    rows = [_snapshot(i + 1, outcomes[i].id, now - timedelta(hours=1), 0.25, "kalshi") for i in range(4)]
+
+    db = _RecordingSession(market, [rows])
     with (
         patch.object(futures_route, "_withheld_price_outcome_ids", AsyncMock(return_value=set())),
         patch.object(futures_route, "load_archive_history", AsyncMock(return_value=ArchiveHistory())),
@@ -271,34 +367,9 @@ async def test_239_outcome_guard_siblings_unread_and_large_history_fast():
         patch.object(futures_route, "out_legs_by_market", AsyncMock(return_value={})),
         patch.object(futures_route, "grammy_nominee_fields", AsyncMock(return_value={})),
     ):
-        await futures_route.get_futures_history(
-            3, outcome_id=None, hours=4320, top_n=10, champion=None, db=db_full
+        payload = await futures_route.get_futures_history(
+            181, outcome_id=999999999, hours=4320, top_n=10, champion=None, db=db
         )
 
-    assert len(db_full.compiled_snapshot_sqls) == 1
-    full_sql = db_full.compiled_snapshot_sqls[0]
-    assert "JOIN futures_outcomes" in full_sql
-    assert f"futures_odds_snapshots.outcome_id = {target_id}" not in full_sql
-
-
-def test_single_outcome_consensus_by_time_carry_forward_and_scale():
-    t1 = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
-    t2 = datetime(2026, 11, 1, 13, 0, tzinfo=timezone.utc)
-    t3 = datetime(2026, 11, 1, 14, 0, tzinfo=timezone.utc)
-    raw = {
-        t1: {"draftkings": {64: 0.20}, "fanduel": {64: 0.30}},
-        # At t2 draftkings did not publish a quote (carry_forward_quotes only completes
-        # books that quoted at t2), fanduel moved to 0.40, and an invalid zero vigged
-        # quote from betmgm is ignored rather than dragging down.
-        t2: {"fanduel": {64: 0.40}, "betmgm": {64: 0.0}},
-        t3: {"draftkings": {64: 0.22}, "fanduel": {64: 0.38}},
-    }
-    series = single_outcome_consensus_by_time(raw, 64, mutually_exclusive=True)
-    assert series[t1][64] == pytest.approx(0.25)
-    assert series[t2][64] == pytest.approx(0.40)
-    assert series[t3][64] == pytest.approx(0.30)
-
-    # Single outcome is never divided by itself to 1.0 even with one bookmaker.
-    kalshi_only = {t1: {"kalshi": {383330: 0.325}}}
-    k_series = single_outcome_consensus_by_time(kalshi_only, 383330, mutually_exclusive=True)
-    assert k_series[t1][383330] == pytest.approx(0.325)
+    assert payload["outcomes"] == []
+    assert payload["total_data_points"] == 0
