@@ -33,7 +33,7 @@ struct DistributionCardView: View {
         self.onOpen = onOpen
     }
 
-    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     private var primaryInk: Color {
         colorScheme == .dark ? Color.primary : DS.textPrimary

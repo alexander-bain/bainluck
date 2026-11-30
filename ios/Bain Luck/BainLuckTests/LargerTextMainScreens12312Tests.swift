@@ -329,7 +329,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let dist = try makeDecoder().decode(FeedFuturesData.self, from: Data(distJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 DistributionCardView(data: dist, navigationPath: .constant(NavigationPath())),
                 dynamicTypeSize: size
@@ -396,7 +396,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         """#
         let activeConcept = try makeDecoder().decode(FeedConceptData.self, from: Data(activeConceptJSON.utf8))
         let settledConcept = try makeDecoder().decode(FeedConceptData.self, from: Data(settledConceptJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let view = VStack(spacing: 14) {
                 NativeConceptDiscoverCard(
                     data: activeConcept,
@@ -460,7 +460,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let tourney = try makeDecoder().decode(FeedTournamentData.self, from: Data(tourneyJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 NativeTournamentDiscoverCard(
                     data: tourney,
@@ -513,9 +513,9 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let guessEvent = try makeDecoder().decode(FeedEventData.self, from: Data(guessEventJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
-                NativeGuessCard(event: guessEvent),
+                NativeGuessCard(event: guessEvent, fixedThresholdForTest: 55),
                 dynamicTypeSize: size
             )
             try verifyRender(
@@ -552,7 +552,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let pairedSet = try makeDecoder().decode(PairedMetricSet.self, from: Data(pairedJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let card = DiscoverPairedMetricCardView(
                 set: pairedSet,
                 form: .pairedBarsTop5Expandable,
@@ -592,7 +592,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let futuresCardData = try makeDecoder().decode(FeedFuturesData.self, from: Data(futuresCardJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 FuturesCardView(futures: futuresCardData)
                     .padding(14)
@@ -719,6 +719,8 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         for (suffix, size, height) in [
             ("ax5", DynamicTypeSize.accessibility5, CGFloat(2550)),
             ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(1950)),
+            ("xxl", DynamicTypeSize.xxLarge, CGFloat(1750)),
+            ("xl", DynamicTypeSize.xLarge, CGFloat(1600)),
             ("large", DynamicTypeSize.large, CGFloat(1450))
         ] {
             let view = NavigationStack {
@@ -786,7 +788,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         ]
         """#
         let props = try makeDecoder().decode([GameMarketPlayerProp].self, from: Data(propsJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 PlayerPropsCardView(
                     playerProps: props,
@@ -900,7 +902,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let related = try makeDecoder().decode(RelatedFuturesResponse.self, from: Data(relatedJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("xxl", DynamicTypeSize.xxLarge), ("xl", DynamicTypeSize.xLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 RelatedFuturesView(
                     eventId: 1231210,
@@ -951,6 +953,8 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         for (suffix, size, height) in [
             ("ax5", DynamicTypeSize.accessibility5, CGFloat(2400)),
             ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(860)),
+            ("xxl", DynamicTypeSize.xxLarge, CGFloat(740)),
+            ("xl", DynamicTypeSize.xLarge, CGFloat(640)),
             ("large", DynamicTypeSize.large, CGFloat(520))
         ] {
             let catalogView = ScrollView {
@@ -972,7 +976,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                     "Browse",
                     "related",
                     "markets",
-                    "Offensive Player of the Year",
+                    "Player of the Year",
                     "Christian McCaffrey",
                     "Offensive Rookie of the Year",
                     "Jayden Daniels"
@@ -1034,6 +1038,8 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         for (suffix, size, height) in [
             ("ax5", DynamicTypeSize.accessibility5, CGFloat(2200)),
             ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(1650)),
+            ("xxl", DynamicTypeSize.xxLarge, CGFloat(1500)),
+            ("xl", DynamicTypeSize.xLarge, CGFloat(1350)),
             ("large", DynamicTypeSize.large, CGFloat(1200))
         ] {
             let landing = NavigationStack {
@@ -1113,6 +1119,8 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         for (suffix, size, height) in [
             ("ax5", DynamicTypeSize.accessibility5, CGFloat(2680)),
             ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(1950)),
+            ("xxl", DynamicTypeSize.xxLarge, CGFloat(1700)),
+            ("xl", DynamicTypeSize.xLarge, CGFloat(1500)),
             ("large", DynamicTypeSize.large, CGFloat(1200))
         ] {
             let img = renderViewport(MyStuffView(viewModelForTest: myVM), width: 390, height: height, dynamicTypeSize: size)

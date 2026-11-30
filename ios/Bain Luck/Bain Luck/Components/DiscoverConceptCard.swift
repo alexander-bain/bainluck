@@ -38,7 +38,7 @@ struct NativeConceptDiscoverCard: View {
         self.onOpen = onOpen
     }
 
-    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     private var gradient: (Color, Color) {
         sportCategoryGradients[data.domain?.lowercased() ?? ""] ?? sportDefaultGradient
