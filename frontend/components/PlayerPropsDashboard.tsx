@@ -235,7 +235,7 @@ function StatBox({
             <div className="text-xs text-text-muted">so far</div>
           </div>
         ) : (
-          <div className="text-[10px] text-text-muted mb-1.5">chance of hitting</div>
+          <div className="text-[10px] text-text-muted mb-1.5">chance of at least</div>
         )}
         <div className="space-y-1 mt-0.5">
           {stat.rungs.map((r) => {

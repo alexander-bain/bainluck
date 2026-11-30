@@ -221,6 +221,77 @@ describe("#12538 rulings 488 & 489: A — finished props never print HIT/MISS", 
     expect(kernelHtml).toContain(PROP_MISS_LABEL);
   });
 
+  it("490: B — pregame threshold ladder reads 'chance of at least', non-threshold props do not gain 'at least'", () => {
+    const pregameLadderData = {
+      player_props: [
+        {
+          market_name: "New Orleans at Cincinnati: Receiving Yards",
+          outcome_name: "Ja'Marr Chase: 60+",
+          threshold: 60,
+          over_probability: 0.72,
+          pregame_mark: 0.72,
+          source: "kalshi",
+        },
+        {
+          market_name: "New Orleans at Cincinnati: Receiving Yards",
+          outcome_name: "Ja'Marr Chase: 80+",
+          threshold: 80,
+          over_probability: 0.51,
+          pregame_mark: 0.51,
+          source: "kalshi",
+        },
+        {
+          market_name: "New Orleans at Cincinnati: Receiving Yards",
+          outcome_name: "Ja'Marr Chase: 100+",
+          threshold: 100,
+          over_probability: 0.31,
+          pregame_mark: 0.31,
+          source: "kalshi",
+        },
+      ],
+      other: [
+        {
+          market_name: "First Touchdown Scorer",
+          outcome_name: "Ja'Marr Chase",
+          probability: 0.14,
+          source: "kalshi",
+        },
+      ],
+      totals: [],
+    } as unknown as GameMarketsResponse;
+
+    const dashPreHtml = renderToStaticMarkup(
+      <PlayerPropsDashboard
+        data={pregameLadderData}
+        eventStatus="scheduled"
+        homeTeam="Cincinnati Bengals"
+        awayTeam="New Orleans Saints"
+      />,
+    );
+    expect(dashPreHtml).toContain("chance of at least");
+    expect(dashPreHtml).not.toMatch(/chance of hitting/i);
+
+    const nonThresholdItems: PropMark[] = [
+      {
+        key: "ftd-chase",
+        label: "First Touchdown Scorer: Ja'Marr Chase",
+        pregame_mark: 0.14,
+        current: 0.14,
+      },
+      {
+        key: "btts-yes",
+        label: "Both teams to score: Yes",
+        pregame_mark: 0.52,
+        current: 0.52,
+      },
+    ];
+    const nonThresholdHtml = renderToStaticMarkup(
+      <PropsSection items={nonThresholdItems} state="script" />,
+    );
+    expect(nonThresholdHtml).not.toMatch(/at least/i);
+    expect(nonThresholdHtml).not.toMatch(/chance of hitting/i);
+  });
+
   it("mutation self-test: catches legacy HIT / MISS / What hit copy", () => {
     expect(() =>
       assertNoGamblingWords("<span>HIT</span>", "mutant-hit"),
