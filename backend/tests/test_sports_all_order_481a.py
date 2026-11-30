@@ -93,10 +93,62 @@ def test_caller_game_size_scores_override_fallback_bands():
         _live_card(101, sport="basketball_ncaab", home_team="Kansas", away_team="Duke", fav_prob=0.52, score=50.0),
         _live_card(102, sport="basketball_nba", home_team="Team X", away_team="Team Y", fav_prob=0.52, score=90.0),
     ]
-    assert size_band_from_score(88.0) == 8
-    assert size_band_from_score(74.0) == 7
+    assert size_band_from_score(88.0) == 5
+    assert size_band_from_score(74.0) == 4
     ordered = order_sports_all_feed(items, now=NOW, game_size_scores={101: 88.0, 102: 74.0})
     assert [card["data"]["id"] for card in ordered] == [101, 102]
+
+
+def test_unified_scale_mixes_supplied_scores_and_fallback_and_promotes_uconn_gonzaga():
+    """Fable #14006 forward note: supplied 0..100 scores and fallback share one 1..5 band scale."""
+    uconn_card = _live_card(
+        201,
+        sport="basketball_ncaab",
+        home_team="UConn Huskies",
+        away_team="Rider Broncs",
+        fav_prob=0.80,
+        score=40.0,
+    )
+    uconn_card["data"]["pregame_bookmaker_count"] = 18
+    uconn_card["data"]["has_espn"] = True
+
+    small_college_card = _live_card(
+        202,
+        sport="basketball_ncaab",
+        home_team="Texas State Bobcats",
+        away_team="Nicholls St Colonels",
+        fav_prob=0.51,
+        score=90.0,
+    )
+    small_college_card["data"]["pregame_bookmaker_count"] = 18
+    small_college_card["data"]["has_kalshi"] = True
+    small_college_card["data"]["has_polymarket"] = True
+
+    # Supplied score 68.0 (Band 4 NHL) vs fallback NFL (baseline 90.0 -> Band 5) + fallback UConn (Band 3) + fallback small college (Band 2).
+    nfl_card = _live_card(
+        203,
+        sport="americanfootball_nfl",
+        home_team="Arizona Cardinals",
+        away_team="Washington Commanders",
+        fav_prob=0.86,
+        score=50.0,
+    )
+    nhl_card = _live_card(
+        204,
+        sport="icehockey_nhl",
+        home_team="Boston Bruins",
+        away_team="Vancouver Canucks",
+        fav_prob=0.55,
+        score=60.0,
+    )
+
+    ordered = order_sports_all_feed(
+        [small_college_card, nhl_card, uconn_card, nfl_card],
+        now=NOW,
+        game_size_scores={204: 68.0},
+    )
+    # Unified bands: NFL (fallback 90 -> 5) -> NHL (supplied 68 -> 4) -> UConn (signals -> 3) -> small college (signals -> 2).
+    assert [card["data"]["id"] for card in ordered] == [203, 204, 201, 202]
 
 
 def test_small_college_state_regional_names_stay_below_nfl_nba_and_power4():

@@ -2608,3 +2608,17 @@ async def get_scout_morning_deck(
     clean_date = date.strip() if date is not None else None
     return await build_scout_morning_deck(db, deck_date=clean_date)
 
+
+@router.get("/size-report")
+async def get_ranking_size_report(
+    request: Request,
+    limit: int = Query(20, ge=1, le=100),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return top/bottom game and team ``how_big_is_this`` size scores (#11937)."""
+    from app.utils.size_score import build_size_report
+
+    _check_admin_secret(secret, request=request)
+    return await build_size_report(db, limit=limit)
+
