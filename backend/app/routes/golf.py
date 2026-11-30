@@ -43,6 +43,7 @@ from app.utils.golf_blended_timeline import (
     GOLF_TIMELINE_MAX_SQL_ROWS,
     GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS,
     GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
+    GOLF_TIMELINE_PRE_RANGE_MAX_DAYS,
     GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
     GOLF_TIMELINE_PROBE_BUCKET_CHUNK,
     GolfTimelineAbortedError,
@@ -56,6 +57,7 @@ from app.utils.golf_blended_timeline import (
     history_fetch_floor,
     pick_anchor_eval_times,
     plan_probe_eval_times,
+    plan_range_play_chunks,
     put_closed_bucket_cache,
     resolve_timeline_window_bounds,
     select_drawn_outcome_ids,
@@ -7749,6 +7751,46 @@ async def _resolve_timeline_tournament_fast(
     return await _resolve_ident_rows(ident_rows)
 
 
+def _is_range_play_cleanly_settled(
+    latest_by_oid: Mapping[int, tuple[datetime, float]],
+    groups: Sequence[Sequence[int]],
+    end_day_utc: datetime,
+    settled_winner_ids: set[int],
+) -> bool:
+    """Return True only when every drawn market group holds the actual result (1.0/0.0) on/after ``end_day_utc``.
+
+    Never fire on live 99c/1c Kalshi readings (``0.99``/``0.01``) because an open market can sit
+    at 99 cents for hours and still swing before final settlement.
+    """
+    non_empty_groups = [grp for grp in groups if grp]
+    if not non_empty_groups:
+        return False
+    for grp in non_empty_groups:
+        w_candidates = [
+            oid
+            for oid in grp
+            if oid in latest_by_oid
+            and latest_by_oid[oid][0] >= end_day_utc
+            and latest_by_oid[oid][1] >= 0.9999
+        ]
+        if not w_candidates:
+            return False
+        grp_settled = settled_winner_ids.intersection(grp)
+        if grp_settled:
+            winner_oid = next((w for w in w_candidates if w in grp_settled), None)
+            if winner_oid is None:
+                return False
+        else:
+            winner_oid = w_candidates[0]
+        for oid in grp:
+            if oid == winner_oid:
+                continue
+            entry = latest_by_oid.get(oid)
+            if entry is not None and entry[1] > 0.0001:
+                return False
+    return True
+
+
 async def _load_golf_timeline_snapshots_pg(
     db: AsyncSession,
     *,
@@ -7774,6 +7816,9 @@ async def _load_golf_timeline_snapshots_pg(
     ]
     | None = None,
     anchor_count: int | None = None,
+    end_day_start: datetime | None = None,
+    outcome_market_id_map: Mapping[int, int] | None = None,
+    settled_winner_ids: Sequence[int] | None = None,
 ) -> tuple[list[SnapshotReading], datetime | None]:
     """Load indexed per-bucket snapshot readings on PostgreSQL using ``idx_fos_outcome_captured``."""
 
@@ -8011,34 +8056,127 @@ async def _load_golf_timeline_snapshots_pg(
 
     if play_start is not None and play_eval_ats:
         range_start = max(cutoff, _ensure_utc(play_start))
-        pre_batches = (
-            _chunk_evals("probe_pre", pre_eval_ats)
-            if pre_eval_ats
-            else [("probe_carry_in", [range_start])]
+        first_utc = _ensure_utc(first_ts)
+        pre_range_end = (
+            min(range_start, _ensure_utc(play_boundary))
+            if play_boundary is not None
+            else range_start
         )
-        await _run_probe_batches(pre_batches)
-
-        if remaining_budget < 0:
-            raise GolfTimelineAbortedError("row_budget_exceeded")
-        t_play = time.perf_counter()
-        play_rows = (
-            await _exec_bounded(
-                "range_play",
-                _TIMELINE_RANGE_PLAY_SQL,
-                {
-                    "outcome_ids": probe_ids,
-                    "range_start": range_start,
-                    "range_end": read_anchor,
-                    "step_s": float(GOLF_TIMELINE_PLAY_BUCKET_SECONDS),
-                    "max_rows": remaining_budget + 1,
-                },
+        if (
+            pre_eval_ats
+            and pre_range_end > cutoff
+            and (range_start - cutoff) <= timedelta(days=GOLF_TIMELINE_PRE_RANGE_MAX_DAYS)
+        ):
+            carry_probes: list[datetime] = []
+            if not full_range or cutoff > first_utc:
+                carry_probes.append(cutoff)
+            carry_probes.extend(dt for dt in pre_eval_ats if dt > pre_range_end)
+            if carry_probes:
+                await _run_probe_batches([("probe_carry_in", sorted(set(carry_probes)))])
+            if remaining_budget < 0:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            t_pre_rng = time.perf_counter()
+            pre_rng_rows = (
+                await _exec_bounded(
+                    "range_pre",
+                    _TIMELINE_RANGE_PLAY_SQL,
+                    {
+                        "outcome_ids": probe_ids,
+                        "range_start": cutoff,
+                        "range_end": pre_range_end - timedelta(microseconds=1),
+                        "step_s": float(max(60, int(pre_step))),
+                        "max_rows": remaining_budget + 1,
+                    },
+                )
+            ).all()
+            _note_rows("range_pre", t_pre_rng, len(pre_rng_rows))
+            if len(pre_rng_rows) > remaining_budget:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            remaining_budget -= len(pre_rng_rows)
+            _parse_snapshot_rows(pre_rng_rows, readings, seen_keys)
+        else:
+            pre_batches = (
+                _chunk_evals("probe_pre", pre_eval_ats)
+                if pre_eval_ats
+                else [("probe_carry_in", [range_start])]
             )
-        ).all()
-        _note_rows("range_play", t_play, len(play_rows))
-        if len(play_rows) > remaining_budget:
-            raise GolfTimelineAbortedError("row_budget_exceeded")
-        remaining_budget -= len(play_rows)
-        _parse_snapshot_rows(play_rows, readings, seen_keys)
+            await _run_probe_batches(pre_batches)
+
+        play_chunks = plan_range_play_chunks(
+            range_start,
+            read_anchor,
+            outcome_count=len(probe_ids),
+            step_seconds=GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
+        )
+        check_early_stop = (
+            is_completed
+            and end_day_start is not None
+            and len(play_chunks) > 1
+        )
+        end_day_utc: datetime | None = None
+        market_groups: list[list[int]] = []
+        settled_winner_set: set[int] = set()
+        latest_by_oid: dict[int, tuple[datetime, float]] = {}
+        if check_early_stop and end_day_start is not None:
+            end_day_utc = _ensure_utc(end_day_start)
+            settled_winner_set = {int(oid) for oid in (settled_winner_ids or ())}
+            if outcome_market_id_map:
+                by_mkt: dict[int, list[int]] = defaultdict(list)
+                for oid in probe_ids:
+                    by_mkt[int(outcome_market_id_map.get(oid, 0))].append(oid)
+                market_groups = list(by_mkt.values())
+            else:
+                market_groups = [list(probe_ids)]
+            for r in readings:
+                if r.probability is None:
+                    continue
+                prev = latest_by_oid.get(r.outcome_id)
+                if prev is None or r.captured_at >= prev[0]:
+                    latest_by_oid[r.outcome_id] = (r.captured_at, float(r.probability))
+
+        for chunk_idx, (chunk_start, chunk_end) in enumerate(play_chunks):
+            if remaining_budget < 0:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            stmt_name = (
+                "range_play" if len(play_chunks) == 1 else f"range_play_{chunk_idx + 1}"
+            )
+            t_play = time.perf_counter()
+            play_rows = (
+                await _exec_bounded(
+                    stmt_name,
+                    _TIMELINE_RANGE_PLAY_SQL,
+                    {
+                        "outcome_ids": probe_ids,
+                        "range_start": chunk_start,
+                        "range_end": chunk_end,
+                        "step_s": float(GOLF_TIMELINE_PLAY_BUCKET_SECONDS),
+                        "max_rows": remaining_budget + 1,
+                    },
+                )
+            ).all()
+            _note_rows(stmt_name, t_play, len(play_rows))
+            if len(play_rows) > remaining_budget:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            remaining_budget -= len(play_rows)
+            _parse_snapshot_rows(play_rows, readings, seen_keys)
+
+            if check_early_stop and end_day_utc is not None:
+                for row in play_rows:
+                    if row.probability is None:
+                        continue
+                    oid = int(row.outcome_id)
+                    cap_utc = _ensure_utc(row.captured_at)
+                    prev = latest_by_oid.get(oid)
+                    if prev is None or cap_utc >= prev[0]:
+                        latest_by_oid[oid] = (cap_utc, float(row.probability))
+                if (
+                    chunk_idx + 1 < len(play_chunks)
+                    and chunk_end >= end_day_utc
+                    and _is_range_play_cleanly_settled(
+                        latest_by_oid, market_groups, end_day_utc, settled_winner_set
+                    )
+                ):
+                    break
     else:
         await _run_probe_batches(_chunk_evals("probe_pre", pre_eval_ats))
 
@@ -8372,6 +8510,23 @@ async def get_golf_tournament_probability_timeline(
                 }
                 if end_cap_dt is not None:
                     pg_kwargs["end_cap_dt"] = end_cap_dt
+                if is_completed and end_day_start is not None:
+                    pg_kwargs["end_day_start"] = end_day_start
+                    pg_kwargs["outcome_market_id_map"] = {
+                        int(o.id): int(m.id)
+                        for m in active_markets
+                        for o in (getattr(m, "outcomes", None) or ())
+                    }
+                    pg_kwargs["settled_winner_ids"] = [
+                        int(o.id)
+                        for m in active_markets
+                        for o in (getattr(m, "outcomes", None) or ())
+                        if getattr(o, "is_winner", None) is True
+                        or (
+                            getattr(o, "current_probability", None) is not None
+                            and float(o.current_probability) >= 0.99
+                        )
+                    ]
                 if finished_select_drawn_fn is not None:
                     pg_kwargs["finished_select_drawn_fn"] = finished_select_drawn_fn
                     pg_kwargs["anchor_eval_ats_out"] = anchor_eval_ats
@@ -8395,6 +8550,9 @@ async def get_golf_tournament_probability_timeline(
                         "anchor_eval_ats_out",
                         "anchor_readings_out",
                         "end_cap_dt",
+                        "end_day_start",
+                        "outcome_market_id_map",
+                        "settled_winner_ids",
                         "finished_select_drawn_fn",
                         "anchor_count",
                     ):
