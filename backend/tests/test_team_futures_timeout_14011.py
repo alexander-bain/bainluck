@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -139,3 +140,140 @@ def test_open_fk_markets_l1_cache_roundtrip_and_clear(monkeypatch):
     sc_mod.write_open_fk_markets_l1(101, {"hockey": (9,)})
     sc_mod.clear_team_futures_shared_cache()
     assert sc_mod.read_open_fk_markets_l1(101) is None
+
+
+def test_format_team_futures_stage_timings_allowlists_and_drops_free_text():
+    """Diagnostic formatter emits only fixed stage names and integer durations/counts."""
+    msg = user_route._format_team_futures_stage_timings(
+        {
+            "active_stage": "fk_stmt",
+            "active_stage_ms": 8001,
+            "teams_load": 14,
+            "rows1": 35,
+            "user_secret": "do-not-log-this",
+            "open_fk_count": True,
+        },
+        total_ms=8025,
+    )
+    assert "total_ms=8025" in msg
+    assert "active_stage=fk_stmt" in msg
+    assert "active_stage_ms=8001" in msg
+    assert "teams_load=14ms" in msg
+    assert "rows1=35" in msg
+    assert "user_secret" not in msg
+    assert "do-not-log-this" not in msg
+    assert "open_fk_count" not in msg
+
+    sanitized = user_route._format_team_futures_stage_timings(
+        {"active_stage": "arbitrary_user_input\ninjected"},
+        total_ms=10,
+    )
+    assert "active_stage=none" in sanitized
+    assert "injected" not in sanitized
+
+
+@pytest.mark.asyncio
+async def test_timeout_logs_active_stage_from_query_and_favorites(caplog):
+    """Timeouts log the active stage + elapsed stage ms for both routes and never cache."""
+    team_row = SimpleNamespace(
+        id=1,
+        sport_id=10,
+        name="Boston Celtics",
+        espn_id="2",
+        logo_url_small=None,
+        logo_url=None,
+        primary_color=None,
+        alternate_names=None,
+        roster_players=None,
+    )
+
+    class _StageTimeoutDB:
+        def __init__(self, *, fail_on: str):
+            self.fail_on = fail_on
+
+        async def execute(self, stmt, *args, **kwargs):
+            sql = str(stmt)
+            if "user_favorites" in sql:
+                if self.fail_on == "favorites":
+                    raise _wrapped_timeout_exc()
+                return _mock_result([(1,)])
+            if "FROM teams" in sql:
+                return _mock_result([(team_row, "basketball_nba")])
+            if "FROM futures_outcomes" in sql and self.fail_on == "fk_stmt":
+                raise _wrapped_timeout_exc()
+            return _mock_result([])
+
+    fake_user = SimpleNamespace(id=14019)
+    caplog.set_level(logging.WARNING, logger=user_route.logger.name)
+
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            app.dependency_overrides[get_db] = lambda: _StageTimeoutDB(fail_on="fk_stmt")
+            r_sh = await client.get("/api/shared/team-futures?team_ids=1&limit=50")
+            assert r_sh.status_code == 503
+
+            app.dependency_overrides[get_db] = lambda: _StageTimeoutDB(fail_on="favorites")
+            r_me = await client.get("/api/me/team-futures?limit=50")
+            assert r_me.status_code == 503
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_db, None)
+
+    msgs = [rec.getMessage() for rec in caplog.records]
+    sh_logs = [m for m in msgs if m.startswith("shared/team-futures timed out")]
+    me_logs = [m for m in msgs if m.startswith("me/team-futures timed out")]
+    assert len(sh_logs) == 1
+    assert "active_stage=fk_stmt" in sh_logs[0]
+    assert "active_stage_ms=" in sh_logs[0]
+    assert "teams_load=" in sh_logs[0]
+    assert len(me_logs) == 1
+    assert "active_stage=favorites" in me_logs[0]
+    assert "active_stage_ms=" in me_logs[0]
+    assert user_route._shared_team_futures_cache == {}
+    assert user_route._team_futures_cache == {}
+
+
+@pytest.mark.asyncio
+async def test_slow_200_logs_stage_timings_and_fast_200_does_not(monkeypatch, caplog):
+    """Slow 200 responses emit per-stage logs while fast responses stay quiet."""
+    clock = [100.0]
+
+    async def _query_and_advance(team_ids, db, limit=20, timings=None):
+        if timings is not None:
+            timings["teams_load"] = 12
+            timings["fk_stmt"] = 1800
+            timings["active_stage"] = "none"
+        clock[0] += 1.8 if limit == 50 else 0.1
+        return {"items": [], "teams": [], "team_ids": list(team_ids), "total_count": 0}
+
+    monkeypatch.setattr(user_route.time, "perf_counter", lambda: clock[0])
+    fake_user = SimpleNamespace(id=14020)
+    mock_db = MagicMock()
+    mock_db.execute = AsyncMock(return_value=_mock_result([(1,)]))
+
+    caplog.set_level(logging.WARNING, logger=user_route.logger.name)
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        with patch.object(user_route, "_query_team_futures", side_effect=_query_and_advance):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r_slow_sh = await client.get("/api/shared/team-futures?team_ids=1&limit=50")
+                r_fast_sh = await client.get("/api/shared/team-futures?team_ids=1&limit=20")
+                r_slow_me = await client.get("/api/me/team-futures?limit=50")
+                r_fast_me = await client.get("/api/me/team-futures?limit=20")
+            assert r_slow_sh.status_code == 200 and r_fast_sh.status_code == 200
+            assert r_slow_me.status_code == 200 and r_fast_me.status_code == 200
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_db, None)
+
+    msgs = [rec.getMessage() for rec in caplog.records]
+    slow_sh = [m for m in msgs if m.startswith("shared/team-futures slow")]
+    slow_me = [m for m in msgs if m.startswith("me/team-futures slow")]
+    assert len(slow_sh) == 1
+    assert "total_ms=1800" in slow_sh[0] and "fk_stmt=1800ms" in slow_sh[0]
+    assert len(slow_me) == 1
+    assert "total_ms=1800" in slow_me[0] and "fk_stmt=1800ms" in slow_me[0]
