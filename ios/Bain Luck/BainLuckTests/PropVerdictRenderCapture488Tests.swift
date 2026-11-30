@@ -51,7 +51,7 @@ final class PropVerdictRenderCapture488Tests: XCTestCase {
             .environmentObject(NavigationCoordinator())
             .environmentObject(PinManager())
 
-        let host = UIHostingController(rootView: styled)
+        let host = hostForMeasurement(styled, at: dynamicTypeSize)
         host.overrideUserInterfaceStyle = uiStyle
         host.additionalSafeAreaInsets = .zero
         host.view.insetsLayoutMarginsFromSafeArea = false
