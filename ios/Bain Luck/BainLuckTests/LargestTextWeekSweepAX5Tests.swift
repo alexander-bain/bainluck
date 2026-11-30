@@ -566,8 +566,14 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
         }
 
         // 2. Sports tab on iPad (834 pt Light & Dark at AX5)
+        let now = fixedNow
         let sportsFeed = try makeMultiLeagueSportsFeed()
-        let sportsVM = FeedViewModel(client: SportsFeedStub(feed: sportsFeed), telemetry: nil, autoRefreshEnabled: false)
+        let sportsVM = FeedViewModel(
+            client: SportsFeedStub(feed: sportsFeed),
+            telemetry: nil,
+            clock: { now },
+            autoRefreshEnabled: false
+        )
         await sportsVM.startLoad()
         for (scheme, schemeName) in schemes {
             let sportsImg = renderFixedViewport(
@@ -579,12 +585,12 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 height: 2150,
                 colorScheme: scheme
             )
+            try maybeSave(sportsImg, name: "2_sports_ipad_834_\(schemeName)")
             try assertCleanOCR(
                 in: sportsImg,
                 label: "2_sports_ipad_834_\(schemeName)",
                 requiredTokens: ["Live Now", "NFL", "Chiefs", "Bills", "Upcoming"]
             )
-            try maybeSave(sportsImg, name: "2_sports_ipad_834_\(schemeName)")
         }
 
         // 3. Usage-stats card & First-run checklist
