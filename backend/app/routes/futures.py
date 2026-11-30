@@ -7250,6 +7250,31 @@ def _venue_scale_refusal(
     if hole:
         return hole
     if field_complete and _venue_field_squeezable(market, charted_outcomes, field_complete=field_complete):
+        if columns:
+            from app.utils.outcome_display import display_probability_divisor
+
+            names = {o.id: getattr(o, "name", "") for o in charted_outcomes}
+            question = getattr(market, "name", None)
+            mutually_exclusive = getattr(market, "mutually_exclusive", True)
+            if any(
+                display_probability_divisor(
+                    [
+                        {"name": names.get(oid, ""), "probability": p}
+                        for oid, p in column.items()
+                    ],
+                    mutually_exclusive=mutually_exclusive,
+                    field_complete=field_complete,
+                    question=question,
+                )
+                is None
+                for column in columns.values()
+            ) and any(
+                abs(float(devigged[captured_at][oid]) - mean(raw_values)) > 5e-5
+                for oid in venue_by_outcome
+                for captured_at, raw_values in (outcome_time_groups.get(oid) or {}).items()
+                if captured_at in devigged and oid in devigged[captured_at] and raw_values
+            ):
+                return "printed_scale_is_not_the_venue_raw_scale"
         return None
     if columns:
         # An incomplete field cannot adopt a book's separate vig conversion.
@@ -9100,14 +9125,29 @@ async def get_futures_history(
     # two-scale defect above, re-entering through four doors the comment above
     # said were closed. The union is composed in one place so this route cannot
     # disagree with the page about which rows are refused.
+    from app.utils.outcome_display import (
+        display_field_is_complete,
+        fresh_kalshi_no_bid_outcome_ids,
+    )
+
     _withheld_ids = await _withheld_price_outcome_ids(db, market)
+    _stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
         from app.utils.market_staleness import stale_observation_keys
 
-        _withheld_ids = _withheld_ids | stale_observation_keys(
-            (o.id, o.last_updated) for o in market.outcomes
+        _stale_outcome_ids = stale_observation_keys(
+            (o.id, o.last_updated) for o in charted_outcomes
         )
-    _field_complete = not _withheld_ids
+        _withheld_ids = _withheld_ids | _stale_outcome_ids
+    _no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
+        market, charted_outcomes, stale_outcome_ids=_stale_outcome_ids
+    )
+    _field_complete = display_field_is_complete(
+        market,
+        charted_outcomes,
+        withheld_ids=_withheld_ids,
+        stale_outcome_ids=_stale_outcome_ids,
+    )
 
     # #7546 — THE SELECTION IS MADE BELOW, AFTER THE FIELD READ, AND NOT HERE.
     # It has no business being here any more: #4992 widened the snapshot query to
@@ -9570,6 +9610,9 @@ async def get_futures_history(
     raw_by_time: dict[datetime, dict[str, dict[int, float]]] = defaultdict(
         lambda: defaultdict(dict)
     )
+    raw_kalshi_no_bid_by_time: dict[datetime, dict[str, dict[int, bool]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
     # #8296 — every instant each leg wrote a row, refused or not: the endpoint
     # arm below may not stand a carried price in for a row #5898 refused.
     observed_at: dict[int, set] = defaultdict(set)
@@ -9581,6 +9624,12 @@ async def get_futures_history(
             raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
                 row.probability
             )
+            if row.bookmaker == "kalshi":
+                _row_bid = getattr(row, "yes_bid", None)
+                if _row_bid is not None:
+                    raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
+                        row.outcome_id
+                    ] = (float(_row_bid) == 0.0)
             observed_at[row.outcome_id].add(row.captured_at)
 
     # #7935: read the grades ONCE for the whole board rather than per line — 74
@@ -9631,6 +9680,11 @@ async def get_futures_history(
     incomplete_history_times = {
         r.captured_at for r in field_rows
         if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
+        and not (
+            r.bookmaker == "kalshi"
+            and getattr(r, "yes_bid", None) is not None
+            and float(r.yes_bid) == 0.0
+        )
     }
     _so_carry_ms = 0
     _so_devig_ms = 0
@@ -9651,6 +9705,12 @@ async def get_futures_history(
         graded_outcome_ids=_settled_grades,
         outcome_names={o.id: o.name for o in charted_outcomes},
         question=market.name,
+        kalshi_no_bid_by_time=carry_forward_quotes(
+            raw_kalshi_no_bid_by_time,
+            do_not_carry=_never_carried,
+            carry_until=_cleared_until,
+        ),
+        no_bid_outcome_ids=_no_bid_ids,
     )
     if _so_timings is not None:
         _so_t_build0 = perf_counter()
@@ -10485,6 +10545,7 @@ def _format_market_detail(
         drop_incoherent_near_certain,
         drop_unbacked_legs,
         encode_one_cent_kalshi_bounds,
+        display_field_is_complete,
         mark_kalshi_ask_ceilings,
     )
 
@@ -11290,7 +11351,12 @@ def _format_market_detail(
     mark_kalshi_ask_ceilings(
         market, outcomes, source_outcomes, stale_outcome_ids=stale_outcome_ids
     )
-    field_complete = not any(o["id"] in withheld and not o.get("kalshi_no_bid") for o in outcomes)
+    field_complete = display_field_is_complete(
+        market,
+        [source_outcomes[o["id"]] for o in outcomes if o["id"] in source_outcomes],
+        withheld_ids=withheld,
+        stale_outcome_ids=stale_outcome_ids,
+    )
     # Ruling21-A: each end uses its own complete, recorded field. A raw
     # historical delta or today's divisor cannot stand in for that comparison.
     comparisons = (

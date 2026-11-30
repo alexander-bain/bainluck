@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -66,13 +67,37 @@ GOLF_TIMELINE_PRE_RANGE_MAX_DAYS = 7
 GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT = 6
 GOLF_TIMELINE_FINISHED_ANCHOR_COUNT = 10
 
-GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v6:"
+GOLF_TIMELINE_CACHE_PREFIX = "bainluck:golf:prob-timeline:v7:"
 GOLF_TIMELINE_CACHE_TTL_LIVE_S = 120
 GOLF_TIMELINE_CACHE_TTL_IDLE_S = 600
 GOLF_TIMELINE_CACHE_TTL_COMPLETED_S = 3600
 GOLF_TIMELINE_L0_MAX_ENTRIES = 16
 GOLF_TIMELINE_CLOSED_BUCKETS_MAX_TOURNAMENTS = 4
 GOLF_TIMELINE_CLOSED_BUCKETS_TTL_S = 3600
+
+# Guards for rejecting non-live DataGolf pre-tournament / next-week overwrites
+# stored during play or during the +77h post-end window without smoothing or
+# dropping real live golf swings (Ruling 196-A).
+_DG_BATCH_CLUSTER_GAP_SECONDS = 5.0
+_DG_MIN_OUTCOMES_FOR_DIFFUSE_CHECK = 5
+_DG_MIN_BATCH_UPDATES = 3
+_DG_SETTLEMENT_TOP1_MIN = 0.90
+_DG_CONCENTRATED_TOP3_MIN = 0.50
+_DG_CONCENTRATED_TOP5_MIN = 0.60
+_DG_DIFFUSE_TOP1_MAX = 0.25
+_DG_DIFFUSE_TOP3_MAX = 0.42
+_DG_DIFFUSE_TOP5_MAX = 0.52
+_DG_CONCENTRATION_DROP_MIN = 0.25
+_DG_PRE_TEE_MATCH_MIN_OUTCOMES = 5
+_DG_PRE_TEE_MATCH_MIN_DIVERGED = 3
+_DG_PRE_TEE_MATCH_MIN_SHIFT = 0.03
+_DG_PRE_TEE_MATCH_PEAK_SHIFT = 0.08
+_DG_PRE_TEE_MATCH_TOLERANCE = 0.005
+_DG_PRE_TEE_MATCH_RATIO = 0.80
+_DG_PRE_TEE_REPLAY_TOP1_MAX = 0.45
+_DG_PRE_TEE_CONCENTRATION_DROP_MIN = 0.05
+_DG_PRE_TEE_MATCH_MIN_PRE_PROB = 0.01
+_DG_LIVE_CONFIRM_MAX_GAP_SECONDS = 2100.0
 
 
 class GolfTimelineAbortedError(RuntimeError):
@@ -872,6 +897,274 @@ def _plan_eval_points(
     return pre_points + play_points, bucket_seconds
 
 
+def _fast_utc(dt: datetime) -> datetime:
+    """Fast path for UTC timestamps used across batch filtering."""
+    return dt if dt.tzinfo is timezone.utc else _ensure_utc(dt)
+
+
+def _top_concentration_shares(probs_by_oid: Mapping[int, float]) -> tuple[float, float, float]:
+    """Return ``(top1, top3, top5)`` normalized by ``max(1.0, total_mass)``."""
+    vals = [float(v) for v in probs_by_oid.values() if v is not None and v > 0.0]
+    if not vals:
+        return 0.0, 0.0, 0.0
+    scale = max(1.0, math.fsum(vals))
+    top_vals = heapq.nlargest(5, vals)
+    top1 = top_vals[0] / scale
+    top3 = math.fsum(top_vals[:3]) / scale
+    top5 = math.fsum(top_vals) / scale
+    return top1, top3, top5
+
+
+def _l1_board_distance(a: Mapping[int, float], b: Mapping[int, float]) -> float:
+    """Return L1 probability distance across the union of outcome ids."""
+    total = 0.0
+    for oid, va in a.items():
+        total += abs(va - b.get(oid, 0.0))
+    for oid, vb in b.items():
+        if oid not in a:
+            total += abs(vb)
+    return total
+
+
+def _is_confirmed_by_next_live_batch(
+    *,
+    clusters: Sequence[tuple[datetime, list[SnapshotReading]]],
+    cluster_idx: int,
+    cluster_ts: datetime,
+    cluster_snaps: Sequence[SnapshotReading],
+    accepted_active: Mapping[int, tuple[float, datetime]],
+    cand_probs: Mapping[int, float],
+    last_accepted_board: Mapping[int, float],
+    max_reading_age: timedelta,
+) -> bool:
+    """Confirm whether an anomalous batch is corroborated by the next 15m live beat."""
+    if cluster_idx + 1 >= len(clusters):
+        return False
+    next_ts, next_snaps = clusters[cluster_idx + 1]
+    if (next_ts - cluster_ts).total_seconds() > _DG_LIVE_CONFIRM_MAX_GAP_SECONDS:
+        return False
+
+    next_floor = next_ts - max_reading_age
+    cand_fresh: dict[int, datetime] = {
+        oid: fresh_until for oid, (_, fresh_until) in accepted_active.items()
+    }
+    for s in cluster_snaps:
+        if s.probability is not None:
+            cand_fresh[s.outcome_id] = _fast_utc(s.valid_until or s.captured_at)
+
+    next_probs: dict[int, float] = {
+        oid: prob
+        for oid, prob in cand_probs.items()
+        if cand_fresh.get(oid, next_floor) >= next_floor
+    }
+    next_updates = 0
+    for s in next_snaps:
+        if s.probability is None:
+            continue
+        next_probs[s.outcome_id] = float(s.probability)
+        next_updates += 1
+
+    if next_updates < _DG_MIN_BATCH_UPDATES or not next_probs:
+        return False
+
+    next_top1, _, _ = _top_concentration_shares(next_probs)
+    if next_top1 >= _DG_SETTLEMENT_TOP1_MIN:
+        return False
+
+    dist_cand = _l1_board_distance(cand_probs, next_probs)
+    dist_prev = _l1_board_distance(last_accepted_board, next_probs)
+    return dist_prev > 0.0 and dist_cand <= dist_prev
+
+
+def filter_datagolf_pre_tournament_overwrites(
+    winner_markets: Sequence[DetachedMarket | Any],
+    snapshots: Sequence[SnapshotReading],
+    *,
+    commence_time: datetime | None = None,
+    max_reading_age: timedelta = timedelta(hours=48),
+) -> list[SnapshotReading]:
+    """Exclude historical non-live ``datagolf`` pre-tournament / next-week overwrites.
+
+    Prior to `#7935` / `#11315`, `_poll_datagolf_markets` could write
+    pre-tournament or next-week numbers into an active or recently finished
+    DataGolf winner market when the 90s in-play beat paused overnight or after
+    the final round. Preserves all legitimate in-play volatility (leader collapses,
+    multi-way Sunday ties, settlement spikes) while rejecting unconfirmed batches
+    that snap a concentrated live board back to a diffuse pre-tournament / next-week
+    field or replay stored pre-tee numbers verbatim. Non-DataGolf snapshots pass untouched.
+    """
+    if not snapshots or not winner_markets:
+        return list(snapshots)
+
+    fallback_floor = _fast_utc(commence_time) if commence_time is not None else None
+    oid_to_dg_market: dict[int, int] = {}
+    market_play_floor: dict[int, datetime | None] = {}
+    for market in winner_markets:
+        if (getattr(market, "source", None) or "").strip().lower() != "datagolf":
+            continue
+        mid = int(market.id)
+        m_comm = getattr(market, "commence_time", None)
+        market_play_floor[mid] = (
+            fallback_floor
+            if fallback_floor is not None
+            else (_fast_utc(m_comm) if m_comm is not None else None)
+        )
+        for outcome in (getattr(market, "outcomes", None) or ()):
+            oid_to_dg_market[int(outcome.id)] = mid
+
+    if not oid_to_dg_market:
+        return list(snapshots)
+
+    non_dg: list[SnapshotReading] = []
+    dg_by_market: dict[int, list[SnapshotReading]] = {}
+    for snap in snapshots:
+        mid = oid_to_dg_market.get(snap.outcome_id)
+        if mid is None:
+            non_dg.append(snap)
+        else:
+            dg_by_market.setdefault(mid, []).append(snap)
+
+    if not dg_by_market:
+        return list(snapshots)
+
+    kept_dg: list[SnapshotReading] = []
+    for mid, m_snaps in dg_by_market.items():
+        m_snaps.sort(key=lambda s: _fast_utc(s.captured_at))
+        play_floor = market_play_floor.get(mid)
+
+        clusters: list[tuple[datetime, list[SnapshotReading]]] = []
+        for snap in m_snaps:
+            cap_utc = _fast_utc(snap.captured_at)
+            if (
+                not clusters
+                or (cap_utc - clusters[-1][0]).total_seconds() > _DG_BATCH_CLUSTER_GAP_SECONDS
+            ):
+                clusters.append((cap_utc, [snap]))
+            else:
+                clusters[-1][1].append(snap)
+
+        pre_tee_probs: dict[int, float] = {}
+        accepted_active: dict[int, tuple[float, datetime]] = {}
+        last_accepted_board: dict[int, float] = {}
+        last_accepted_shares: tuple[float, float, float] | None = None
+        has_inplay_state = False
+
+        for cluster_idx, (cluster_ts, cluster_snaps) in enumerate(clusters):
+            if play_floor is not None and cluster_ts < play_floor:
+                kept_dg.extend(cluster_snaps)
+                for s in cluster_snaps:
+                    if s.probability is None:
+                        continue
+                    p_val = float(s.probability)
+                    pre_tee_probs[s.outcome_id] = p_val
+                    fresh_until = _fast_utc(s.valid_until or s.captured_at)
+                    accepted_active[s.outcome_id] = (p_val, fresh_until)
+                continue
+
+            floor_at = cluster_ts - max_reading_age
+            cand_probs: dict[int, float] = {
+                oid: prob
+                for oid, (prob, fresh_until) in accepted_active.items()
+                if fresh_until >= floor_at
+            }
+            cluster_updates: dict[int, float] = {}
+            for s in cluster_snaps:
+                if s.probability is None:
+                    continue
+                p_val = float(s.probability)
+                cand_probs[s.outcome_id] = p_val
+                cluster_updates[s.outcome_id] = p_val
+
+            reject = False
+            cand_shares: tuple[float, float, float] | None = None
+            if (
+                has_inplay_state
+                and len(cluster_updates) >= _DG_MIN_BATCH_UPDATES
+                and len(last_accepted_board) >= _DG_MIN_OUTCOMES_FOR_DIFFUSE_CHECK
+                and len(cand_probs) >= _DG_MIN_OUTCOMES_FOR_DIFFUSE_CHECK
+            ):
+                if last_accepted_shares is None:
+                    last_accepted_shares = _top_concentration_shares(last_accepted_board)
+                prev_top1, prev_top3, prev_top5 = last_accepted_shares
+                cand_shares = _top_concentration_shares(cand_probs)
+                curr_top1, curr_top3, curr_top5 = cand_shares
+                if curr_top1 < _DG_SETTLEMENT_TOP1_MIN:
+                    if (
+                        prev_top3 >= _DG_CONCENTRATED_TOP3_MIN
+                        and prev_top5 >= _DG_CONCENTRATED_TOP5_MIN
+                        and curr_top1 <= _DG_DIFFUSE_TOP1_MAX
+                        and curr_top3 <= _DG_DIFFUSE_TOP3_MAX
+                        and curr_top5 <= _DG_DIFFUSE_TOP5_MAX
+                        and (prev_top3 - curr_top3) >= _DG_CONCENTRATION_DROP_MIN
+                        and (prev_top5 - curr_top5) >= _DG_CONCENTRATION_DROP_MIN
+                    ):
+                        reject = True
+                    elif (
+                        curr_top1 <= _DG_PRE_TEE_REPLAY_TOP1_MAX
+                        and curr_top3 < (prev_top3 - _DG_PRE_TEE_CONCENTRATION_DROP_MIN)
+                        and len(pre_tee_probs) >= _DG_PRE_TEE_MATCH_MIN_OUTCOMES
+                    ):
+                        compared = 0
+                        matched_pre = 0
+                        diverged = 0
+                        max_div = 0.0
+                        for oid, new_p in cluster_updates.items():
+                            pre_p = pre_tee_probs.get(oid)
+                            prev_p = last_accepted_board.get(oid)
+                            if (
+                                pre_p is None
+                                or prev_p is None
+                                or pre_p < _DG_PRE_TEE_MATCH_MIN_PRE_PROB
+                            ):
+                                continue
+                            if abs(new_p - prev_p) < _DG_PRE_TEE_MATCH_TOLERANCE:
+                                continue
+                            compared += 1
+                            div = abs(prev_p - pre_p)
+                            if div >= _DG_PRE_TEE_MATCH_MIN_SHIFT:
+                                diverged += 1
+                            if div > max_div:
+                                max_div = div
+                            if abs(new_p - pre_p) <= _DG_PRE_TEE_MATCH_TOLERANCE:
+                                matched_pre += 1
+                        if (
+                            compared >= _DG_PRE_TEE_MATCH_MIN_OUTCOMES
+                            and diverged >= _DG_PRE_TEE_MATCH_MIN_DIVERGED
+                            and max_div >= _DG_PRE_TEE_MATCH_PEAK_SHIFT
+                            and (matched_pre / compared) >= _DG_PRE_TEE_MATCH_RATIO
+                        ):
+                            reject = True
+
+                if reject and _is_confirmed_by_next_live_batch(
+                    clusters=clusters,
+                    cluster_idx=cluster_idx,
+                    cluster_ts=cluster_ts,
+                    cluster_snaps=cluster_snaps,
+                    accepted_active=accepted_active,
+                    cand_probs=cand_probs,
+                    last_accepted_board=last_accepted_board,
+                    max_reading_age=max_reading_age,
+                ):
+                    reject = False
+
+            if reject:
+                continue
+
+            kept_dg.extend(cluster_snaps)
+            for s in cluster_snaps:
+                if s.probability is None:
+                    continue
+                fresh_until = _fast_utc(s.valid_until or s.captured_at)
+                accepted_active[s.outcome_id] = (float(s.probability), fresh_until)
+            last_accepted_board = cand_probs
+            last_accepted_shares = cand_shares
+            has_inplay_state = True
+
+    combined = non_dg + kept_dg
+    combined.sort(key=lambda s: _fast_utc(s.captured_at))
+    return combined
+
+
 def trim_finished_settled_tail(
     timeline: list[dict],
     *,
@@ -1002,6 +1295,12 @@ def build_golf_blended_timeline(
                 )
             )
     valid_snaps.sort(key=lambda s: s.captured_at)
+    valid_snaps = filter_datagolf_pre_tournament_overwrites(
+        winner_markets,
+        valid_snaps,
+        commence_time=commence_time,
+        max_reading_age=max_reading_age,
+    )
 
     _check_abort(cancel_event, deadline_monotonic)
     series_end = valid_snaps[-1].captured_at if valid_snaps else ref_now
@@ -1012,7 +1311,7 @@ def build_golf_blended_timeline(
         else series_end - timedelta(hours=effective_hours)
     )
     first_in_window = window_first_snap_at
-    if first_in_window is None:
+    if first_in_window is None or first_in_window > series_end:
         first_in_window = next(
             (s.captured_at for s in valid_snaps if query_floor <= s.captured_at <= series_end),
             None,

@@ -155,6 +155,63 @@ def _is_market_past_end_window(market, now: datetime) -> bool:
     return cutoff is not None and _to_utc_dt(now) > cutoff
 
 
+def _is_market_past_last_day(market, now: datetime) -> bool:
+    """True once ``now`` passes the market's scheduled final day.
+
+    Date-only ``resolution_date`` values (``00:00Z`` on Sunday) cover the full UTC
+    final day until ``+24h`` (Monday ``00:00Z``). After that, only the in-play
+    poll may update or settle a weather-extended tournament; the hourly
+    pre-tournament poll must never write next-week pre-tournament odds during
+    the ``+77h`` settlement grace window.
+    """
+    res_dt = _to_utc_dt(getattr(market, "resolution_date", None))
+    now_utc = _to_utc_dt(now)
+    if res_dt is None or now_utc is None:
+        return False
+    is_date_only = (
+        res_dt.hour == 0
+        and res_dt.minute == 0
+        and res_dt.second == 0
+        and res_dt.microsecond == 0
+    )
+    end_day_end = res_dt + timedelta(hours=24) if is_date_only else res_dt
+    return now_utc >= end_day_end
+
+
+def _market_has_inplay_started(market, now: datetime) -> bool:
+    """True when the in-play poll has already recorded live play on this market.
+
+    Bridges overnight/between-round pauses when the in-play endpoint stops
+    returning rows and clears ``INPLAY_OWNER_KEY_PREFIX:{tour}``, preventing the
+    hourly pre-tournament poll from overwriting Saturday night/overnight leader
+    odds with pre-tournament numbers.
+    """
+    meta = getattr(market, "market_metadata", None)
+    if not isinstance(meta, dict):
+        return False
+    now_utc = _to_utc_dt(now)
+    if now_utc is None:
+        return False
+    commence_dt = _to_utc_dt(getattr(market, "commence_time", None))
+    max_allowed = now_utc + timedelta(hours=1)
+
+    lb_dt = _to_utc_dt(meta.get("leaderboard_updated_at"))
+    if lb_dt is not None and lb_dt <= max_allowed:
+        if commence_dt is None or lb_dt >= commence_dt:
+            return True
+
+    round_history = meta.get("round_history")
+    if isinstance(round_history, list):
+        for item in round_history:
+            if not isinstance(item, dict):
+                continue
+            ts = _to_utc_dt(item.get("timestamp"))
+            if ts is not None and ts <= max_allowed:
+                if commence_dt is None or ts >= commence_dt:
+                    return True
+    return False
+
+
 def _market_belongs_to_current_edition(market, current_event) -> bool:
     """True unless stored dates prove ``market`` belongs to a different edition/year."""
     ev_start = _to_utc_dt(getattr(current_event, "start_date", None))
@@ -723,8 +780,17 @@ async def _poll_datagolf_markets() -> dict:
                             stats["resolved_market_price_writes_refused"] += 1
                             continue
 
+                        if _is_market_past_last_day(market, poll_now):
+                            stats["post_end_pre_tournament_writes_refused"] = (
+                                stats.get("post_end_pre_tournament_writes_refused", 0) + 1
+                            )
+                            continue
+
                         # Upsert outcomes + snapshots
                         now = datetime.now(timezone.utc)
+                        market_inplay_deferred = (
+                            inplay_owns_prices or _market_has_inplay_started(market, now)
+                        )
 
                         # Batch-load latest snapshot per outcome for this market
                         # to avoid N+1 per-player dedup queries (~750 → 1 per market).
@@ -809,7 +875,7 @@ async def _poll_datagolf_markets() -> dict:
                                 )
                                 session.add(outcome)
                                 await session.flush()
-                            elif inplay_owns_prices:
+                            elif market_inplay_deferred:
                                 # #7935: the leg exists and the beat owns its
                                 # price — take the name (a rename is not a
                                 # price) and leave every price column alone.
@@ -861,7 +927,7 @@ async def _poll_datagolf_markets() -> dict:
                             # the graded snapshot's `valid_until` on the way
                             # past. A leg born above during play gets its first
                             # snapshot from the beat within 90s.
-                            if inplay_owns_prices:
+                            if market_inplay_deferred:
                                 continue
 
                             existing_snap = _latest_snaps_by_outcome.get(outcome.id)
@@ -901,7 +967,7 @@ async def _poll_datagolf_markets() -> dict:
                         # against the board it actually read.
                         stale_nulled = 0
                         stale_rows = []
-                        if not inplay_owns_prices:
+                        if not market_inplay_deferred:
                             fresh_ext_ids = {f"dg_{p.dg_id}" for p in players}
                             stale_result = await session.execute(
                                 select(FuturesOutcome).where(
