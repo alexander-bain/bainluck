@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import NamedTuple, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import select, and_, or_, func, exists, union, true
+from sqlalchemy import select, and_, or_, func, exists, literal, union, union_all, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, load_only, selectinload
 
@@ -8862,6 +8862,7 @@ async def get_futures_history_cached(
 
 
 _HISTORY_THIN_AFTER_HOURS = 168
+_HISTORY_THIN_ROW_THRESHOLD = 4000
 _HISTORY_TARGET_THINNED_ROWS = 18_000
 _HISTORY_MIN_BUCKETS = 45
 _HISTORY_MAX_BUCKETS = 180
@@ -8890,46 +8891,91 @@ def _history_thinning_plan(
 def _build_history_snapshot_query(
     query,
     all_outcome_ids: Sequence[int],
+    market_id: int,
     cutoff: datetime,
     bucket_seconds: Optional[int],
     *,
     use_distinct_on: bool = True,
 ):
-    """Build the full-field ``FuturesOddsSnapshot`` read for ``get_futures_history``."""
-    scoped = (
-        query.options(
-            load_only(
-                FuturesOddsSnapshot.id,
+    """Build the full-field ``FuturesOddsSnapshot`` read for ``get_futures_history``.
+
+    Sparse windows (<= ``_HISTORY_THIN_ROW_THRESHOLD`` rows) keep every raw capture
+    verbatim so archive overlap and replay tests see exact timestamps; only dense
+    long-window boards run SQL ``DISTINCT ON`` bucket thinning.
+    """
+    snapshot_load_only = load_only(
+        FuturesOddsSnapshot.id,
+        FuturesOddsSnapshot.outcome_id,
+        FuturesOddsSnapshot.bookmaker,
+        FuturesOddsSnapshot.probability,
+        FuturesOddsSnapshot.captured_at,
+        FuturesOddsSnapshot.yes_bid,
+        FuturesOddsSnapshot.yes_ask,
+        FuturesOddsSnapshot.last_price,
+    )
+    if not all_outcome_ids:
+        return (
+            query.options(snapshot_load_only)
+            .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+            .where(
+                FuturesOutcome.market_id == market_id,
+                FuturesOddsSnapshot.captured_at >= cutoff,
+            )
+            .order_by(FuturesOddsSnapshot.captured_at)
+        )
+    if bucket_seconds is not None and use_distinct_on:
+        dense_flag = exists(
+            select(literal(1))
+            .select_from(FuturesOddsSnapshot)
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                FuturesOddsSnapshot.captured_at >= cutoff,
+            )
+            .offset(_HISTORY_THIN_ROW_THRESHOLD)
+            .limit(1)
+        )
+        bucket_expr = func.floor(
+            func.extract("epoch", FuturesOddsSnapshot.captured_at) / bucket_seconds
+        )
+        sparse_ids = select(FuturesOddsSnapshot.id.label("id")).where(
+            FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+            FuturesOddsSnapshot.captured_at >= cutoff,
+            ~dense_flag,
+        )
+        dense_ids = (
+            select(FuturesOddsSnapshot.id.label("id"))
+            .distinct(
                 FuturesOddsSnapshot.outcome_id,
                 FuturesOddsSnapshot.bookmaker,
-                FuturesOddsSnapshot.probability,
-                FuturesOddsSnapshot.captured_at,
-                FuturesOddsSnapshot.yes_bid,
-                FuturesOddsSnapshot.yes_ask,
-                FuturesOddsSnapshot.last_price,
+                bucket_expr,
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                FuturesOddsSnapshot.captured_at >= cutoff,
+                dense_flag,
+            )
+            .order_by(
+                FuturesOddsSnapshot.outcome_id,
+                FuturesOddsSnapshot.bookmaker,
+                bucket_expr,
+                FuturesOddsSnapshot.captured_at.desc(),
+                FuturesOddsSnapshot.id.desc(),
             )
         )
+        selected_ids = union_all(sparse_ids, dense_ids)
+        return (
+            query.options(snapshot_load_only)
+            .where(FuturesOddsSnapshot.id.in_(selected_ids))
+            .order_by(FuturesOddsSnapshot.captured_at)
+        )
+    return (
+        query.options(snapshot_load_only)
         .where(
             FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
             FuturesOddsSnapshot.captured_at >= cutoff,
         )
+        .order_by(FuturesOddsSnapshot.captured_at)
     )
-    if bucket_seconds is not None and use_distinct_on:
-        bucket_expr = func.floor(
-            func.extract("epoch", FuturesOddsSnapshot.captured_at) / bucket_seconds
-        )
-        return scoped.distinct(
-            FuturesOddsSnapshot.outcome_id,
-            FuturesOddsSnapshot.bookmaker,
-            bucket_expr,
-        ).order_by(
-            FuturesOddsSnapshot.outcome_id,
-            FuturesOddsSnapshot.bookmaker,
-            bucket_expr,
-            FuturesOddsSnapshot.captured_at.desc(),
-            FuturesOddsSnapshot.id.desc(),
-        )
-    return scoped.order_by(FuturesOddsSnapshot.captured_at)
 
 
 def _align_thinned_bucket_rows(
@@ -8942,6 +8988,14 @@ def _align_thinned_bucket_rows(
         return list(rows)
     if len({r.captured_at for r in rows}) <= max_buckets:
         return sorted(rows, key=lambda r: r.captured_at)
+    if len(rows) <= _HISTORY_THIN_ROW_THRESHOLD:
+        seen_keys: set[tuple[int, str, int]] = set()
+        for row in rows:
+            bucket = int(row.captured_at.timestamp() // bucket_seconds)
+            key = (row.outcome_id, row.bookmaker, bucket)
+            if key in seen_keys:
+                return sorted(rows, key=lambda r: r.captured_at)
+            seen_keys.add(key)
     bucket_ts: dict[int, datetime] = {}
     latest: dict[tuple[int, str, int], object] = {}
     for row in rows:
@@ -9109,20 +9163,18 @@ async def get_futures_history(
     )
 
     # Fetch snapshots for the initial window
-    if not all_outcome_ids:
-        field_rows = []
-    else:
-        snapshot_query = _build_history_snapshot_query(
-            select(FuturesOddsSnapshot),
-            all_outcome_ids,
-            cutoff,
-            bucket_seconds,
-            use_distinct_on=use_distinct_on,
-        )
-        result = await db.execute(snapshot_query)
-        field_rows = _align_thinned_bucket_rows(
-            list(result.scalars().all()), bucket_seconds, max_buckets
-        )
+    snapshot_query = _build_history_snapshot_query(
+        select(FuturesOddsSnapshot),
+        all_outcome_ids,
+        market.id,
+        cutoff,
+        bucket_seconds,
+        use_distinct_on=use_distinct_on,
+    )
+    result = await db.execute(snapshot_query)
+    field_rows = _align_thinned_bucket_rows(
+        list(result.scalars().all()), bucket_seconds, max_buckets
+    )
     older_live = None
     _live_basis = None
     if full_range:
@@ -9257,22 +9309,20 @@ async def get_futures_history(
             ext_bucket_seconds, ext_max_buckets = _history_thinning_plan(
                 extended_hours, len(all_outcome_ids), getattr(market, "source", None)
             )
-            if not all_outcome_ids:
-                extended_field = []
-            else:
-                ext_query = _build_history_snapshot_query(
-                    select(FuturesOddsSnapshot),
-                    all_outcome_ids,
-                    extended_cutoff,
-                    ext_bucket_seconds,
-                    use_distinct_on=use_distinct_on,
-                )
-                ext_result = await db.execute(ext_query)
-                extended_field = _align_thinned_bucket_rows(
-                    list(ext_result.scalars().all()),
-                    ext_bucket_seconds,
-                    ext_max_buckets,
-                )
+            ext_query = _build_history_snapshot_query(
+                select(FuturesOddsSnapshot),
+                all_outcome_ids,
+                market.id,
+                extended_cutoff,
+                ext_bucket_seconds,
+                use_distinct_on=use_distinct_on,
+            )
+            ext_result = await db.execute(ext_query)
+            extended_field = _align_thinned_bucket_rows(
+                list(ext_result.scalars().all()),
+                ext_bucket_seconds,
+                ext_max_buckets,
+            )
             extended_supported = _drop_unsupported_snapshot_points(
                 extended_field,
                 charted_outcomes,

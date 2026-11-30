@@ -108,6 +108,7 @@ class _RecordingSession:
         self._market = market
         self._batches = list(snapshot_batches)
         self.compiled_snapshot_sqls: list[str] = []
+        self.executed_snapshot_stmts: list = []
         self._snap_calls = 0
 
     async def execute(self, stmt):
@@ -121,6 +122,7 @@ class _RecordingSession:
             return _Result(scalar=self._market)
         if "FROM futures_odds_snapshots" in sql:
             self.compiled_snapshot_sqls.append(sql)
+            self.executed_snapshot_stmts.append(stmt)
             idx = min(self._snap_calls, len(self._batches) - 1)
             self._snap_calls += 1
             return _Result(rows=self._batches[idx] if self._batches else [])
@@ -373,3 +375,54 @@ async def test_unknown_outcome_id_returns_empty_without_failing():
 
     assert payload["outcomes"] == []
     assert payload["total_data_points"] == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_market_outcomes_still_executes_market_id_snapshot_query():
+    market = _market(58492243, [], source="polymarket")
+    db = _RecordingSession(market, [[]])
+    with (
+        patch.object(futures_route, "_withheld_price_outcome_ids", AsyncMock(return_value=set())),
+        patch.object(futures_route, "load_archive_history", AsyncMock(return_value=ArchiveHistory())),
+        patch.object(
+            futures_route,
+            "_load_generic_venue_history",
+            AsyncMock(return_value=futures_route._GenericVenueHistory()),
+        ),
+        patch.object(futures_route, "add_history_steps", AsyncMock()),
+        patch.object(futures_route, "out_legs_by_market", AsyncMock(return_value={})),
+        patch.object(futures_route, "grammy_nominee_fields", AsyncMock(return_value={})),
+    ):
+        payload = await futures_route.get_futures_history(
+            58492243, outcome_id=None, hours=8760, top_n=10, champion=None, db=db
+        )
+
+    assert payload["outcomes"] == []
+    assert len(db.executed_snapshot_stmts) >= 1
+    assert db.executed_snapshot_stmts[0].compile().params["market_id_1"] == 58492243
+
+
+@pytest.mark.asyncio
+async def test_sparse_long_window_is_unthinned_and_sql_gates_on_threshold():
+    now = datetime.now(timezone.utc)
+    outcomes = [_outcome(700, 99123, 0.42, last_updated=now)]
+    market = _market(99123, outcomes, source="kalshi")
+    # Two captures inside one 26.6h bucket at hours=4800 plus >max_buckets hourly points below 4000 threshold.
+    sparse_rows = [
+        _snapshot(i + 1, 700, now - timedelta(hours=250 - i), 0.42, "kalshi", bid=0.41, ask=0.43, last_price=0.42)
+        for i in range(210)
+    ]
+
+    full_payload, single_payload, db_full, db_single = await _run_both_views(
+        market, sparse_rows, 700, hours=4800
+    )
+
+    assert len(db_single.compiled_snapshot_sqls) >= 1
+    single_sql = db_single.compiled_snapshot_sqls[0]
+    assert f"OFFSET {futures_route._HISTORY_THIN_ROW_THRESHOLD}" in single_sql
+    assert "UNION ALL" in single_sql
+    assert "DISTINCT ON" in single_sql
+
+    series = _assert_same_outcome_series(full_payload, single_payload, 700)
+    assert [pt["timestamp"] for pt in series] == [r.captured_at.isoformat() for r in sparse_rows]
+    assert len(series) == 210
