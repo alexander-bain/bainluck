@@ -532,7 +532,7 @@ final class EventAtlasFootballCards11666Tests: XCTestCase {
         )
         XCTAssertEqual(details.outcomeTitle, "Eagles: 3+ sacks")
         XCTAssertEqual(details.primaryReadingLabel, "Result")
-        XCTAssertEqual(details.primaryReadingValue, "✓ HIT · Final 4 sacks")
+        XCTAssertEqual(details.primaryReadingValue, "✓ Happened · Final 4 sacks")
         XCTAssertEqual(details.pregameBaseline, "48%")
     }
 

@@ -448,7 +448,7 @@ final class NBAEventCards9483Tests: XCTestCase {
         let lost = try XCTUnwrap(final.points.first { $0.x == 206.5 })
         let finalText = NBALadderCardView9483.readout(final, lost)
         XCTAssertEqual(finalText.main, "Over 206.5")
-        XCTAssertEqual(finalText.sub, "Miss")
+        XCTAssertEqual(finalText.sub, "Did not happen")
         XCTAssertFalse(finalText.main.contains("%"), "a settled line prints no chance")
 
         let before = try XCTUnwrap(NBALadderCard9483.total(pregameInput()))

@@ -2279,25 +2279,34 @@ private struct StatTrackerRow: View {
                     .fixedSize(horizontal: false, vertical: isAX)
 
                 // Current value + stat + projection/result
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let current = currentValue {
-                        Text("\(Int(current))")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .monospacedDigit()
-                            .foregroundStyle(teamColor)
+                let trackerLayout = isAX
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+                trackerLayout {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let current = currentValue {
+                            Text("\(Int(current))")
+                                .font(.title2)
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundStyle(teamColor)
+                                .fixedSize()
+                        }
+
+                        Text(statCategory)
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Text(statCategory)
-                        .font(.caption)
-                        .foregroundStyle(DS.textSecondaryReadable)
-
-                    Spacer()
+                    if !isAX {
+                        Spacer()
+                    }
 
                     if isLive {
                         // Projection
                         if let proj = projected {
-                            VStack(alignment: .trailing, spacing: 1) {
+                            VStack(alignment: isAX ? .leading : .trailing, spacing: 1) {
                                 HStack(spacing: 3) {
                                     Image(systemName: "arrow.right")
                                         .font(.system(size: smallSize12312, weight: .bold))
@@ -2317,11 +2326,15 @@ private struct StatTrackerRow: View {
                         if let hit = hitLine {
                             HStack(spacing: 3) {
                                 Image(systemName: hit ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                Text(hit ? "Hit" : "Missed")
+                                    .accessibilityHidden(true)
+                                Text(hit ? "Happened" : "Did not happen")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .font(.caption)
                             .fontWeight(.semibold)
                             .foregroundStyle(hit ? .green : .red)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(hit ? "happened" : "did not happen")
                         }
                     }
                 }
@@ -2801,3 +2814,28 @@ private func lookupBoxScore(playerName: String, stat: String, boxScore: [String:
 
     return nil
 }
+
+#if DEBUG
+extension RelatedFuturesView {
+    /// Exposes the file-private `StatPropsSection` / `StatTrackerRow` for verdict-copy verification and rendering.
+    static func statPropsSectionForTest488(
+        futures: [RelatedFuture],
+        teamColor: Color,
+        boxScore: [String: [String: Double]],
+        eventStatus: String
+    ) -> AnyView {
+        AnyView(
+            StatPropsSection(
+                futures: futures,
+                teamColor: teamColor,
+                boxScore: boxScore,
+                eventStatus: eventStatus
+            )
+            .padding(12)
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        )
+    }
+}
+#endif
+

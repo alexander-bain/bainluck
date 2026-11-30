@@ -1664,6 +1664,7 @@ struct MarketMapView: View {
                         if let result = entry.result {
                             Text(MarketMapRail.totalLadderResultLabel(result))
                                 .foregroundStyle(Self.ladderResultColor(result))
+                                .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
                         } else {
                             // #9392 — `>99%` like the hero, not `100%`.
                             Text(MarketMapRail.rungPercentText(entry.prob))

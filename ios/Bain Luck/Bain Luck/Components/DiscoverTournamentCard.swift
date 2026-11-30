@@ -337,7 +337,7 @@ enum TournamentLifecyclePreviewFixture {
     }
 }
 
-#Preview("Tournament — live vs settled (WHAT-HIT)") {
+#Preview("Tournament — live vs settled (WHAT-HAPPENED)") {
     ScrollView {
         VStack(spacing: 16) {
             if let live = TournamentLifecyclePreviewFixture.decode(

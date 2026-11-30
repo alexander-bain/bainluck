@@ -144,12 +144,33 @@ enum EventPropsMatrixLayout {
         if row.current.isStale(now: now) { return staleCellText }
         if row.current.isActualOnly {
             switch row.result?.hit {
-            case true?: return "Hit"
-            case false?: return "Miss"
+            case true?: return "✓"
+            case false?: return "✗"
             case nil: return absentProbabilityMarker
             }
         }
         return absentProbabilityMarker
+    }
+
+    /// Full-word graded text for prop detail sheets where room is not capped to one cell.
+    static func detailResultText(_ row: DuringPropRow, now: Date) -> String {
+        if row.current.currentProbability(now: now) == nil,
+           !row.current.isStale(now: now),
+           row.current.isActualOnly,
+           let hit = row.result?.hit {
+            return hit ? "✓ Happened" : "✗ Did not happen"
+        }
+        return cellText(row, now: now)
+    }
+
+    static func detailResultAccessibilityLabel(_ row: DuringPropRow, now: Date) -> String {
+        if row.current.currentProbability(now: now) == nil,
+           !row.current.isStale(now: now),
+           row.current.isActualOnly,
+           let hit = row.result?.hit {
+            return hit ? "happened" : "did not happen"
+        }
+        return cellText(row, now: now)
     }
 
     /// The signed whole-point change since the pregame price, or nil.
@@ -201,7 +222,7 @@ enum EventPropsMatrixLayout {
             // #10236: the old number is not spoken as a current chance.
             parts.append("no recent probability update")
         } else if row.current.isActualOnly, let hit = row.result?.hit {
-            parts.append(hit ? "result: hit" : "result: missed")
+            parts.append(hit ? "happened" : "did not happen")
         } else {
             // #10877: the typed state names no reason, so none is claimed.
             parts.append("current probability unavailable")
