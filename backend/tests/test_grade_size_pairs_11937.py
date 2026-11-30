@@ -317,18 +317,75 @@ def test_get_grades_excludes_surface_size_pairs():
 
 
 def test_frozen_size_pairs_v1_dataset_invariants():
+    from collections import Counter
+    import re
+
     data = admin.load_size_pairs()
     assert data.get("slate_id") == "size-pairs-v1"
     assert data.get("pass_threshold") == 90
+    assert re.fullmatch(r"[0-9a-f]{40}", str(data.get("scorer_commit") or ""))
     pairs = data.get("pairs") or []
     assert len(pairs) == 100
     kinds = {"game": 0, "team": 0, "market": 0}
+    item_uses: Counter[str] = Counter()
     seen_ids = set()
+    controls = 0
     for i, p in enumerate(pairs, start=1):
         assert p["index"] == i
         assert p["id"] not in seen_ids
         seen_ids.add(p["id"])
         kinds[p["kind"]] += 1
-        assert float(p["a"]["size_score"]) != float(p["b"]["size_score"])
+        a_score = float(p["a"]["size_score"])
+        b_score = float(p["b"]["size_score"])
+        assert a_score != b_score
+        if abs(a_score - b_score) >= float(data.get("control_gap_threshold") or 25.0):
+            controls += 1
         assert p["a"]["title"] and p["b"]["title"]
+        item_uses[p["a"]["key"]] += 1
+        item_uses[p["b"]["key"]] += 1
+        assert admin._blind_size_subtitle(p["a"]) != "International Basketball"
+        assert admin._blind_size_subtitle(p["b"]) != "International Basketball"
     assert kinds == {"game": 40, "team": 30, "market": 30}
+    assert max(item_uses.values()) <= 2
+    assert data.get("control_pairs_count") == controls
+    assert data.get("non_control_pairs_count") == 100 - controls
+    assert str(controls) in str(data.get("scoring_note") or "")
+
+
+def test_frozen_size_pairs_v1_recomputes_every_score_from_stored_signals():
+    from app.utils.size_score import GameSizeSignals, MarketSizeSignals, TeamSizeSignals, how_big_is_this
+
+    data = admin.load_size_pairs()
+    for p in data["pairs"]:
+        kind = p["kind"]
+        for side in ("a", "b"):
+            item = p[side]
+            sig = item["signals"]
+            if kind == "game":
+                recomputed = how_big_is_this(
+                    GameSizeSignals(
+                        sport_key=sig["sport_key"],
+                        pregame_bookmaker_count=int(sig["pregame_bookmaker_count"]),
+                        has_kalshi=bool(sig["has_kalshi"]),
+                        has_polymarket=bool(sig["has_polymarket"]),
+                        has_espn=bool(sig["has_espn"]),
+                        home_team=str(sig.get("home_team") or ""),
+                        away_team=str(sig.get("away_team") or ""),
+                    ),
+                    kind="game",
+                )
+            elif kind == "team":
+                recomputed = how_big_is_this(
+                    TeamSizeSignals(game_sizes=[float(x) for x in sig["game_sizes"]]),
+                    kind="team",
+                )
+            else:
+                recomputed = how_big_is_this(
+                    MarketSizeSignals(
+                        volume=sig.get("volume"),
+                        volume_24h=sig.get("volume_24h"),
+                        source_count=int(sig.get("source_count") or 1),
+                    ),
+                    kind="market",
+                )
+            assert recomputed == float(item["size_score"]), f"{p['id']} {side} drifted: {recomputed} != {item['size_score']}"
