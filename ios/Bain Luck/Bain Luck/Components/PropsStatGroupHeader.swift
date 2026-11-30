@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// #10076 — the header of one Player Props group: the stat name, the grey
-/// chance caption ("chance of hitting" / "last quoted chance"), and on a
+/// chance caption ("chance of at least" / "last quoted chance"), and on a
 /// finished game the "Final N" the stat landed on.
 ///
 /// These used to sit in one `HStack`, both `lineLimit(1)` at equal priority, so
 /// in the ~155 pt paired column of an iPhone 17 there was room for only one of
 /// them and SwiftUI clipped the stat name — tonight's Steelers @ Browns read
-/// "PASSING ATTE…" beside a whole "chance of hitting". The name is the fact the
+/// "PASSING ATTE…" beside a whole "chance of at least". The name is the fact the
 /// rungs below it are about; the caption is boilerplate.
 ///
 /// So: one line when everything fits (the old look, unchanged), otherwise the

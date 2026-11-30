@@ -146,6 +146,44 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
         XCTAssertTrue(lostVoiceOver.hasSuffix(", did not happen"))
     }
 
+    func testPropsChanceCaptionUsesAtLeastAndFieldUsesLeading() {
+        let started = Date(timeIntervalSince1970: 1_700_000_000)
+        let beforeStart = started.addingTimeInterval(-3600)
+        let afterStart = started.addingTimeInterval(3600)
+
+        for (status, now, graded) in [
+            ("live", afterStart, false),
+            ("scheduled", beforeStart, false),
+            ("suspended", beforeStart, false),
+            ("completed", afterStart, true),
+            (nil as String?, afterStart, false),
+        ] {
+            XCTAssertEqual(
+                EventState.propsChanceCaption(status, commenceTime: started, now: now, hasGradedRung: graded),
+                "chance of at least"
+            )
+        }
+
+        XCTAssertEqual(
+            EventState.propsChanceCaption("suspended", commenceTime: started, now: afterStart, hasGradedRung: false),
+            "last quoted chance"
+        )
+        XCTAssertEqual(
+            EventState.propsChanceCaption("completed", commenceTime: started, now: afterStart, hasGradedRung: false),
+            "last quoted chance"
+        )
+
+        // Non-threshold "Most ..." fields must NOT gain "at least"
+        XCTAssertEqual(
+            PlayerPropsField.caption(eventStatus: "live", commenceTime: started, now: afterStart, isGraded: false),
+            "chance of leading"
+        )
+        XCTAssertEqual(
+            PlayerPropsField.caption(eventStatus: "completed", commenceTime: started, now: afterStart, isGraded: true),
+            "chance of leading"
+        )
+    }
+
     func testNoNonTestSwiftFileContainsGamblingVerdictLiterals() throws {
         // Guard across iPhone, iPad, Mac, Watch, Widget, Clip, Notifications, and Intents:
         // fail if any non-comment prop/market verdict string literal uses "✓ HIT", "✗ MISS",
@@ -168,6 +206,8 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
             "WHAT-HIT",
             "What hit",
             "what hit",
+            "chance of hitting",
+            "Chance of hitting",
             "\"HIT\"",
             "\"MISS\"",
             "\"Hit\"",

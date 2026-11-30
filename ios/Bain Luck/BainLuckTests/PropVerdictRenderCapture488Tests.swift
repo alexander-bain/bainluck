@@ -342,6 +342,35 @@ final class PropVerdictRenderCapture488Tests: XCTestCase {
             )
         }
 
+        // 5. Live PlayerPropsCardView: threshold ladder + "Most ..." leader field (490: B)
+        let propsCaptionJSON = """
+        [
+          {"market_name": "Kansas City Chiefs vs Buffalo Bills: Most Receiving Yards", "outcome_name": "Travis Kelce",
+           "threshold": null, "over_probability": 0.42, "pregame_mark": 0.35, "source": "kalshi"},
+          {"market_name": "Kansas City Chiefs vs Buffalo Bills: Most Receiving Yards", "outcome_name": "Khalil Shakir",
+           "threshold": null, "over_probability": 0.28, "pregame_mark": 0.24, "source": "kalshi"},
+          {"market_name": "Kansas City Chiefs vs Buffalo Bills: Passing Yards", "outcome_name": "Patrick Mahomes: 250+",
+           "threshold": 250.0, "over_probability": 0.68, "pregame_mark": 0.58, "player_team": "home", "source": "kalshi"},
+          {"market_name": "Kansas City Chiefs vs Buffalo Bills: Passing Yards", "outcome_name": "Patrick Mahomes: 275+",
+           "threshold": 275.0, "over_probability": 0.51, "pregame_mark": 0.41, "player_team": "home", "source": "kalshi"},
+          {"market_name": "Kansas City Chiefs vs Buffalo Bills: Passing Yards", "outcome_name": "Patrick Mahomes: 300+",
+           "threshold": 300.0, "over_probability": 0.34, "pregame_mark": 0.25, "player_team": "home", "source": "kalshi"}
+        ]
+        """
+        let liveProps = try decoder.decode([GameMarketPlayerProp].self, from: Data(propsCaptionJSON.utf8))
+        let propsCaptionView = PlayerPropsCardView(
+            playerProps: liveProps,
+            homeTeam: "Kansas City Chiefs",
+            awayTeam: "Buffalo Bills",
+            homeColor: Color(hex: "#E31837"),
+            awayColor: Color(hex: "#00338D"),
+            eventStatus: "live",
+            commenceTime: ISO8601DateFormatter().date(from: "2026-11-30T18:00:00Z"),
+            homeAbbreviation: "KC",
+            awayAbbreviation: "BUF",
+            sportKey: "americanfootball_nfl"
+        )
+
         for (tag, size) in [("default", DynamicTypeSize.large), ("largest", DynamicTypeSize.accessibility5)] {
             if size == .accessibility5 {
                 try save(renderIntrinsic(nflSacksOnly, dynamicTypeSize: size), name: "nfl-sacks-\(tag).png")
@@ -352,6 +381,7 @@ final class PropVerdictRenderCapture488Tests: XCTestCase {
             try save(renderIntrinsic(nbaView, dynamicTypeSize: size), name: "nba-\(tag).png")
             try save(renderIntrinsic(relatedView, dynamicTypeSize: size), name: "related-\(tag).png")
             try save(renderIntrinsic(marketMapView, dynamicTypeSize: size), name: "marketmap-\(tag).png")
+            try save(renderIntrinsic(propsCaptionView, dynamicTypeSize: size), name: "props-caption-\(tag).png")
         }
     }
 }
