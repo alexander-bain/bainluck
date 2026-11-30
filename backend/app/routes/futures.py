@@ -4592,7 +4592,10 @@ def _drop_unsupported_snapshot_points(
 
 
 async def _unsupported_price_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    exclude_ids: set[int] | frozenset[int] = frozenset(),
 ) -> set[int]:
     """Which of this market's outcomes serve a price no book and no trade supports.
 
@@ -4627,7 +4630,7 @@ async def _unsupported_price_outcome_ids(
     The legs keep their names, exactly as the 33 never-priced legs on the
     specimen market already render.
     """
-    candidates = _unsupported_price_candidates(market)
+    candidates = [o for o in _unsupported_price_candidates(market) if o.id not in exclude_ids]
     if not candidates:
         return set()
     latest_trade = await _newest_kalshi_trades(db, [o.id for o in candidates])
@@ -4635,7 +4638,10 @@ async def _unsupported_price_outcome_ids(
 
 
 async def _refuted_midpoint_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    exclude_ids: set[int] | frozenset[int] = frozenset(),
 ) -> set[int]:
     """Which of this market's outcomes serve a midpoint the newest trade refutes.
 
@@ -4670,7 +4676,7 @@ async def _refuted_midpoint_outcome_ids(
     if venue not in MIDPOINT_TRADE_SOURCES:
         return set()
 
-    candidates = _refuted_midpoint_candidates(market)
+    candidates = [o for o in _refuted_midpoint_candidates(market) if o.id not in exclude_ids]
     if not candidates:
         return set()
     rows = await _newest_venue_trade_rows(db, venue, [o.id for o in candidates])
@@ -4846,11 +4852,13 @@ async def _withheld_price_outcome_ids(
     arm here reaches every caller, which is the property the in-line union did not
     have.
     """
-    ids = await _unsupported_price_outcome_ids(db, market)
-    ids |= await _refuted_midpoint_outcome_ids(db, market)
-    ids |= _book_refuted_outcome_ids(market)
+    # Evaluate the three zero-DB per-leg arms first so snapshot lookups skip legs
+    # already guaranteed withheld before field-level survivor checks run.
+    ids = _book_refuted_outcome_ids(market)
     ids |= _empty_book_outcome_ids(market)
     ids |= futures_price_screen.zero_bid_outcome_ids(market)
+    ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
+    ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids)
     # Read the remaining outcomes rather than the stored rows: the gate is a
     # fact about the column a reader is actually shown. See the arm's docstring.
     ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
