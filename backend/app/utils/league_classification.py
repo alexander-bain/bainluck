@@ -125,7 +125,26 @@ _POWER_4_ALIASES: dict[str, str] = {
 }
 
 _AMBIGUOUS_NON_POWER_4_RE = re.compile(
-    r"\b(?:northwestern state|miami\s+(?:oh|ohio)|california baptist|southern california college)\b"
+    r"\b(?:"
+    r"northwestern state|miami\s*\(?(?:oh|ohio)\)?|california baptist|southern california college"
+    r"|central arkansas|arkansas state|arkansas[-\s]pine bluff"
+    r"|alabama state|alabama a&m|south alabama|auburn montgomery"
+    r"|florida gulf coast|florida international|florida atlantic|florida a&m|north florida|south florida"
+    r"|georgia state|georgia southern|west georgia"
+    r"|eastern kentucky|western kentucky|northern kentucky|kentucky state"
+    r"|missouri state|southeast missouri|missouri[-\s]st\.?\s*louis|missouri[-\s]kansas city"
+    r"|tennessee state|tennessee tech|east tennessee|middle tennessee|tennessee[-\s]martin"
+    r"|north texas|texas state|texas southern|east texas a&m|texas a&m[-\s](?:corpus|commerce)|texas rio grande valley"
+    r"|northern illinois|southern illinois|eastern illinois|western illinois|illinois state"
+    r"|central michigan|eastern michigan|western michigan"
+    r"|indiana state|southern indiana|purdue fort wayne|northern iowa"
+    r"|eastern washington|george washington|washington state|washington adventist"
+    r"|oregon state|colorado state|colorado christian|northern colorado"
+    r"|utah state|utah tech|utah valley|southern utah|cal state|cal poly|northern arizona"
+    r"|virginia military|virginia state|north carolina a&t|north carolina central|western carolina"
+    r"|south carolina state|minnesota state|wisconsin[-\s](?:green bay|milwaukee)"
+    r"|maryland eastern shore|loyola maryland|houston christian|sam houston|usc upstate|kansas city"
+    r")\b"
 )
 
 
@@ -177,20 +196,23 @@ def is_power_4_team(team_name: str) -> bool:
     """Check if a team name matches a Power 4 school.
 
     Uses case-insensitive token-boundary matching to handle team name variations
-    like "Alabama Crimson Tide" matching "Alabama", or "Ohio State Buckeyes"
-    matching "Ohio State", while avoiding ambiguous non-Power 4 names.
+    like "Alabama Crimson Tide" matching "Alabama", or "Ohio State Buckeyes" /
+    "Ohio St Buckeyes" matching "Ohio State", while avoiding ambiguous non-Power 4 names.
     """
     if not team_name:
         return False
-    name_lower = team_name.lower()
-    if _AMBIGUOUS_NON_POWER_4_RE.search(name_lower):
+    name_norm = re.sub(r"\s+", " ", re.sub(r"[-–—]+", " ", team_name.lower())).strip()
+    if _AMBIGUOUS_NON_POWER_4_RE.search(name_norm):
+        return False
+    name_expanded = re.sub(r"(?<![a-z0-9])st\.?(?![a-z0-9])", "state", name_norm)
+    if _AMBIGUOUS_NON_POWER_4_RE.search(name_expanded):
         return False
     for p4_name in _POWER_4_LOWER:
         # Token-boundary matching handles "Alabama Crimson Tide" without
         # letting short names like "Cal" match unrelated words.
-        if re.search(rf"(?<![a-z0-9]){re.escape(p4_name)}(?![a-z0-9])", name_lower):
+        if re.search(rf"(?<![a-z0-9]){re.escape(p4_name)}(?![a-z0-9])", name_expanded):
             return True
     for alias in _POWER_4_ALIASES:
-        if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", name_lower):
+        if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", name_expanded):
             return True
     return False

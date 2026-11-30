@@ -1159,7 +1159,7 @@ class TestCapturedPatriotsLions:
             _build_game_markets(event.id, _db(event, markets, legs, seen))
         )
         props = page["player_props"]
-        assert len(props) == 144
+        assert len(props) == 142
         represented = {
             oid
             for r in props
@@ -1170,10 +1170,21 @@ class TestCapturedPatriotsLions:
             for hold in page["prop_contract_withheld"]
             for oid in hold["evidence"]["contributor_outcome_ids"]
         }
-        assert len(represented) == 210
-        assert len(withheld) == 126
-        assert not (represented & withheld)
-        assert represented | withheld == {o.id for o in legs}
+        other_dst_ids = {
+            oid
+            for r in page["other"]
+            for oid in r.get("contributor_outcome_ids", [])
+        }
+        assert len(represented) == 208
+        assert len(withheld) == 124
+        assert len(other_dst_ids) == 4
+        assert all("D/ST" in r["outcome_name"] for r in page["other"])
+        assert (
+            not (represented & withheld)
+            and not (represented & other_dst_ids)
+            and not (withheld & other_dst_ids)
+        )
+        assert represented | withheld | other_dst_ids == {o.id for o in legs}
         assert all(
             r["player"] and r["stat"] and r["line"] and r["side"] == "over"
             for r in props

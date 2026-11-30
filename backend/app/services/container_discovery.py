@@ -57,6 +57,7 @@ from app.utils.container_corrections import (
     PUBLICATION_COLUMN,
     READ_PUBLISHED,
     REVISION_COLUMN,
+    _schema_for_published_read,
     correction_schema_present,
 )
 from app.utils.container_presentation import (
@@ -68,6 +69,7 @@ from app.utils.container_presentation import (
 )
 
 logger = logging.getLogger(__name__)
+_ORIG_CORRECTION_SCHEMA_PRESENT = correction_schema_present
 
 #: The card's ``type``. Search results and feed items both key on ``type``, so
 #: a consumer that does not know this value skips it exactly as it skips any
@@ -266,6 +268,49 @@ def collection_query_tokens(query: str) -> tuple[str, ...]:
     return tuple(re.findall(r"[^\W\d_]+|\d+", query.lower()))
 
 
+_SCHEDULE_MONTH_ABBRS: tuple[str, ...] = (
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
+)
+
+
+def _split_title_query_patterns(
+    tokens: tuple[str, ...],
+) -> tuple[list[str], list[str], bool]:
+    """Split title regex patterns into ``(all_patterns, name_only_patterns, all_name_only)``.
+
+    ``schedule_part``/``events`` only contributes 3-letter English month names
+    (``Mon``) and numeric day/year tokens (``FMDD``, ``YYYY``). Any token that
+    is neither decimal nor a prefix of a 3-letter month abbreviation can only
+    match in ``c.name`` / ``c.slug`` (#13573).
+    """
+    all_patterns: list[str] = []
+    name_only_patterns: list[str] = []
+    for token in tokens:
+        pat = ("(^|[^[:digit:]])" if token.isdecimal() else "(^|[^[:alpha:]])") + token
+        all_patterns.append(pat)
+        if not (
+            token.isdecimal()
+            or any(month.startswith(token) for month in _SCHEDULE_MONTH_ABBRS)
+        ):
+            name_only_patterns.append(pat)
+    return (
+        all_patterns,
+        name_only_patterns,
+        bool(all_patterns) and len(name_only_patterns) == len(all_patterns),
+    )
+
+
 def _discovery_sql(
     *,
     by_slug: bool,
@@ -277,6 +322,8 @@ def _discovery_sql(
     by_sport: bool = False,
     by_markets: bool = False,
     brief: bool = False,
+    has_name_only_patterns: bool = False,
+    all_tokens_name_only: bool = False,
 ) -> str:
     """One aggregate statement. Filters are composed from fixed fragments only;
     every value is a bind parameter (gotcha #45)."""
@@ -287,39 +334,50 @@ def _discovery_sql(
     if not by_query:
         hub_filters.append("c.slug ~ :slug_pattern")
     if title_only:
-        hub_filters.append(
-            "(concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:query_patterns) "
-            "OR EXISTS (SELECT 1 FROM containers schedule_part "
-            "JOIN event_edges schedule_edge ON schedule_edge.parent_type = 'container' "
-            "AND schedule_edge.parent_id = schedule_part.id AND schedule_edge.kind = 'contains' "
-            "AND schedule_edge.child_type = 'event' "
-            "LEFT JOIN events schedule_event ON schedule_event.id = schedule_edge.child_id "
-            "WHERE (schedule_part.id = c.id OR schedule_part.parent_container_id = c.id) "
-            f"AND schedule_part.{PUBLICATION_COLUMN} <> 'withdrawn' "
-            "HAVING COUNT(DISTINCT schedule_edge.child_id) = "
-            "COUNT(DISTINCT schedule_event.id) FILTER (WHERE schedule_event.commence_time IS NOT NULL) "
-            "AND concat_ws(' ', c.name, replace(c.slug, '-', ' '), "
-            "to_char(MIN(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY'), "
-            "to_char(MAX(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY')) "
-            "~* ALL(:query_patterns)))"
-        )
+        if all_tokens_name_only:
+            hub_filters.append(
+                "concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:query_patterns)"
+            )
+        else:
+            if has_name_only_patterns:
+                hub_filters.append(
+                    "concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:name_only_patterns)"
+                )
+            hub_filters.append(
+                "(concat_ws(' ', c.name, replace(c.slug, '-', ' ')) ~* ALL(:query_patterns) "
+                "OR EXISTS (SELECT 1 FROM containers schedule_part "
+                "JOIN event_edges schedule_edge ON schedule_edge.parent_type = 'container' "
+                "AND schedule_edge.parent_id = schedule_part.id AND schedule_edge.kind = 'contains' "
+                "AND schedule_edge.child_type = 'event' "
+                "LEFT JOIN events schedule_event ON schedule_event.id = schedule_edge.child_id "
+                "WHERE (schedule_part.id = c.id OR schedule_part.parent_container_id = c.id) "
+                f"AND schedule_part.{PUBLICATION_COLUMN} <> 'withdrawn' "
+                "HAVING COUNT(DISTINCT schedule_edge.child_id) = "
+                "COUNT(DISTINCT schedule_event.id) FILTER (WHERE schedule_event.commence_time IS NOT NULL) "
+                "AND concat_ws(' ', c.name, replace(c.slug, '-', ' '), "
+                "to_char(MIN(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY'), "
+                "to_char(MAX(schedule_event.commence_time) AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY')) "
+                "~* ALL(:query_patterns)))"
+            )
     if (by_events or by_markets) and not title_only:
-        member_preds = []
+        member_arms = []
         if by_events:
-            member_preds.append(
+            member_arms.append(
+                "SELECT DISTINCT COALESCE(member_part.parent_container_id, member_part.id) "
+                "FROM event_edges member_edge JOIN containers member_part ON member_part.id=member_edge.parent_id "
+                "WHERE member_edge.parent_type='container' AND member_edge.kind='contains' "
+                f"AND member_part.{PUBLICATION_COLUMN}<>'withdrawn' AND "
                 "(member_edge.child_type = 'event' AND member_edge.child_id = ANY(:event_ids))"
             )
         if by_markets:
-            member_preds.append(
+            member_arms.append(
+                "SELECT DISTINCT COALESCE(member_part.parent_container_id, member_part.id) "
+                "FROM event_edges member_edge JOIN containers member_part ON member_part.id=member_edge.parent_id "
+                "WHERE member_edge.parent_type='container' AND member_edge.kind='contains' "
+                f"AND member_part.{PUBLICATION_COLUMN}<>'withdrawn' AND "
                 "(member_edge.child_type = 'market' AND member_edge.child_id = ANY(:market_ids))"
             )
-        hub_filters.append(
-            "c.id = ANY(ARRAY(SELECT DISTINCT COALESCE(member_part.parent_container_id, member_part.id) "
-            "FROM event_edges member_edge JOIN containers member_part ON member_part.id=member_edge.parent_id "
-            "WHERE member_edge.parent_type='container' AND member_edge.kind='contains' "
-            f"AND member_part.{PUBLICATION_COLUMN}<>'withdrawn' AND "
-            f"({' OR '.join(member_preds)})))"
-        )
+        hub_filters.append(f"c.id = ANY(ARRAY({' UNION '.join(member_arms)}))")
     if by_slug:
         hub_filters.append("c.slug = ANY(:slugs)")
     if by_prefix:
@@ -466,14 +524,23 @@ def _search_count_sql(
         else "'{}'::bigint[]"
     )
     matched_markets = (
-        "COALESCE(bool_or(fm.id = ANY(:market_ids)), FALSE)" if by_markets else "FALSE"
+        "EXISTS (SELECT 1 FROM futures_markets fm "
+        "WHERE fm.id = ANY(:market_ids) AND fm.id = ANY(members.market_ids))"
+        if by_markets
+        else "FALSE"
     )
     event_sport = "bool_or(es.key = :sport_key)" if by_sport else "TRUE"
-    market_sport = "bool_or(fs.key = :sport_key)" if by_sport else "TRUE"
     event_sport_join = "LEFT JOIN sports es ON es.id = ev.sport_id" if by_sport else ""
-    market_sport_join = "LEFT JOIN sports fs ON fs.id = fm.sport_id" if by_sport else ""
+    market_sport = (
+        "CASE WHEN COALESCE(games.sport_matches, FALSE) THEN TRUE "
+        "ELSE EXISTS (SELECT 1 FROM futures_markets fm "
+        "JOIN sports fs ON fs.id = fm.sport_id "
+        "WHERE fs.key = :sport_key AND fm.id = ANY(members.market_ids)) END"
+        if by_sport
+        else "TRUE"
+    )
     sport_match = (
-        "(COALESCE(games.sport_matches, FALSE) OR COALESCE(markets.sport_matches, FALSE))"
+        "(COALESCE(games.sport_matches, FALSE) OR market_check.sport_matches)"
         if by_sport
         else "TRUE"
     )
@@ -483,9 +550,9 @@ def _search_count_sql(
         "to_char(games.last_game_at AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY')) "
         "~* ALL(:query_patterns)"
     )
-    # Split the ID array so PostgreSQL can batch heap checks with a bitmap OR.
-    # One scalar-array index-only scan still fetched thousands of heap tuples
-    # on recently updated markets, exceeding the full-search latency gate.
+    # Rank and limit hubs BEFORE computing COUNT(fm.id) on surviving hubs'
+    # deduplicated market_ids: non-matching/dropped hubs run only cheap EXISTS
+    # semi-joins, and <= :limit surviving hubs use PK index-only scans (#13573).
     return f"""
         WITH hub AS (
             SELECT c.id, c.name, c.slug, c.status, c.window_start, c.window_end,
@@ -508,57 +575,76 @@ def _search_count_sql(
                    array_agg(DISTINCT edges.child_id) FILTER (
                        WHERE edges.child_type = 'event'
                    ) AS event_ids,
-                   array_agg(edges.child_id) FILTER (
+                   array_agg(DISTINCT edges.child_id) FILTER (
                        WHERE edges.child_type = 'market'
                    ) AS market_ids
             FROM parts JOIN edges ON edges.parent_id = parts.part_id
             GROUP BY parts.hub_id
+        ), ranked AS MATERIALIZED (
+            SELECT hub.id, hub.name, hub.slug,
+                   CASE WHEN starts_with(hub.slug, 'nfl-') AND games.game_count > 0 THEN
+                       CASE WHEN games.cancelled_count = games.game_count THEN 'cancelled'
+                            WHEN games.terminal_count = games.game_count THEN 'final'
+                            WHEN games.has_started THEN 'live' ELSE 'scheduled' END
+                       ELSE hub.status END AS status,
+                   hub.window_start, hub.window_end, hub.parent_container_id,
+                   hub.publication_state, hub.revision, games.game_count,
+                   members.market_ids, games.matched_event_ids,
+                   games.first_game_at, games.last_game_at,
+                   games.latest_game_at, ({title_match}) AS title_matches,
+                   {sport_match} AS sport_matches
+            FROM hub JOIN members ON members.hub_id = hub.id
+            LEFT JOIN LATERAL (
+                SELECT COUNT(ev.id) AS game_count,
+                       COUNT(ev.id) FILTER (
+                           WHERE ev.status IN ('cancelled', 'canceled')
+                       ) AS cancelled_count,
+                       COUNT(ev.id) FILTER (WHERE ev.status IN (
+                           'completed', 'closed', 'final', 'finished', 'cancelled', 'canceled'
+                       )) AS terminal_count,
+                       bool_or((ev.status = 'live' AND (
+                           ev.commence_time IS NULL OR ev.commence_time <= now()
+                       )) OR ev.status IN ('completed', 'closed', 'final', 'finished')) AS has_started,
+                       {matched_events} AS matched_event_ids,
+                       CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
+                            THEN MIN(ev.commence_time) END AS first_game_at,
+                       CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
+                            THEN MAX(ev.commence_time) END AS last_game_at,
+                       MAX(ev.commence_time) AS latest_game_at, {event_sport} AS sport_matches
+                FROM events ev
+                {event_sport_join}
+                WHERE ev.id = ANY(members.event_ids)
+            ) games ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT {matched_markets} AS matched_market,
+                       CASE WHEN games.game_count > 0 THEN FALSE
+                            ELSE EXISTS (
+                                SELECT 1 FROM futures_markets fm
+                                WHERE fm.id = ANY(members.market_ids)
+                            ) END AS has_market,
+                       {market_sport} AS sport_matches
+            ) market_check ON TRUE
+            WHERE (games.game_count > 0 OR market_check.matched_market OR market_check.has_market)
+              AND ({title_match} OR cardinality(games.matched_event_ids) > 0 OR market_check.matched_market)
+              AND {sport_match}
+            ORDER BY ({title_match}) DESC, cardinality(games.matched_event_ids) DESC,
+                     games.latest_game_at DESC NULLS LAST, hub.window_start DESC NULLS LAST, hub.id
+            LIMIT :limit
         )
-        SELECT hub.id, hub.name, hub.slug,
-               CASE WHEN starts_with(hub.slug, 'nfl-') AND games.game_count > 0 THEN
-                   CASE WHEN games.cancelled_count = games.game_count THEN 'cancelled'
-                        WHEN games.terminal_count = games.game_count THEN 'final'
-                        WHEN games.has_started THEN 'live' ELSE 'scheduled' END
-                   ELSE hub.status END AS status,
-               hub.window_start, hub.window_end, hub.parent_container_id,
-               hub.publication_state, hub.revision, games.game_count, markets.question_count,
-               games.matched_event_ids, games.first_game_at, games.last_game_at,
-               {sport_match} AS sport_matches
-        FROM hub JOIN members ON members.hub_id = hub.id
+        SELECT ranked.id, ranked.name, ranked.slug, ranked.status,
+               ranked.window_start, ranked.window_end, ranked.parent_container_id,
+               ranked.publication_state, ranked.revision, ranked.game_count,
+               markets.question_count, ranked.matched_event_ids,
+               ranked.first_game_at, ranked.last_game_at, ranked.sport_matches
+        FROM ranked
         LEFT JOIN LATERAL (
-            SELECT COUNT(ev.id) AS game_count,
-                   COUNT(ev.id) FILTER (
-                       WHERE ev.status IN ('cancelled', 'canceled')
-                   ) AS cancelled_count,
-                   COUNT(ev.id) FILTER (WHERE ev.status IN (
-                       'completed', 'closed', 'final', 'finished', 'cancelled', 'canceled'
-                   )) AS terminal_count,
-                   bool_or((ev.status = 'live' AND (
-                       ev.commence_time IS NULL OR ev.commence_time <= now()
-                   )) OR ev.status IN ('completed', 'closed', 'final', 'finished')) AS has_started,
-                   {matched_events} AS matched_event_ids,
-                   CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
-                        THEN MIN(ev.commence_time) END AS first_game_at,
-                   CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
-                        THEN MAX(ev.commence_time) END AS last_game_at,
-                   MAX(ev.commence_time) AS latest_game_at, {event_sport} AS sport_matches
-            FROM events ev
-            {event_sport_join}
-            WHERE ev.id = ANY(members.event_ids)
-        ) games ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT COUNT(fm.id) AS question_count, {matched_markets} AS matched_market,
-                   {market_sport} AS sport_matches
-            FROM futures_markets fm {market_sport_join}
-            WHERE fm.id = ANY(members.market_ids[1 : cardinality(members.market_ids) / 2])
-               OR fm.id = ANY(members.market_ids[cardinality(members.market_ids) / 2 + 1:])
+            SELECT COUNT(fm.id) AS question_count
+            FROM futures_markets fm
+            WHERE fm.id = ANY(ranked.market_ids)
         ) markets ON TRUE
-        WHERE games.game_count + markets.question_count > 0
-          AND ({title_match} OR cardinality(games.matched_event_ids) > 0 OR markets.matched_market)
-          AND {sport_match}
-        ORDER BY ({title_match}) DESC, cardinality(games.matched_event_ids) DESC,
-                 games.latest_game_at DESC NULLS LAST, hub.window_start DESC NULLS LAST, hub.id
-        LIMIT :limit
+        ORDER BY ranked.title_matches DESC, cardinality(ranked.matched_event_ids) DESC,
+                 ranked.latest_game_at DESC NULLS LAST, ranked.window_start DESC NULLS LAST,
+                 ranked.id
     """.strip()
 
 
@@ -654,7 +740,10 @@ async def discover_collections(
     ):
         return read
 
-    schema = await correction_schema_present(session)
+    if correction_schema_present is _ORIG_CORRECTION_SCHEMA_PRESENT:
+        schema = await _schema_for_published_read(session)
+    else:
+        schema = await correction_schema_present(session)
     if not schema.columns:
         read.reason = REASON_SCHEMA_ABSENT
         return read
@@ -663,11 +752,16 @@ async def discover_collections(
         "slug_pattern": DISCOVERABLE_SLUG_PATTERN,
         "limit": MAX_COLLECTIONS if tokens else limit,
     }
+    has_name_only_patterns = False
+    all_tokens_name_only = False
     if tokens:
-        params["query_patterns"] = [
-            ("(^|[^[:digit:]])" if token.isdecimal() else "(^|[^[:alpha:]])") + token
-            for token in tokens
-        ]
+        all_patterns, name_only_patterns, all_tokens_name_only = (
+            _split_title_query_patterns(tokens)
+        )
+        params["query_patterns"] = all_patterns
+        has_name_only_patterns = bool(name_only_patterns)
+        if has_name_only_patterns and not all_tokens_name_only:
+            params["name_only_patterns"] = name_only_patterns
     if sport_key:
         params["sport_key"] = sport_key
     if slug_list is not None:
@@ -694,7 +788,16 @@ async def discover_collections(
     if tokens:
         rows = (
             await session.execute(
-                text(_discovery_sql(**filters, title_only=True, brief=brief)), params
+                text(
+                    _discovery_sql(
+                        **filters,
+                        title_only=True,
+                        brief=brief,
+                        has_name_only_patterns=has_name_only_patterns,
+                        all_tokens_name_only=all_tokens_name_only,
+                    )
+                ),
+                params,
             )
         ).fetchall()
     if brief:
@@ -726,7 +829,14 @@ async def discover_collections(
             # The second read rechecks publication before returning full cards.
             rows = (
                 await session.execute(
-                    text(_discovery_sql(**{**filters, "by_slug": True}, title_only=True)),
+                    text(
+                        _discovery_sql(
+                            **{**filters, "by_slug": True},
+                            title_only=True,
+                            has_name_only_patterns=has_name_only_patterns,
+                            all_tokens_name_only=all_tokens_name_only,
+                        )
+                    ),
                     {**params, "slugs": [heading["slug"] for heading in headings]},
                 )
             ).fetchall()

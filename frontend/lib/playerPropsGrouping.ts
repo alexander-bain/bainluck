@@ -54,7 +54,11 @@ import {
   type PropGradeFields,
   type SettledLadderRead,
 } from "./propGrade";
-import { isScoringRaceMarket, parsePropLabel } from "./otherMarketGroups";
+import {
+  isScoringRaceMarket,
+  isTeamStatOrDefenseLine,
+  parsePropLabel,
+} from "./otherMarketGroups";
 import type { SourceMark } from "./types";
 
 export interface StatRung {
@@ -991,6 +995,7 @@ function groupPlayerPropsTraced(
     // order. The races already have their real home: the Additional Markets
     // race ladder (#1627) reads them with this same predicate.
     if (isScoringRaceMarket(o.market_name)) return null;
+    if (isTeamStatOrDefenseLine(o.market_name, o.outcome_name)) return null;
     const parsed = parsePlayerName(o.market_name || "", o.outcome_name || "");
     if (!parsed || !parsed.player || !parsed.stat) return null;
     const statLower = parsed.stat.toLowerCase();

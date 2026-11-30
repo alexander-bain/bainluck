@@ -487,9 +487,9 @@ struct WatchSelectedGameView: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityIdentifier("watch.home-probability")
-                .accessibilityLabel("\(game.homeTeam) win probability, \(probabilityText)")
+                .accessibilityLabel("\(game.homeTeam) win probability, \(spokenProbabilityText(probabilityText))")
             } else {
-                Text("\(game.homeTeam) win chance unavailable")
+                Text(game.missingProbabilityText())
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("watch.home-probability-unavailable")
@@ -560,7 +560,7 @@ struct WatchSelectedGameView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("watch.home-probability")
-        .accessibilityLabel("\(team) win probability, \(probability)")
+        .accessibilityLabel("\(team) win probability, \(spokenProbabilityText(probability))")
         #if DEBUG
         .accessibilityValue(WatchUIFixture.current == nil ? "" : qualifierFit.receipt)
         #endif
@@ -1070,7 +1070,7 @@ struct WatchSelectedGameView: View {
                         }
                     }
                 } else {
-                    Text(compactUnavailable ? "Probability unavailable" : reading).font(.footnote.weight(.semibold))
+                    Text(compactUnavailable ? game.missingProbabilityText(at: now) : reading).font(.footnote.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if dynamicTypeSize.isAccessibilitySize && game.showsForecast && game.homeProbabilityText != nil {
@@ -1116,7 +1116,7 @@ struct WatchSelectedGameView: View {
     private func currentPickerReading(_ game: WatchSelectedGame) -> String {
         if game.showsForecast {
             return game.homeProbabilityText.map { "\(game.homeTeam) win probability, \($0)" }
-                ?? "Win probability unavailable"
+                ?? game.missingProbabilityText()
         }
         guard let away = game.awayScore, let home = game.homeScore, away >= 0, home >= 0 else {
             return game.isFinal ? "Final score unavailable" : "Last reported score unavailable"

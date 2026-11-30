@@ -2259,7 +2259,7 @@ async def get_game_nuggets_deck(
                         select(Event)
                         .options(selectinload(Event.sport))
                         .where(
-                            Event.status.in_(["live", "in_progress", "scheduled", "completed"]),
+                            Event.status.in_(["live", "in_progress", "scheduled"]),
                             Event.commence_time >= now - timedelta(hours=6),
                             Event.commence_time <= now + timedelta(days=5),
                         )

@@ -81,6 +81,13 @@ _FRESH_GAME_MARKET_PATH = r"/api/events/[1-9][0-9]*/game-markets"
 GRADING_RATE_LIMIT = "120/minute"
 _GRADING_MAX = 120
 _GRADING_PATH_PREFIX = "/api/admin/ranking/"
+# #14009: /admin/cu-labeling authenticates via the admin's Firebase ID token,
+# so without a dedicated bucket every labeler lands in the 60/min anonymous IP
+# bucket shared with reader traffic on that connection. Give it its own bounded
+# bucket per caller key large enough that normal + rapid labeling never hits 429.
+CU_LABELING_RATE_LIMIT = "240/minute"
+_CU_LABELING_MAX = 240
+_CU_LABELING_PATH_PREFIX = "/api/admin/cu-labeling/"
 # #11937: the liveness probe (Speed's restart guard reads it every minute) has
 # its own bounded bucket, so reader traffic from the same address can't 429 it.
 # Bounded, not exempt: it opens a database connection on every call.
@@ -286,6 +293,7 @@ _fresh_feed_price_limit = None
 _fresh_market_limit = None
 _fresh_game_market_limit = None
 _grading_limit = None
+_cu_labeling_limit = None
 _health_limit = None
 
 
@@ -394,6 +402,14 @@ def _get_grading_limit():
         from limits import parse as parse_limit
         _grading_limit = parse_limit(GRADING_RATE_LIMIT)
     return _grading_limit
+
+
+def _get_cu_labeling_limit():
+    global _cu_labeling_limit
+    if _cu_labeling_limit is None:
+        from limits import parse as parse_limit
+        _cu_labeling_limit = parse_limit(CU_LABELING_RATE_LIMIT)
+    return _cu_labeling_limit
 
 
 def _get_health_limit():
@@ -843,6 +859,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if grading:
             key = f"grading:{key}"
             max_requests = _GRADING_MAX
+        cu_labeling = not admin_key and bool(bearer) and path.startswith(_CU_LABELING_PATH_PREFIX)
+        if cu_labeling:
+            key = f"cu-labeling:{key}"
+            max_requests = _CU_LABELING_MAX
         health_probe = not admin_key and path == _HEALTH_PATH
         if health_probe:
             key = f"health:{key}"
@@ -915,6 +935,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             limit = _get_admin_limit()
         elif grading:
             limit = _get_grading_limit()
+        elif cu_labeling:
+            limit = _get_cu_labeling_limit()
         elif health_probe:
             limit = _get_health_limit()
         elif fresh_game_market_read:

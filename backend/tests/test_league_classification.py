@@ -5,7 +5,6 @@ from app.utils.league_classification import (
     get_league_class,
     is_valid_sport_league_pair,
     is_power_4_team,
-    LEAGUE_CLASS,
     POWER_4_TEAMS,
 )
 
@@ -128,6 +127,33 @@ class TestIsPower4Team:
         assert is_power_4_team("Northwestern State Demons") is False
         assert is_power_4_team("Miami Hurricanes") is True
         assert is_power_4_team("Miami OH RedHawks") is False
+
+    def test_st_abbreviation_and_hyphen_normalization(self):
+        for small_school in (
+            "Arkansas St Red Wolves",
+            "Oregon St Beavers",
+            "Texas St Bobcats",
+            "Tennessee St Tigers",
+            "Illinois St Redbirds",
+            "Maryland-Eastern Shore Hawks",
+            "Missouri-St. Louis Tritons",
+            "Auburn Montgomery Warhawks",
+            "Colorado Christian Cougars",
+            "East Texas A&M Lions",
+            "Texas-Rio Grande Valley Vaqueros",
+            "Washington St Cougars",
+            "Washington Adventist Shock",
+            "Miami (OH) RedHawks",
+        ):
+            assert is_power_4_team(small_school) is False, small_school
+
+        for power4_school in (
+            "Ohio St Buckeyes",
+            "Ohio St. Buckeyes",
+            "Mississippi St Bulldogs",
+            "Mississippi St. Bulldogs",
+        ):
+            assert is_power_4_team(power4_school) is True, power4_school
 
     def test_empty_and_none(self):
         assert is_power_4_team("") is False

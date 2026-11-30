@@ -352,19 +352,7 @@ nonisolated struct DiscoverRoundupRowModel: Equatable, Identifiable, Sendable {
     }
 
     var spokenPercentText: String {
-        if let divisionDisplay {
-            if divisionDisplay.state == .subOnePercent {
-                return "under 1%"
-            }
-            if divisionDisplay.state == .eliminated || divisionDisplay.state == .noRecentProbability {
-                return divisionDisplay.label
-            }
-        }
-        switch marker {
-        case "<": return "under \(digits)%"
-        case ">": return "over \(digits)%"
-        default: return "\(digits)%"
-        }
+        spokenProbabilityText(formattedPercentText)
     }
 }
 
@@ -663,7 +651,7 @@ nonisolated struct DiscoverRoundupCardModel: Equatable, Sendable {
         if clamped > 0.0 && clamped < 0.01 {
             return ("<", "1")
         }
-        if clamped > 0.995 && clamped < 1.0 {
+        if clamped > 0.99 && clamped < 1.0 {
             return (">", "99")
         }
         let whole = renderedPercent ?? Int((clamped * 100.0).rounded())

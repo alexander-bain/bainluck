@@ -111,18 +111,8 @@ struct MyStuffView: View {
         Button {
             showPinManagement = true
         } label: {
-            HStack {
-                Label("Manage pins", systemImage: "bookmark.fill")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text("\(pinManager.savedPins.count)")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 16)
+            ManagePinsHeaderRowLabel13941(savedPinCount: pinManager.savedPins.count)
+                .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(Color.cardBackgroundDark)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1042,21 +1032,12 @@ struct MyStuffView: View {
                 }
             }
         } header: {
-            HStack(spacing: 6) {
-                Label(title, systemImage: systemImage)
-                    .foregroundStyle(imageColor)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .textCase(nil)
-                Text("\(count ?? items.count)")
-                    .font(.caption2)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12))
-                    .clipShape(Capsule())
-            }
+            SectionBandHeaderView(
+                title: title,
+                systemImage: systemImage,
+                imageColor: imageColor,
+                count: count ?? items.count
+            )
         }
     }
 
@@ -1536,7 +1517,8 @@ private struct PlayoffJourneyCard: View {
         self.onStageTap = onStageTap
     }
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 10
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1555,7 +1537,7 @@ private struct PlayoffJourneyCard: View {
                             .fontWeight(.medium)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("PLAYOFFS")
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: labelSize12312, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1574,7 +1556,7 @@ private struct PlayoffJourneyCard: View {
                         .lineLimit(1)
                     Spacer()
                     Text("PLAYOFFS")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: labelSize12312, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1706,6 +1688,7 @@ private struct TeamFuturesSection: View {
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .caption2) private var groupLabelSize12312: CGFloat = 10
 
     private static let initialShow = 8
 
@@ -1822,9 +1805,10 @@ private struct TeamFuturesSection: View {
     private func mergedGroup(label: String, items: [MergedTeamFuture], borderTop: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label.uppercased())
-                .font(.system(size: 10, weight: .medium))
-                .tracking(1.5)
+                .font(.system(size: groupLabelSize12312, weight: .medium))
+                .tracking(dynamicTypeSize >= .xLarge ? 0.5 : 1.5)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
                 .padding(.top, 8)
                 .padding(.bottom, 4)
@@ -1844,7 +1828,7 @@ private struct TeamFuturesSection: View {
         let isMultiSource = merged.sources.count > 1
         let displayProb = isMultiSource ? merged.avgProbability : merged.primary.probability
         let item = merged.primary
-        let isAX = dynamicTypeSize.isAccessibilitySize
+        let isAX = dynamicTypeSize >= .xLarge
         let probHex = MyStuffTeamTextColour.probabilityHex(item.matchedTeam?.primaryColor, colorScheme: colorScheme)
         let logoHex = MyStuffTeamTextColour.logoTintHex(item.matchedTeam?.primaryColor, colorScheme: colorScheme)
 
@@ -2005,6 +1989,7 @@ struct MyTeamFuturesCard: View {
     private let futures: FeedFuturesData
     private let matchedOutcomes: [MatchedOutcome]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var movementArrowSize12312: CGFloat = 8
 
     init(futures: FeedFuturesData, matchedOutcomes: [MatchedOutcome]) {
         self.futures = futures
@@ -2012,7 +1997,7 @@ struct MyTeamFuturesCard: View {
     }
 
     var body: some View {
-        let isAX = dynamicTypeSize.isAccessibilitySize
+        let isAX = dynamicTypeSize >= .xLarge
         let hasAnySourceMark = futures.hasDrawableSourceMark || matchedOutcomes.contains(where: { $0.sourceMark?.draws == true })
         return VStack(alignment: .leading, spacing: 8) {
             // Header
@@ -2071,7 +2056,7 @@ struct MyTeamFuturesCard: View {
                         if let m = outcome.movement, abs(m) >= 0.005 {
                             HStack(spacing: 1) {
                                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
-                                    .font(.system(size: 8))
+                                    .font(.system(size: movementArrowSize12312))
                                 Text(formatProbability(abs(m)))
                                     .font(isAX ? .caption2 : .system(size: 9))
                             }

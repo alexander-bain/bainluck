@@ -45,7 +45,7 @@ import {
 import { isFinishedStatus, isSuspendedStatus, SUSPENDED_LABEL } from "@/lib/eventState";
 import { shippableCrestBadge, teamShortNames } from "@/lib/teamShortName";
 import { cleanDiscoverGameReason } from "@/lib/gameCard183AFlag";
-import { PinIcon } from "@/components/PinButton";
+import { PinIcon, pinTitle } from "@/components/PinButton";
 
 export interface ChartPoint183A {
   /** Normalized horizontal position in [0, 1] from pregame (0) to current/final (1). */
@@ -1936,7 +1936,7 @@ export default function EventCard183A({
   const handlePin = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!pinDisabled && onPinToggle) {
+    if ((!pinDisabled || isPinned) && onPinToggle) {
       onPinToggle();
     }
   };
@@ -2023,6 +2023,7 @@ export default function EventCard183A({
               type="button"
               onClick={handlePin}
               disabled={pinDisabled && !isPinned}
+              title={pinTitle(isPinned, pinDisabled && !isPinned)}
               aria-label={isPinned ? "Remove from saved" : "Save game"}
               className="rounded-md p-1 text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:opacity-40"
             >

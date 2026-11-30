@@ -457,6 +457,15 @@ PREGAME_PROJECTION_SQL = """
         WHERE s.event_id = k.event_id
           AND s.bookmaker = k.bookmaker
           AND s.captured_at < k.cutoff
+          AND s.captured_at = (
+              SELECT s.captured_at
+              FROM odds_snapshots s
+              WHERE s.event_id = k.event_id
+                AND s.bookmaker = k.bookmaker
+                AND s.captured_at < k.cutoff
+              ORDER BY s.captured_at DESC
+              LIMIT 1
+          )
         ORDER BY s.captured_at DESC, s.id DESC
         LIMIT 1
     ) x

@@ -129,6 +129,7 @@ struct NativeFuturesDiscoverCard: View {
     @ScaledMetric(relativeTo: .largeTitle) private var heroNumeralSize: CGFloat = 52
     @ScaledMetric(relativeTo: .headline) private var cardTitleSizeAX: CGFloat = 17
     @ScaledMetric(relativeTo: .caption2) private var chipFontSizeAX: CGFloat = 11
+    @ScaledMetric(relativeTo: .subheadline) private var shareIconSizeAX: CGFloat = 15
 
     /// #6343 — the price-age reveal, open or closed. The phone has no hover, so
     /// the precise stamp arrives by tap; the state lives here rather than in the
@@ -147,6 +148,7 @@ struct NativeFuturesDiscoverCard: View {
     /// setting instead, and measuring one while drawing the other is how a
     /// column ends up narrower than the string inside it.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.discoverNarrowTwoColumn13914) private var isNarrowTwoColumn
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
 
@@ -350,6 +352,8 @@ struct NativeFuturesDiscoverCard: View {
                             .lineLimit(1)
                             .foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(spokenProbabilityText("\(leaderPercentParts.marker ?? "")\(leaderPercentParts.digits)%"))
 
                         MovementBadge(movement: leader.movement)
                             .padding(.bottom, 8)
@@ -378,7 +382,7 @@ struct NativeFuturesDiscoverCard: View {
                     Text(leader.name)
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                        .lineLimit((dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn) ? nil : 3)
                         .minimumScaleFactor(0.92)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -399,7 +403,7 @@ struct NativeFuturesDiscoverCard: View {
                             ? .system(size: min(cardTitleSizeAX, 30), weight: .bold)
                             : .headline.weight(.bold)
                     )
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 4)
+                    .lineLimit((dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn) ? nil : 4)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let contextText {
@@ -566,16 +570,32 @@ struct NativeFuturesDiscoverCard: View {
     }
 
     private var footerActionControls: some View {
-        HStack(spacing: 4) {
-            // #490 / L2-184: confidence signal (1-3 bars) — renders nothing
-            // when absent. Same tier map + placement as the native
-            // multi-candidate kernels (Comparison/Distribution/HeatMap).
-            SignalBarsView(tier: data.confidenceTier)
-
-            if let likeAction {
-                DiscoverLikeButton420D(isLiked: likeAction.isLiked, action: likeAction.onToggle)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                SignalBarsView(tier: data.confidenceTier)
+                likeButtonControl
+                pinShareControls
             }
 
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(spacing: 4) {
+                    SignalBarsView(tier: data.confidenceTier)
+                    likeButtonControl
+                }
+                pinShareControls
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var likeButtonControl: some View {
+        if let likeAction {
+            DiscoverLikeButton420D(isLiked: likeAction.isLiked, action: likeAction.onToggle)
+        }
+    }
+
+    private var pinShareControls: some View {
+        HStack(spacing: 4) {
             PinButton(type: "future", id: data.id)
                 .fixedSize(horizontal: true, vertical: false)
 
@@ -585,14 +605,20 @@ struct NativeFuturesDiscoverCard: View {
                 message: Text(shareMessage)
             ) {
                 Image(systemName: "square.and.arrow.up")
-                    .font(.subheadline.weight(.medium))
+                    .font(
+                        dynamicTypeSize.isAccessibilitySize
+                            ? .system(size: min(shareIconSizeAX, 22), weight: .medium)
+                            : .subheadline.weight(.medium)
+                    )
                     .foregroundStyle(DS.textSecondaryReadable)
                     .padding(8)
                     .background(Color.secondary.opacity(0.10), in: Circle())
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Circle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Share")
             .recordsShareOpened { onShare?() }
             .contextMenu {
                 Button(action: copyShareImage) {
@@ -606,7 +632,6 @@ struct NativeFuturesDiscoverCard: View {
                 #endif
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     /// #4111 — the card's art. `image_url` rides in on the same payload the web
@@ -640,17 +665,21 @@ struct NativeFuturesDiscoverCard: View {
             }
         }
         .frame(height: 7)
-        let percentLabel = Text(discoverFuturesCardPercentLabel(percent, probability: outcome.probability))
+        .accessibilityHidden(true)
+        let printedPct = discoverFuturesCardPercentLabel(percent, probability: outcome.probability)
+        let percentLabel = Text(printedPct)
             .font(.caption.weight(.bold).monospacedDigit())
             .lineLimit(1)
             .frame(width: columns.percentWidth, alignment: .trailing)
+            .accessibilityLabel(spokenProbabilityText(printedPct))
 
-        // #8213 / #13832 — at accessibility text sizes, stack the full outcome
+        // #8213 / #13832 / #13914 — at accessibility text sizes and in
+        // narrow two-column iPad mode (`225–299 pt`), stack the full outcome
         // name above its bar and percentage so long names never break mid-word.
-        // Below accessibility sizes keep the 3-column HStack; before width settles
+        // Elsewhere keep the 3-column HStack; before width settles
         // (outcomeRowWidth <= 0), allow the name to expand instead of clamping to 60pt.
         return Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize.isAccessibilitySize || isNarrowTwoColumn {
                 VStack(alignment: .leading, spacing: 6) {
                     nameLabel
                         .frame(maxWidth: .infinity, alignment: .leading)

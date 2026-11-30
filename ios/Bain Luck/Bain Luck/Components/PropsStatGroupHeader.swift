@@ -24,26 +24,37 @@ struct PropsStatGroupHeader: View {
     let label: String
     let caption: String?
     var finalText: String? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                labelText(wraps: false)
-                captionText
-                finalReadout
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    labelText(wraps: false)
-                    finalReadout
+        if dynamicTypeSize >= .xxxLarge {
+            VStack(alignment: .leading, spacing: 2) {
+                labelText(wraps: true)
+                if let finalText {
+                    finalValue(finalText)
                 }
                 captionText
             }
-            VStack(alignment: .leading, spacing: 1) {
-                labelText(wraps: true)
+        } else {
+            ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if let finalText { finalValue(finalText) }
+                    labelText(wraps: false)
                     captionText
+                    finalReadout
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        labelText(wraps: false)
+                        finalReadout
+                    }
+                    captionText
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    labelText(wraps: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        if let finalText { finalValue(finalText) }
+                        captionText
+                    }
                 }
             }
         }
@@ -83,7 +94,7 @@ struct PropsStatGroupHeader: View {
             .font(.caption.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
+            .lineLimit(dynamicTypeSize >= .xxxLarge ? nil : 1)
+            .fixedSize(horizontal: !(dynamicTypeSize >= .xxxLarge), vertical: dynamicTypeSize >= .xxxLarge)
     }
 }

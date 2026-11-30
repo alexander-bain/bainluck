@@ -703,3 +703,75 @@ class TestFeedCollectionsStatementTimeoutRealPostgres11931:
         ).scalar_one()
         assert restored == "12345ms"
         assert (await pg_session.execute(text("SELECT 1"))).scalar_one() == 1
+
+
+class TestSearchCollectionsAndDiscoveryRealPostgres13573:
+    """#13573: real-PG parity for split title patterns, UNION member pre-filter,
+    and savepoint-scoped statement_timeout inside attach_search_collections."""
+
+    async def test_title_name_only_month_mixed_and_member_union_parity(self, pg_session):
+        from app.models.models import FuturesOutcome
+
+        _, events = await _seed(pg_session)
+        market_id = (
+            await pg_session.execute(
+                text(
+                    "SELECT id FROM futures_markets WHERE external_id = 'KXNFLGAME-9653'"
+                )
+            )
+        ).scalar_one()
+        pg_session.add(
+            FuturesOutcome(
+                market_id=market_id,
+                external_id="CARDINALS-13573",
+                name="Arizona Cardinals",
+            )
+        )
+        await pg_session.commit()
+
+        # Name-only title search skips schedule EXISTS safely while matching title
+        r_name_only = await discovery.discover_collections(pg_session, query="Week 5")
+        assert [c["slug"] for c in r_name_only.collections] == ["nfl-2026-week-5"]
+
+        # Mixed name + month/day/year search still resolves schedule dates via schedule_part
+        r_mixed = await discovery.discover_collections(pg_session, query="Week Oct 4")
+        assert any(c["slug"] == "nfl-2026-week-5" for c in r_mixed.collections)
+
+        # Pure non-existent token + name misses cleanly
+        r_miss = await discovery.discover_collections(pg_session, query="Week Feb 2026")
+        assert r_miss.collections == []
+
+        # Combined event_ids + market_ids UNION path finds both event-linked and market-linked collections
+        r_union = await discovery.discover_collections(
+            pg_session,
+            event_ids=[events["wk6_a"]],
+            market_ids=[market_id],
+        )
+        slugs = {c["slug"] for c in r_union.collections}
+        assert {"nfl-2026-week-6", "nfl-2026-week-5"}.issubset(slugs)
+
+    async def test_attach_search_collections_timeout_restores_timeout_on_real_pg(
+        self, pg_session, monkeypatch
+    ):
+        from app.utils import search_collections as sc
+
+        monkeypatch.setattr(sc, "search_collections_enabled", lambda: True)
+        monkeypatch.setattr(
+            sc, "_attach_theme_family_refs", lambda p: sc.asyncio.sleep(0, result=p)
+        )
+        await _seed(pg_session)
+        await pg_session.execute(text("SET LOCAL statement_timeout = '12345ms'"))
+
+        async def _slow_discover(db, **kwargs):
+            await db.execute(text("SELECT pg_sleep(0.4)"))
+            return discovery.CollectionDiscoveryResult(collections=[])
+
+        monkeypatch.setattr(discovery, "discover_collections", _slow_discover)
+        payload = {"query": "Week 5", "results": []}
+        res = await sc.attach_search_collections(pg_session, payload, budget_seconds=0.05)
+        assert "collections" in res.get("degraded", [])
+        restored = (
+            await pg_session.execute(text("SHOW statement_timeout"))
+        ).scalar_one()
+        assert restored == "12345ms"
+        assert (await pg_session.execute(text("SELECT 1"))).scalar_one() == 1

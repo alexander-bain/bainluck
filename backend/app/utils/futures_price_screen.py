@@ -868,6 +868,22 @@ async def _fleet_newest_observation(
         return None
 
 
+def free_per_leg_withheld_outcome_ids(market: FuturesMarket) -> set[int]:
+    """Zero-DB per-leg withholding arms evaluated strictly from in-memory columns.
+
+    ``_book_refuted_outcome_ids``, ``_empty_book_outcome_ids``, and
+    ``zero_bid_outcome_ids`` combine purely by set union with the two snapshot
+    arms before the two field-level arms (``_unlocated_in_broken_field_outcome_ids``
+    and ``_unsupported_head_outcome_ids``) inspect the surviving column. Evaluating
+    these three first lets callers skip ``futures_odds_snapshots`` probes on legs
+    whose prices are already guaranteed withheld.
+    """
+    ids = _book_refuted_outcome_ids(market)
+    ids |= _empty_book_outcome_ids(market)
+    ids |= zero_bid_outcome_ids(market)
+    return ids
+
+
 async def withheld_price_outcome_ids_for_markets(
     db: AsyncSession, markets: Sequence[FuturesMarket]
 ) -> dict[int, set[int]]:
@@ -929,6 +945,7 @@ async def withheld_price_outcome_ids_for_markets(
     serves at its pre-#7632 numbers. The failure direction is one card keeping
     the prices the page refuses, never a feed with no futures in it.
     """
+    free_by_market: dict[int, set[int]] = {}
     unsupported_candidates: dict[int, list] = {}
     midpoint_candidates: dict[int, list] = {}
     kalshi_ids: list[int] = []
@@ -937,8 +954,13 @@ async def withheld_price_outcome_ids_for_markets(
 
     for market in markets:
         try:
-            unsupported = _unsupported_price_candidates(market)
-            midpoint = _refuted_midpoint_candidates(market)
+            free_ids = free_per_leg_withheld_outcome_ids(market)
+            unsupported = [
+                o for o in _unsupported_price_candidates(market) if o.id not in free_ids
+            ]
+            midpoint = [
+                o for o in _refuted_midpoint_candidates(market) if o.id not in free_ids
+            ]
         except Exception:
             logger.warning(
                 "withheld-price screen could not read market %s — its card "
@@ -948,6 +970,7 @@ async def withheld_price_outcome_ids_for_markets(
             )
             unreadable.add(getattr(market, "id", None))
             continue
+        free_by_market[market.id] = free_ids
         if unsupported:
             unsupported_candidates[market.id] = unsupported
             kalshi_ids.extend(o.id for o in unsupported)
@@ -999,7 +1022,7 @@ async def withheld_price_outcome_ids_for_markets(
         if getattr(market, "id", None) in unreadable:
             continue
         try:
-            ids: set[int] = set()
+            ids: set[int] = set(free_by_market.get(market.id, ()))
             unsupported = unsupported_candidates.get(market.id)
             if unsupported:
                 ids |= _unsupported_price_verdicts(
@@ -1013,9 +1036,6 @@ async def withheld_price_outcome_ids_for_markets(
                     midpoint,
                     _closest_trade_by_outcome(midpoint, venue_rows.get(venue, [])),
                 )
-            ids |= _book_refuted_outcome_ids(market)
-            ids |= _empty_book_outcome_ids(market)
-            ids |= zero_bid_outcome_ids(market)
             # Match the per-market order so the field rules see the same survivors.
             ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
             ids |= _unsupported_head_outcome_ids(market, ids)

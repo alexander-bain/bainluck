@@ -78,7 +78,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Collection, Mapping
+from typing import Any, Collection, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +226,8 @@ def devigged_consensus_by_time(
     graded_outcome_ids: Collection[int] = (),
     outcome_names: Mapping[int, str] | None = None,
     question: str | None = None,
+    kalshi_no_bid_by_time: Mapping[datetime, Mapping[str, Mapping[int, bool]]] | None = None,
+    no_bid_outcome_ids: Collection[int] = (),
 ) -> dict[datetime, dict[int, float]]:
     """Return ``{captured_at: {outcome_id: probability}}`` on the PRINTED scale.
 
@@ -292,6 +294,7 @@ def devigged_consensus_by_time(
         )
 
     series: dict[datetime, dict[int, float]] = {}
+    no_bid_ids = set(no_bid_outcome_ids)
     expected_ids = set(outcome_names or ()) | {
         oid
         for books in raw_by_time.values()
@@ -318,7 +321,7 @@ def devigged_consensus_by_time(
         }
         complete_instant = (
             captured_at not in (incomplete_times or set())
-            and expected_ids <= present_ids
+            and expected_ids <= (present_ids | no_bid_ids)
         )
         if not complete_instant and incomplete_times is not None:
             incomplete_times.add(captured_at)
@@ -356,10 +359,32 @@ def devigged_consensus_by_time(
         # the helper may SHORTEN the list in place (#1201 strips a run of
         # exact-0.5 untraded midpoints), so position cannot be trusted to
         # survive the call.
-        entries = [
-            {"_key": key, "name": (outcome_names or {}).get(key, ""), "probability": value}
-            for key, value in consensus.items()
-        ]
+        instant_kalshi_no_bid = (
+            (kalshi_no_bid_by_time or {}).get(captured_at, {}).get("kalshi", {})
+        )
+        entries = []
+        for key, value in consensus.items():
+            row: dict[str, Any] = {
+                "_key": key,
+                "name": (outcome_names or {}).get(key, ""),
+                "probability": value,
+            }
+            if key in instant_kalshi_no_bid and all(
+                bookmaker == "kalshi"
+                for bookmaker, col in book_columns.items()
+                if key in col
+            ):
+                row["kalshi_no_bid"] = bool(instant_kalshi_no_bid[key])
+            entries.append(row)
+        for key in sorted(no_bid_ids - set(consensus)):
+            entries.append(
+                {
+                    "_key": key,
+                    "name": (outcome_names or {}).get(key, ""),
+                    "probability": None,
+                    "kalshi_no_bid": True,
+                }
+            )
         normalize_display_probs(
             entries,
             mutually_exclusive=mutually_exclusive,
@@ -369,7 +394,11 @@ def devigged_consensus_by_time(
             question=question,
         )
 
-        point = {entry["_key"]: entry["probability"] for entry in entries}
+        point = {
+            entry["_key"]: entry["probability"]
+            for entry in entries
+            if entry["probability"] is not None
+        }
         if point:
             series[captured_at] = point
 

@@ -183,6 +183,8 @@ describe("the event page actually wraps its sections", () => {
       // decision. With a differential to hand back to, a plain ErrorBoundary falls back to
       // it; with none, this labelled boundary stands in its place.
       "The projected final points",
+      // #13511 Item 6: owner-only ranked strip of 8 & "Everything on this game" map.
+      "Ranked highlights",
       "The market maps",
       "Team scoring and period lines",
       // UX-P098: THE DIVERGENCE rail leads the props body, above the full set.

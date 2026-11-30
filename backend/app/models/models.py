@@ -3859,7 +3859,7 @@ class AnonymousInstallCount(Base):
 
 
 class OpenFuturesOutcome(Base):
-    """#4437 Decide 89-A: the outcome NAMES of open markets, and nothing else.
+    """Outcome names and poll admission fields for open markets.
 
     The dropdown's and Search's outcome-name lookups ran a pg_trgm match over
     ``futures_outcomes`` — 9.4 GB, 8.8 M rows, about 95% on closed markets — so a
@@ -3872,7 +3872,8 @@ class OpenFuturesOutcome(Base):
     (``app.utils.open_futures_outcomes``), read outcomes newer than its watermark
     from ``futures_outcomes`` directly, and re-check every market against
     ``futures_markets`` as before. Stale, empty or gone, they fall back to the
-    original lookup.
+    original lookup. The price poll also waits for the three admission fields
+    to be filled and checks the real outcome before writing a price.
     """
 
     __tablename__ = "open_futures_outcomes"
@@ -3880,6 +3881,9 @@ class OpenFuturesOutcome(Base):
     outcome_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     market_id: Mapped[int] = mapped_column(Integer, nullable=False)
     name: Mapped[str] = mapped_column(String(300), nullable=False)
+    external_id: Mapped[Optional[str]] = mapped_column(String(200))
+    is_winner: Mapped[Optional[bool]] = mapped_column(Boolean)
+    resolution_source: Mapped[Optional[str]] = mapped_column(String(30))
 
     # The pg_trgm GIN on `name` (`ix_open_futures_outcomes_name_trgm`) lives in
     # the migration only, like `ix_futures_outcomes_name_trgm` on the original:
@@ -3981,4 +3985,58 @@ class GuessGroupEntry(Base):
             name="uq_guess_group_entries_day_group_nick",
         ),
         Index("ix_guess_group_entries_day_group", "day_pt", "group_code"),
+    )
+
+
+class CuFactLabel(Base):
+    """Human fact-labeling and blind dual-rater agreement record (#13900).
+
+    Isolated from Discover's gold-set tables (`ranking_judgments`, `ranking_grades`)
+    so Content Understanding fact evaluations never mix into feed training/evals.
+    """
+
+    __tablename__ = "cu_fact_labels"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dataset_split: Mapped[str] = mapped_column(String(16), nullable=False)
+    market_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("futures_markets.id"), nullable=False
+    )
+    rater: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    subjects_answer: Mapped[Optional[dict]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
+    event_date_answer: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    no_single_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    geography_answer: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    structure_answer: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    claim_frame: Mapped[Optional[dict]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
+    stakes: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
+    breadth: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
+    evidence_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "dataset_split",
+            "market_id",
+            "rater",
+            "role",
+            name="uq_cu_fact_labels_split_market_rater_role",
+        ),
+        Index("ix_cu_fact_labels_split_market", "dataset_split", "market_id"),
+        Index(
+            "ix_cu_fact_labels_split_rater_role",
+            "dataset_split",
+            "rater",
+            "role",
+        ),
     )

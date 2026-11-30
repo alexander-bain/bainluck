@@ -63,6 +63,7 @@ const PILLARS: NavPillar[] = [
     items: [
       { label: "Feed Review", href: "/admin/feed-review" },
       { label: "Labeling Workbench", href: "/admin/labeling" },
+      { label: "Market Fact Check", href: "/admin/cu-labeling" },
     ],
   },
   {
@@ -94,8 +95,12 @@ export default function AdminSidebar() {
   );
 
   useEffect(() => {
-    setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "true");
-  }, []);
+    if (pathname === "/admin/cu-labeling") {
+      setCollapsed(true);
+    } else {
+      setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "true");
+    }
+  }, [pathname]);
 
   useEffect(() => {
     const active = PILLARS.find((p) =>

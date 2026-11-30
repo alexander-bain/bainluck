@@ -234,7 +234,13 @@ class TestTheGateIsActuallyWired:
 
     @pytest.mark.asyncio
     async def test_a_board_with_nothing_withheld_is_still_squeezed(self):
-        """The wiring's own admitted control, for `test_a_whole_field` reason."""
+        """The wiring's own admitted control, for `test_a_whole_field` reason.
+
+        The snapshots carry positive `yes_bid = 0.01` on all twenty 0.010 tail
+        legs, so under #13738 / Ruling 418-A the book-backed board includes them
+        in the divisor (`sum(_FIELD.values()) == 1.555`, matching
+        `_format_market_detail`).
+        """
         fresh = datetime.now(timezone.utc) - timedelta(minutes=5)
         outcomes = [
             self._outcome(oid, prob, last_updated=fresh)
@@ -242,10 +248,12 @@ class TestTheGateIsActuallyWired:
         ]
 
         payload = await self._history(outcomes)
-        assert payload[SINNER] == pytest.approx(_CHART_SQUEEZED[SINNER], abs=5e-4), (
+        expected = _FIELD[SINNER] / sum(_FIELD.values())
+        assert payload[SINNER] == pytest.approx(expected, abs=5e-4), (
             "a complete field stopped being squeezed — this fix refuses the "
             "squeeze on withheld boards, it does not remove it"
         )
+        assert payload[SINNER] != pytest.approx(_HERO[SINNER], abs=5e-4)
 
     async def _history(self, outcomes):
         """Serve `/history` over a stubbed session and return {oid: last value}."""

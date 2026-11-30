@@ -23,7 +23,13 @@ export interface SavedGame {
 // `SLOT` alone was used by earlier single-slot or `byPack`-mapped builds; it
 // is still read as a fallback and cleared alongside its set.
 const SLOT = "bainluck_guess_v1";
+const SLOT_PREFIX = `${SLOT}:`;
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
+
+/** Finished daily `/guess` games and boards are kept with no 30-day deletion (470: A). */
+export function pruneExpiredSavedGames(): void {
+  // No-op: finished daily sets stay available on this phone without expiration.
+}
 
 function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): PlayerEntry | null {
   if (!raw || typeof raw !== "object") return null;
@@ -67,6 +73,7 @@ function readLegacyRaw(packId: string): Record<string, unknown> | null {
 
 export function loadGame(pack: GamePack): SavedGame | null {
   try {
+    pruneExpiredSavedGames();
     const perSetText = window.localStorage.getItem(slotFor(pack.id));
     const raw = perSetText
       ? (JSON.parse(perSetText) as Record<string, unknown>)
@@ -97,6 +104,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
 
 export function saveGame(game: SavedGame): void {
   try {
+    pruneExpiredSavedGames();
     window.localStorage.setItem(slotFor(game.packId), JSON.stringify(game));
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.

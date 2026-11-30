@@ -13,6 +13,9 @@ struct PinButton: View {
     @State private var showPinManagement = false
     @State private var managementMessage = ""
     @State private var managementAlertTitle = "Manage pins"
+    @ScaledMetric(relativeTo: .caption) private var compactGlyph12312: CGFloat = 12
+    @ScaledMetric(relativeTo: .body) private var fullGlyph12312: CGFloat = 14
+    private var glyphSize12312: CGFloat { compact ? min(compactGlyph12312, 22) : min(fullGlyph12312, 30) }
 
     private var pinned: Bool { pinManager.isPinned(type: type, id: id) }
     private var saving: Bool { pinManager.isSaving(type: type, id: id) }
@@ -48,7 +51,7 @@ struct PinButton: View {
                         .controlSize(.small)
                 } else {
                     Image(systemName: pinned ? "bookmark.fill" : "bookmark")
-                        .font(.system(size: compact ? 12 : 14))
+                        .font(.system(size: glyphSize12312))
                         .foregroundStyle(pinned ? .orange : .secondary)
                 }
             }

@@ -100,6 +100,7 @@ export default function CategoryBrowser() {
 
       {expandedCategory && (
         <CategoryMarkets
+          key={expandedCategory}
           category={expandedCategory}
           onClose={() => setExpandedCategory(null)}
         />
@@ -108,11 +109,14 @@ export default function CategoryBrowser() {
   );
 }
 
+export type BrowseSortMode = "biggest" | "soonest";
+
 // Exported (named — the default export is still CategoryBrowser) so the debounce
 // guards drive the SHIPPED component rather than a re-implementation of it. Same
 // reason UX-P165 exported `CompactMarketCard` below. No behaviour change.
 export function CategoryMarkets({ category, onClose }: { category: string; onClose: () => void }) {
   const [offset, setOffset] = useState(0);
+  const [sort, setSort] = useState<BrowseSortMode>("biggest");
   const [allItems, setAllItems] = useState<FuturesBrowseItem[]>([]);
   // What the user has typed (renders instantly) vs what we have actually asked
   // the server for. LAT-P142 split these: the SWR key below reads the COMMITTED
@@ -145,11 +149,19 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
     return () => debouncer.cancel();
   }, [searchQuery, committedQuery]);
 
+  const handleSortChange = (nextSort: BrowseSortMode) => {
+    if (nextSort === sort) return;
+    setSort(nextSort);
+    setOffset(0);
+    setAllItems([]);
+  };
+
   const { data, isLoading } = useSWR(
-    ["futures-browse", category, offset, committedQuery],
+    ["futures-browse", category, offset, committedQuery, sort],
     () => fetchFuturesBrowse({
       category,
       q: committedQuery || undefined,
+      sort: sort === "soonest" ? "soonest" : undefined,
       limit: 20,
       offset,
     }),
@@ -158,11 +170,22 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         if (offset === 0) {
           setAllItems(newData.items);
         } else {
-          setAllItems(prev => [...prev, ...newData.items]);
+          setAllItems((prev) => {
+            const seen = new Set(prev.map((m) => m.id));
+            return [...prev, ...newData.items.filter((m) => !seen.has(m.id))];
+          });
         }
       },
     }
   );
+
+  // Sync from SWR cache hits too (e.g. toggling Biggest <-> Ending soon back).
+  useEffect(() => {
+    if (!data) return;
+    if (offset === 0) {
+      setAllItems(data.items);
+    }
+  }, [data, offset]);
 
   const handleLoadMore = () => {
     if (data?.has_more) {
@@ -172,7 +195,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
 
   return (
     <div className="bg-surface-card rounded-card border border-surface-border p-4">
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
           <span>{categoryEmoji(category) ?? "📋"}</span>
           {formatCategoryName(category)}
@@ -182,15 +205,47 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
             </span>
           )}
         </h3>
-        <button
-          onClick={onClose}
-          aria-label="Close category"
-          className="text-text-muted hover:text-text-primary transition-colors p-1"
-        >
-          <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
+        <div className="flex items-center gap-2">
+          <div
+            role="group"
+            aria-label="Sort markets"
+            className="inline-flex items-center rounded-lg border border-surface-border bg-surface-deep p-0.5 text-micro"
+          >
+            <button
+              type="button"
+              onClick={() => handleSortChange("biggest")}
+              aria-pressed={sort === "biggest"}
+              className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                sort === "biggest"
+                  ? "bg-surface-card text-text-primary border border-surface-border shadow-sm"
+                  : "text-text-secondary hover:text-text-primary border border-transparent"
+              }`}
+            >
+              Biggest
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSortChange("soonest")}
+              aria-pressed={sort === "soonest"}
+              className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                sort === "soonest"
+                  ? "bg-surface-card text-text-primary border border-surface-border shadow-sm"
+                  : "text-text-secondary hover:text-text-primary border border-transparent"
+              }`}
+            >
+              Ending soon
+            </button>
+          </div>
+          <button
+            onClick={onClose}
+            aria-label="Close category"
+            className="text-text-muted hover:text-text-primary transition-colors p-1"
+          >
+            <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {/* Search within category */}

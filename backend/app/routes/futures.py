@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import NamedTuple, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import select, and_, or_, func, exists, union, true
+from sqlalchemy import select, and_, or_, func, exists, union, true, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -21,6 +21,10 @@ from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.services import get_db, OddsAPIService
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils import futures_price_screen, movement_pool, probability_to_american
+from app.utils.futures_single_outcome_history import (
+    fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
+    session_is_postgres as _session_is_postgres,
+)
 from app.utils.durable_venue_receipt import log_durable_venue_serve
 from app.utils.event_awards import (
     GRAMMY_TIE_LABEL,
@@ -141,6 +145,7 @@ from app.utils.sport_keys import (
     NO_SPORT_CATEGORY,
     sport_display_name,
 )
+from app.utils.opening_quote_validity import load_unsupported_opening_ids
 from app.utils.tournament_stages import (
     get_stages_for_sport,
     classify_market_stage,
@@ -1321,6 +1326,7 @@ async def list_canonical_keys(
 async def browse_futures(
     category: Optional[str] = Query(None, description="Filter by llm_sport_category"),
     q: Optional[str] = Query(None, description="Search within market names"),
+    sort: Optional[str] = Query(None, description="Sort order: biggest (default) or soonest"),
     limit: int = Query(50, description="Results per page", ge=1, le=200),
     offset: int = Query(0, description="Pagination offset", ge=0),
     db: AsyncSession = Depends(get_db),
@@ -1329,8 +1335,19 @@ async def browse_futures(
     Paginated category browsing for the Search tab.
 
     Returns markets with their top 3 outcomes, total count, and pagination info.
-    Designed for lazy-loading: only fetches data when a user clicks into a category.
+    Defaults to biggest markets first (volume, liquidity, source count, tier) with
+    15-minute up-or-down demotion and <=2 markets per template in the first ten
+    (Ruling 480: A); `sort=soonest` restores soonest-ending-first order.
     """
+    from app.utils.browse_ranking import (
+        BROWSE_REORDER_WINDOW,
+        browse_intraday_sql_condition,
+        reorder_browse_window,
+    )
+
+    sort_value = sort if isinstance(sort, str) else None
+    sort_mode = "soonest" if (sort_value or "").strip().lower() == "soonest" else "biggest"
+
     base_filters = [
         FuturesMarket.status == "open",
         FuturesMarket.event_id.is_(None),
@@ -1351,49 +1368,112 @@ async def browse_futures(
     if q:
         base_filters.append(FuturesMarket.name.ilike(f"%{q}%"))
 
-    # ONE scan, not two. `total` used to be a separate COUNT over `base_filters`
-    # — and the page query below scans exactly the same rows, because
-    # `ORDER BY resolution_date` has to see all of them before it can take a
-    # page. Measured on production 2026-08-29: `category=politics` was 8,410
-    # shared blocks twice, and the uncategorised call 38,990 blocks twice
-    # (~305 MB, the negated ILIKEs are unindexable — ruling 080 / P122-4).
-    # `count(*) OVER ()` rides the scan the sort already pays for: the plan
-    # gains a WindowAgg above the same Bitmap Heap Scan and the second scan
-    # disappears. The window is evaluated before LIMIT/OFFSET, so `total` is
-    # the EXACT same integer the COUNT returned — this is a cost change, not
-    # a precision change. The counts are printed to the user ("(6,611)",
-    # "Load more (N remaining)"), so an approximation would have been a
-    # formatting lie shipped as a latency win.
-    query = (
-        select(FuturesMarket, func.count().over().label("browse_total"))
-        .options(selectinload(FuturesMarket.outcomes))
-        .where(*base_filters)
-        # `resolution_date` alone is NOT a page-able order: it is massively
-        # non-unique (golf's 88 open markets hold a 26-row tie and a 20-row tie;
-        # economics resolves ~1,500 daily markets at the same 20:00Z instant).
-        # A tie block is ordered arbitrarily, and Postgres is free to resolve it
-        # DIFFERENTLY for each `OFFSET+LIMIT` because a top-N sort only has to
-        # produce the first `offset+limit` rows — so the same row can land on
-        # page 2 and again on page 4, and whichever row it displaced is never
-        # served at all. Measured on production 2026-09-18 at the reader's own
-        # `limit=20`: a reader who clicks "Load more" until it stops sees 88
-        # golf slots holding 79 distinct markets — 9 of 88 are unreachable by
-        # ANY sequence of clicks. `motorsports` is the control that names the
-        # mechanism rather than correlating with it: its biggest tie block is 11
-        # rows, under the page size, and it loses nothing.
-        # The fix is a total order, which is the idiom this file already uses
-        # for group members (`group_position.nulls_last(), FuturesMarket.id`).
-        # `id` is the PK, so the sort is now unique and OFFSET paging is
-        # consistent; it costs one extra comparison on ties in a sort node the
-        # query already pays for, and adds no index requirement.
-        .order_by(FuturesMarket.resolution_date.asc().nulls_last(), FuturesMarket.id.asc())
-        .limit(limit)
-        .offset(offset)
-    )
+    if sort_mode == "soonest":
+        # ONE scan, not two: `count(*) OVER ()` rides the sort scan.
+        query = (
+            select(FuturesMarket, func.count().over().label("browse_total"))
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(*base_filters)
+            .order_by(FuturesMarket.resolution_date.asc().nulls_last(), FuturesMarket.id.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+    else:
+        src_where = [
+            FuturesMarket.status == "open",
+            FuturesMarket.event_id.is_(None),
+            FuturesMarket.canonical_market_key.is_not(None),
+        ]
+        if category:
+            src_where.append(_category_condition(category))
+        source_counts_subq = (
+            select(
+                FuturesMarket.canonical_market_key.label("cmk"),
+                func.count(func.distinct(FuturesMarket.source)).label("src_cnt"),
+            )
+            .where(*src_where)
+            .group_by(FuturesMarket.canonical_market_key)
+            .subquery()
+        )
+        intraday_demote = case(
+            (browse_intraday_sql_condition(FuturesMarket.name), 1),
+            else_=0,
+        )
+
+        def _vol_at_least(threshold: int):
+            return or_(
+                FuturesMarket.volume >= threshold,
+                FuturesMarket.volume_24h >= threshold,
+                FuturesMarket.liquidity >= threshold,
+            )
+
+        vol_band = case(
+            (_vol_at_least(10_000_000), 7.0),
+            (_vol_at_least(1_000_000), 6.0),
+            (_vol_at_least(100_000), 5.0),
+            (_vol_at_least(10_000), 4.0),
+            (_vol_at_least(1_000), 3.0),
+            (_vol_at_least(100), 2.0),
+            (_vol_at_least(1), 1.0),
+            else_=0.0,
+        )
+        vol24 = func.coalesce(FuturesMarket.volume_24h, 0)
+        vol24_band = case(
+            (vol24 >= 100_000, 1.5),
+            (vol24 >= 10_000, 1.0),
+            (vol24 >= 1_000, 0.5),
+            else_=0.0,
+        )
+        biggest_score = (
+            vol_band
+            + vol24_band
+            + (func.coalesce(source_counts_subq.c.src_cnt, 1) - 1) * 1.5
+            + case(
+                (FuturesMarket.market_tier == 1, 1.0),
+                (FuturesMarket.market_tier == 2, 0.5),
+                else_=0.0,
+            )
+        )
+        # For offsets overlapping the bounded reorder prefix [0, BROWSE_REORDER_WINDOW),
+        # read from offset 0 through max(BROWSE_REORDER_WINDOW, offset + limit),
+        # apply the full permutation once on that prefix, and slice [offset : offset + limit].
+        # Past BROWSE_REORDER_WINDOW every page continues from the identical SQL order,
+        # so every market appears exactly once across all pages without duplicates or gaps.
+        if offset < BROWSE_REORDER_WINDOW:
+            fetch_limit = max(BROWSE_REORDER_WINDOW, offset + limit)
+            fetch_offset = 0
+        else:
+            fetch_limit = limit
+            fetch_offset = offset
+        query = (
+            select(FuturesMarket, func.count().over().label("browse_total"))
+            .options(selectinload(FuturesMarket.outcomes))
+            .outerjoin(
+                source_counts_subq,
+                FuturesMarket.canonical_market_key == source_counts_subq.c.cmk,
+            )
+            .where(*base_filters)
+            .order_by(
+                intraday_demote.asc(),
+                biggest_score.desc(),
+                vol24.desc(),
+                func.coalesce(FuturesMarket.volume, 0).desc(),
+                func.coalesce(FuturesMarket.liquidity, 0).desc(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(fetch_limit)
+            .offset(fetch_offset)
+        )
     # `list()` and not a bare Result: an empty page must be falsy here, and it
     # is the empty page that decides whether the fallback below runs.
     rows = list((await db.execute(query)).unique().all())
     markets = [row[0] for row in rows]
+    if sort_mode == "biggest" and offset < BROWSE_REORDER_WINDOW and markets:
+        reordered_head = reorder_browse_window(
+            markets[:BROWSE_REORDER_WINDOW], cap=2, head_size=10
+        )
+        ordered = reordered_head + markets[BROWSE_REORDER_WINDOW:]
+        markets = ordered[offset : offset + limit]
 
     if rows:
         total = int(rows[0][1])
@@ -4111,9 +4191,14 @@ async def get_multi_market_history(
     capped_n = min(top_n, 50)
     top_entries = sorted_merged[:capped_n]
 
+    # Only outcomes in `top_entries` are ever emitted in `outcomes` (`multi-history`
+    # has no synthetic "Field" series), so snapshot and archive reads never need
+    # non-top outcomes (#13573). `_multi_outcomes` / `_multi_field_ids` below still
+    # span all markets so #5898 exclusive-field support filtering stays intact.
     all_outcome_ids = []
-    for _, entry in sorted_merged:
+    for _, entry in top_entries:
         all_outcome_ids.extend(entry["outcome_ids"])
+    _top_outcome_id_set = set(all_outcome_ids)
 
     if not all_outcome_ids:
         return {
@@ -4203,9 +4288,9 @@ async def get_multi_market_history(
                 hours = extended_hours
                 _live_window_start = datetime.now(timezone.utc) - timedelta(hours=hours)
 
-    # Build outcome_id -> merge_key lookup
+    # Build outcome_id -> merge_key lookup (scoped to served `top_entries`)
     oid_to_merge_key: dict[int, str] = {}
-    for mk, entry in merged_outcomes.items():
+    for mk, entry in top_entries:
         for oid in entry["outcome_ids"]:
             oid_to_merge_key[oid] = mk
 
@@ -4216,7 +4301,13 @@ async def get_multi_market_history(
     # the SAME outcome is withheld (live wins actual overlap only), and a merged
     # instant that already holds any live value keeps it: the archive fills the
     # instants live data never reached and is never averaged into a capture.
-    _kalshi_ids = [o.id for m in markets if m.source == "kalshi" for o in m.outcomes]
+    _kalshi_ids = [
+        o.id
+        for m in markets
+        if m.source == "kalshi"
+        for o in m.outcomes
+        if o.id in _top_outcome_id_set
+    ]
     archive = await load_archive_history(
         db,
         SimpleNamespace(source="kalshi" if _kalshi_ids else None, id=primary_market.id),
@@ -4505,7 +4596,10 @@ def _drop_unsupported_snapshot_points(
 
 
 async def _unsupported_price_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    exclude_ids: set[int] | frozenset[int] = frozenset(),
 ) -> set[int]:
     """Which of this market's outcomes serve a price no book and no trade supports.
 
@@ -4540,15 +4634,21 @@ async def _unsupported_price_outcome_ids(
     The legs keep their names, exactly as the 33 never-priced legs on the
     specimen market already render.
     """
-    candidates = _unsupported_price_candidates(market)
+    candidates = [o for o in _unsupported_price_candidates(market) if o.id not in exclude_ids]
     if not candidates:
         return set()
     latest_trade = await _newest_kalshi_trades(db, [o.id for o in candidates])
     return _unsupported_price_verdicts(market, candidates, latest_trade)
 
 
+_CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS = _unsupported_price_outcome_ids
+
+
 async def _refuted_midpoint_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    exclude_ids: set[int] | frozenset[int] = frozenset(),
 ) -> set[int]:
     """Which of this market's outcomes serve a midpoint the newest trade refutes.
 
@@ -4583,12 +4683,15 @@ async def _refuted_midpoint_outcome_ids(
     if venue not in MIDPOINT_TRADE_SOURCES:
         return set()
 
-    candidates = _refuted_midpoint_candidates(market)
+    candidates = [o for o in _refuted_midpoint_candidates(market) if o.id not in exclude_ids]
     if not candidates:
         return set()
     rows = await _newest_venue_trade_rows(db, venue, [o.id for o in candidates])
     latest_trade = _closest_trade_by_outcome(candidates, rows)
     return _refuted_midpoint_verdicts(market, candidates, latest_trade)
+
+
+_CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS = _refuted_midpoint_outcome_ids
 
 
 async def _game_container_leg_sides(
@@ -4759,11 +4862,19 @@ async def _withheld_price_outcome_ids(
     arm here reaches every caller, which is the property the in-line union did not
     have.
     """
-    ids = await _unsupported_price_outcome_ids(db, market)
-    ids |= await _refuted_midpoint_outcome_ids(db, market)
-    ids |= _book_refuted_outcome_ids(market)
+    # Evaluate the three zero-DB per-leg arms first so snapshot lookups skip legs
+    # already guaranteed withheld before field-level survivor checks run.
+    ids = _book_refuted_outcome_ids(market)
     ids |= _empty_book_outcome_ids(market)
     ids |= futures_price_screen.zero_bid_outcome_ids(market)
+    if _unsupported_price_outcome_ids is _CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS:
+        ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
+    else:
+        ids |= await _unsupported_price_outcome_ids(db, market)
+    if _refuted_midpoint_outcome_ids is _CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS:
+        ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids)
+    else:
+        ids |= await _refuted_midpoint_outcome_ids(db, market)
     # Read the remaining outcomes rather than the stored rows: the gate is a
     # fact about the column a reader is actually shown. See the arm's docstring.
     ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
@@ -4894,6 +5005,9 @@ async def get_futures_market(
         market,
         bookmakers,
         unsupported_price_ids,
+        unsupported_opening_ids=await load_unsupported_opening_ids(
+            db, market.outcomes, {market.id: market}
+        ),
         fleet_newest_observation=await _fleet_newest_observation(db, market),
         leg_sides=leg_sides,
         # #8892: and the one leg that answers "who wins" is named.
@@ -7156,6 +7270,31 @@ def _venue_scale_refusal(
     if hole:
         return hole
     if field_complete and _venue_field_squeezable(market, charted_outcomes, field_complete=field_complete):
+        if columns:
+            from app.utils.outcome_display import display_probability_divisor
+
+            names = {o.id: getattr(o, "name", "") for o in charted_outcomes}
+            question = getattr(market, "name", None)
+            mutually_exclusive = getattr(market, "mutually_exclusive", True)
+            if any(
+                display_probability_divisor(
+                    [
+                        {"name": names.get(oid, ""), "probability": p}
+                        for oid, p in column.items()
+                    ],
+                    mutually_exclusive=mutually_exclusive,
+                    field_complete=field_complete,
+                    question=question,
+                )
+                is None
+                for column in columns.values()
+            ) and any(
+                abs(float(devigged[captured_at][oid]) - mean(raw_values)) > 5e-5
+                for oid in venue_by_outcome
+                for captured_at, raw_values in (outcome_time_groups.get(oid) or {}).items()
+                if captured_at in devigged and oid in devigged[captured_at] and raw_values
+            ):
+                return "printed_scale_is_not_the_venue_raw_scale"
         return None
     if columns:
         # An incomplete field cannot adopt a book's separate vig conversion.
@@ -7570,7 +7709,7 @@ async def _consider_generic_history_fill(
 
 
 @router.get("/{market_id}/probability-timeline")
-async def get_probability_timeline(
+async def get_probability_timeline_cached(
     market_id: int,
     top: int = Query(10, ge=1, le=50, description="Number of top outcomes to show"),
     hours: int = Query(168, ge=1, le=8760, description="Hours of history (default 7 days)"),
@@ -7585,6 +7724,43 @@ async def get_probability_timeline(
         ),
     ),
     history_range: Optional[str] = Query(None, alias="range", description=_FULL_RANGE_DOC),
+    fresh: bool = False,
+):
+    """Cached HTTP entry for ``GET /api/futures/{market_id}/probability-timeline``."""
+    cache_meta: dict[str, bool] = {}
+    return await _futures_page_cache.serve_cached_or_build(
+        key=_futures_page_cache.probability_timeline_key(
+            market_id,
+            top,
+            hours,
+            representation,
+            history_range,
+        ),
+        fresh=fresh,
+        build=lambda: get_probability_timeline(
+            market_id=market_id,
+            top=top,
+            hours=hours,
+            db=db,
+            representation=representation,
+            history_range=history_range,
+            _cache_meta=cache_meta,
+        ),
+        ttl_for=lambda payload: _futures_page_cache.probability_timeline_ttl(
+            payload,
+            resolved_full=bool(cache_meta.get("resolved_full")),
+        ),
+    )
+
+
+async def get_probability_timeline(
+    market_id: int,
+    top: int = 10,
+    hours: int = 168,
+    db: AsyncSession = Depends(get_db),
+    representation: str = REPRESENTATION_SOURCE,
+    history_range: Optional[str] = None,
+    _cache_meta: Optional[dict[str, bool]] = None,
 ):
     """
     Get a time-bucketed probability timeline for a futures market.
@@ -7705,7 +7881,12 @@ async def get_probability_timeline(
     canonical_board = {
         row["id"]: row
         for row in _format_market_detail(
-            market, None, await _withheld_price_outcome_ids(db, market)
+            market,
+            None,
+            await _withheld_price_outcome_ids(db, market),
+            unsupported_opening_ids=await load_unsupported_opening_ids(
+                db, market.outcomes, {market.id: market}
+            ),
         )["outcomes"]
     }
     charted_outcomes = [o for o in charted_outcomes if o.id in canonical_board]
@@ -7744,6 +7925,20 @@ async def get_probability_timeline(
             "timeline": [],
             "outcomes": [],
         }, representation)
+
+    # Determine the top N outcomes by current probability (#7284: the BOARD's
+    # probability, not the stored one, so the table cannot be ordered by one
+    # number and labelled with another; a withheld row reads `None` here and
+    # sinks, exactly as it does on the ladder). Live snapshot and older-live reads
+    # still cover all `charted_outcomes` to compute the synthetic "Field" median,
+    # whereas archive and generic-venue admission are scoped to `top_outcome_id_list`.
+    sorted_outcomes = sorted(
+        charted_outcomes,
+        key=lambda o: canonical_board[o.id]["probability"] or 0,
+        reverse=True,
+    )
+    top_outcome_id_list = [o.id for o in sorted_outcomes[:top]]
+    top_outcome_ids = set(top_outcome_id_list)
 
     # Fetch all snapshots
     snapshot_query = (
@@ -7789,7 +7984,7 @@ async def get_probability_timeline(
     # below behaves exactly as it did.
     venue = await _load_generic_venue_history(market, charted_outcomes, _field_ids, db)
     venue_rows = venue.in_window(
-        ARCHIVE_LIFETIME_FLOOR if full_range else cutoff, snapshots, all_outcome_ids
+        ARCHIVE_LIFETIME_FLOOR if full_range else cutoff, snapshots, top_outcome_id_list
     )
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
@@ -7803,7 +7998,7 @@ async def get_probability_timeline(
     # may adopt and cut to the served one after. Kalshi markets only. `range=full`
     # reads its whole lifetime instead.
     archive = await load_archive_history(
-        db, market, all_outcome_ids,
+        db, market, top_outcome_id_list,
         since=min(cutoff, now - timedelta(hours=2160)),
         full_range=full_range,
     )
@@ -7876,7 +8071,7 @@ async def get_probability_timeline(
                 list(ext_result.scalars().all()), charted_outcomes, _field_ids
             )
             extended_venue_rows = venue.in_window(
-                extended_cutoff, extended_snapshots, all_outcome_ids
+                extended_cutoff, extended_snapshots, top_outcome_id_list
             )
             if (len(extended_snapshots) + len(extended_venue_rows)) > (
                 len(snapshots) + len(venue_rows)
@@ -7892,13 +8087,13 @@ async def get_probability_timeline(
     _timeline_unknown: list = []
     if older_live is not None:
         _timeline_claims, _timeline_unknown = await older_live.archive_claims(
-            db, archive, _timeline_claims, all_outcome_ids,
+            db, archive, _timeline_claims, top_outcome_id_list,
             supported=_support_filter(charted_outcomes, _field_ids),
         )
     archive_by_outcome = archive.served(
         ARCHIVE_LIFETIME_FLOOR if full_range else window_start,
         claims=_timeline_claims,
-        outcome_ids=all_outcome_ids,
+        outcome_ids=top_outcome_id_list,
         unresolved=_timeline_unknown,
     )
     # Determine bucket size based on market state.
@@ -7909,18 +8104,6 @@ async def get_probability_timeline(
     else:
         bucket_seconds = 3600  # 1 hour
 
-    # Determine the top N outcomes by current probability.
-    #
-    # #7284: the BOARD's probability, not the stored one, so the table cannot be
-    # ordered by one number and labelled with another. A withheld row reads
-    # `None` here and sinks, exactly as it does on the ladder (`probability ?? 0`
-    # is the clients' own rule).
-    sorted_outcomes = sorted(
-        charted_outcomes,
-        key=lambda o: canonical_board[o.id]["probability"] or 0,
-        reverse=True,
-    )
-    top_outcome_ids = {o.id for o in sorted_outcomes[:top]}
     if not snapshots and not venue_rows and not archive_by_outcome:
         # #683 — nothing to DRAW is not nothing to SAY. When every candidate was
         # withheld UNKNOWN (rule 7), the empty chart still carries the same
@@ -8290,6 +8473,16 @@ async def get_probability_timeline(
             live_basis=_live_basis, older_live=older_live,
         ),
     }
+    if _cache_meta is not None:
+        _cache_meta["resolved_full"] = bool(
+            full_range
+            and isinstance(getattr(market, "status", None), str)
+            and market.status.lower() == "resolved"
+            and representation == REPRESENTATION_SOURCE
+            and archive.state != "unavailable"
+            and not (venue.applicable and venue.state in ("cold", "unavailable"))
+            and not (older_live is not None and older_live.unresolved)
+        )
     # #9387: last, after every history read, and only when opted in.
     return await _finish_verified_timeline(
         db, market, payload, representation,
@@ -8892,14 +9085,29 @@ async def get_futures_history(
     # two-scale defect above, re-entering through four doors the comment above
     # said were closed. The union is composed in one place so this route cannot
     # disagree with the page about which rows are refused.
+    from app.utils.outcome_display import (
+        display_field_is_complete,
+        fresh_kalshi_no_bid_outcome_ids,
+    )
+
     _withheld_ids = await _withheld_price_outcome_ids(db, market)
+    _stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
         from app.utils.market_staleness import stale_observation_keys
 
-        _withheld_ids = _withheld_ids | stale_observation_keys(
-            (o.id, o.last_updated) for o in market.outcomes
+        _stale_outcome_ids = stale_observation_keys(
+            (o.id, o.last_updated) for o in charted_outcomes
         )
-    _field_complete = not _withheld_ids
+        _withheld_ids = _withheld_ids | _stale_outcome_ids
+    _no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
+        market, charted_outcomes, stale_outcome_ids=_stale_outcome_ids
+    )
+    _field_complete = display_field_is_complete(
+        market,
+        charted_outcomes,
+        withheld_ids=_withheld_ids,
+        stale_outcome_ids=_stale_outcome_ids,
+    )
 
     # #7546 — THE SELECTION IS MADE BELOW, AFTER THE FIELD READ, AND NOT HERE.
     # It has no business being here any more: #4992 widened the snapshot query to
@@ -8933,17 +9141,33 @@ async def get_futures_history(
     # them a 205-outcome row count would answer a different question.
 
     # Fetch snapshots for the initial window
-    snapshot_query = (
-        select(FuturesOddsSnapshot)
-        .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-        .where(
-            FuturesOutcome.market_id == market.id,
-            FuturesOddsSnapshot.captured_at >= cutoff,
+    _single_outcome_target_ts: set[datetime] | None = None
+    _all_field_outcome_ids = [o.id for o in (market.outcomes or ())]
+    if (
+        outcome_id is not None
+        and hours > 168
+        and not full_range
+        and _session_is_postgres(db)
+    ):
+        field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
+            db,
+            target_outcome_id=outcome_id,
+            all_outcome_ids=_all_field_outcome_ids,
+            cutoff=cutoff,
+            hours=hours,
         )
-        .order_by(FuturesOddsSnapshot.captured_at)
-    )
-    result = await db.execute(snapshot_query)
-    field_rows = list(result.scalars().all())
+    else:
+        snapshot_query = (
+            select(FuturesOddsSnapshot)
+            .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+            .where(
+                FuturesOutcome.market_id == market.id,
+                FuturesOddsSnapshot.captured_at >= cutoff,
+            )
+            .order_by(FuturesOddsSnapshot.captured_at)
+        )
+        result = await db.execute(snapshot_query)
+        field_rows = list(result.scalars().all())
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
@@ -9035,7 +9259,12 @@ async def get_futures_history(
         )
 
     charted_ids = set(outcome_ids)
-    snapshots = [r for r in _supported_field if r.outcome_id in charted_ids]
+    snapshots = [
+        r
+        for r in _supported_field
+        if r.outcome_id in charted_ids
+        and (_single_outcome_target_ts is None or r.captured_at in _single_outcome_target_ts)
+    ]
 
     # #7351 — same seam, same rules, as `get_probability_timeline` above: the
     # identity-bound venue history for this market's own contracts, read from
@@ -9152,20 +9381,35 @@ async def get_futures_history(
             and extended_hours > actual_hours
         ):
             extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
-            ext_query = (
-                select(FuturesOddsSnapshot)
-                .join(
-                    FuturesOutcome,
-                    FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+            ext_target_ts: set[datetime] | None = None
+            if (
+                outcome_id is not None
+                and extended_hours > 168
+                and not full_range
+                and _session_is_postgres(db)
+            ):
+                extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
+                    db,
+                    target_outcome_id=outcome_id,
+                    all_outcome_ids=_all_field_outcome_ids,
+                    cutoff=extended_cutoff,
+                    hours=extended_hours,
                 )
-                .where(
-                    FuturesOutcome.market_id == market.id,
-                    FuturesOddsSnapshot.captured_at >= extended_cutoff,
+            else:
+                ext_query = (
+                    select(FuturesOddsSnapshot)
+                    .join(
+                        FuturesOutcome,
+                        FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                    )
+                    .where(
+                        FuturesOutcome.market_id == market.id,
+                        FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at)
                 )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
-            ext_result = await db.execute(ext_query)
-            extended_field = list(ext_result.scalars().all())
+                ext_result = await db.execute(ext_query)
+                extended_field = list(ext_result.scalars().all())
             # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
             # the selection is about to be re-derived and it needs to see every leg
             # this window can honestly draw, not just the ones the narrow window
@@ -9197,7 +9441,10 @@ async def get_futures_history(
                 )
             ext_charted_ids = set(ext_outcome_ids)
             extended_snapshots = [
-                r for r in extended_supported if r.outcome_id in ext_charted_ids
+                r
+                for r in extended_supported
+                if r.outcome_id in ext_charted_ids
+                and (ext_target_ts is None or r.captured_at in ext_target_ts)
             ]
             # #8000 — the field's whole population for the verdict, exactly as
             # the first read does. The drawn subset is not taken here either: the
@@ -9246,6 +9493,7 @@ async def get_futures_history(
                 # consumer of `outcome_ids` must get the window that was served.
                 outcome_ids = ext_outcome_ids
                 charted_ids = ext_charted_ids
+                _single_outcome_target_ts = ext_target_ts
 
     # Group snapshots by outcome, then aggregate per-bookmaker snapshots
     # at the same timestamp into a single consensus value.
@@ -9310,6 +9558,9 @@ async def get_futures_history(
     raw_by_time: dict[datetime, dict[str, dict[int, float]]] = defaultdict(
         lambda: defaultdict(dict)
     )
+    raw_kalshi_no_bid_by_time: dict[datetime, dict[str, dict[int, bool]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
     # #8296 — every instant each leg wrote a row, refused or not: the endpoint
     # arm below may not stand a carried price in for a row #5898 refused.
     observed_at: dict[int, set] = defaultdict(set)
@@ -9321,6 +9572,12 @@ async def get_futures_history(
             raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
                 row.probability
             )
+            if row.bookmaker == "kalshi":
+                _row_bid = getattr(row, "yes_bid", None)
+                if _row_bid is not None:
+                    raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
+                        row.outcome_id
+                    ] = (float(_row_bid) == 0.0)
             observed_at[row.outcome_id].add(row.captured_at)
 
     # #7935: read the grades ONCE for the whole board rather than per line — 74
@@ -9371,6 +9628,11 @@ async def get_futures_history(
     incomplete_history_times = {
         r.captured_at for r in field_rows
         if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
+        and not (
+            r.bookmaker == "kalshi"
+            and getattr(r, "yes_bid", None) is not None
+            and float(r.yes_bid) == 0.0
+        )
     }
     devigged = devigged_consensus_by_time(
         carry_forward_quotes(
@@ -9382,6 +9644,12 @@ async def get_futures_history(
         graded_outcome_ids=_settled_grades,
         outcome_names={o.id: o.name for o in charted_outcomes},
         question=market.name,
+        kalshi_no_bid_by_time=carry_forward_quotes(
+            raw_kalshi_no_bid_by_time,
+            do_not_carry=_never_carried,
+            carry_until=_cleared_until,
+        ),
+        no_bid_outcome_ids=_no_bid_ids,
     )
 
     # Counted as the series is BUILT, not off `outcome_time_groups` above, and
@@ -10118,6 +10386,7 @@ def _format_market_detail(
     bookmakers: list[str] = None,
     unsupported_price_outcome_ids: "set[int] | None" = None,
     *,
+    unsupported_opening_ids: "set[int] | None" = None,
     fleet_newest_observation: "datetime | None" = None,
     leg_sides: "dict[str, str] | None" = None,
     lead_leg: "str | None" = None,
@@ -10164,6 +10433,7 @@ def _format_market_detail(
         drop_incoherent_near_certain,
         drop_unbacked_legs,
         encode_one_cent_kalshi_bounds,
+        display_field_is_complete,
         mark_kalshi_ask_ceilings,
     )
 
@@ -10877,12 +11147,22 @@ def _format_market_detail(
     # Machine-readable so a cert or probe can prove a withhold rule fired and tell
     # it apart from a market that simply never had an opening. Not a reader
     # string: notice 34 keeps diagnostics off the page, in a key like this.
-    openings_withheld = not field_openings_publishable(
+    had_any_opening = any(o["opening_probability"] is not None for o in outcomes)
+    if unsupported_opening_ids:
+        for o in outcomes:
+            if o["id"] in unsupported_opening_ids:
+                o["opening_probability"] = None
+                o["opening_american_odds"] = None
+
+    field_openings_refused = not field_openings_publishable(
         [o["opening_probability"] for o in outcomes],
         mutually_exclusive=getattr(market, "mutually_exclusive", True),
     )
-    if openings_withheld:
+    if field_openings_refused:
         _withhold_openings()
+    openings_withheld = field_openings_refused or (
+        had_any_opening and all(o["opening_probability"] is None for o in outcomes)
+    )
 
     # #993: #23-normalize the displayed distribution + demote a generic
     # "Other/Field" from the headline (same rules as search).
@@ -10959,7 +11239,12 @@ def _format_market_detail(
     mark_kalshi_ask_ceilings(
         market, outcomes, source_outcomes, stale_outcome_ids=stale_outcome_ids
     )
-    field_complete = not any(o["id"] in withheld and not o.get("kalshi_no_bid") for o in outcomes)
+    field_complete = display_field_is_complete(
+        market,
+        [source_outcomes[o["id"]] for o in outcomes if o["id"] in source_outcomes],
+        withheld_ids=withheld,
+        stale_outcome_ids=stale_outcome_ids,
+    )
     # Ruling21-A: each end uses its own complete, recorded field. A raw
     # historical delta or today's divisor cannot stand in for that comparison.
     comparisons = (
