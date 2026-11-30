@@ -390,8 +390,14 @@ async def test_the_boundary_does_not_swallow_anything_wider_than_attributeerror(
             raise RuntimeError("the session is gone")
 
     legs = _legs(only={WITHHELD_ID})
+    # Open 1597367 carries bid=0.0 so zero_bid_outcome_ids (Ruling 418-A) now
+    # refuses it without hitting the DB; marking the board resolved ensures
+    # _unsupported_price_outcome_ids still issues its snapshot read against
+    # _AngryDB so the boundary error-propagation test stays real.
+    market = _market(legs)
+    market.status = "resolved"
     with pytest.raises(RuntimeError):
-        await _search_withheld_price_ids(_AngryDB(), _market(legs))
+        await _search_withheld_price_ids(_AngryDB(), market)
 
 
 def test_search_asks_the_one_shared_union_rather_than_a_local_rule():

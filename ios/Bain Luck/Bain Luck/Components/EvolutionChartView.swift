@@ -439,6 +439,7 @@ struct EvolutionChartView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.timeZone) private var timeZone
     @Environment(\.calendar) private var calendar
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     init(
         marketId: Int,
@@ -2216,7 +2217,7 @@ struct EvolutionChartView: View {
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.3)
                         .onEnded { _ in
-                            withAnimation(.easeInOut(duration: 0.15)) {
+                            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                                 highlightedName = highlightedName == outcome.name ? nil : outcome.name
                             }
                         }

@@ -80,6 +80,7 @@ struct RelatedMarketsCatalogView: View {
     let rows: [RelatedMarketsCatalog.Row]
     var accent: Color = DS.purple
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     /// Closed by default: the catalog is complete, so it is long, and the
     /// sections above already carry the picture. One tap opens it (D102).
@@ -99,7 +100,7 @@ struct RelatedMarketsCatalogView: View {
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { isOpen.toggle() }
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) { isOpen.toggle() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right")

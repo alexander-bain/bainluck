@@ -21,7 +21,7 @@ final class PropsStatNameIsNeverClipped10076Tests: XCTestCase {
     private let pairedColumn: CGFloat = 155
     private let wide: CGFloat = 400
     private let statName = "PASSING ATTEMPTS"
-    private let caption = "chance of hitting"
+    private let caption = "chance of at least"
 
     private func size(_ view: some View, width: CGFloat) -> CGSize {
         let host = hostForMeasurement(view)

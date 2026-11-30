@@ -29,6 +29,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
 
     @State private var isOpen = LaunchRig.expandsCollapsedSections()
     @State private var expanded: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.gameMarkets == b.gameMarkets && a.eventStatus == b.eventStatus
@@ -41,7 +42,9 @@ struct AllMarketsCatalogView9483: View, Equatable {
             // a plain button, so the title does not read as a tinted link.
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { isOpen.toggle() }
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
+                        isOpen.toggle()
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right")

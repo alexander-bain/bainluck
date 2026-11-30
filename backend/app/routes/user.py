@@ -84,14 +84,17 @@ from app.utils.sport_keys import (
     sport_family_key,
 )
 from app.utils.futures_price_screen import (
+    free_per_leg_withheld_outcome_ids,
     withheld_price_outcome_ids_for_markets as _CANONICAL_WITHHELD_PRICE_FN,
 )
 from app.utils.statement_timeout import is_statement_timeout
 from app.utils.team_futures_shared_cache import (
     MARKET_CACHE_TTL_EVENT_SECONDS,
     MARKET_CACHE_TTL_SEASON_SECONDS,
+    TEAM_FUTURES_AWARD_KEYWORDS,
     read_award_outcomes_cache,
     read_market_stats_and_screen,
+    read_open_fk_index_cache,
     read_open_fk_markets_l1,
     team_futures_shared_cache_enabled,
     write_award_outcomes_cache,
@@ -1925,7 +1928,20 @@ def _prefer_coherent_team_items(per_team_items: dict[int, list[dict]]) -> None:
 _TEAM_FUTURES_PG_QUERY_TIMEOUT_MS = 8000
 _TEAM_FUTURES_PG_SCREEN_TIMEOUT_MS = 5000
 _SCREEN_WAVE_SIZE = 60
+_MULTI_TEAM_SCREEN_WAVE_SIZE = 120
 _FK_MARKET_ID_CHUNK_SIZE = 5000
+_MISSING_MARKET_ATTR = object()
+_PRELOADED_SCREEN_MARKET_ATTRS = (
+    "id",
+    "source",
+    "external_id",
+    "status",
+    "event_id",
+    "market_type",
+    "market_metadata",
+    "updated_at",
+    "name",
+)
 
 
 class _LiteScreenOutcome:
@@ -2002,24 +2018,60 @@ def _derive_market_stats_from_outcomes(outcomes: Any) -> tuple[int, float | None
     return (len(outcomes), prob_sum)
 
 
-async def _load_pg_screen_wave(db: AsyncSession, wave_ids: list[int]) -> list[_LiteScreenMarket]:
-    """Fetch minimal screen columns via two flat tuple queries (no ORM IdentityMap overhead)."""
-    m_rows = (
-        await db.execute(
-            select(
-                FuturesMarket.id,
-                FuturesMarket.source,
-                FuturesMarket.external_id,
-                FuturesMarket.status,
-                FuturesMarket.event_id,
-                FuturesMarket.market_type,
-                FuturesMarket.market_metadata,
-                FuturesMarket.updated_at,
-                FuturesMarket.name,
-            ).where(FuturesMarket.id.in_(wave_ids))
-        )
-    ).all()
-    if not m_rows:
+async def _load_pg_screen_wave(
+    db: AsyncSession,
+    wave_ids: list[int],
+    *,
+    preloaded_markets: dict[int, Any] | None = None,
+) -> list[_LiteScreenMarket]:
+    """Fetch minimal screen columns via flat tuple queries (reusing already-loaded markets)."""
+    by_market: dict[int, _LiteScreenMarket] = {}
+    missing_mids: list[int] = []
+    if preloaded_markets:
+        for mid in wave_ids:
+            pm = preloaded_markets.get(mid)
+            if pm is not None and all(
+                getattr(pm, attr, _MISSING_MARKET_ATTR) is not _MISSING_MARKET_ATTR
+                for attr in _PRELOADED_SCREEN_MARKET_ATTRS
+            ):
+                by_market[mid] = _LiteScreenMarket(
+                    (
+                        pm.id,
+                        pm.source,
+                        pm.external_id,
+                        pm.status,
+                        pm.event_id,
+                        pm.market_type,
+                        pm.market_metadata,
+                        pm.updated_at,
+                        pm.name,
+                    )
+                )
+            else:
+                missing_mids.append(mid)
+    else:
+        missing_mids = list(wave_ids)
+
+    if missing_mids:
+        m_rows = (
+            await db.execute(
+                select(
+                    FuturesMarket.id,
+                    FuturesMarket.source,
+                    FuturesMarket.external_id,
+                    FuturesMarket.status,
+                    FuturesMarket.event_id,
+                    FuturesMarket.market_type,
+                    FuturesMarket.market_metadata,
+                    FuturesMarket.updated_at,
+                    FuturesMarket.name,
+                ).where(FuturesMarket.id.in_(missing_mids))
+            )
+        ).all()
+        for row in m_rows:
+            by_market[row[0]] = _LiteScreenMarket(row)
+
+    if not by_market:
         return []
     o_rows = (
         await db.execute(
@@ -2034,10 +2086,9 @@ async def _load_pg_screen_wave(db: AsyncSession, wave_ids: list[int]) -> list[_L
                 FuturesOutcome.volume_24h,
                 FuturesOutcome.volume_24h_at,
                 FuturesOutcome.last_updated,
-            ).where(FuturesOutcome.market_id.in_(wave_ids))
+            ).where(FuturesOutcome.market_id.in_(list(by_market.keys())))
         )
     ).all()
-    by_market = {row[0]: _LiteScreenMarket(row) for row in m_rows}
     for row in o_rows:
         market = by_market.get(row[1])
         if market is not None:
@@ -2049,20 +2100,7 @@ _AWARD_OUTCOMES_CACHE_MAX = 4
 _award_outcomes_cache: dict[int, tuple[float, list]] = {}
 _inflight_locks: dict[tuple, asyncio.Lock] = {}
 
-_AWARD_KEYWORDS: tuple[str, ...] = (
-    "MVP",
-    "Player of the Year",
-    "Rookie of the Year",
-    "Defensive Player",
-    "Coach of the Year",
-    "Cy Young",
-    "Heisman",
-    "Most Improved",
-    "Sixth Man",
-    "Clutch",
-    # Note: "Finals MVP" is subsumed by "%MVP%" and is omitted from the PG pattern list.
-    "All-Star",
-)
+_AWARD_KEYWORDS = TEAM_FUTURES_AWARD_KEYWORDS
 
 
 def _is_postgresql_session(db: Any) -> bool:
@@ -2184,6 +2222,7 @@ def _snapshot_award_rows(raw_rows: list) -> list[tuple]:
             resolution_date=m.resolution_date,
             canonical_market_key=m.canonical_market_key,
             market_metadata=getattr(m, "market_metadata", None),
+            updated_at=getattr(m, "updated_at", None),
         )
         snaps.append((o_ns, m_ns, sk))
     return snaps
@@ -2273,6 +2312,7 @@ _TEAM_FUTURES_STAGE_ORDER = (
     "favorites",
     "teams_load",
     "tim_counts",
+    "open_fk_index",
     "open_fk_ids",
     "fk_stmt",
     "name_stmt",
@@ -2287,6 +2327,7 @@ _TEAM_FUTURES_STAGE_ORDER = (
     "shared_cache_write",
 )
 _TEAM_FUTURES_COUNT_ORDER = (
+    "fk_index_oids",
     "open_fk_count",
     "open_fk_chunks",
     "ofo_floor_set",
@@ -2296,6 +2337,9 @@ _TEAM_FUTURES_COUNT_ORDER = (
     "screen_waves",
 )
 _VALID_TEAM_FUTURES_STAGES = frozenset(_TEAM_FUTURES_STAGE_ORDER)
+_VALID_FK_PATHS = frozenset({"index", "tail_only", "db_fallback"})
+_VALID_INDEX_SRCS = frozenset({"l1", "l2", "miss"})
+_VALID_AWARD_MIDS_PATHS = frozenset({"index", "db_fallback"})
 
 
 def _format_team_futures_stage_timings(meta: dict[str, Any], total_ms: int) -> str:
@@ -2313,6 +2357,15 @@ def _format_team_futures_stage_timings(meta: dict[str, Any], total_ms: int) -> s
             active_ms = round((time.perf_counter() - active_t0) * 1000)
     if isinstance(active_ms, (int, float)) and not isinstance(active_ms, bool):
         parts.append(f"active_stage_ms={int(active_ms)}")
+    fk_path = meta.get("fk_path")
+    if isinstance(fk_path, str) and fk_path in _VALID_FK_PATHS:
+        parts.append(f"fk_path={fk_path}")
+    index_src = meta.get("index_src")
+    if isinstance(index_src, str) and index_src in _VALID_INDEX_SRCS:
+        parts.append(f"index_src={index_src}")
+    award_mids_path = meta.get("award_mids_path")
+    if isinstance(award_mids_path, str) and award_mids_path in _VALID_AWARD_MIDS_PATHS:
+        parts.append(f"award_mids_path={award_mids_path}")
     for key in _TEAM_FUTURES_STAGE_ORDER:
         val = meta.get(key)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -2728,56 +2781,119 @@ async def _query_team_futures(
             return stmt
 
         _tq = time.perf_counter()
+        fk_index_snap = None
         if is_pg:
             if is_real_pg_engine(db):
-                _t_stage = _stage_enter("open_fk_ids")
-                open_fk_ids = await _load_open_fk_market_ids(
-                    db, market_base_filters, foreign_sport_cats
+                _t_stage = _stage_enter("open_fk_index")
+                fk_index_snap, fk_index_src = await read_open_fk_index_cache(
+                    _cache_scope_key(db)
                 )
-                _stage_exit("open_fk_ids", _t_stage)
+                _stage_exit("open_fk_index", _t_stage)
                 if timings is not None:
-                    timings["open_fk_count"] = len(open_fk_ids)
-                if not open_fk_ids:
-                    rows1 = []
-                else:
-                    # Keep each `market_id = ANY(...)` array bounded (<= 5,000 IDs) so
-                    # multi-team My Stuff reads never cross Postgres's BitmapAnd cost cliff
-                    # and fall back to scanning historical closed `futures_outcomes` rows
-                    # when `ix_fo_team_market_id` is absent or bypassed.
-                    fk_chunks = [
-                        open_fk_ids[i : i + _FK_MARKET_ID_CHUNK_SIZE]
-                        for i in range(0, len(open_fk_ids), _FK_MARKET_ID_CHUNK_SIZE)
-                    ]
+                    timings["index_src"] = fk_index_src
+                if fk_index_snap is not None:
+                    indexed_oids = fk_index_snap.outcome_ids_for_teams(
+                        team_ids, foreign_sport_cats
+                    )
                     if timings is not None:
-                        timings["open_fk_chunks"] = len(fk_chunks)
-                    if len(fk_chunks) == 1:
-                        open_fk_param = bindparam(
-                            "open_fk_ids", value=fk_chunks[0], type_=ARRAY(Integer)
+                        timings["fk_index_oids"] = len(indexed_oids)
+                    fk_tail = (
+                        select(FuturesOutcome.id.label("outcome_id"))
+                        .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                        .where(
+                            FuturesOutcome.id > fk_index_snap.outcome_watermark,
+                            FuturesOutcome.team_id.in_(team_ids),
+                            *market_base_filters,
+                            *fk_sport_filters,
+                        )
+                    )
+                    if indexed_oids:
+                        if timings is not None:
+                            timings["fk_path"] = "index"
+                        idx_param = bindparam(
+                            "fk_index_oids", value=indexed_oids, type_=ARRAY(Integer)
                         )
                         fk_hits_source = select(
-                            FuturesOutcome.id.label("outcome_id")
-                        ).where(
-                            FuturesOutcome.team_id.in_(team_ids),
-                            FuturesOutcome.market_id == any_(open_fk_param),
-                        )
+                            func.unnest(idx_param).label("outcome_id")
+                        ).union(fk_tail)
                     else:
-                        fk_arms = []
-                        for idx, chunk in enumerate(fk_chunks):
-                            chunk_param = bindparam(
-                                f"open_fk_ids_{idx}", value=chunk, type_=ARRAY(Integer)
-                            )
-                            fk_arms.append(
-                                select(FuturesOutcome.id.label("outcome_id")).where(
-                                    FuturesOutcome.team_id.in_(team_ids),
-                                    FuturesOutcome.market_id == any_(chunk_param),
-                                )
-                            )
-                        fk_hits_source = union_all(*fk_arms)
+                        if timings is not None:
+                            timings["fk_path"] = "tail_only"
+                        fk_hits_source = fk_tail
                     fk_hits = fk_hits_source.cte("fk_hits").prefix_with("MATERIALIZED")
-                    fk_stmt = _q1_from_hits(fk_hits)
+                    fk_stmt = (
+                        select(
+                            FuturesOutcome,
+                            FuturesMarket,
+                            Sport.key.label("market_sport_key"),
+                        )
+                        .join(fk_hits, FuturesOutcome.id == fk_hits.c.outcome_id)
+                        .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                        .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
+                        .where(
+                            *market_base_filters,
+                            FuturesOutcome.team_id.in_(team_ids),
+                            *fk_sport_filters,
+                        )
+                        .order_by(*_order_by)
+                        .limit(limit * 5)
+                    )
+                    if isinstance(db, AsyncSession):
+                        fk_stmt = fk_stmt.options(_outcome_load_opts, _market_load_opts)
                     _t_stage = _stage_enter("fk_stmt")
                     rows1 = list((await db.execute(fk_stmt)).all())
                     _stage_exit("fk_stmt", _t_stage)
+                else:
+                    if timings is not None:
+                        timings["fk_path"] = "db_fallback"
+                    _t_stage = _stage_enter("open_fk_ids")
+                    open_fk_ids = await _load_open_fk_market_ids(
+                        db, market_base_filters, foreign_sport_cats
+                    )
+                    _stage_exit("open_fk_ids", _t_stage)
+                    if timings is not None:
+                        timings["open_fk_count"] = len(open_fk_ids)
+                    if not open_fk_ids:
+                        rows1 = []
+                    else:
+                        # Keep each `market_id = ANY(...)` array bounded (<= 5,000 IDs) so
+                        # multi-team My Stuff reads never cross Postgres's BitmapAnd cost cliff
+                        # and fall back to scanning historical closed `futures_outcomes` rows
+                        # when `ix_fo_team_market_id` is absent or bypassed.
+                        fk_chunks = [
+                            open_fk_ids[i : i + _FK_MARKET_ID_CHUNK_SIZE]
+                            for i in range(0, len(open_fk_ids), _FK_MARKET_ID_CHUNK_SIZE)
+                        ]
+                        if timings is not None:
+                            timings["open_fk_chunks"] = len(fk_chunks)
+                        if len(fk_chunks) == 1:
+                            open_fk_param = bindparam(
+                                "open_fk_ids", value=fk_chunks[0], type_=ARRAY(Integer)
+                            )
+                            fk_hits_source = select(
+                                FuturesOutcome.id.label("outcome_id")
+                            ).where(
+                                FuturesOutcome.team_id.in_(team_ids),
+                                FuturesOutcome.market_id == any_(open_fk_param),
+                            )
+                        else:
+                            fk_arms = []
+                            for idx, chunk in enumerate(fk_chunks):
+                                chunk_param = bindparam(
+                                    f"open_fk_ids_{idx}", value=chunk, type_=ARRAY(Integer)
+                                )
+                                fk_arms.append(
+                                    select(FuturesOutcome.id.label("outcome_id")).where(
+                                        FuturesOutcome.team_id.in_(team_ids),
+                                        FuturesOutcome.market_id == any_(chunk_param),
+                                    )
+                                )
+                            fk_hits_source = union_all(*fk_arms)
+                        fk_hits = fk_hits_source.cte("fk_hits").prefix_with("MATERIALIZED")
+                        fk_stmt = _q1_from_hits(fk_hits)
+                        _t_stage = _stage_enter("fk_stmt")
+                        rows1 = list((await db.execute(fk_stmt)).all())
+                        _stage_exit("fk_stmt", _t_stage)
             else:
                 fk_hits = (
                     select(FuturesOutcome.id.label("outcome_id"))
@@ -2937,13 +3053,33 @@ async def _query_team_futures(
                                     # Two-step pre-filter keeps PG from scanning futures_outcomes
                                     # by current_probability DESC before filtering award markets.
                                     _t_award_mids = _stage_enter("award_mids")
-                                    award_mids = list(
-                                        (
-                                            await db.execute(
-                                                select(FuturesMarket.id).where(*market_base_filters, award_cond)
-                                            )
-                                        ).scalars().all()
-                                    )
+                                    if fk_index_snap is not None:
+                                        if timings is not None:
+                                            timings["award_mids_path"] = "index"
+                                        tail_award_mids = list(
+                                            (
+                                                await db.execute(
+                                                    select(FuturesMarket.id).where(
+                                                        FuturesMarket.id > fk_index_snap.market_watermark,
+                                                        *market_base_filters,
+                                                        award_cond,
+                                                    )
+                                                )
+                                            ).scalars().all()
+                                        )
+                                        award_mids = sorted(
+                                            set(fk_index_snap.award_mids) | set(tail_award_mids)
+                                        )
+                                    else:
+                                        if timings is not None:
+                                            timings["award_mids_path"] = "db_fallback"
+                                        award_mids = list(
+                                            (
+                                                await db.execute(
+                                                    select(FuturesMarket.id).where(*market_base_filters, award_cond)
+                                                )
+                                            ).scalars().all()
+                                        )
                                     _stage_exit("award_mids", _t_award_mids)
                                     if not award_mids:
                                         raw_award = []
@@ -2955,7 +3091,10 @@ async def _query_team_futures(
                                             select(FuturesOutcome, FuturesMarket, Sport.key.label("market_sport_key"))
                                             .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
                                             .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
-                                            .where(FuturesOutcome.market_id == any_(award_mids_param))
+                                            .where(
+                                                FuturesOutcome.market_id == any_(award_mids_param),
+                                                *market_base_filters,
+                                            )
                                             .order_by(
                                                 FuturesOutcome.current_probability.desc().nulls_last(),
                                                 FuturesOutcome.id.asc(),
@@ -3148,10 +3287,13 @@ async def _query_team_futures(
 
         # #1197 / #13552 / #13762: scoped per-market stats & screen with shared L1+Redis cache.
         _mkt_ids = sorted(matched_oids_by_market)
+        _preloaded_screen_markets: dict[int, Any] = {}
         _market_stats: dict[int, tuple[int, float | None]] = {}
         _market_ttl_by_id: dict[int, float] = {}
         _market_source_by_id: dict[int, str | None] = {}
         for _o, _m, _sk, _matched in matched_rows:
+            if _m.id not in _preloaded_screen_markets:
+                _preloaded_screen_markets[_m.id] = _m
             if _m.id not in _market_ttl_by_id:
                 _market_ttl_by_id[_m.id] = (
                     MARKET_CACHE_TTL_EVENT_SECONDS
@@ -3218,7 +3360,9 @@ async def _query_team_futures(
             try:
                 await _set_local_timeout_pg(db, _TEAM_FUTURES_PG_SCREEN_TIMEOUT_MS)
                 if is_pg:
-                    _wave_markets = await _load_pg_screen_wave(db, miss_ids)
+                    _wave_markets = await _load_pg_screen_wave(
+                        db, miss_ids, preloaded_markets=_preloaded_screen_markets
+                    )
                 else:
                     screen_stmt = (
                         select(FuturesMarket)
@@ -3240,33 +3384,50 @@ async def _query_team_futures(
                 # Run board staleness FIRST with ONE hoisted fleet observation across waves (#13552).
                 _fn = prop_families_route._board_staleness_withheld
                 _stopped_by_mid: dict[int, set[int]] = {}
-                _all_outcomes_stopped: dict[int, bool] = {}
+                _all_outcomes_pre_refused: dict[int, bool] = {}
+                _apply_free_skip = (
+                    futures_route.withheld_price_outcome_ids_for_markets is _CANONICAL_WITHHELD_PRICE_FN
+                )
                 if _fn is _orig_staleness_fn:
                     if _fleet_newest_val is None and _wave_markets:
                         _fleet_newest_val = await _shared_fleet_newest(db, *_wave_markets)
                     for _m in _wave_markets:
                         _stopped = await _fn(db, _m, fleet_newest=_fleet_newest_val)
                         _stopped_set = set(_stopped) if _stopped else set()
-                        _stopped_by_mid[_m.id] = _stopped_set
+                        _pre_refused = set(_stopped_set)
+                        if _apply_free_skip:
+                            try:
+                                _free_set = free_per_leg_withheld_outcome_ids(_m)
+                            except Exception:  # noqa: BLE001 — delegate poison market handling downstream
+                                _free_set = set()
+                            _pre_refused |= _free_set
+                        _stopped_by_mid[_m.id] = _pre_refused
                         _m_oids = {o.id for o in getattr(_m, "outcomes", None) or ()}
-                        _all_outcomes_stopped[_m.id] = bool(_m_oids) and (_m_oids <= _stopped_set)
-                        if _stopped_set:
+                        _all_outcomes_pre_refused[_m.id] = bool(_m_oids) and (_m_oids <= _pre_refused)
+                        if _pre_refused:
                             withheld_by_market[_m.id] = (
-                                withheld_by_market.get(_m.id, set()) | _stopped_set
+                                withheld_by_market.get(_m.id, set()) | _pre_refused
                             )
                 else:
                     for _m in _wave_markets:
                         _stopped = await _fn(db, _m)
                         _stopped_set = set(_stopped) if _stopped else set()
-                        _stopped_by_mid[_m.id] = _stopped_set
+                        _pre_refused = set(_stopped_set)
+                        if _apply_free_skip:
+                            try:
+                                _free_set = free_per_leg_withheld_outcome_ids(_m)
+                            except Exception:  # noqa: BLE001 — delegate poison market handling downstream
+                                _free_set = set()
+                            _pre_refused |= _free_set
+                        _stopped_by_mid[_m.id] = _pre_refused
                         _m_oids = {o.id for o in getattr(_m, "outcomes", None) or ()}
-                        _all_outcomes_stopped[_m.id] = bool(_m_oids) and (_m_oids <= _stopped_set)
-                        if _stopped_set:
+                        _all_outcomes_pre_refused[_m.id] = bool(_m_oids) and (_m_oids <= _pre_refused)
+                        if _pre_refused:
                             withheld_by_market[_m.id] = (
-                                withheld_by_market.get(_m.id, set()) | _stopped_set
+                                withheld_by_market.get(_m.id, set()) | _pre_refused
                             )
 
-                # Skip trade snapshot lookups for boards whose matched outcomes are already all stopped.
+                # Skip trade snapshot lookups for boards whose matched outcomes are already all refused.
                 _surviving_markets = [
                     _m
                     for _m in _wave_markets
@@ -3298,8 +3459,8 @@ async def _query_team_futures(
                                     set(withheld_by_market.get(_mid, ())),
                                     _now_wave,
                                 )
-                        elif _all_outcomes_stopped.get(_mid, False):
-                            # Cache only if EVERY outcome on the board is stopped by staleness.
+                        elif _all_outcomes_pre_refused.get(_mid, False):
+                            # Cache only if EVERY outcome on the board is refused without snapshots.
                             _screen_to_write[_mid] = (
                                 set(_stopped_by_mid.get(_mid, ())),
                                 _now_wave,
@@ -3327,7 +3488,12 @@ async def _query_team_futures(
                 return False
             return True
 
-        _single_wave_pg = bool(_mkt_ids) and is_pg and len(_mkt_ids) <= _SCREEN_WAVE_SIZE
+        _eff_screen_wave_size = (
+            _MULTI_TEAM_SCREEN_WAVE_SIZE
+            if _SCREEN_WAVE_SIZE == 60 and len(teams) > 1
+            else _SCREEN_WAVE_SIZE
+        )
+        _single_wave_pg = bool(_mkt_ids) and is_pg and len(_mkt_ids) <= _eff_screen_wave_size
         if _mkt_ids:
             from app.routes import futures as futures_route  # type: ignore[no-redef]
             from app.routes import prop_families as prop_families_route  # type: ignore[no-redef]
@@ -3436,60 +3602,58 @@ async def _query_team_futures(
             screened_mids: set[int],
             focus_tids: set[int] | None,
         ) -> list[int]:
-            """Prioritize coherent-first candidates round-robin per team for the next wave."""
-            per_team_coh: dict[int, list[int]] = {}
-            per_team_ill: dict[int, list[int]] = {}
-            seen_per_team_mid: dict[int, set[int]] = {}
-            for _oid, _mid, _stub in candidate_items:
-                if _mid in screened_mids:
-                    continue
-                tid = _stub["matched_team"]["id"]
-                if focus_tids is not None and tid not in focus_tids:
-                    continue
-                seen_m = seen_per_team_mid.setdefault(tid, set())
-                if _mid in seen_m:
-                    continue
-                seen_m.add(_mid)
-                if not _stub["_illiquid_binary"]:
-                    per_team_coh.setdefault(tid, []).append(_mid)
-                else:
-                    per_team_ill.setdefault(tid, []).append(_mid)
-
+            """Prioritize coherent-first focus candidates, topping up to wave cap with sibling teams."""
             wave: list[int] = []
             wave_set: set[int] = set()
-            # Sort teams by highest unscreened candidate probability desc for fair round-robin order.
-            top_prob_by_tid: dict[int, float] = {}
-            for _oid, _mid, _stub in candidate_items:
-                if _mid in screened_mids:
-                    continue
-                tid = _stub["matched_team"]["id"]
-                if focus_tids is not None and tid not in focus_tids:
-                    continue
-                p = _stub.get("probability") or 0.0
-                if not _stub["_illiquid_binary"]:
-                    p += 10.0  # coherent first in screening order
-                if tid not in top_prob_by_tid or p > top_prob_by_tid[tid]:
-                    top_prob_by_tid[tid] = p
-            tids_order = sorted(top_prob_by_tid, key=lambda tid: top_prob_by_tid[tid], reverse=True)
 
-            # Interleave coherent buckets first, then illiquid buckets.
-            for buckets in (per_team_coh, per_team_ill):
-                depth = 0
-                while len(wave) < _SCREEN_WAVE_SIZE:
-                    progressed = False
-                    for tid in tids_order:
-                        b = buckets.get(tid)
-                        if b and depth < len(b):
-                            mid = b[depth]
-                            progressed = True
-                            if mid not in wave_set:
-                                wave.append(mid)
-                                wave_set.add(mid)
-                                if len(wave) >= _SCREEN_WAVE_SIZE:
-                                    break
-                    if not progressed:
-                        break
-                    depth += 1
+            def _fill_bucket_pass(filter_tids: set[int] | None) -> None:
+                per_team_coh: dict[int, list[int]] = {}
+                per_team_ill: dict[int, list[int]] = {}
+                seen_per_team_mid: dict[int, set[int]] = {}
+                top_prob_by_tid: dict[int, float] = {}
+                for _oid, _mid, _stub in candidate_items:
+                    if _mid in screened_mids or _mid in wave_set:
+                        continue
+                    tid = _stub["matched_team"]["id"]
+                    if filter_tids is not None and tid not in filter_tids:
+                        continue
+                    seen_m = seen_per_team_mid.setdefault(tid, set())
+                    if _mid not in seen_m:
+                        seen_m.add(_mid)
+                        if not _stub["_illiquid_binary"]:
+                            per_team_coh.setdefault(tid, []).append(_mid)
+                        else:
+                            per_team_ill.setdefault(tid, []).append(_mid)
+                    p = _stub.get("probability") or 0.0
+                    if not _stub["_illiquid_binary"]:
+                        p += 10.0  # coherent first in screening order
+                    if tid not in top_prob_by_tid or p > top_prob_by_tid[tid]:
+                        top_prob_by_tid[tid] = p
+
+                tids_order = sorted(
+                    top_prob_by_tid, key=lambda tid: top_prob_by_tid[tid], reverse=True
+                )
+                for buckets in (per_team_coh, per_team_ill):
+                    depth = 0
+                    while len(wave) < _eff_screen_wave_size:
+                        progressed = False
+                        for tid in tids_order:
+                            b = buckets.get(tid)
+                            if b and depth < len(b):
+                                mid = b[depth]
+                                progressed = True
+                                if mid not in wave_set:
+                                    wave.append(mid)
+                                    wave_set.add(mid)
+                                    if len(wave) >= _eff_screen_wave_size:
+                                        break
+                        if not progressed:
+                            break
+                        depth += 1
+
+            _fill_bucket_pass(focus_tids)
+            if focus_tids is not None and len(wave) < _eff_screen_wave_size:
+                _fill_bucket_pass(None)
             return sorted(wave)
 
         def _prefix_cutoff_state(
@@ -3607,7 +3771,7 @@ async def _query_team_futures(
             _tq = time.perf_counter()
             _focus_tids: set[int] | None = None
             while len(_screened_mids) < len(_screen_ids):
-                if len(_screen_ids) <= _SCREEN_WAVE_SIZE and not _screened_mids:
+                if len(_screen_ids) <= _eff_screen_wave_size and not _screened_mids:
                     wave_ids = list(_screen_ids)
                 else:
                     wave_ids = _pick_next_wave_ids(_screened_mids, _focus_tids)

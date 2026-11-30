@@ -194,8 +194,8 @@ final class SuspendedProjectionTests: XCTestCase {
         XCTAssertEqual(
             EventState.propsChanceCaption("suspended", commenceTime: started, now: beforeStart,
                                           hasGradedRung: false),
-            "chance of hitting",
-            "a fixture still to be played is still a chance of hitting"
+            "chance of at least",
+            "a fixture still to be played is still a chance of at least"
         )
     }
 
@@ -212,14 +212,14 @@ final class SuspendedProjectionTests: XCTestCase {
             XCTAssertEqual(
                 EventState.propsChanceCaption(status, commenceTime: started, now: now,
                                               hasGradedRung: true),
-                "chance of hitting",
+                "chance of at least",
                 "D120 did not rule on \(status)"
             )
         }
         XCTAssertEqual(
             EventState.propsChanceCaption(nil, commenceTime: nil, now: afterStart,
                                           hasGradedRung: true),
-            "chance of hitting",
+            "chance of at least",
             "a status-less row is not an abandoned one"
         )
     }
@@ -234,7 +234,7 @@ final class SuspendedProjectionTests: XCTestCase {
     ///      "is_winner": true, "resolution_source": "clean_resolution"}
     ///
     /// The card drew no value and no mark, and captioned a frozen 99% "chance of
-    /// hitting" four days after the whistle — while the Additional Markets card
+    /// at least" four days after the whistle — while the Additional Markets card
     /// two rows down on the same screen already said "settled".
     func testAFinishedGroupWithNoVerdictUnderItIsPastTense() {
         for status in ["completed", "closed"] {
@@ -260,7 +260,7 @@ final class SuspendedProjectionTests: XCTestCase {
             "completed", commenceTime: started, now: afterStart, hasGradedRung: true)
         let ungraded = EventState.propsChanceCaption(
             "completed", commenceTime: started, now: afterStart, hasGradedRung: false)
-        XCTAssertEqual(graded, "chance of hitting")
+        XCTAssertEqual(graded, "chance of at least")
         XCTAssertEqual(ungraded, "last quoted chance")
         XCTAssertNotEqual(graded, ungraded, "the flag, not the status, decides")
     }
@@ -273,14 +273,14 @@ final class SuspendedProjectionTests: XCTestCase {
             XCTAssertEqual(
                 EventState.propsChanceCaption(status, commenceTime: started, now: afterStart,
                                               hasGradedRung: false),
-                "chance of hitting",
+                "chance of at least",
                 "\(status) has not stopped, so nothing about it is 'last quoted'"
             )
         }
         XCTAssertEqual(
             EventState.propsChanceCaption(nil, commenceTime: nil, now: afterStart,
                                           hasGradedRung: false),
-            "chance of hitting",
+            "chance of at least",
             "an unknown status is not a finished one"
         )
     }

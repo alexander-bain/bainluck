@@ -23,6 +23,7 @@ from crew import add_crew_week, add_day_replay
 from daily_picture import (
     DAILY_PICTURE_ENABLED, asset_label, asset_name, gallery, metered_picture,
 )
+from dock import server_dock_from
 from events import add_events
 from journeys import add_journeys
 from signs import add_signs, switched_off, wrong_numbers
@@ -810,6 +811,7 @@ def collect(api, previous=None, cache=None, open_summaries=None):
     master = {
         **master_checks(api, runs, completed, pulls),
         "now_lines_issue": now_lines_issue,
+        "server_dock": server_dock_from(comments),
         "testflight": latest.get("Apps", {}).get("state", "unknown"),
         "successful_runs": [
             {"started_at": run["run_started_at"], "finished_at": run["updated_at"]}

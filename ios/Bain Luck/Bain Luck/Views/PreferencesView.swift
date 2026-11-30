@@ -97,6 +97,7 @@ struct PreferencesView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var interestNameSizeAX: CGFloat = 15
     @ScaledMetric(relativeTo: .caption2) private var capsuleFontSizeAX: CGFloat = 11
     @State private var interestsRowWidth: CGFloat = 0
@@ -524,7 +525,7 @@ struct PreferencesView: View {
             Spacer()
 
             Button(role: .destructive) {
-                withAnimation(.easeInOut(duration: 0.25)) {
+                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
                     viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
                 }
             } label: {
@@ -777,7 +778,7 @@ struct PreferencesView: View {
                 let color = affinityColor[level] ?? .gray
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         viewModel.setAffinity(itemKey, level: level)
                     }
                 } label: {

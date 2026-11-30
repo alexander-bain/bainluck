@@ -1,4 +1,4 @@
-import { builderLanes, factoryEventKinds, factoryMoods, isBuilder, type Change, type ChecksQueue, type CrewHabits, type FactoryData, type FactoryPicture, type FloorEvent } from "./types";
+import { builderLanes, factoryEventKinds, factoryMoods, isBuilder, type Change, type ChecksQueue, type CrewHabits, type FactoryData, type FactoryPicture, type FloorEvent, type ServerDockSignal } from "./types";
 import { pacificDay, recentLaneUpdate, stationNames, stations, transferId } from "./activity";
 
 export const FACTORY_DATA_URL =
@@ -40,6 +40,21 @@ function verifiedChecksQueue(queue?: ChecksQueue): ChecksQueue | undefined {
   }
   const { machines_busy: busy, ...reading } = queue;
   return isCount(busy) ? queue : reading;
+}
+
+function verifiedServerDock(dock: ServerDockSignal | undefined, publishedAt: string) {
+  if (!dock || !Array.isArray(dock.turns)) return;
+  const isRecordedTime = (value: unknown) =>
+    typeof value === "string" && Date.parse(value) <= Date.parse(publishedAt);
+  if (!isRecordedTime(dock.at)) return;
+  if (!dock.turns.every((slot, index) => slot &&
+    Number.isSafeInteger(slot.turn) && slot.turn > (dock.turns[index - 1]?.turn ?? 0) &&
+    Number.isSafeInteger(slot.number) && slot.number > 0 && builderLanes.includes(slot.builder) &&
+    (slot.merging_at === undefined || isRecordedTime(slot.merging_at)) &&
+    (slot.merged_at === undefined || isRecordedTime(slot.merged_at)) &&
+    (slot.merging_at === undefined || slot.merged_at === undefined ||
+      Date.parse(slot.merged_at) >= Date.parse(slot.merging_at)))) return;
+  return dock;
 }
 
 function isEvent(event: FloorEvent) {
@@ -300,12 +315,14 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
   const laneUpdates = verifiedLaneUpdates(payload);
   const pictures = verifiedPictures(payload);
   const {
-    checks_queue: rawQueue, testflight_post: postedBuild, oldest_running_ci_at: oldestCI, ...signals
+    checks_queue: rawQueue, testflight_post: postedBuild, oldest_running_ci_at: oldestCI,
+    server_dock: rawDock, ...signals
   } = payload.signals;
   const oldestRunningCI = oldestCI === null ||
     (typeof oldestCI === "string" && Date.parse(oldestCI) <= Date.parse(payload.generated_at))
     ? oldestCI : undefined;
   const checksQueue = verifiedChecksQueue(rawQueue);
+  const serverDock = verifiedServerDock(rawDock, payload.generated_at);
   const testFlight = postedBuild && Number.isSafeInteger(postedBuild.build) && postedBuild.build > 0 &&
     /^[a-f0-9]{40}$/.test(postedBuild.commit) && Date.parse(postedBuild.at) <= Date.parse(payload.generated_at)
     ? { build: postedBuild.build, at: postedBuild.at, commit: postedBuild.commit } : undefined;
@@ -338,6 +355,7 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
       ...signals,
       ...(oldestRunningCI !== undefined ? { oldest_running_ci_at: oldestRunningCI } : {}),
       ...(checksQueue ? { checks_queue: checksQueue } : {}),
+      ...(serverDock ? { server_dock: serverDock } : {}),
       ...(testFlight ? { testflight_post: testFlight } : {}),
     },
     coverage: payload.coverage,

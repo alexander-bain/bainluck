@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WelcomeView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var currentPage = 0
 
     var body: some View {
@@ -19,7 +20,7 @@ struct WelcomeView: View {
 
             Button {
                 if currentPage < 3 {
-                    withAnimation { currentPage += 1 }
+                    ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { currentPage += 1 }
                 } else {
                     dismiss()
                 }

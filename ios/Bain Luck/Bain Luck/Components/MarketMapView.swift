@@ -87,6 +87,7 @@ struct MarketMapView: View {
     /// card title. Closed is the default: the card draws the lines the game is
     /// poised on (or the result decided) and one tap reaches the rest.
     @State private var expandedLadders: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     /// `-launch_expand_sections` (LaunchRig) starts every ladder open for the
     /// camera, which cannot tap "All N lines". Off for every reader.
     private static let rigOpensLadders = LaunchRig.expandsCollapsedSections()
@@ -1454,7 +1455,7 @@ struct MarketMapView: View {
             // #10830 — the full ladder is one tap away, never a second page.
             if hasMoreLines {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                         if ladderOpen { expandedLadders.remove(title) }
                         else { expandedLadders.insert(title) }
                     }
@@ -1664,6 +1665,7 @@ struct MarketMapView: View {
                         if let result = entry.result {
                             Text(MarketMapRail.totalLadderResultLabel(result))
                                 .foregroundStyle(Self.ladderResultColor(result))
+                                .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
                         } else {
                             // #9392 — `>99%` like the hero, not `100%`.
                             Text(MarketMapRail.rungPercentText(entry.prob))

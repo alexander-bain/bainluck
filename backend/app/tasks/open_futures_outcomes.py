@@ -183,6 +183,114 @@ async def _sync_reopened_markets(session) -> tuple[int, int, float]:
     return len(market_ids), restored, round(time.monotonic() - t0, 3)
 
 
+async def _publish_open_fk_index(
+    session,
+    rc,
+    *,
+    outcome_watermark_cap: int | None = None,
+) -> dict[str, Any]:
+    """Build and publish ``team_futures:open_fk_index:v1`` loudly; never fail main task."""
+    from app.utils.team_futures_shared_cache import (
+        build_open_fk_index,
+        publish_open_fk_index_sync,
+    )
+
+    t0 = time.monotonic()
+    try:
+        snap, counts = await build_open_fk_index(
+            session,
+            outcome_watermark_cap=outcome_watermark_cap,
+        )
+        await session.commit()
+    except Exception as exc:  # noqa: BLE001 — isolated from open_futures_outcomes state
+        elapsed = round(time.monotonic() - t0, 3)
+        logger.exception(
+            "open_fk_index refresh failed during DB build after %.3fs — keeping prior Redis index",
+            elapsed,
+        )
+        try:
+            await session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "status": "error",
+            "error": type(exc).__name__,
+            "open_markets": 0,
+            "team_outcomes": 0,
+            "award_markets": 0,
+            "bytes": 0,
+            "seconds": elapsed,
+        }
+
+    elapsed = round(time.monotonic() - t0, 3)
+    if counts["open_markets"] == 0 or counts["team_outcomes"] == 0:
+        logger.warning(
+            "open_fk_index refresh built nothing (open_markets=%d team_outcomes=%d award_markets=%d seconds=%.3f) — skipping Redis write",
+            counts["open_markets"],
+            counts["team_outcomes"],
+            counts["award_markets"],
+            elapsed,
+        )
+        return {
+            "status": "empty",
+            **counts,
+            "bytes": 0,
+            "seconds": elapsed,
+        }
+
+    try:
+        published, nbytes, reason = publish_open_fk_index_sync(rc, snap)
+    except Exception as exc:  # noqa: BLE001 — isolated from open_futures_outcomes state
+        logger.exception(
+            "open_fk_index Redis publish failed (open_markets=%d team_outcomes=%d award_markets=%d seconds=%.3f)",
+            counts["open_markets"],
+            counts["team_outcomes"],
+            counts["award_markets"],
+            elapsed,
+        )
+        return {
+            "status": "error",
+            "error": type(exc).__name__,
+            **counts,
+            "bytes": 0,
+            "seconds": elapsed,
+        }
+
+    if not published:
+        logger.warning(
+            "open_fk_index Redis write refused: %s (open_markets=%d team_outcomes=%d award_markets=%d seconds=%.3f)",
+            reason,
+            counts["open_markets"],
+            counts["team_outcomes"],
+            counts["award_markets"],
+            elapsed,
+        )
+        return {
+            "status": "refused",
+            "reason": reason,
+            **counts,
+            "bytes": nbytes,
+            "seconds": elapsed,
+        }
+
+    logger.info(
+        "open_fk_index published: open_markets=%d team_markets=%d team_outcomes=%d teams=%d award_markets=%d bytes=%d seconds=%.3f",
+        counts["open_markets"],
+        counts["team_markets"],
+        counts["team_outcomes"],
+        counts["teams"],
+        counts["award_markets"],
+        nbytes,
+        elapsed,
+    )
+    return {
+        "status": "ok",
+        **counts,
+        "bytes": nbytes,
+        "seconds": elapsed,
+    }
+
+
 async def _refresh_open_futures_outcomes(budget_seconds: int = PASS_BUDGET_SECONDS) -> dict[str, Any]:
     """One maintenance pass. Returns a summary with a ``terminal`` (task_verdict)."""
     from app.models.models import FuturesOutcome
@@ -256,25 +364,39 @@ async def _refresh_open_futures_outcomes(budget_seconds: int = PASS_BUDGET_SECON
             )
             await session.commit()
 
-        complete = filled >= SLICES
-        previous_watermark = state.get("watermark")
-        new_state = {
-            "version": OUTCOME_COPY_VERSION,
-            "watermark": watermark,
-            # Readers match ids above this on `futures_outcomes` directly: the
-            # previous pass's watermark, so a row committed late is still seen.
-            "reader_floor": (
-                previous_watermark
-                if isinstance(previous_watermark, int)
-                else watermark
-            ),
-            "pass_at": time.time(),
-            "cycle_complete": complete,
-            "slice_cursor": cursor,
-            "filled_slices": filled,
-            "rows": rows,
-        }
-        rc.setex(STATE_KEY, STALE_AFTER_SECONDS, json.dumps(new_state))
+            complete = filled >= SLICES
+            previous_watermark = state.get("watermark")
+            new_state = {
+                "version": OUTCOME_COPY_VERSION,
+                "watermark": watermark,
+                # Readers match ids above this on `futures_outcomes` directly: the
+                # previous pass's watermark, so a row committed late is still seen.
+                "reader_floor": (
+                    previous_watermark
+                    if isinstance(previous_watermark, int)
+                    else watermark
+                ),
+                "pass_at": time.time(),
+                "cycle_complete": complete,
+                "slice_cursor": cursor,
+                "filled_slices": filled,
+                "rows": rows,
+            }
+            rc.setex(STATE_KEY, STALE_AFTER_SECONDS, json.dumps(new_state))
+            if not complete:
+                summary["open_fk_index"] = {"status": "skipped_filling"}
+            elif time.monotonic() >= deadline:
+                logger.warning(
+                    "open_fk_index skipped: pass reached budget ceiling before index publish"
+                )
+                summary["open_fk_index"] = {"status": "skipped_budget"}
+            else:
+                summary["open_fk_index"] = await _publish_open_fk_index(
+                    session,
+                    rc,
+                    outcome_watermark_cap=new_state["reader_floor"],
+                )
+
         summary.update(
             rows=rows,
             watermark=watermark,

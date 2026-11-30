@@ -414,9 +414,10 @@ struct EventPropsMatrixDetailView: View {
                             layout {
                                 Text(EventPropsMatrixLayout.question(other, stat: stat))
                                 if !typeSize.isAccessibilitySize { Spacer() }
-                                Text(EventPropsMatrixLayout.cellText(other, now: now))
+                                Text(EventPropsMatrixLayout.detailResultText(other, now: now))
                                     .monospacedDigit()
                                     .fontWeight(.semibold)
+                                    .accessibilityLabel(EventPropsMatrixLayout.detailResultAccessibilityLabel(other, now: now))
                             }
                             .accessibilityElement(children: .combine)
                         }
@@ -454,9 +455,10 @@ struct EventPropsMatrixDetailView: View {
                 Text(EventPropsMatrixLayout.question(row, stat: stat))
                     .font(.headline)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(EventPropsMatrixLayout.cellText(row, now: now))
+                    Text(EventPropsMatrixLayout.detailResultText(row, now: now))
                         .font(.largeTitle.monospacedDigit())
                         .fontWeight(.bold)
+                        .accessibilityLabel(EventPropsMatrixLayout.detailResultAccessibilityLabel(row, now: now))
                     if let p = row.current.currentProbability(now: now) {
                         Text(EventPropsMatrixLayout.exactPercent(p))
                             .font(.subheadline.monospacedDigit())

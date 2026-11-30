@@ -28,7 +28,12 @@ from collections.abc import Mapping, Set
 from datetime import datetime, timedelta, timezone
 import re
 
-from app.utils.league_classification import is_power_4_team
+from app.utils.size_score import (
+    game_size_signals_from_feed_item,
+    how_big_is_this,
+    league_baseline_size_score,
+    size_band_from_score,
+)
 from app.utils.sports_first_page_rails import client_deletes_finished_card
 
 #: Upcoming games starting within this window belong to Block 2 ("Starting within 6 hours").
@@ -222,68 +227,16 @@ def _item_score(item: Mapping[str, object]) -> float:
     return 0.0
 
 
-_TOP_PRO_SPORT_KEYS: frozenset[str] = frozenset(
-    {
-        "americanfootball_nfl",
-        "basketball_nba",
-    }
-)
-
-_HIGH_PRO_SPORT_KEYS: frozenset[str] = frozenset(
-    {
-        "baseball_mlb",
-        "icehockey_nhl",
-        "basketball_wnba",
-        "mma_mixed_martial_arts",
-        "mma_ufc",
-        "soccer_epl",
-        "soccer_uefa_champs_league",
-        "soccer_fifa_world_cup",
-        "tennis_us_open",
-        "tennis_french_open",
-        "tennis_wimbledon",
-        "tennis_australian_open",
-        "tennis_aus_open",
-        "tennis_atp_aus_open_singles",
-        "tennis_wta_aus_open_singles",
-        "golf_pga",
-        "golf_masters",
-        "golf_masters_tournament_winner",
-        "golf_pga_championship",
-        "golf_pga_championship_winner",
-        "golf_us_open",
-        "golf_us_open_winner",
-        "golf_open",
-        "golf_the_open_championship_winner",
-    }
-)
-
-_COLLEGE_SPORT_KEYS: frozenset[str] = frozenset(
-    {
-        "americanfootball_ncaaf",
-        "basketball_ncaab",
-        "basketball_wncaab",
-    }
-)
-
-
-def size_band_from_score(score: float) -> int:
-    """Quantize a 0..100 entity-size score (#11937) into 10-point size bands."""
-    clamped = min(99.9, max(0.0, float(score)))
-    return int(clamped // 10)
-
-
 def _live_game_size_band(
     data: Mapping[str, object] | None,
     *,
     game_size_scores: Mapping[int, float] | None = None,
 ) -> int:
-    """Return the coarse size band for a live game under Ruling 481: A.
+    """Return the unified 1..5 size band for a live game under Rulings 481: A & #11937.
 
-    Uses the caller-supplied #11937 size score when available, otherwise falls back
-    to deterministic league/conference tiers so major pro leagues (NFL/NBA ->
-    MLB/NHL/EPL/UCL/Slams/Majors -> top international/Power-4 college/ATP/WTA)
-    strictly outrank small-college and minor leagues among live games.
+    Every path goes through :func:`size_band_from_score` on the same ``0..100``
+    scale: supplied stored-DB scores first, stored card signals when attached,
+    otherwise :func:`league_baseline_size_score`.
     """
     if not isinstance(data, Mapping):
         return 1
@@ -296,20 +249,16 @@ def _live_game_size_band(
     ):
         return size_band_from_score(game_size_scores[eid])
 
-    key = str(data.get("sport") or "").strip().lower()
-    if key in _TOP_PRO_SPORT_KEYS:
-        return 5
-    if key in _HIGH_PRO_SPORT_KEYS:
-        return 4
-    if key in _COLLEGE_SPORT_KEYS:
-        home = str(data.get("home_team") or "")
-        away = str(data.get("away_team") or "")
-        if is_power_4_team(home) or is_power_4_team(away):
-            return 3
-        return 2
-    if is_sports_all_major_league(key, event_data=data):
-        return 3
-    return 1
+    signals, has_stored_signals = game_size_signals_from_feed_item(data)
+    if has_stored_signals:
+        return size_band_from_score(how_big_is_this(signals, kind="game"))
+
+    key = str(data.get("sport") or "").strip().lower() or None
+    home = str(data.get("home_team") or "") or None
+    away = str(data.get("away_team") or "") or None
+    return size_band_from_score(
+        league_baseline_size_score(key, home_team=home, away_team=away)
+    )
 
 
 def _live_sort_key(
