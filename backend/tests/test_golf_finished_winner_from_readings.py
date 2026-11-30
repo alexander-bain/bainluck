@@ -1191,3 +1191,52 @@ async def test_e2e_stored_winner_post_end_loss_and_two_stored_winners_trigger_re
     )
     assert payload_6["tournament"].get("champion") is None
     assert not any(g.get("is_winner") is True for g in payload_6["golfers"])
+
+
+def test_resolve_finished_winner_window_b12_b13_b14_boundaries():
+    """#14004 follow-ups: pin B12 (21-day cross-season boundary), B13 (schedule end only when earlier), and B14 (3-day fallback)."""
+    from app.utils.golf_finished_winner import resolve_finished_winner_end_cap
+
+    commence = datetime(2026, 4, 9, 0, 0, tzinfo=timezone.utc)
+
+    # B12: 21-day boundary on |sched_end - mkt_end| when sched_end < mkt_end.
+    mkt_late = SimpleNamespace(
+        commence_time=commence,
+        resolution_date=datetime(2026, 4, 30, 0, 0, tzinfo=timezone.utc),
+    )
+    # Exactly 21 days earlier -> schedule tightens to Apr 9 + 77h = Apr 12 05:00Z.
+    _s21, e21 = resolve_finished_winner_window(
+        mkt_late, start_date="2026-04-06", end_date="2026-04-09"
+    )
+    assert e21 == datetime(2026, 4, 12, 5, 0, tzinfo=timezone.utc)
+    # 22 days earlier -> cross-season guard ignores schedule, keeps Apr 30 + 77h = May 3 05:00Z.
+    mkt_22 = SimpleNamespace(
+        commence_time=commence,
+        resolution_date=datetime(2026, 5, 1, 0, 0, tzinfo=timezone.utc),
+    )
+    _s22, e22 = resolve_finished_winner_window(
+        mkt_22, start_date="2026-04-06", end_date="2026-04-09"
+    )
+    assert e22 == datetime(2026, 5, 4, 5, 0, tzinfo=timezone.utc)
+
+    # B13: schedule end within 21d but LATER than market resolution_date must NOT widen.
+    mkt_early = SimpleNamespace(
+        commence_time=commence,
+        resolution_date=datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    _s_later, e_later = resolve_finished_winner_window(
+        mkt_early, start_date="2026-04-09", end_date="2026-04-14"
+    )
+    assert e_later == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+
+    # B14: no market resolution_date and no usable schedule end -> 3-day fallback from commence_time.
+    mkt_no_res = SimpleNamespace(commence_time=commence, resolution_date=None)
+    s_fb, e_fb = resolve_finished_winner_window(mkt_no_res)
+    assert s_fb == commence
+    assert e_fb == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    cap_fb, day_fb = resolve_finished_winner_end_cap(
+        mkt_no_res, start_date="2026-04-09", end_date="2027-04-11"
+    )
+    assert cap_fb == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    assert day_fb == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
