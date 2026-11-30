@@ -26324,6 +26324,61 @@ def _venue_typed_hit(outcome) -> Optional[bool]:
     return None
 
 
+def _resolve_prop_box_actual(ctx, market, outcome) -> tuple[Optional[float], Optional[list]]:
+    """Resolve the ESPN box-score statistic total and stat keys for one prop row.
+
+    Shared by ``_grade_settled_prop`` and finished one-step ladder thinning so
+    box-score player/stat resolution never drifts between the two callers.
+    Returns ``(None, None)`` whenever ``ctx`` is absent, a live-capture box, or
+    unresolvable.
+    """
+    if ctx is None or ctx.get("live_capture"):
+        return None, None
+    normalize = ctx["normalize"]
+    norm_box = ctx["norm_box"]
+
+    def _name_candidates() -> list:
+        cands = []
+        oname = getattr(outcome, "name", None) or ""
+        colon = oname.find(":")
+        if colon > 0:
+            cands.append(oname[:colon].strip())
+        elif oname.strip() and oname.strip().lower() not in _NON_PLAYER_OUTCOME_NAMES:
+            # A bare outcome name can BE the player, but "Over"/"Under"/"Yes"/
+            # "No" never are — looking those up is what silently missed.
+            cands.append(oname.strip())
+        mname = getattr(market, "name", None) or ""
+        mcolon = mname.find(":")
+        if mcolon > 0:
+            cands.append(mname[:mcolon].strip())
+        return [c for c in cands if c]
+
+    player_stats = None
+    for player_name in _name_candidates():
+        player_stats = norm_box.get(normalize(player_name))
+        # Flipped "Last, First" fallback (mirrors the authoritative resolver).
+        if player_stats is None and "," in player_name:
+            parts = player_name.split(",", 1)
+            player_stats = norm_box.get(normalize(f"{parts[1].strip()} {parts[0].strip()}"))
+        if isinstance(player_stats, dict):
+            break
+    if not isinstance(player_stats, dict):
+        return None, None
+    stat_keys = _prop_stat_keys(market, ctx, player_stats)
+    if not stat_keys:
+        return None, None
+    total = ctx["sum_stats"](player_stats, stat_keys)
+    if total is None:
+        return None, None
+    return total, stat_keys
+
+
+def _resolve_prop_actual(ctx, market, outcome) -> Optional[float]:
+    """Resolve only the scalar ESPN box-score value for a prop row."""
+    total, _ = _resolve_prop_box_actual(ctx, market, outcome)
+    return total
+
+
 def _grade_settled_prop(event_finished, ctx, market, outcome, threshold, is_under) -> dict:
     """Compute {actual, hit, is_winner, resolution_source} for a settled prop.
 
@@ -26398,45 +26453,7 @@ def _grade_settled_prop(event_finished, ctx, market, outcome, threshold, is_unde
     # "Resolved · grading unavailable" while the box score held the answer.
     # Candidates are tried in order and the OUTCOME still wins, so no prop that
     # grades today can change: this is strictly a fallback.
-    normalize = ctx["normalize"]
-    norm_box = ctx["norm_box"]
-
-    def _name_candidates() -> list:
-        cands = []
-        oname = getattr(outcome, "name", None) or ""
-        colon = oname.find(":")
-        if colon > 0:
-            cands.append(oname[:colon].strip())
-        elif oname.strip() and oname.strip().lower() not in _NON_PLAYER_OUTCOME_NAMES:
-            # A bare outcome name can BE the player, but "Over"/"Under"/"Yes"/
-            # "No" never are — looking those up is what silently missed.
-            cands.append(oname.strip())
-        mname = getattr(market, "name", None) or ""
-        mcolon = mname.find(":")
-        if mcolon > 0:
-            cands.append(mname[:mcolon].strip())
-        return [c for c in cands if c]
-
-    player_stats = None
-    for player_name in _name_candidates():
-        player_stats = norm_box.get(normalize(player_name))
-        # Flipped "Last, First" fallback (mirrors the authoritative resolver).
-        if player_stats is None and "," in player_name:
-            parts = player_name.split(",", 1)
-            player_stats = norm_box.get(normalize(f"{parts[1].strip()} {parts[0].strip()}"))
-        if isinstance(player_stats, dict):
-            break
-    if not isinstance(player_stats, dict):
-        return _finish(result)
-    stat_keys = _prop_stat_keys(market, ctx, player_stats)
-    if not stat_keys:
-        return _finish(result)
-    # #1728: `found = any leg resolved` published a PARTIAL sum as a confident
-    # actual — a "Hits + Runs + RBIs" prop whose rbis leg was missing rendered
-    # the hits+runs subtotal and a red MISS off it. A composite grades only
-    # when every leg resolves; otherwise `result` is returned untouched, so
-    # `actual`/`hit` stay None and the client renders the withheld state.
-    total = ctx["sum_stats"](player_stats, stat_keys)
+    total, stat_keys = _resolve_prop_box_actual(ctx, market, outcome)
     if total is None:
         return _finish(result)
     result["actual"] = total
@@ -28703,6 +28720,44 @@ async def _build_game_markets(
         for market_id, outs in outcomes_by_market.items()
         if any(o.is_winner is True for o in outs)
     }
+
+    # #14022 / Ruling 487: A — on finished games only, thin one-step player-prop
+    # ladders in assembly BEFORE building or grading individual rungs. Live and
+    # upcoming games keep every step untouched.
+    if event_is_finished and outcomes_by_market:
+        from app.utils.finished_ladder_thinning import thin_finished_one_step_prop_outcomes
+        from app.utils.game_prop_sources import _PROTECTED_SERIES
+
+        def _is_protected_prop_market(mkt) -> bool:
+            ticker = getattr(mkt, "external_id", "") or ""
+            return (
+                getattr(mkt, "source", None) == "kalshi"
+                and ticker.split("-", 1)[0] in _PROTECTED_SERIES
+            )
+
+        outcomes_by_market = thin_finished_one_step_prop_outcomes(
+            markets,
+            outcomes_by_market,
+            classify_market=_classify_game_market,
+            is_team_stat_market=_is_team_stat_market,
+            is_team_stat_line=_is_team_stat_line,
+            player_prop_re=_PLAYER_PROP_RE,
+            player_outcome_re=_PLAYER_OUTCOME_RE,
+            is_scoring_race_market=_is_scoring_race_market,
+            is_kalshi_game_winner_series=_is_kalshi_game_winner_series,
+            is_extra_innings_market=_is_extra_innings_market,
+            leg_names_its_own_subject=_leg_names_its_own_subject,
+            placeholder_team_re=_PLACEHOLDER_TEAM_RE,
+            extract_threshold=_extract_threshold,
+            prop_player_and_stat=_prop_player_and_stat,
+            prop_side=_prop_side,
+            resolve_actual=lambda m, o: _resolve_prop_actual(_prop_ctx, m, o),
+            authority_tier=authority_tier,
+            is_protected_market=_is_protected_prop_market,
+            is_empty_book_midpoint=is_empty_book_midpoint,
+            leg_price_refuted_by_its_book=_leg_price_refuted_by_its_book,
+            has_no_real_price=has_no_real_price,
+        )
 
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
