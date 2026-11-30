@@ -542,7 +542,7 @@ def test_sealed_scorecard_reports_every_card_and_family_deduped_numbers():
             }
         )
 
-    res = score_cu_eval_run(answers, preds, as_of="2026-12-01", dataset="sealed")
+    res = score_cu_eval_run(answers, preds, as_of="2026-06-15", dataset="sealed")
 
     # 1) Every card: 26 wrong out of 300 -> 274/300 right.
     every = res["every_card"]
