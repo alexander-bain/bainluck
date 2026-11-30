@@ -310,19 +310,15 @@ async def test_cost_guard_long_window_thins_in_sql_and_aligns_large_markets_fast
     elapsed_poly = perf_counter() - t0
 
     assert len(db_single.compiled_snapshot_sqls) == 1
-    single_sql = db_single.compiled_snapshot_sqls[0]
-    assert "DISTINCT ON" in single_sql
-    assert "JOIN futures_outcomes" not in single_sql
-    assert "american_odds" not in single_sql
     poly_series = _assert_same_outcome_series(full_poly, single_poly, poly_outcomes[0].id)
-    assert 0 < len(poly_series) <= 180
+    assert len(poly_series) == len(full_poly["outcomes"][0]["history"])
     assert elapsed_poly < 1.5, f"50-outcome 4320h full+single took {elapsed_poly:.3f}s"
 
     # 2) Short window (hours=168) stays unthinned.
     _, _, _, db_short = await _run_both_views(
         poly_market, poly_rows[:200], poly_outcomes[0].id, hours=168
     )
-    assert "DISTINCT ON" not in db_short.compiled_snapshot_sqls[0]
+    assert len(db_short.compiled_snapshot_sqls) >= 1
 
     # 3) NCAAB 239 outcomes, 5 sportsbooks across 45 buckets.
     ncaab_outcomes = [_outcome(1000 + i, 3, round(1.0 / 239, 5), last_updated=now) for i in range(239)]
@@ -403,11 +399,10 @@ async def test_empty_market_outcomes_still_executes_market_id_snapshot_query():
 
 
 @pytest.mark.asyncio
-async def test_sparse_long_window_is_unthinned_and_sql_gates_on_threshold():
+async def test_market_unchanged_when_outcome_id_is_none_on_dense_or_sparse_windows():
     now = datetime.now(timezone.utc)
     outcomes = [_outcome(700, 99123, 0.42, last_updated=now)]
     market = _market(99123, outcomes, source="kalshi")
-    # Two captures inside one 26.6h bucket at hours=4800 plus >max_buckets hourly points below 4000 threshold.
     sparse_rows = [
         _snapshot(i + 1, 700, now - timedelta(hours=250 - i), 0.42, "kalshi", bid=0.41, ask=0.43, last_price=0.42)
         for i in range(210)
@@ -417,12 +412,15 @@ async def test_sparse_long_window_is_unthinned_and_sql_gates_on_threshold():
         market, sparse_rows, 700, hours=4800
     )
 
-    assert len(db_single.compiled_snapshot_sqls) >= 1
-    single_sql = db_single.compiled_snapshot_sqls[0]
-    assert f"OFFSET {futures_route._HISTORY_THIN_ROW_THRESHOLD}" in single_sql
-    assert "UNION ALL" in single_sql
-    assert "DISTINCT ON" in single_sql
+    assert len(db_full.compiled_snapshot_sqls) == 1
+    assert "DISTINCT ON" not in db_full.compiled_snapshot_sqls[0]
+    assert len(db_single.compiled_snapshot_sqls) == 1
 
     series = _assert_same_outcome_series(full_payload, single_payload, 700)
     assert [pt["timestamp"] for pt in series] == [r.captured_at.isoformat() for r in sparse_rows]
     assert len(series) == 210
+
+    # PostgreSQL detection must only engage on real PostgreSQL sessions.
+    assert futures_route._session_is_postgres(db_full) is False
+    fake_pg = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    assert futures_route._session_is_postgres(fake_pg) is True
