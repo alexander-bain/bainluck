@@ -49,7 +49,6 @@ import {
 } from "@/lib/propFamily";
 import {
   formatGradedLabel,
-  propResultLabel,
   propVerdictMark,
   SETTLED_NO_GRADE_LABEL,
 } from "@/lib/propGrade";
