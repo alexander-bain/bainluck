@@ -14,7 +14,26 @@ struct DistributionCardView: View {
     /// #6343 — the price-age reveal, open or closed. See `PriceAgeMarkView`.
     @State private var revealedPriceAge: String?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+
+    @ScaledMetric(relativeTo: .caption2) private var categorySize12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var badgeSize12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var arrowSize12312: CGFloat = 7
+    @ScaledMetric(relativeTo: .caption) private var metaSize12312: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption) private var rowMetaSize12312: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption) private var rankWidth12312: CGFloat = 20
+    @ScaledMetric(relativeTo: .subheadline) private var titleSize12312: CGFloat = 15
+    @ScaledMetric(relativeTo: .subheadline) private var rowLabelSize12312: CGFloat = 13
+    @ScaledMetric(relativeTo: .subheadline) private var pctWidth12312: CGFloat = 40
+
+    init(data: FeedFuturesData, navigationPath: Binding<NavigationPath>, onOpen: (() -> Void)? = nil) {
+        self.data = data
+        self._navigationPath = navigationPath
+        self.onOpen = onOpen
+    }
+
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var primaryInk: Color {
         colorScheme == .dark ? Color.primary : DS.textPrimary
@@ -79,24 +98,42 @@ struct DistributionCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Chrome: category + resolves
-            HStack {
-                Text(categoryLabel)
-                    .font(.system(size: 10, weight: .heavy))
-                    .tracking(0.5)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let resolvesText {
-                    Text(resolvesText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+            Group {
+                if isAX {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(categoryLabel)
+                            .font(.system(size: categorySize12312, weight: .heavy))
+                            .tracking(0.5)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let resolvesText {
+                            Text(resolvesText)
+                                .font(.system(size: metaSize12312))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    HStack {
+                        Text(categoryLabel)
+                            .font(.system(size: categorySize12312, weight: .heavy))
+                            .tracking(0.5)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if let resolvesText {
+                            Text(resolvesText)
+                                .font(.system(size: metaSize12312))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .padding(.bottom, 3)
 
             // Market name
             Text(data.name)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(3)
+                .font(.system(size: titleSize12312, weight: .semibold))
+                .lineLimit(isAX ? nil : 3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 14)
 
@@ -108,24 +145,38 @@ struct DistributionCardView: View {
 
                 // "Show more" row
                 if remainingCount > 0 {
-                    HStack(spacing: 0) {
+                    HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: isAX ? 6 : 0) {
                         if showsRanks {
                             Text("\(shownOutcomes.count + 1)")
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(DS.textMuted)
-                                .frame(width: 20, alignment: .leading)
+                                .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
+                                .fixedSize(horizontal: isAX, vertical: false)
                         }
 
-                        Text("Field and remaining outcomes")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(DS.textMuted)
-                            .lineLimit(1)
+                        if isAX {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Field and remaining outcomes")
+                                    .font(.system(size: rowMetaSize12312, weight: .medium))
+                                    .foregroundStyle(DS.textMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("+\(remainingCount)")
+                                    .font(.system(size: rowMetaSize12312, weight: .semibold))
+                                    .foregroundStyle(DS.textMuted)
+                            }
+                            Spacer(minLength: 0)
+                        } else {
+                            Text("Field and remaining outcomes")
+                                .font(.system(size: rowMetaSize12312, weight: .medium))
+                                .foregroundStyle(DS.textMuted)
+                                .lineLimit(1)
 
-                        Spacer()
+                            Spacer()
 
-                        Text("+\(remainingCount)")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(DS.textMuted)
+                            Text("+\(remainingCount)")
+                                .font(.system(size: rowMetaSize12312, weight: .semibold))
+                                .foregroundStyle(DS.textMuted)
+                        }
                     }
                     .padding(.vertical, 8)
                 }
@@ -135,45 +186,80 @@ struct DistributionCardView: View {
             Divider()
                 .padding(.top, 10)
 
-            HStack(spacing: 6) {
-                Text("Distribution")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DS.textMuted)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(DS.trackBg, in: Capsule())
-                Spacer()
-                // #490: confidence signal (1-3 bars) — renders nothing when absent.
-                SignalBarsView(tier: data.confidenceTier)
-                // #6343 — the same mark the hero futures card draws, on the same
-                // rule (`discoverPriceAgeMark`). Four card views render a futures
-                // card and wiring only one would leave the mark on the MINORITY of
-                // the feed: in the read this shipped against, 11 of 16 datable
-                // cards were `outcome_distribution` and the 60.2h PGA ladder — one
-                // of the two genuinely stale specimens — was one of them.
-                if let mark = data.discoverPriceAgeMark(
-                    onReveal: { revealedPriceAge = revealedPriceAge == $0 ? nil : $0 }
-                ) {
-                    mark
-                }
-                // #4351: named, or not drawn — was `src.uppercased()`, which is
-                // how this card printed `ODDS_API`. Card faces omit Kalshi/Polymarket,
-                // and omit `"2 sources"` once `ⓘ` source marks draw on the numbers (#11920).
-                if !data.hasDrawableSourceMark,
-                   let src = SourceLabels.cardFaceLabel(
-                    for: data.source,
-                    sources: data.sources,
-                    sourceCount: data.sourceCount
-                ) {
-                    Text(src)
-                        .font(.system(size: 9, weight: .heavy))
-                        .foregroundStyle(.blue)
+            if isAX {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Distribution")
+                        .font(.system(size: min(metaSize12312, 24), weight: .semibold))
+                        .foregroundStyle(DS.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color.blue.opacity(0.10), in: Capsule())
+                        .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 8))
+                    HStack(spacing: 6) {
+                        SignalBarsView(tier: data.confidenceTier)
+                        if let mark = data.discoverPriceAgeMark(
+                            onReveal: { revealedPriceAge = revealedPriceAge == $0 ? nil : $0 }
+                        ) {
+                            mark
+                        }
+                        if !data.hasDrawableSourceMark,
+                           let src = SourceLabels.cardFaceLabel(
+                            for: data.source,
+                            sources: data.sources,
+                            sourceCount: data.sourceCount
+                        ) {
+                            Text(src)
+                                .font(.system(size: min(badgeSize12312, 22), weight: .heavy))
+                                .foregroundStyle(.blue)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
                 }
+                .padding(.top, 12)
+            } else {
+                HStack(spacing: 6) {
+                    Text("Distribution")
+                        .font(.system(size: metaSize12312, weight: .semibold))
+                        .foregroundStyle(DS.textMuted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(DS.trackBg, in: Capsule())
+                    Spacer()
+                    // #490: confidence signal (1-3 bars) — renders nothing when absent.
+                    SignalBarsView(tier: data.confidenceTier)
+                    // #6343 — the same mark the hero futures card draws, on the same
+                    // rule (`discoverPriceAgeMark`). Four card views render a futures
+                    // card and wiring only one would leave the mark on the MINORITY of
+                    // the feed: in the read this shipped against, 11 of 16 datable
+                    // cards were `outcome_distribution` and the 60.2h PGA ladder — one
+                    // of the two genuinely stale specimens — was one of them.
+                    if let mark = data.discoverPriceAgeMark(
+                        onReveal: { revealedPriceAge = revealedPriceAge == $0 ? nil : $0 }
+                    ) {
+                        mark
+                    }
+                    // #4351: named, or not drawn — was `src.uppercased()`, which is
+                    // how this card printed `ODDS_API`. Card faces omit Kalshi/Polymarket,
+                    // and omit `"2 sources"` once `ⓘ` source marks draw on the numbers (#11920).
+                    if !data.hasDrawableSourceMark,
+                       let src = SourceLabels.cardFaceLabel(
+                        for: data.source,
+                        sources: data.sources,
+                        sourceCount: data.sourceCount
+                    ) {
+                        Text(src)
+                            .font(.system(size: badgeSize12312, weight: .heavy))
+                            .foregroundStyle(.blue)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.blue.opacity(0.10), in: Capsule())
+                    }
+                }
+                .padding(.top, 12)
             }
-            .padding(.top, 12)
 
             // #6343 — the tap reveal, inline under the footer for the reason
             // `LiquidityMarkView` gives: a popover on a phone covers the number
@@ -214,64 +300,111 @@ struct DistributionCardView: View {
     ) -> some View {
         let probability = outcome.probability ?? 0
         let barWidth = max(5, probability / maxProbability * 100)
+        let pctLabel = probability > 0 ? formatProbability(probability, renderedPercent: outcome.renderedPercent) : absentProbabilityMarker
 
-        HStack(spacing: 8) {
+        HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: 8) {
             // Rank number
             if showsRanks {
                 Text("\(rank)")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
                     .foregroundStyle(mutedInk)
-                    .frame(width: 20, alignment: .leading)
+                    .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
+                    .fixedSize(horizontal: isAX, vertical: false)
             }
 
-            // Name + bar
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
+            if isAX {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(outcome.label)
-                        .font(.system(size: 13, weight: isLeader ? .bold : .semibold))
+                        .font(.system(size: rowLabelSize12312, weight: isLeader ? .bold : .semibold))
                         .foregroundStyle(primaryInk)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    if let movement = outcome.movement, abs(movement) >= 0.01 {
-                        movementBadge(movement)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(pctLabel)
+                            .font(.system(size: rowLabelSize12312, weight: .bold, design: .monospaced))
+                            .foregroundStyle(primaryInk)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityLabel(spokenProbabilityText(pctLabel))
+
+                        if shownOutcomes.contains(where: { $0.sourceMark?.draws == true }),
+                           let srcMark = SourceMarkButton(
+                            outcome.sourceMark,
+                            number: outcome.sourceMark?.state == .settled ? nil : outcome.probability,
+                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : outcome.renderedPercent,
+                            subject: outcome.label,
+                            numberSize: rowLabelSize12312,
+                            compactRow: true
+                           ) {
+                            srcMark.buttonStyle(.borderless)
+                        }
+
+                        if let movement = outcome.movement, abs(movement) >= 0.01 {
+                            movementBadge(movement)
+                        }
                     }
+
+                    // Probability bar
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 999)
+                                .fill(trackInk)
+                            RoundedRectangle(cornerRadius: 999)
+                                .fill(isLeader ? DS.emerald : mutedInk.opacity(0.45))
+                                .frame(width: max(2, geo.size.width * barWidth / 100))
+                        }
+                    }
+                    .frame(height: 6)
+                    .accessibilityHidden(true)
+                }
+            } else {
+                // Name + bar
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(outcome.label)
+                            .font(.system(size: rowLabelSize12312, weight: isLeader ? .bold : .semibold))
+                            .foregroundStyle(primaryInk)
+                            .lineLimit(1)
+
+                        if let movement = outcome.movement, abs(movement) >= 0.01 {
+                            movementBadge(movement)
+                        }
+                    }
+
+                    // Probability bar
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 999)
+                                .fill(trackInk)
+                            RoundedRectangle(cornerRadius: 999)
+                                .fill(isLeader ? DS.emerald : mutedInk.opacity(0.45))
+                                .frame(width: max(2, geo.size.width * barWidth / 100))
+                        }
+                    }
+                    .frame(height: 6)
+                    .accessibilityHidden(true)
                 }
 
-                // Probability bar
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 999)
-                            .fill(trackInk)
-                        RoundedRectangle(cornerRadius: 999)
-                            .fill(isLeader ? DS.emerald : mutedInk.opacity(0.45))
-                            .frame(width: max(2, geo.size.width * barWidth / 100))
-                    }
-                }
-                .frame(height: 6)
-                .accessibilityHidden(true)
-            }
+                // Percentage + optional served source mark (#12887)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(pctLabel)
+                        .font(.system(size: rowLabelSize12312, weight: .bold, design: .monospaced))
+                        .foregroundStyle(primaryInk)
+                        .frame(width: isAX ? pctWidth12312 : 40, alignment: .trailing)
+                        .accessibilityLabel(spokenProbabilityText(pctLabel))
 
-            // Percentage + optional served source mark (#12887)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                let pctLabel = probability > 0 ? formatProbability(probability, renderedPercent: outcome.renderedPercent) : absentProbabilityMarker
-                Text(pctLabel)
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .foregroundStyle(primaryInk)
-                    .frame(width: 40, alignment: .trailing)
-                    .accessibilityLabel(spokenProbabilityText(pctLabel))
-
-                if shownOutcomes.contains(where: { $0.sourceMark?.draws == true }) {
-                    if let srcMark = SourceMarkButton(
-                        outcome.sourceMark,
-                        number: outcome.sourceMark?.state == .settled ? nil : outcome.probability,
-                        renderedPercent: outcome.sourceMark?.state == .settled ? nil : outcome.renderedPercent,
-                        subject: outcome.label,
-                        numberSize: 13,
-                        compactRow: true
-                    ) {
-                        srcMark.buttonStyle(.borderless)
-                    } else {
-                        Color.clear.frame(width: 22, height: 1)
+                    if shownOutcomes.contains(where: { $0.sourceMark?.draws == true }) {
+                        if let srcMark = SourceMarkButton(
+                            outcome.sourceMark,
+                            number: outcome.sourceMark?.state == .settled ? nil : outcome.probability,
+                            renderedPercent: outcome.sourceMark?.state == .settled ? nil : outcome.renderedPercent,
+                            subject: outcome.label,
+                            numberSize: rowLabelSize12312,
+                            compactRow: true
+                        ) {
+                            srcMark.buttonStyle(.borderless)
+                        } else {
+                            Color.clear.frame(width: 22, height: 1)
+                        }
                     }
                 }
             }
@@ -287,14 +420,14 @@ struct DistributionCardView: View {
         let color = movement > 0 ? DS.kalshiGreen : DS.danger
         HStack(spacing: 2) {
             Image(systemName: movement > 0 ? "arrow.up.right" : "arrow.down.right")
-                .font(.system(size: 7, weight: .bold))
+                .font(.system(size: arrowSize12312, weight: .bold))
             Text(String(format: "%.1f", points))
-                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .font(.system(size: badgeSize12312, weight: .semibold, design: .monospaced))
         }
         .foregroundStyle(color)
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
-        .background(color.opacity(0.08), in: Capsule())
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: isAX ? 6 : 999))
     }
 }
 

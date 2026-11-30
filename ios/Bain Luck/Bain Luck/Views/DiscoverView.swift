@@ -4842,6 +4842,15 @@ struct NativeGuessCard: View {
     @State private var displayPct: Int = 0
     @State private var showShare = false
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .caption2) private var headerSize12312: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption) private var statusColumnWidth12312: CGFloat = 42
+    @ScaledMetric(relativeTo: .largeTitle) private var thresholdNumeralSize12312: CGFloat = 46
+    @ScaledMetric(relativeTo: .largeTitle) private var resultNumeralSize12312: CGFloat = 52
+
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     init(
         data: FeedFuturesData,
@@ -4941,20 +4950,29 @@ struct NativeGuessCard: View {
     }
 
     private func guessHeader(category: String?) -> some View {
-        HStack {
+        let layout = isAX
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return layout {
             Label("What's the probability?", systemImage: "target")
-                .font(.system(size: 11, weight: .heavy))
-                .tracking(0.8)
+                .font(.system(size: min(headerSize12312, 24), weight: .heavy))
+                .tracking(isAX ? 0 : 0.8)
                 .foregroundStyle(.orange)
                 .textCase(.uppercase)
-            Spacer()
+                .fixedSize(horizontal: false, vertical: true)
+            if !isAX {
+                Spacer()
+            }
             if let category {
                 Text(category.uppercased())
-                    .font(.system(size: 9, weight: .heavy))
+                    .font(.system(size: labelSize12312, weight: .heavy))
                     .foregroundStyle(DS.textSecondaryReadable)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color.secondary.opacity(0.10), in: Capsule())
+                    .background(
+                        Color.secondary.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: isAX ? 8 : 999)
+                    )
             }
         }
     }
@@ -4966,14 +4984,14 @@ struct NativeGuessCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(data.name)
                     .font(.headline.weight(.bold))
-                    .lineLimit(4)
+                    .lineLimit(isAX ? nil : 4)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let leader = data.topOutcomes?.first {
                     Text(leader.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(3)
+                        .lineLimit(isAX ? nil : 3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -4987,15 +5005,16 @@ struct NativeGuessCard: View {
             Text(content.questionPrompt)
                 .font(.caption)
                 .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(threshold)%")
-                    .font(.system(size: 46, weight: .black, design: .rounded).monospacedDigit())
+                    .font(.system(size: thresholdNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
                     .foregroundStyle(content.thresholdColor)
                 if let subject = content.questionSubject {
                     Text(subject)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(4)
+                        .lineLimit(isAX ? nil : 4)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -5006,7 +5025,10 @@ struct NativeGuessCard: View {
     }
 
     private func guessButtons() -> some View {
-        HStack(spacing: 12) {
+        let layout = isAX
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             guessButton(label: "Higher", systemImage: "arrow.up", color: .green) {
                 submitGuess("higher")
             }
@@ -5028,7 +5050,10 @@ struct NativeGuessCard: View {
         // #3430 — two chips, one matchup: resolve the labels together.
         let sides = NativeGuessCardContent.pair(event)
 
-        return HStack(spacing: 10) {
+        let layout = isAX
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             // #2977: the same ladder the Sports row climbs — `event.sport` whole,
             // never a truncated key, or the flag rung stops seeing the World Cup.
             teamBadge(
@@ -5039,7 +5064,7 @@ struct NativeGuessCard: View {
 
             VStack(spacing: 4) {
                 Text(event.status == "live" ? (event.espn?.period ?? "LIVE") : (EventState.isFinished(event.status) ? "FINAL" : "VS"))
-                    .font(.system(size: 9, weight: .heavy))
+                    .font(.system(size: labelSize12312, weight: .heavy))
                     .foregroundStyle(event.status == "live" ? .red : .secondary)
                 if let a = event.awayScore, let h = event.homeScore,
                    (event.status == "live" || EventState.isFinished(event.status)) {
@@ -5047,7 +5072,7 @@ struct NativeGuessCard: View {
                         .font(.caption.weight(.black).monospacedDigit())
                 }
             }
-            .frame(width: 42)
+            .frame(width: isAX ? nil : 42, alignment: isAX ? .leading : .center)
 
             teamBadge(
                 label: sides.home,
@@ -5058,35 +5083,52 @@ struct NativeGuessCard: View {
     }
 
     private func teamBadge(label: String, slot: TeamAvatarSlot, color: Color) -> some View {
-        VStack(spacing: 6) {
-            switch slot {
-            case let .image(url, isPhotograph):
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        // Crest fits; headshot fills and is cropped square — see
-                        // `ParticipantAvatar.isPhotograph`.
-                        img.resizable()
-                            .aspectRatio(contentMode: isPhotograph ? .fill : .fit)
-                            .frame(width: 36, height: 36)
-                            .clipShape(RoundedRectangle(cornerRadius: isPhotograph ? 9 : 0, style: .continuous))
-                    } else if phase.error != nil {
-                        // `placeholder:` was the failure state too, so a dead url
-                        // drew a 36pt hole rather than the team's colour (#2977).
-                        RoundedRectangle(cornerRadius: 9).fill(color).frame(width: 36, height: 36)
-                    } else {
-                        Color.clear.frame(width: 36, height: 36)
-                    }
+        Group {
+            if isAX {
+                HStack(spacing: 10) {
+                    teamAvatarView(slot: slot, color: color)
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            case .tile:
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(color)
-                    .frame(width: 36, height: 36)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(spacing: 6) {
+                    teamAvatarView(slot: slot, color: color)
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
             }
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func teamAvatarView(slot: TeamAvatarSlot, color: Color) -> some View {
+        switch slot {
+        case let .image(url, isPhotograph):
+            AsyncImage(url: url) { phase in
+                if let img = phase.image {
+                    // Crest fits; headshot fills and is cropped square — see
+                    // `ParticipantAvatar.isPhotograph`.
+                    img.resizable()
+                        .aspectRatio(contentMode: isPhotograph ? .fill : .fit)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: isPhotograph ? 9 : 0, style: .continuous))
+                } else if phase.error != nil {
+                    // `placeholder:` was the failure state too, so a dead url
+                    // drew a 36pt hole rather than the team's colour (#2977).
+                    RoundedRectangle(cornerRadius: 9).fill(color).frame(width: 36, height: 36)
+                } else {
+                    Color.clear.frame(width: 36, height: 36)
+                }
+            }
+        case .tile:
+            RoundedRectangle(cornerRadius: 9)
+                .fill(color)
+                .frame(width: 36, height: 36)
+        }
     }
 
     private func guessButton(label: String, systemImage: String, color: Color, action: @escaping () -> Void) -> some View {
@@ -5153,12 +5195,12 @@ struct NativeGuessCard: View {
     private func resultProbabilityText() -> some View {
         if content.animatesResult {
             Text("\(displayPct)%")
-                .font(.system(size: 52, weight: .black, design: .rounded).monospacedDigit())
+                .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
                 .foregroundStyle(content.resultColor ?? .primary)
                 .contentTransition(.numericText())
         } else {
             Text("\(actualPct)%")
-                .font(.system(size: 52, weight: .black, design: .rounded).monospacedDigit())
+                .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
                 .foregroundStyle(content.resultColor ?? .primary)
         }
     }

@@ -79,6 +79,7 @@ enum RelatedMarketsCatalog {
 struct RelatedMarketsCatalogView: View {
     let rows: [RelatedMarketsCatalog.Row]
     var accent: Color = DS.purple
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// Closed by default: the catalog is complete, so it is long, and the
     /// sections above already carry the picture. One tap opens it (D102).
@@ -106,6 +107,8 @@ struct RelatedMarketsCatalogView: View {
                             .accessibilityHidden(true)
                         Text("Browse related markets")
                             .font(.subheadline.weight(.semibold))
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Text("\(rows.count)")
                             .font(.caption)
@@ -136,9 +139,13 @@ struct RelatedMarketsCatalogView: View {
 
     private func catalogRow(_ row: RelatedMarketsCatalog.Row) -> some View {
         let future = row.future
+        let isAX = dynamicTypeSize >= .xxxLarge
+        let rowLayout = isAX
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         return HStack(alignment: .center, spacing: 8) {
             NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-                HStack(alignment: .center, spacing: 12) {
+                rowLayout {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(future.cleanLabel ?? future.marketName)
                             .font(.subheadline.weight(.medium))
@@ -149,26 +156,29 @@ struct RelatedMarketsCatalogView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer(minLength: 8)
+                    if !isAX {
+                        Spacer(minLength: 8)
+                    }
                     if row.printsPrice, let probability = future.probability {
-                        VStack(alignment: .trailing, spacing: 4) {
+                        VStack(alignment: isAX ? .leading : .trailing, spacing: 4) {
                             Text(formatProbability(probability))
                                 .font(.subheadline.weight(.bold))
                                 .monospacedDigit()
                                 .foregroundStyle(.primary)
-                        Capsule()
-                            .fill(Color.secondary.opacity(0.1))
-                            .frame(width: 56, height: 4)
-                            .overlay(alignment: .leading) {
-                                Capsule()
-                                    .fill(accent)
-                                    .frame(width: max(2, 56 * min(max(probability, 0), 1)), height: 4)
-                            }
-                            .accessibilityHidden(true)
+                            Capsule()
+                                .fill(Color.secondary.opacity(0.1))
+                                .frame(width: 56, height: 4)
+                                .overlay(alignment: .leading) {
+                                    Capsule()
+                                        .fill(accent)
+                                        .frame(width: max(2, 56 * min(max(probability, 0), 1)), height: 4)
+                                }
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
-            }
-            .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 

@@ -135,6 +135,8 @@ private struct MyStuffLandingBody295A: View {
         return hasSuspended ? EventState.liveSectionTitle(hasSuspended: true) : "Live now"
     }
 
+    @ScaledMetric(relativeTo: .caption) private var sectionIconSize12312: CGFloat = 11
+
     var body: some View {
         let checklistBinding = Binding<FirstRunChecklistState364A>(
             get: { checklistStore.state },
@@ -325,15 +327,32 @@ private struct MyStuffLandingBody295A: View {
                         }
 
                         Button(action: onOpenDiscover) {
-                            HStack(spacing: 8) {
-                                Text("See all on Discover")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer(minLength: 8)
-                                Image(systemName: "arrow.right")
-                                    .font(.subheadline.weight(.semibold))
+                            Group {
+                                if dynamicTypeSize >= .xxxLarge {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Spacer()
+                                            Image(systemName: "arrow.right")
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                        Text("See all on Discover")
+                                            .font(.subheadline.weight(.semibold))
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Text("See all on Discover")
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                }
                             }
                             .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                             .padding(.horizontal, 16)
+                            .padding(.vertical, dynamicTypeSize >= .xxxLarge ? 14 : 0)
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                             .overlay(
@@ -348,15 +367,33 @@ private struct MyStuffLandingBody295A: View {
                     }
                 } else {
                     Button(action: onOpenDiscover) {
-                        HStack(spacing: 8) {
-                            Label("See all on Discover", systemImage: "safari")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer(minLength: 8)
-                            Image(systemName: "arrow.right")
-                                .font(.subheadline.weight(.semibold))
+                        Group {
+                            if dynamicTypeSize >= .xxxLarge {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "safari")
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    Text("See all on Discover")
+                                        .font(.subheadline.weight(.semibold))
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                HStack(spacing: 8) {
+                                    Label("See all on Discover", systemImage: "safari")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "arrow.right")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
                         }
                         .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                         .padding(.horizontal, 16)
+                        .padding(.vertical, dynamicTypeSize >= .xxxLarge ? 14 : 0)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                         .overlay(
@@ -461,7 +498,7 @@ private struct MyStuffLandingBody295A: View {
                         )
                     } else {
                         Image(systemName: subject.kind == .league ? "trophy.fill" : "square.stack.3d.up.fill")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: sectionIconSize12312, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
                     Text(subject.name)
@@ -484,7 +521,7 @@ private struct MyStuffLandingBody295A: View {
             Button(action: onManagePins) {
                 HStack(spacing: 5) {
                     Image(systemName: "bookmark.fill")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: sectionIconSize12312, weight: .semibold))
                         .foregroundStyle(.orange)
                     Text("\(pinManager.savedPins.count) pinned")
                         .font(.caption.weight(.semibold))
@@ -575,7 +612,7 @@ private struct MyStuffLandingBody295A: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: sectionIconSize12312, weight: .bold))
                     .foregroundStyle(tint)
                 Text(title)
                     .font(.subheadline.weight(.bold))
@@ -632,30 +669,31 @@ private struct MyStuffLandingBody295A: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                HStack(alignment: .center, spacing: 10) {
-                    if market.logoUrl != nil || market.subjectName != nil {
-                        TeamLogoView(
-                            url: market.logoUrl,
-                            teamName: market.subjectName ?? market.outcomeLabel,
-                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
-                            size: 28
-                        )
+                if dynamicTypeSize >= .xxxLarge {
+                    HStack(alignment: .top, spacing: 10) {
+                        if market.logoUrl != nil || market.subjectName != nil {
+                            TeamLogoView(
+                                url: market.logoUrl,
+                                teamName: market.subjectName ?? market.outcomeLabel,
+                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
+                                size: 28
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(market.outcomeLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(market.marketTitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(market.outcomeLabel)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(market.marketTitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(formatProbability(market.probability))
                             .font(.title3.weight(.bold).monospacedDigit())
                             .foregroundStyle(
@@ -676,9 +714,60 @@ private struct MyStuffLandingBody295A: View {
                         ) {
                             mark.buttonStyle(.borderless)
                         }
-                    }
 
-                    PinButton(type: "future", id: market.marketId, compact: true)
+                        Spacer(minLength: 4)
+
+                        PinButton(type: "future", id: market.marketId, compact: true)
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 10) {
+                        if market.logoUrl != nil || market.subjectName != nil {
+                            TeamLogoView(
+                                url: market.logoUrl,
+                                teamName: market.subjectName ?? market.outcomeLabel,
+                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
+                                size: 28
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(market.outcomeLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(market.marketTitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        HStack(spacing: 4) {
+                            Text(formatProbability(market.probability))
+                                .font(.title3.weight(.bold).monospacedDigit())
+                                .foregroundStyle(
+                                    market.primaryColor != nil
+                                        ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor))
+                                        : .primary
+                                )
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+
+                            if let mark = SourceMarkButton(
+                                market.sourceMark,
+                                number: market.probability,
+                                subject: market.outcomeLabel,
+                                subtitle: market.marketTitle,
+                                numberSize: 16,
+                                compactRow: true
+                            ) {
+                                mark.buttonStyle(.borderless)
+                            }
+                        }
+
+                        PinButton(type: "future", id: market.marketId, compact: true)
+                    }
                 }
             }
             .padding(.horizontal, 14)

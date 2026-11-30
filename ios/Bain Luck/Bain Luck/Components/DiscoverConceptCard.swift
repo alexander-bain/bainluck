@@ -20,8 +20,25 @@ struct NativeConceptDiscoverCard: View {
     let headline: String?
     let feedContext: String?
     @Binding var navigationPath: NavigationPath
-    var onOpen: (() -> Void)?
+    var onOpen: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+
+    init(
+        data: FeedConceptData,
+        headline: String?,
+        feedContext: String?,
+        navigationPath: Binding<NavigationPath>,
+        onOpen: (() -> Void)? = nil
+    ) {
+        self.data = data
+        self.headline = headline
+        self.feedContext = feedContext
+        self._navigationPath = navigationPath
+        self.onOpen = onOpen
+    }
+
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var gradient: (Color, Color) {
         sportCategoryGradients[data.domain?.lowercased() ?? ""] ?? sportDefaultGradient
@@ -52,112 +69,202 @@ struct NativeConceptDiscoverCard: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     // Badge row: FINAL / LIVE / Marquee + domain label.
-                    HStack(spacing: 6) {
-                        if whatHit {
-                            badge("🏁 FINAL", background: .white.opacity(0.2))
-                        } else if isLive {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(Color.red)
-                                    .frame(width: 6, height: 6)
-                                Text("LIVE")
-                                    .font(.caption2.bold())
+                    if isAX {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(data.sportChip)
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white.opacity(0.7))
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            if whatHit {
+                                badge("🏁 FINAL", background: .white.opacity(0.2))
+                            } else if isLive {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(Color.red)
+                                        .frame(width: 6, height: 6)
+                                    Text("LIVE")
+                                        .font(.caption2.bold())
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.white.opacity(0.18))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.white.opacity(0.18))
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                            if isMarquee {
+                                badge("MARQUEE", background: .white.opacity(0.15))
+                            }
+
+                            if let shown = conceptCountdownHeadline(headline, startDate: data.startDate, now: Date()),
+                               !shown.isEmpty, !isLive, !whatHit {
+                                badge(shown, background: .white.opacity(0.15))
+                            }
                         }
+                    } else {
+                        HStack(spacing: 6) {
+                            if whatHit {
+                                badge("🏁 FINAL", background: .white.opacity(0.2))
+                            } else if isLive {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(Color.red)
+                                        .frame(width: 6, height: 6)
+                                    Text("LIVE")
+                                        .font(.caption2.bold())
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.white.opacity(0.18))
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
 
-                        if isMarquee {
-                            badge("MARQUEE", background: .white.opacity(0.15))
+                            if isMarquee {
+                                badge("MARQUEE", background: .white.opacity(0.15))
+                            }
+
+                            // The countdown/live headline is suppressed once settled —
+                            // the result carries the card instead.
+                            // #10161: the day word is re-counted on the reader's
+                            // calendar — see `conceptCountdownHeadline`.
+                            if let shown = conceptCountdownHeadline(headline, startDate: data.startDate, now: Date()),
+                               !shown.isEmpty, !isLive, !whatHit {
+                                badge(shown, background: .white.opacity(0.15))
+                            }
+
+                            Spacer(minLength: 0)
+
+                            // #5603: the SPORT, not the adapter key. `data.domain` is
+                            // "ufc" on every card this adapter emits — a slap-fighting
+                            // card wore a UFC chip. The rule (and its fallback for
+                            // payloads served before the server half) is
+                            // `FeedConceptData.sportChip`.
+                            Text(data.sportChip)
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white.opacity(0.7))
+                                .lineLimit(1)
                         }
-
-                        // The countdown/live headline is suppressed once settled —
-                        // the result carries the card instead.
-                        // #10161: the day word is re-counted on the reader's
-                        // calendar — see `conceptCountdownHeadline`.
-                        if let shown = conceptCountdownHeadline(headline, startDate: data.startDate, now: Date()),
-                           !shown.isEmpty, !isLive, !whatHit {
-                            badge(shown, background: .white.opacity(0.15))
-                        }
-
-                        Spacer(minLength: 0)
-
-                        // #5603: the SPORT, not the adapter key. `data.domain` is
-                        // "ufc" on every card this adapter emits — a slap-fighting
-                        // card wore a UFC chip. The rule (and its fallback for
-                        // payloads served before the server half) is
-                        // `FeedConceptData.sportChip`.
-                        Text(data.sportChip)
-                            .font(.caption2.bold())
-                            .foregroundStyle(.white.opacity(0.7))
-                            .lineLimit(1)
                     }
 
                     Text(properTitleCase(data.name))
                         .font(.headline.bold())
                         .foregroundStyle(.white)
-                        .lineLimit(2)
+                        .lineLimit(isAX ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if whatHit {
                         // Result-first: champion + "WON" chip where present, else an
                         // honest settled line. Never fabricated.
                         if let winner {
-                            HStack(spacing: 6) {
-                                Text(winner)
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                Text("WON")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.white.opacity(0.22))
-                                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                                if let resultSummary {
-                                    Text(resultSummary)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.75))
+                            if isAX {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(winner)
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.white)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text("WON")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(.white.opacity(0.22))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    if let resultSummary {
+                                        Text(resultSummary)
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.75))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            } else {
+                                HStack(spacing: 6) {
+                                    Text(winner)
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.white)
                                         .lineLimit(1)
+                                    Text("WON")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(.white.opacity(0.22))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    if let resultSummary {
+                                        Text(resultSummary)
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.75))
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
                         } else {
                             Text(resultSummary ?? "Final result — see the recap")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.8))
-                                .lineLimit(2)
+                                .lineLimit(isAX ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     } else if let leader = data.leader {
                         // #1882: the favourite. Rendered ONLY when not settled —
                         // `whatHit` takes the branch above, so a result can never
                         // be displaced by a stale probability even if a future
                         // payload carried both.
-                        HStack(spacing: 6) {
-                            Text(leader.name)
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text(probabilityLabel(leader.probability))
-                                .font(.caption.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(.white.opacity(0.22))
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                            if let movement = movementLabel(leader.movement24h) {
-                                Text(movement)
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.white.opacity(0.85))
-                                    .lineLimit(1)
+                        if isAX {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(leader.name)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: 8) {
+                                    Text(probabilityLabel(leader.probability))
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(.white.opacity(0.22))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        .fixedSize()
+                                    if let movement = movementLabel(leader.movement24h) {
+                                        Text(movement)
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.white.opacity(0.85))
+                                            .fixedSize()
+                                    }
+                                }
+                                if let qualifier = Self.fieldSizeLabel(leader.fieldSize) {
+                                    Text(qualifier)
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.7))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
-                            Spacer(minLength: 0)
-                            if let qualifier = Self.fieldSizeLabel(leader.fieldSize) {
-                                Text(qualifier)
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.7))
+                        } else {
+                            HStack(spacing: 6) {
+                                Text(leader.name)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(probabilityLabel(leader.probability))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(.white.opacity(0.22))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                if let movement = movementLabel(leader.movement24h) {
+                                    Text(movement)
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                if let qualifier = Self.fieldSizeLabel(leader.fieldSize) {
+                                    Text(qualifier)
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.7))
+                                }
                             }
                         }
                     }
@@ -169,7 +276,8 @@ struct NativeConceptDiscoverCard: View {
                 Text(context)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .lineLimit(2)
+                    .lineLimit(isAX ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -231,6 +339,7 @@ struct NativeConceptDiscoverCard: View {
         Text(text)
             .font(.caption2.bold())
             .foregroundStyle(.white)
+            .fixedSize(horizontal: false, vertical: isAX)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(background)
