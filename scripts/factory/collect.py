@@ -28,6 +28,7 @@ from journeys import add_journeys
 from signs import add_signs, switched_off, wrong_numbers
 from notes import ModelBudget, make_notes
 from speech import make_speech
+from ship_summary import ship_summary
 from signals import LANE_UPDATE_WINDOW, commands_from, crew_posts_from, is_test_file, lane_updates_from
 
 REPO = "alexander-bain/bainluck"
@@ -239,6 +240,7 @@ def collect_pull(api, summary, cached=None):
     core.update(
         branch=summary["head"]["ref"],
         head_sha=summary["head"]["sha"],
+        ship_summary=ship_summary(body, login),
         fable_needed=bool(re.search(r"Fable\s*:\s*needed", body, re.I)),
         fable_not_needed=bool(re.search(r"Fable\s*:\s*not needed", body, re.I)),
         hold_for_108=hold_for_108(body),
