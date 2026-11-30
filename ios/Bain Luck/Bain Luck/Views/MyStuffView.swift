@@ -121,6 +121,7 @@ struct MyStuffView: View {
                     .stroke(Color.primary.opacity(0.06), lineWidth: 1)
             )
         }
+        .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 4)
@@ -362,7 +363,7 @@ struct MyStuffView: View {
                         .multilineTextAlignment(.center)
                     Text("Sign in to unlock everything")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
                 .padding(.top, 40)
 
@@ -408,7 +409,7 @@ struct MyStuffView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
                         .foregroundStyle(.white)
-                        .background(Color(red: 0.26, green: 0.52, blue: 0.96))
+                        .background(Color(red: 0.102, green: 0.392, blue: 0.839))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                     .disabled(authManager.isSigningIn)
@@ -425,7 +426,7 @@ struct MyStuffView: View {
 
                 Text("You can browse everything without signing in.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .padding(.bottom, 40)
             }
             .frame(maxWidth: Self.signInMaxWidth)
@@ -444,7 +445,7 @@ struct MyStuffView: View {
                     .font(.subheadline.weight(.semibold))
                 Text(desc)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
             }
             Spacer()
         }
