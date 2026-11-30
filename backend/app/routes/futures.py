@@ -10024,8 +10024,9 @@ async def get_futures_history(
                         ext_meta=_so_ext_timings,
                     ),
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            # Diagnostic logging must never break a served history response.
+            logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
 
     return response
 
