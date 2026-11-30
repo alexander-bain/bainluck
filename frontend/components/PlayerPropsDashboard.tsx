@@ -139,8 +139,11 @@ function StatBox({
                 client adjudicating (ruling 003). */}
             {hitBool != null && (
               <span
-                className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded"
-                style={didHit ? { background: `${accent}22`, color: accent } : { background: "rgba(239,68,68,0.15)", color: "#EF4444" }}
+                className={`inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded ${
+                  didHit
+                    ? "text-accent-brand bg-accent-brand/15"
+                    : "text-accent-danger bg-accent-danger/15"
+                }`}
               >
                 <span aria-hidden="true">{propVerdictMark(didHit)}</span>
                 <span>{propVerdictLabel(didHit)}</span>
@@ -177,8 +180,7 @@ function StatBox({
               <span
                 role="img"
                 aria-label={propMarkAriaLabel(true)}
-                className="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded"
-                style={{ background: `${accent}22`, color: accent }}
+                className="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-brand bg-accent-brand/15"
               >
                 {propVerdictMark(true)}
               </span>
@@ -188,8 +190,7 @@ function StatBox({
               <span
                 role="img"
                 aria-label={propMarkAriaLabel(false)}
-                className="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded"
-                style={{ background: "rgba(239,68,68,0.15)", color: "#EF4444" }}
+                className="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-danger bg-accent-danger/15"
               >
                 {propVerdictMark(false)}
               </span>

@@ -148,6 +148,21 @@ describe("#12538 rulings 488 & 489: A — finished props never print HIT/MISS", 
     expect(dashHtml).toContain(`aria-label="${propMarkAriaLabel(false)}"`);
     expect(dashHtml).toContain(PROP_HIT_MARK);
     expect(dashHtml).toContain(PROP_MISS_MARK);
+    // Settled verdict chips (single badge AND split ladder marks) must use
+    // semantic green/red tokens rather than team accent colors or inline hexes.
+    expect(dashHtml).toContain(
+      `class="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-brand bg-accent-brand/15"`,
+    );
+    expect(dashHtml).toContain(
+      `class="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-danger bg-accent-danger/15"`,
+    );
+    expect(dashHtml).toContain(
+      `role="img" aria-label="${propMarkAriaLabel(true)}" class="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-brand bg-accent-brand/15">${PROP_HIT_MARK}</span>`,
+    );
+    expect(dashHtml).toContain(
+      `role="img" aria-label="${propMarkAriaLabel(false)}" class="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-danger bg-accent-danger/15">${PROP_MISS_MARK}</span>`,
+    );
+    expect(dashHtml).not.toContain("rgba(239,68,68");
 
     const spectrumHtml = renderToStaticMarkup(
       <TotalPointsSpectrum data={dashboardData} eventStatus="completed" />,
