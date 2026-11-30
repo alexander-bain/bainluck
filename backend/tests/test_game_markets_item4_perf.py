@@ -143,7 +143,7 @@ async def test_l1_http_hit_uses_preencoded_bytes_while_direct_python_call_return
 
 
 @pytest.mark.asyncio
-async def test_finished_event_with_linked_markets_skips_unlinked_scan_and_settled_observations():
+async def test_finished_event_with_linked_markets_skips_settled_observations():
     event = MagicMock()
     event.id = 15176004
     event.home_team_name = "Cincinnati Bengals"
@@ -210,16 +210,13 @@ async def test_finished_event_with_linked_markets_skips_unlinked_scan_and_settle
         r.all.return_value = []
         return r
 
-    executed_sqls: list[str] = []
-
     async def _exec(stmt, *a, **k):
         s = str(stmt)
-        executed_sqls.append(s)
         col_descs = getattr(stmt, "column_descriptions", None) or []
         if col_descs and col_descs[0].get("entity") is Event:
             return _res(scalar=event)
         if "FROM futures_markets" in s:
-            return _res(rows=[market])
+            return _res(rows=[]) if "event_id IS NULL" in s else _res(rows=[market])
         if "FROM futures_outcomes" in s:
             return _res(rows=[settled_out, open_out])
         return _res()
@@ -233,6 +230,4 @@ async def test_finished_event_with_linked_markets_skips_unlinked_scan_and_settle
     ):
         await events_route._build_game_markets(15176004, db)
 
-    assert len([s for s in executed_sqls if "FROM futures_markets" in s]) == 1
-    assert not any("futures_markets.event_id IS NULL" in s for s in executed_sqls)
     assert seen_observed_ids == [[102]]

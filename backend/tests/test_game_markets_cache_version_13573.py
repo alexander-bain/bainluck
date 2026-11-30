@@ -11,7 +11,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.routes import events as events_route
-from app.utils import event_concept_cache as concept_cache, game_markets_cache as gmc
+from app.utils import (
+    cache_envelope_store,
+    event_concept_cache as concept_cache,
+    game_markets_cache as gmc,
+)
 
 FROZEN_NOW = datetime(2026, 5, 18, 2, 0, tzinfo=timezone.utc)
 FROZEN_EPOCH = FROZEN_NOW.timestamp()
@@ -303,6 +307,7 @@ class TestGameMarketsPayloadFingerprint:
         monkeypatch.setattr(events_route, "datetime", _FrozenDateTime, raising=False)
         monkeypatch.setattr(gmc, "datetime", _FrozenDateTime, raising=False)
         monkeypatch.setattr(concept_cache, "datetime", _FrozenDateTime, raising=False)
+        monkeypatch.setattr(cache_envelope_store, "datetime", _FrozenDateTime, raising=False)
         monkeypatch.setattr("time.time", fake_time.time)
         monkeypatch.setattr(gmc, "get_client", lambda: fake_redis)
 

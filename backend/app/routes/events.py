@@ -28301,7 +28301,7 @@ async def _build_game_markets(
     # 3. Also find unlinked game-prop markets matching team names + time window
     # Require BOTH teams to appear in the market name to prevent cross-event
     # contamination (e.g., "Minnesota vs New York M" leaking onto a NYY vs BOS game).
-    if sport_key and event.commence_time and not (event_is_finished and markets):
+    if sport_key and event.commence_time:
         home_patterns = _team_name_patterns(event.home_team_name)
         away_patterns = _team_name_patterns(event.away_team_name)
         # #10820: each side is an OR group, so a pattern containing another one

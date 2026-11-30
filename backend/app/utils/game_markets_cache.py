@@ -87,7 +87,7 @@ from app.utils.db_session_identity import (
     UNKNOWN_BUILD,
     current_build_id as current_build_id,
 )
-from app.utils.event_concept_cache import (
+from app.utils.cache_envelope_store import (
     AVAILABILITY_LIVE,
     AVAILABILITY_STALE_OK,
     ENVELOPE_FIELD,
@@ -262,7 +262,9 @@ def primary_outlived_fresh_ttl(payload: Any, now: datetime | None = None) -> boo
     ttl = payload_fresh_ttl(status, payload)
     if ttl >= fresh_ttl(status):
         return False
-    age = payload_age_seconds(payload, now)
+    age = payload_age_seconds(
+        payload, now if now is not None else datetime.now(timezone.utc)
+    )
     return age is None or age >= ttl
 
 
@@ -353,7 +355,9 @@ def mirror_is_servable(
     """
     if not isinstance(payload, dict):
         return False, "absent"
-    age = payload_age_seconds(payload, now)
+    age = payload_age_seconds(
+        payload, now if now is not None else datetime.now(timezone.utc)
+    )
     if age is None:
         # No `created_at` we can parse. The contract's whole point is that a
         # payload which cannot say when it was computed must not be served as
