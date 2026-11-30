@@ -524,14 +524,23 @@ def _search_count_sql(
         else "'{}'::bigint[]"
     )
     matched_markets = (
-        "COALESCE(bool_or(fm.id = ANY(:market_ids)), FALSE)" if by_markets else "FALSE"
+        "EXISTS (SELECT 1 FROM futures_markets fm "
+        "WHERE fm.id = ANY(:market_ids) AND fm.id = ANY(members.market_ids))"
+        if by_markets
+        else "FALSE"
     )
     event_sport = "bool_or(es.key = :sport_key)" if by_sport else "TRUE"
-    market_sport = "bool_or(fs.key = :sport_key)" if by_sport else "TRUE"
     event_sport_join = "LEFT JOIN sports es ON es.id = ev.sport_id" if by_sport else ""
-    market_sport_join = "LEFT JOIN sports fs ON fs.id = fm.sport_id" if by_sport else ""
+    market_sport = (
+        "CASE WHEN COALESCE(games.sport_matches, FALSE) THEN TRUE "
+        "ELSE EXISTS (SELECT 1 FROM futures_markets fm "
+        "JOIN sports fs ON fs.id = fm.sport_id "
+        "WHERE fs.key = :sport_key AND fm.id = ANY(members.market_ids)) END"
+        if by_sport
+        else "TRUE"
+    )
     sport_match = (
-        "(COALESCE(games.sport_matches, FALSE) OR COALESCE(markets.sport_matches, FALSE))"
+        "(COALESCE(games.sport_matches, FALSE) OR market_check.sport_matches)"
         if by_sport
         else "TRUE"
     )
@@ -541,9 +550,9 @@ def _search_count_sql(
         "to_char(games.last_game_at AT TIME ZONE 'America/New_York', 'Mon FMDD YYYY')) "
         "~* ALL(:query_patterns)"
     )
-    # Split the ID array so PostgreSQL can batch heap checks with a bitmap OR.
-    # One scalar-array index-only scan still fetched thousands of heap tuples
-    # on recently updated markets, exceeding the full-search latency gate.
+    # Rank and limit hubs BEFORE computing COUNT(fm.id) on surviving hubs'
+    # deduplicated market_ids: non-matching/dropped hubs run only cheap EXISTS
+    # semi-joins, and <= :limit surviving hubs use PK index-only scans (#13573).
     return f"""
         WITH hub AS (
             SELECT c.id, c.name, c.slug, c.status, c.window_start, c.window_end,
@@ -566,57 +575,76 @@ def _search_count_sql(
                    array_agg(DISTINCT edges.child_id) FILTER (
                        WHERE edges.child_type = 'event'
                    ) AS event_ids,
-                   array_agg(edges.child_id) FILTER (
+                   array_agg(DISTINCT edges.child_id) FILTER (
                        WHERE edges.child_type = 'market'
                    ) AS market_ids
             FROM parts JOIN edges ON edges.parent_id = parts.part_id
             GROUP BY parts.hub_id
+        ), ranked AS MATERIALIZED (
+            SELECT hub.id, hub.name, hub.slug,
+                   CASE WHEN starts_with(hub.slug, 'nfl-') AND games.game_count > 0 THEN
+                       CASE WHEN games.cancelled_count = games.game_count THEN 'cancelled'
+                            WHEN games.terminal_count = games.game_count THEN 'final'
+                            WHEN games.has_started THEN 'live' ELSE 'scheduled' END
+                       ELSE hub.status END AS status,
+                   hub.window_start, hub.window_end, hub.parent_container_id,
+                   hub.publication_state, hub.revision, games.game_count,
+                   members.market_ids, games.matched_event_ids,
+                   games.first_game_at, games.last_game_at,
+                   games.latest_game_at, ({title_match}) AS title_matches,
+                   {sport_match} AS sport_matches
+            FROM hub JOIN members ON members.hub_id = hub.id
+            LEFT JOIN LATERAL (
+                SELECT COUNT(ev.id) AS game_count,
+                       COUNT(ev.id) FILTER (
+                           WHERE ev.status IN ('cancelled', 'canceled')
+                       ) AS cancelled_count,
+                       COUNT(ev.id) FILTER (WHERE ev.status IN (
+                           'completed', 'closed', 'final', 'finished', 'cancelled', 'canceled'
+                       )) AS terminal_count,
+                       bool_or((ev.status = 'live' AND (
+                           ev.commence_time IS NULL OR ev.commence_time <= now()
+                       )) OR ev.status IN ('completed', 'closed', 'final', 'finished')) AS has_started,
+                       {matched_events} AS matched_event_ids,
+                       CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
+                            THEN MIN(ev.commence_time) END AS first_game_at,
+                       CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
+                            THEN MAX(ev.commence_time) END AS last_game_at,
+                       MAX(ev.commence_time) AS latest_game_at, {event_sport} AS sport_matches
+                FROM events ev
+                {event_sport_join}
+                WHERE ev.id = ANY(members.event_ids)
+            ) games ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT {matched_markets} AS matched_market,
+                       CASE WHEN games.game_count > 0 THEN FALSE
+                            ELSE EXISTS (
+                                SELECT 1 FROM futures_markets fm
+                                WHERE fm.id = ANY(members.market_ids)
+                            ) END AS has_market,
+                       {market_sport} AS sport_matches
+            ) market_check ON TRUE
+            WHERE (games.game_count > 0 OR market_check.matched_market OR market_check.has_market)
+              AND ({title_match} OR cardinality(games.matched_event_ids) > 0 OR market_check.matched_market)
+              AND {sport_match}
+            ORDER BY ({title_match}) DESC, cardinality(games.matched_event_ids) DESC,
+                     games.latest_game_at DESC NULLS LAST, hub.window_start DESC NULLS LAST, hub.id
+            LIMIT :limit
         )
-        SELECT hub.id, hub.name, hub.slug,
-               CASE WHEN starts_with(hub.slug, 'nfl-') AND games.game_count > 0 THEN
-                   CASE WHEN games.cancelled_count = games.game_count THEN 'cancelled'
-                        WHEN games.terminal_count = games.game_count THEN 'final'
-                        WHEN games.has_started THEN 'live' ELSE 'scheduled' END
-                   ELSE hub.status END AS status,
-               hub.window_start, hub.window_end, hub.parent_container_id,
-               hub.publication_state, hub.revision, games.game_count, markets.question_count,
-               games.matched_event_ids, games.first_game_at, games.last_game_at,
-               {sport_match} AS sport_matches
-        FROM hub JOIN members ON members.hub_id = hub.id
+        SELECT ranked.id, ranked.name, ranked.slug, ranked.status,
+               ranked.window_start, ranked.window_end, ranked.parent_container_id,
+               ranked.publication_state, ranked.revision, ranked.game_count,
+               markets.question_count, ranked.matched_event_ids,
+               ranked.first_game_at, ranked.last_game_at, ranked.sport_matches
+        FROM ranked
         LEFT JOIN LATERAL (
-            SELECT COUNT(ev.id) AS game_count,
-                   COUNT(ev.id) FILTER (
-                       WHERE ev.status IN ('cancelled', 'canceled')
-                   ) AS cancelled_count,
-                   COUNT(ev.id) FILTER (WHERE ev.status IN (
-                       'completed', 'closed', 'final', 'finished', 'cancelled', 'canceled'
-                   )) AS terminal_count,
-                   bool_or((ev.status = 'live' AND (
-                       ev.commence_time IS NULL OR ev.commence_time <= now()
-                   )) OR ev.status IN ('completed', 'closed', 'final', 'finished')) AS has_started,
-                   {matched_events} AS matched_event_ids,
-                   CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
-                        THEN MIN(ev.commence_time) END AS first_game_at,
-                   CASE WHEN cardinality(members.event_ids) = COUNT(ev.commence_time)
-                        THEN MAX(ev.commence_time) END AS last_game_at,
-                   MAX(ev.commence_time) AS latest_game_at, {event_sport} AS sport_matches
-            FROM events ev
-            {event_sport_join}
-            WHERE ev.id = ANY(members.event_ids)
-        ) games ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT COUNT(fm.id) AS question_count, {matched_markets} AS matched_market,
-                   {market_sport} AS sport_matches
-            FROM futures_markets fm {market_sport_join}
-            WHERE fm.id = ANY(members.market_ids[1 : cardinality(members.market_ids) / 2])
-               OR fm.id = ANY(members.market_ids[cardinality(members.market_ids) / 2 + 1:])
+            SELECT COUNT(fm.id) AS question_count
+            FROM futures_markets fm
+            WHERE fm.id = ANY(ranked.market_ids)
         ) markets ON TRUE
-        WHERE games.game_count + markets.question_count > 0
-          AND ({title_match} OR cardinality(games.matched_event_ids) > 0 OR markets.matched_market)
-          AND {sport_match}
-        ORDER BY ({title_match}) DESC, cardinality(games.matched_event_ids) DESC,
-                 games.latest_game_at DESC NULLS LAST, hub.window_start DESC NULLS LAST, hub.id
-        LIMIT :limit
+        ORDER BY ranked.title_matches DESC, cardinality(ranked.matched_event_ids) DESC,
+                 ranked.latest_game_at DESC NULLS LAST, ranked.window_start DESC NULLS LAST,
+                 ranked.id
     """.strip()
 
 

@@ -40,9 +40,10 @@ import time
 from typing import Any
 
 from sqlalchemy import select, union_all
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.visitors import iterate, replacement_traverse
 
-from app.models.models import FuturesOutcome, OpenFuturesOutcome
+from app.models.models import FuturesMarket, FuturesOutcome, OpenFuturesOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -186,4 +187,32 @@ def outcome_ids_named(name_where):
     return union_all(
         select(_OFO.c.outcome_id).where(moved),
         select(FuturesOutcome.id).where(FuturesOutcome.id > floor, name_where),
+    )
+
+
+def outcome_ids_named_for_markets(name_where, *, market_where=()):
+    """``SELECT outcome id`` matching ``name_where`` in qualifying ``futures_markets`` rows.
+
+    Reduces candidate ``outcome_id`` volume before outer ``futures_outcomes``/``teams`` PK
+    probes when callers already constrain market attributes such as tier, volume, or ids.
+    """
+    if not market_where:
+        return outcome_ids_named(name_where)
+    floor = open_outcomes_floor()
+    if floor is None:
+        return None
+    moved = on_open_outcomes(name_where)
+    if moved is None:
+        return None
+    fm_alias = aliased(FuturesMarket)
+    market_preds = market_where(fm_alias) if callable(market_where) else tuple(market_where)
+    if not market_preds:
+        return outcome_ids_named(name_where)
+    return union_all(
+        select(_OFO.c.outcome_id)
+        .join(fm_alias, fm_alias.id == _OFO.c.market_id)
+        .where(moved, *market_preds),
+        select(FuturesOutcome.id)
+        .join(fm_alias, fm_alias.id == FuturesOutcome.market_id)
+        .where(FuturesOutcome.id > floor, name_where, *market_preds),
     )
