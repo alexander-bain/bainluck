@@ -48,10 +48,10 @@ struct LiveUpdateStreamView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(rows) { update in
                         rowView(for: update)
-                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                            .motionTransition(.move(edge: .top).combined(with: .opacity), reduced: .opacity, reduceMotion: reduceMotion)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: rows.first?.id)
+                .motionAnimation(.easeOut(duration: 0.18), value: rows.first?.id, reduceMotion: reduceMotion)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("live-update-stream")
             }

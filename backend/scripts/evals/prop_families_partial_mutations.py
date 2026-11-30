@@ -80,6 +80,7 @@ from _mutation_guard import guarded_targets  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ROUTE = ROOT / "app" / "routes" / "prop_families.py"
 CACHE = ROOT / "app" / "utils" / "event_concept_cache.py"
+STORE = ROOT / "app" / "utils" / "cache_envelope_store.py"
 SUITE = ROOT / "tests" / "test_prop_families_partial_lat_p145.py"
 CONTRACT = ROOT / "tests" / "test_prop_families_cache_lat_p138.py"
 
@@ -276,7 +277,7 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
         """        rc.setex(keys.primary, primary_ttl, encoded)
         if True:
             rc.setex(keys.stale, STALE_TTL, encoded)""",
-        CACHE,
+        STORE,
     ),
     (
         "M19",
@@ -285,7 +286,7 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
     mirror: bool = True,""",
         """    primary_ttl: int = ENVELOPE_TTL,
     mirror: bool = False,""",
-        CACHE,
+        STORE,
     ),
     (
         "M20",
@@ -298,7 +299,7 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
             rc.setex(keys.stale, STALE_TTL, encoded)
             # A key that now resolves must not keep a negative entry behind it.
             rc.delete(keys.negative)""",
-        CACHE,
+        STORE,
     ),
     (
         "M21",
@@ -362,7 +363,7 @@ MUTANTS: list[tuple[str, str, str, str, pathlib.Path]] = [
         """    payload = decode_payload(raw)
     if payload is None:
         return None, None""",
-        CACHE,
+        STORE,
     ),
     (
         "M27",
@@ -440,7 +441,7 @@ def _run_suite() -> int:
 
 def main() -> int:
     with guarded_targets(
-        [ROUTE, CACHE],
+        [ROUTE, CACHE, STORE],
         "/tmp/lat_p145_prop_families_partial_guard_backups",
         "prop_families_partial",
     ):
@@ -448,11 +449,11 @@ def main() -> int:
 
 
 def _main() -> int:
-    originals = {ROUTE: ROUTE.read_text(), CACHE: CACHE.read_text()}
+    originals = {ROUTE: ROUTE.read_text(), CACHE: CACHE.read_text(), STORE: STORE.read_text()}
 
     print(
         f"denominator: {len(MUTANTS)} mutants queued against "
-        f"{ROUTE.name} + {CACHE.name}"
+        f"{ROUTE.name} + {CACHE.name} + {STORE.name}"
     )
     baseline = _run_suite()
     if baseline != 0:

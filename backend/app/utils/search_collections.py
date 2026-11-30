@@ -35,8 +35,12 @@ unfinished collection lookup through ``degraded``.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import logging
 from typing import Any, Iterable
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import container_discovery
 
@@ -137,6 +141,22 @@ async def _attach_theme_family_refs(payload: dict) -> dict:
         return payload
 
 
+def _is_postgres_async_session(db: Any) -> bool:
+    if not isinstance(db, AsyncSession):
+        return False
+    for candidate in (
+        db,
+        getattr(db, "_session", None),
+        getattr(db, "base", None),
+        getattr(db, "sync_session", None),
+    ):
+        bind = getattr(candidate, "bind", None) if candidate is not None else None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            return True
+    return False
+
+
 async def attach_search_collections(
     db,
     payload: dict,
@@ -157,7 +177,6 @@ async def attach_search_collections(
             return payload
     except Exception:  # noqa: BLE001
         return payload
-    payload = await _attach_theme_family_refs(payload)
     event_ids = _page_event_ids(payload)
     query = payload.get("query")
     tokens = (
@@ -166,10 +185,12 @@ async def attach_search_collections(
         else ()
     )
     if not event_ids and not tokens:
-        return payload
+        return await _attach_theme_family_refs(payload)
     cards = []
     degraded = False
     sport_key = (payload.get("filters") or {}).get("sport") or None
+    timeout_s = max(0.0, min(float(budget_seconds), SEARCH_COLLECTION_READ_BUDGET_SECONDS))
+    is_pg = _is_postgres_async_session(db)
 
     async def read_cards():
         nonlocal degraded
@@ -195,7 +216,27 @@ async def attach_search_collections(
             kwargs["sport_key"] = sport_key
         if titles_only:
             kwargs["titles_only"] = True
-        read = await container_discovery.discover_collections(db, **kwargs)
+        if is_pg and timeout_s > 0:
+            # #11931 / #13573: cancel inside Postgres at the budget inside a
+            # savepoint so overrun reads never stall `db.rollback()`.
+            timeout_ms = max(1, int(timeout_s * 1000))
+            async with db.begin_nested():
+                prev_res = await db.execute(
+                    text(
+                        "SELECT current_setting('statement_timeout'), "
+                        "set_config('statement_timeout', :val, true)"
+                    ),
+                    {"val": f"{timeout_ms}ms"},
+                )
+                prev_row = prev_res.first() if prev_res is not None else None
+                prev_timeout = prev_row[0] if prev_row is not None else None
+                read = await container_discovery.discover_collections(db, **kwargs)
+                await db.execute(
+                    text("SELECT set_config('statement_timeout', :val, true)"),
+                    {"val": str(prev_timeout) if prev_timeout is not None else "0"},
+                )
+        else:
+            read = await container_discovery.discover_collections(db, **kwargs)
         cards.extend(read.collections[:SEARCH_COLLECTIONS_CAP])
         for index, card in enumerate(tuple(cards)):
             if card.get("slug") == "midterms-2026" and not titles_only:
@@ -221,23 +262,33 @@ async def attach_search_collections(
         if tokens and read.reason == container_discovery.REASON_SCHEMA_ABSENT:
             raise RuntimeError("collection publication schema is unavailable")
 
+    theme_task = asyncio.create_task(_attach_theme_family_refs(payload))
     try:
-        await asyncio.wait_for(
-            read_cards(),
-            timeout=min(budget_seconds, SEARCH_COLLECTION_READ_BUDGET_SECONDS),
-        )
-    except Exception:  # noqa: BLE001 — never fail a served search on a bonus read
-        # A cancelled or failed statement can leave the session aborted. The
-        # answer is already assembled; restore the session for the dependency's
-        # own close.
         try:
-            await db.rollback()
-        except Exception:  # noqa: BLE001
-            logger.warning("search collection rollback failed", exc_info=True)
-        logger.warning(
-            "search collection read failed; serving the ordinary answer", exc_info=True
-        )
-        degraded = bool(tokens)
+            await asyncio.wait_for(
+                read_cards(),
+                timeout=(timeout_s + 0.5) if (is_pg and timeout_s > 0) else timeout_s,
+            )
+        except Exception:  # noqa: BLE001 — never fail a served search on a bonus read
+            # A cancelled or failed statement can leave the session aborted. The
+            # answer is already assembled; restore the session for the dependency's
+            # own close.
+            if not isinstance(db, AsyncSession) or not getattr(db, "is_active", True):
+                try:
+                    await db.rollback()
+                except Exception:  # noqa: BLE001
+                    logger.warning("search collection rollback failed", exc_info=True)
+            logger.warning(
+                "search collection read failed; serving the ordinary answer", exc_info=True
+            )
+            degraded = bool(tokens)
+        payload = await theme_task
+    except BaseException:
+        if not theme_task.done():
+            theme_task.cancel()
+            with suppress(BaseException):
+                await theme_task
+        raise
 
     if not cards and not degraded:
         return payload

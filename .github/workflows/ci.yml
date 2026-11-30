@@ -5043,7 +5043,7 @@ jobs:
         id: db_307_4437_open_markets_outcome_copy_maintainer
         # Full schema reset; the route answers with the copy must equal those without.
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
-        run: "python -m pytest tests/integration/test_open_futures_outcomes_pg_4437.py -v -rs > /tmp/openoutcomes4437.txt 2>&1 || {\n  cat /tmp/openoutcomes4437.txt\n  exit 1\n}\ncat /tmp/openoutcomes4437.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/openoutcomes4437.txt; then\n  echo \"::error::#4437 open-outcomes gate skipped\"\n  exit 1\nfi\ngrep -qE \"[^0-9]9 passed([,[:space:]]|$)\" /tmp/openoutcomes4437.txt || {\n  echo \"::error::#4437 open-outcomes gate did not run all nine cases\"\n  exit 1\n}\n"
+        run: "python -m pytest tests/integration/test_open_futures_outcomes_pg_4437.py -v -rs > /tmp/openoutcomes4437.txt 2>&1 || {\n  cat /tmp/openoutcomes4437.txt\n  exit 1\n}\ncat /tmp/openoutcomes4437.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/openoutcomes4437.txt; then\n  echo \"::error::#4437 open-outcomes gate skipped\"\n  exit 1\nfi\ngrep -qE \"[^0-9]15 passed([,[:space:]]|$)\" /tmp/openoutcomes4437.txt || {\n  echo \"::error::#4437 open-outcomes gate did not run all 15 cases (#4437 and #13673)\"\n  exit 1\n}\n"
       - name: "#12288 grouping preview loads every candidate definition on real Postgres"
         id: db_308_12288_grouping_preview_loads_every_candid
         # Random disposable schema; runs _load_snapshot_from_db and preview error logging over every candidate definition.
@@ -5071,6 +5071,14 @@ jobs:
         id: db_12818_search_untraded_window_guard
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh search12818 tests/test_search_untraded_window_guard_12818.py
+      - name: "#13426 golf blended timeline SQL pushdown and index plans (real Postgres)"
+        id: db_13426_golf_blended_timeline_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh golf13426 tests/integration/test_golf_blended_timeline_13426_pg.py
+      - name: "#14002 single-outcome futures history parity and extrema (real Postgres)"
+        id: db_14002_futures_history_single_outcome_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh hist14002 tests/integration/test_route_futures_history_single_outcome_14002_pg.py
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.

@@ -1980,7 +1980,7 @@ def test_13696_fable_nov27_v5_four_guards(monkeypatch) -> None:
     class FailingSession:
         async def execute(self, stmt):
             sql_text = str(stmt)
-            if "SELECT slug, title FROM containers" in sql_text:
+            if "SELECT slug, name FROM containers" in sql_text:
                 class _Res:
                     def all(self):
                         return []
@@ -2019,3 +2019,342 @@ def test_13696_fable_nov27_v5_four_guards(monkeypatch) -> None:
     assert preview_resp["status"] == "ready"
     assert preview_resp["coverage_partial"] is True
     assert set(preview_resp["coverage_failed_reads"]) == {"graph_sql", "definition_coverage"}
+    assert isinstance(preview_resp["ranked_audit"], list)
+    assert len(preview_resp["ranked_audit"]) == len(partial_run["ranked_audit"])
+
+
+def test_load_covered_public_set_names_uses_containers_name_and_active_roundups(monkeypatch):
+    import app.tasks.container_proposer as cp_task
+    from app.utils import roundup_containers as rc
+
+    original_producers = rc.ROUNDUP_PRODUCERS
+    before_keys = set(original_producers)
+    monkeypatch.setattr(rc, "ROUNDUP_PRODUCERS", dict(original_producers))
+
+    class _Row:
+        def __init__(self, slug: str, name: str):
+            self.slug = slug
+            self.name = name
+
+    class _ContainerSession:
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        async def execute(self, stmt):
+            self.queries.append(str(stmt))
+
+            class _Res:
+                def all(self):
+                    return [_Row("ai", "AI"), _Row("sample-public-hub", "Sample Public Hub")]
+
+            return _Res()
+
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    sess = _ContainerSession()
+    failed: list[str] = []
+    names = asyncio.run(cp_task.load_covered_public_set_names(sess, failed_reads=failed))
+    assert failed == []
+    assert any("SELECT slug, name FROM containers" in q for q in sess.queries)
+    assert {"ai", "AI", "sample-public-hub", "Sample Public Hub"} <= names
+    # Active public machinery sets must be present once optional roundup candidates register.
+    assert "roundup-cfp-picture" in names
+    assert "Fed & U.S. Macro" in names or any("macro" in n.lower() for n in names)
+    assert set(original_producers) == before_keys
+
+
+def test_territorial_acquire_countdown_and_mixed_scoreboard_headings_12221():
+    # 1. Territorial acquisition countdown rows never get tagged "Corporate Milestones", and 1-day stays singular.
+    territorial = [
+        _bin(97101, "Mayor announce infrastructure plan Before Dec 4 2026", 12, category="politics", series="KXMA", res_days=6),
+        _bin(97102, "Mayor announce infrastructure plan Before Feb 1 2027", 65, category="politics", series="KXMA", res_days=65),
+        _bin(97103, "Mayor sign transit treaty Before Dec 31 2026", 35, category="politics", series="KXMA", res_days=33),
+        _bin(97104, "Mayor sign transit treaty Before Jun 30 2027", 55, category="politics", series="KXMA", res_days=210),
+        _bin(97105, "Mayor try to acquire northern province?", 4, category="politics", series="KXMA", res_days=1),
+        _bin(97106, "Mayor acquire coastal island before 2027?", 2, category="politics", series="KXMA", res_days=1),
+        _bin(97107, "Mayor visit neighboring capital in 2027?", 8, category="politics", series="KXMA", res_days=180),
+        _bin(97108, "Mayor leave office before 2028?", 5, category="politics", series="KXMA", res_days=240),
+    ]
+    res_t = propose_container_page_for_family(
+        "Mayor Outlook",
+        territorial,
+        now=REF_NOW,
+        kicker="POLITICS",
+        family_fingerprint="fp-mayor-outlook",
+    )
+    assert res_t["accepted"], res_t
+    headlines = [str(sec.get("common_headline") or "") for sec in res_t["page"]["sections"]]
+    assert all("corporate" not in h.lower() for h in headlines), headlines
+    countdown_secs = [s for s in res_t["page"]["sections"] if s.get("variant") == "countdown"]
+    if countdown_secs:
+        assert "1 days left" not in str(countdown_secs[0].get("stat_caption") or "")
+
+    # 2. Multi-row scoreboard grid must not promote one row's unique word ("Winner") as section heading.
+    nation_election = [
+        _multi(
+            97201,
+            "Nation General Election Winner",
+            {"Party A": 71.0, "Party B": 28.0, "Party C": 1.0},
+            category="politics",
+            series="KXNAT",
+        ),
+        _multi(
+            97202,
+            "Nation General Election: Capital 2nd Place",
+            {"Party A": 1.0, "Party B": 89.0, "Party C": 10.0},
+            category="politics",
+            series="KXNAT",
+        ),
+        _bin(97203, "Majority", 87, category="politics", series="KXNAT", res_days=1),
+        _bin(97204, "Nation General Election: Coalition gets 50%+ of Vote", 30, category="politics", series="KXNAT", res_days=1),
+        _multi(
+            97205,
+            "Election: Turnout",
+            {"70%+": 50.0, "68-70%": 34.0, "66-68%": 14.0, "64-66%": 2.0},
+            category="politics",
+            series="KXNAT",
+        ),
+    ]
+    res_e = propose_container_page_for_family(
+        "Nation General Election",
+        nation_election,
+        now=REF_NOW,
+        kicker="POLITICS",
+        family_fingerprint="fp-nation-election",
+    )
+    assert res_e["accepted"], res_e
+    sb_secs = [s for s in res_e["page"]["sections"] if s.get("variant") == "scoreboard_grid"]
+    assert len(sb_secs) == 1
+    sb_hl = str(sb_secs[0]["common_headline"])
+    assert "winner" not in sb_hl.lower(), sb_hl
+    assert sb_hl.lower() != "nation general election", sb_hl
+    for s in res_e["page"]["sections"]:
+        assert "1 days left" not in str(s.get("stat_caption") or "")
+
+    # 3. Persisted preview store bounds ranked_audit cleanly.
+    fake_audit = [{"rank": i, "label": f"Fam {i}", "kicker": "TECH", "family_size": 5, "interest_score": 100 - i, "accepted": False, "selected_for_preview": False, "refusal_reason": "refused_core_already_in_public_set"} for i in range(1, 35)]
+    store = merge_preview_store(None, [res_e["page"]], now=REF_NOW, ranked_audit=fake_audit)
+    assert len(store["ranked_audit"]) == 25
+    assert store["ranked_audit"][0]["refusal_reason"] == "refused_core_already_in_public_set"
+
+
+def test_numeric_rungs_and_supermajority_kicker_rules_12221():
+    from app.utils.kit_container_page_builder import (
+        _build_plain_bar_stack_section,
+        _numeric_rung_sort_key,
+        resolve_kicker,
+    )
+
+    def _row_labels_and_bold(sec: dict) -> tuple[list[str], list[str]]:
+        labels: list[str] = []
+        bolded: list[str] = []
+        for item in sec["body"]["items"]:
+            word_mk = next(mk for mk in item["marks"] if mk.get("mark") == "word")
+            labels.append(str(word_mk["text"]))
+            if word_mk.get("bold"):
+                bolded.append(str(word_mk["text"]))
+        return labels, bolded
+
+    def _audit_single_section(sec: dict, mkt: dict) -> list[str]:
+        page = {
+            "slug": "test-page",
+            "title": "Apex Widget",
+            "kicker": "MARKETS",
+            "sections": [sec],
+        }
+        return audit_container_page_invariants(page, markets_by_id={mkt["id"]: mkt})
+
+    # 1. Integer count rungs ("4", "5", "6", "7+") must sort numerically, not by probability.
+    count_mkt = _multi(
+        98101,
+        "How many Apex launches will happen by December 31?",
+        {"4": 72.0, "5": 12.0, "7+": 9.0, "6": 7.0},
+        category="tech",
+    )
+    sec_counts = _build_plain_bar_stack_section(
+        "apex-widget",
+        "TECH",
+        [count_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Apex Widget",
+    )
+    assert sec_counts is not None
+    labels, bolded = _row_labels_and_bold(sec_counts)
+    assert labels == ["4", "5", "6", "7+"], labels
+    assert bolded == ["4"], bolded
+    assert "4" in sec_counts["stat_caption"] and "72%" in sec_counts["stat_caption"]
+    assert sec_counts["kicker"].endswith("· RANGE")
+    assert _audit_single_section(sec_counts, count_mkt) == []
+
+    # 2. Percentage range buckets ("5–15%", "15–25%", "25–35%", "35%+") sort ascending.
+    range_mkt = _multi(
+        98102,
+        "Orchard tariff rate on Maple on December 31, 2026?",
+        {"5–15%": 91.0, "15–25%": 5.0, "35%+": 2.0, "25–35%": 1.0},
+        category="economics",
+    )
+    sec_ranges = _build_plain_bar_stack_section(
+        "orchard-policy",
+        "ECONOMICS",
+        [range_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Orchard Policy",
+    )
+    assert sec_ranges is not None
+    labels_r, bolded_r = _row_labels_and_bold(sec_ranges)
+    assert labels_r == ["5–15%", "15–25%", "25–35%", "35%+"], labels_r
+    assert bolded_r == ["5–15%"], bolded_r
+    assert sec_ranges["kicker"].endswith("· RANGE")
+    assert _audit_single_section(sec_ranges, range_mkt) == []
+
+    # 3. Middle-rung leader keeps ascending rung order while bolding & captioning the true leader.
+    mid_lead_mkt = _multi(
+        98103,
+        "Orchard tariff rate on Elm on December 31, 2026?",
+        {"15–25%": 55.0, "5–15%": 25.0, "35%+": 12.0, "25–35%": 8.0},
+        category="economics",
+    )
+    sec_mid = _build_plain_bar_stack_section(
+        "orchard-policy",
+        "ECONOMICS",
+        [mid_lead_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Orchard Policy",
+    )
+    assert sec_mid is not None
+    labels_m, bolded_m = _row_labels_and_bold(sec_mid)
+    assert labels_m == ["5–15%", "15–25%", "25–35%", "35%+"], labels_m
+    assert bolded_m == ["15–25%"], bolded_m
+    assert "15–25%" in sec_mid["stat_caption"] and "55%" in sec_mid["stat_caption"]
+    assert sec_mid["kicker"].endswith("· RANGE")
+    assert _audit_single_section(sec_mid, mid_lead_mkt) == []
+
+    # 4. Invariant auditor catches out-of-order numeric rungs on plain_bar_stack sections.
+    bad_count_sec = {
+        **sec_counts,
+        "body": {
+            **sec_counts["body"],
+            "items": [sec_counts["body"]["items"][i] for i in (0, 1, 3, 2)],
+        },
+    }
+    bad_count_v = _audit_single_section(bad_count_sec, count_mkt)
+    assert any("numeric rung order is not ascending" in v for v in bad_count_v), bad_count_v
+
+    bad_range_sec = {
+        **sec_ranges,
+        "body": {
+            **sec_ranges["body"],
+            "items": [sec_ranges["body"]["items"][i] for i in (0, 1, 3, 2)],
+        },
+    }
+    bad_range_v = _audit_single_section(bad_range_sec, range_mkt)
+    assert any("numeric rung order is not ascending" in v for v in bad_range_v), bad_range_v
+
+    # 5. Additional numeric rung forms sort monotonically while alphanumeric contenders reject.
+    for sample in (
+        ["<$50k", "$50k–$100k", "$100k+"],
+        ["Under 5", "5–10", "Over 10"],
+        ["5 or fewer", "6", "7 or more"],
+        ["-10°F", "-5°F to 0°F", "5°F+"],
+    ):
+        parsed = [_numeric_rung_sort_key(lbl) for lbl in sample]
+        assert all(k is not None for k in parsed), sample
+        assert parsed == sorted(parsed), sample
+    for non_rung in ("Model-5", "49ers", "Cobalt Chip", "B300", "2026-12-31"):
+        assert _numeric_rung_sort_key(non_rung) is None, non_rung
+
+    # 6. Non-numeric contenders preserve descending probability order and "· RACE" kicker.
+    race_mkt = _multi(
+        98104,
+        "Which flagship release ships first in 2027?",
+        {"Model-5": 41.0, "49ers": 32.0, "Cobalt Chip": 27.0},
+        category="tech",
+    )
+    sec_race = _build_plain_bar_stack_section(
+        "flagship-race",
+        "TECH",
+        [race_mkt],
+        set(),
+        now=REF_NOW,
+        family_headline="Flagship Release",
+    )
+    assert sec_race is not None
+    labels_race, bolded_race = _row_labels_and_bold(sec_race)
+    assert labels_race == ["Model-5", "49ers", "Cobalt Chip"], labels_race
+    assert bolded_race == ["Model-5"], bolded_race
+    assert sec_race["kicker"].endswith("· RACE")
+    assert _audit_single_section(sec_race, race_mkt) == []
+
+    # 7. resolve_kicker requires a strict >= 2/3 supermajority with no top tie.
+    def _cats(*cats: str) -> list[dict]:
+        return [{"id": i, "category": c, "llm_sport_category": c} for i, c in enumerate(cats, 1)]
+
+    assert resolve_kicker(_cats("politics", "politics", "tech", "tech")) == "MARKETS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "tech", "tech", "tech")) == "MARKETS"
+    assert resolve_kicker(_cats("tech", "tech", "politics", "politics", "economics", "health")) == "MARKETS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "tech", "tech", "economics")) == "MARKETS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "politics", "politics", "tech")) == "POLITICS"
+    assert resolve_kicker(_cats("politics", "politics", "politics", "politics", "tech", "tech")) == "POLITICS"
+    assert resolve_kicker(_cats("tech", "tech", "tech")) == "TECH"
+
+
+def test_conftest_restore_roundup_producers_registry_guard(monkeypatch):
+    """Root conftest autouse fixture restores ROUNDUP_PRODUCERS without eager import."""
+    import builtins
+    import inspect
+    import sys
+    from types import ModuleType
+
+    import pytest
+
+    conftest_path = Path(__file__).with_name("conftest.py").resolve()
+    root_conftest = next(
+        module
+        for module in tuple(sys.modules.values())
+        if getattr(module, "__file__", None) and Path(module.__file__).resolve() == conftest_path
+    )
+
+    orig_dict = {"base-roundup": "base-producer"}
+    fake_rc = ModuleType("app.utils.roundup_containers")
+    fake_rc.ROUNDUP_PRODUCERS = orig_dict
+    monkeypatch.setitem(sys.modules, "app.utils.roundup_containers", fake_rc)
+    if "app.utils" in sys.modules:
+        monkeypatch.setattr(sys.modules["app.utils"], "roundup_containers", fake_rc, raising=False)
+
+    # 1. In-place mutation (the exact failure mode from #13940 / run 46293431430) is cleared.
+    gen_inplace = inspect.unwrap(root_conftest._restore_roundup_producers_registry)()
+    next(gen_inplace)
+    fake_rc.ROUNDUP_PRODUCERS["machinery-leaked"] = "leaked-producer"
+    with pytest.raises(StopIteration):
+        next(gen_inplace)
+    assert fake_rc.ROUNDUP_PRODUCERS is orig_dict
+    assert fake_rc.ROUNDUP_PRODUCERS == {"base-roundup": "base-producer"}
+
+    # 2. Direct un-monkeypatched rebind is also restored back to orig_dict and its items.
+    gen_rebind = inspect.unwrap(root_conftest._restore_roundup_producers_registry)()
+    next(gen_rebind)
+    fake_rc.ROUNDUP_PRODUCERS = {"other": "replaced"}
+    with pytest.raises(StopIteration):
+        next(gen_rebind)
+    assert fake_rc.ROUNDUP_PRODUCERS is orig_dict
+    assert fake_rc.ROUNDUP_PRODUCERS == {"base-roundup": "base-producer"}
+
+    # 3. Absent from sys.modules and parent attr: fixture never imports app.utils.roundup_containers.
+    monkeypatch.delitem(sys.modules, "app.utils.roundup_containers", raising=False)
+    if "app.utils" in sys.modules:
+        monkeypatch.delattr(sys.modules["app.utils"], "roundup_containers", raising=False)
+    original_import = builtins.__import__
+
+    def _refuse_roundup_import(name, *args, **kwargs):
+        if name == "app.utils.roundup_containers" or name.startswith("app.utils.roundup_containers."):
+            raise AssertionError("cleanup imported app.utils.roundup_containers: " + name)
+        return original_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(builtins, "__import__", _refuse_roundup_import)
+        gen_lazy = inspect.unwrap(root_conftest._restore_roundup_producers_registry)()
+        next(gen_lazy)
+        with pytest.raises(StopIteration):
+            next(gen_lazy)

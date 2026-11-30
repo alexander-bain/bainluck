@@ -11,19 +11,24 @@ Verifies on live PostgreSQL:
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text, update
+from fastapi import HTTPException
+from sqlalchemy import insert, text, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models.models import Event, FuturesMarket, FuturesOutcome, OpenFuturesOutcome, Sport, Team
+from app.models.models import Event, FuturesMarket, FuturesOutcome, OpenFuturesOutcome, Sport, Team, User, UserFavorite
+from app.routes import user as user_route
 from app.routes.teams import get_team
 from app.routes.user import _query_team_futures
 from app.services.database import Base
 from app.utils import open_futures_outcomes as ofo_mod
+from app.utils import team_futures_shared_cache as sc_mod
 from app.utils import team_page_cache
 
 DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
@@ -144,6 +149,536 @@ async def test_q1_pg_preserves_semantics_and_handles_tail_and_entertainment_fk(q
         ):
             res_mtl = await _query_team_futures([568, 3706], db, limit=30)
         assert [it["market_id"] for it in res_mtl["items"]] == [6]
+
+    await _verify_14011_chunking_bitmap_and_timeout_503(q1_pg_session, now)
+    await _verify_14011_open_fk_index_parity(q1_pg_session, now)
+
+
+async def _verify_14011_chunking_bitmap_and_timeout_503(q1_pg_session, now: datetime) -> None:
+    """#14011 real-PG guard: chunked BitmapAnd/market_id without ix_fo_team_market_id and 503 on timeout."""
+    user_route._award_outcomes_cache.clear()
+    user_route._team_futures_cache.clear()
+    user_route._shared_team_futures_cache.clear()
+    sc_mod.clear_team_futures_shared_cache()
+
+    async with q1_pg_session() as db:
+        await db.execute(text("DROP INDEX IF EXISTS ix_fo_team_market_id"))
+        await db.execute(
+            insert(Sport),
+            [
+                {"id": 103, "key": "baseball_mlb", "name": "MLB", "group": "Baseball", "active": True},
+                {"id": 104, "key": "americanfootball_nfl", "name": "NFL", "group": "Football", "active": True},
+                {"id": 105, "key": "soccer_epl", "name": "EPL", "group": "Soccer", "active": True},
+            ],
+        )
+        sport_cycle = [1, 2, 103, 104, 105]
+        cat_cycle = ["basketball", "hockey", "baseball", "football", "soccer"]
+        await db.execute(
+            insert(Team),
+            [
+                {
+                    "id": 1000 + i,
+                    "sport_id": sport_cycle[i % 5],
+                    "name": f"Club Alpha {i}",
+                    "slug": f"club-alpha-{i}",
+                    "espn_id": str(1000 + i),
+                }
+                for i in range(1, 21)
+            ],
+        )
+        # Seed > _FK_MARKET_ID_CHUNK_SIZE (6,000 open + 10,000 resolved) markets via SQLAlchemy Core batch insert.
+        await db.execute(
+            insert(FuturesMarket),
+            [
+                {
+                    "id": 10000 + g,
+                    "source": "kalshi",
+                    "external_id": f"K14011-{g}",
+                    "sport_id": sport_cycle[g % 5],
+                    "name": f"League Future {g}",
+                    "category": "championship",
+                    "llm_sport_category": cat_cycle[g % 5],
+                    "market_tier": 1 if g <= 100 else 5,
+                    "status": "open" if g <= 6000 else "resolved",
+                    "mutually_exclusive": True,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                for g in range(1, 16001)
+            ],
+        )
+        old_ts = now - timedelta(days=60)
+        await db.execute(
+            insert(FuturesOutcome),
+            [
+                {
+                    "id": 10000 + g,
+                    "market_id": 10000 + (g if g <= 40 else 6001 + ((g - 41) % 10000)),
+                    "external_id": f"O14011-{g}",
+                    "name": f"Club Alpha {1 + ((g - 1) % 20)}",
+                    "team_id": 1001 + ((g - 1) % 20),
+                    "current_probability": 0.25,
+                    "current_yes_bid": 0.24,
+                    "current_yes_ask": 0.26,
+                    "probability_change_24h": 0.01,
+                    "rank": 1,
+                    "is_winner": False,
+                    "last_updated": now if g <= 40 else old_ts,
+                    "volume_24h": 500 if g <= 40 else None,
+                    "volume_24h_at": now if g <= 40 else None,
+                }
+                for g in range(1, 16001)
+            ],
+        )
+        await db.execute(
+            insert(OpenFuturesOutcome),
+            [
+                {
+                    "outcome_id": 10000 + g,
+                    "market_id": 10000 + g,
+                    "name": f"Club Alpha {1 + ((g - 1) % 20)}",
+                }
+                for g in range(1, 41)
+            ],
+        )
+        await db.execute(insert(User), [{"id": 9001, "email": "u14011@example.com"}])
+        await db.execute(
+            insert(UserFavorite),
+            [
+                {"user_id": 9001, "team_id": 1000 + i, "relation_type": "follow"}
+                for i in range(1, 21)
+            ],
+        )
+        await db.commit()
+        await db.execute(text("ANALYZE futures_markets"))
+        await db.execute(text("ANALYZE futures_outcomes"))
+
+    team_ids = [1000 + i for i in range(1, 21)]
+    captured_fk_sql: list[str] = []
+
+    ofo_mod._memo["at"] = None
+    ofo_mod._memo["state"] = None
+    with patch.object(
+        ofo_mod,
+        "_fetch_state",
+        lambda: {"reader_floor": 1000000, "pass_at": now.timestamp(), "cycle_complete": True},
+    ):
+        async with q1_pg_session() as db:
+            orig_exec = db.execute
+
+            async def spy_exec(stmt, *a, **k):
+                if hasattr(stmt, "compile"):
+                    s = str(
+                        stmt.compile(
+                            dialect=postgresql.dialect(),
+                            compile_kwargs={"literal_binds": True},
+                        )
+                    )
+                    if "WITH fk_hits AS MATERIALIZED" in s:
+                        captured_fk_sql.append(s)
+                return await orig_exec(stmt, *a, **k)
+
+            db.execute = spy_exec  # type: ignore[method-assign]
+            t0 = time.perf_counter()
+            cold_res = await _query_team_futures(team_ids, db, limit=100)
+            cold_elapsed = time.perf_counter() - t0
+            assert len(cold_res["items"]) > 0
+            assert cold_elapsed < 2.0
+
+        fake_user = SimpleNamespace(id=9001)
+        async with q1_pg_session() as db:
+            await user_route.get_team_futures(limit=100, user=fake_user, db=db)
+            t1 = time.perf_counter()
+            warm_res = await user_route.get_team_futures(limit=100, user=fake_user, db=db)
+            warm_elapsed = time.perf_counter() - t1
+            assert warm_res["items"]
+            assert warm_elapsed < 1.0
+
+        assert len(captured_fk_sql) == 1
+        assert "UNION ALL" in captured_fk_sql[0]
+        async with q1_pg_session() as db:
+            await db.execute(text("SET LOCAL enable_seqscan = off"))
+            explain_rows = (
+                await db.execute(text("EXPLAIN (ANALYZE, BUFFERS) " + captured_fk_sql[0]))
+            ).scalars().all()
+        plan_text = "\n".join(explain_rows)
+        fk_hits_block = plan_text.split("CTE top_fo", 1)[0]
+        assert (
+            "BitmapAnd" in fk_hits_block or "ix_futures_outcomes_market_id" in fk_hits_block
+        ), f"Expected BitmapAnd or market_id index drive in chunked plan:\n{plan_text}"
+        assert "Seq Scan on futures_outcomes" not in fk_hits_block
+        if "ix_futures_outcomes_team_id" in fk_hits_block:
+            assert "BitmapAnd" in fk_hits_block
+
+        user_route._team_futures_cache.clear()
+        sc_mod.clear_team_futures_shared_cache()
+        async with q1_pg_session() as db:
+            await db.execute(text("SET LOCAL statement_timeout = '1ms'"))
+            with patch.object(user_route, "_TEAM_FUTURES_PG_QUERY_TIMEOUT_MS", 1):
+                with pytest.raises(HTTPException) as exc_info:
+                    await user_route.get_team_futures(limit=100, user=fake_user, db=db)
+            assert exc_info.value.status_code == 503
+            assert isinstance(exc_info.value.detail, str) and exc_info.value.detail
+            assert (await db.execute(text("SELECT 1"))).scalar_one() == 1
+
+
+async def _verify_14011_open_fk_index_parity(q1_pg_session, now: datetime) -> None:
+    """#14011 real-PG parity: shared open_fk_index vs DB fallback across live mutations."""
+    user_route._award_outcomes_cache.clear()
+    user_route._team_futures_cache.clear()
+    user_route._shared_team_futures_cache.clear()
+    sc_mod.clear_team_futures_shared_cache()
+
+    async with q1_pg_session() as db:
+        await db.execute(
+            insert(Team),
+            [
+                {
+                    "id": 2001,
+                    "sport_id": 1,
+                    "name": "Boston Celtics",
+                    "slug": "boston-celtics-idx",
+                    "espn_id": "2",
+                    "roster_players": [{"name": "Jayson Tatum"}],
+                },
+                {
+                    "id": 2002,
+                    "sport_id": 104,
+                    "name": "Kansas City Chiefs",
+                    "slug": "kc-chiefs-idx",
+                    "espn_id": "12",
+                    "roster_players": [],
+                },
+                {
+                    "id": 2003,
+                    "sport_id": 1,
+                    "name": "Orlando Magic",
+                    "slug": "orlando-magic-idx",
+                    "espn_id": "19",
+                    "roster_players": [],
+                },
+            ],
+        )
+        await db.execute(
+            insert(FuturesMarket),
+            [
+                {
+                    "id": 200101,
+                    "source": "kalshi",
+                    "external_id": "IDX-M1",
+                    "sport_id": 1,
+                    "name": "2027 Pro Basketball Champion",
+                    "llm_sport_category": "basketball",
+                    "market_tier": 1,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    "id": 200102,
+                    "source": "kalshi",
+                    "external_id": "IDX-M2-CLOSE",
+                    "sport_id": 1,
+                    "name": "2027 Eastern Conference Seed",
+                    "llm_sport_category": "basketball",
+                    "market_tier": 2,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    "id": 200103,
+                    "source": "kalshi",
+                    "external_id": "IDX-M3-INPLACE",
+                    "sport_id": 104,
+                    "name": "AFC West Champion",
+                    "llm_sport_category": "football",
+                    "market_tier": 1,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    "id": 200104,
+                    "source": "kalshi",
+                    "external_id": "IDX-AWD-KEEP",
+                    "sport_id": 1,
+                    "name": "2027 Pro Basketball MVP",
+                    "llm_sport_category": "basketball",
+                    "market_tier": 1,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    "id": 200105,
+                    "source": "kalshi",
+                    "external_id": "IDX-AWD-CLOSE",
+                    "sport_id": 1,
+                    "name": "2027 Sixth Man Award",
+                    "llm_sport_category": "basketball",
+                    "market_tier": 2,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            ],
+        )
+        await db.execute(
+            insert(FuturesOutcome),
+            [
+                {
+                    "id": 300101,
+                    "market_id": 200101,
+                    "external_id": "IDX-O1",
+                    "name": "Boston Celtics",
+                    "team_id": 2001,
+                    "current_probability": 0.45,
+                    "current_yes_bid": 0.44,
+                    "current_yes_ask": 0.46,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+                {
+                    "id": 300102,
+                    "market_id": 200102,
+                    "external_id": "IDX-O2",
+                    "name": "Boston Celtics",
+                    "team_id": 2001,
+                    "current_probability": 0.90,
+                    "current_yes_bid": 0.89,
+                    "current_yes_ask": 0.91,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+                {
+                    # Initially unlinked (`team_id=None`, short name so name_stmt won't match).
+                    "id": 300103,
+                    "market_id": 200103,
+                    "external_id": "IDX-O3",
+                    "name": "KC",
+                    "team_id": None,
+                    "current_probability": 0.55,
+                    "current_yes_bid": 0.54,
+                    "current_yes_ask": 0.56,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+                {
+                    "id": 300104,
+                    "market_id": 200104,
+                    "external_id": "IDX-O4",
+                    "name": "Jayson Tatum",
+                    "team_id": None,
+                    "current_probability": 0.28,
+                    "current_yes_bid": 0.27,
+                    "current_yes_ask": 0.29,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+                {
+                    "id": 300105,
+                    "market_id": 200105,
+                    "external_id": "IDX-O5",
+                    "name": "Jayson Tatum",
+                    "team_id": None,
+                    "current_probability": 0.82,
+                    "current_yes_bid": 0.81,
+                    "current_yes_ask": 0.83,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+            ],
+        )
+        await db.commit()
+
+        # Build index snapshot BEFORE closing markets 200102/200105 and BEFORE inserting tail rows.
+        snap_before, counts_before = await sc_mod.build_open_fk_index(db)
+        assert counts_before["team_outcomes"] >= 2
+        assert 200104 in snap_before.award_mids and 200105 in snap_before.award_mids
+
+        # Now apply live DB changes after the index snapshot was built:
+        # 1) Close one indexed team market (200102) and one indexed award market (200105).
+        await db.execute(
+            update(FuturesMarket)
+            .where(FuturesMarket.id.in_([200102, 200105]))
+            .values(status="resolved")
+        )
+        # 2) Add a brand-new post-watermark team market & outcome for team 2001 (id > outcome_watermark).
+        await db.execute(
+            insert(FuturesMarket),
+            [
+                {
+                    "id": 200106,
+                    "source": "kalshi",
+                    "external_id": "IDX-M6-TAIL",
+                    "sport_id": 1,
+                    "name": "Atlantic Division Champion",
+                    "llm_sport_category": "basketball",
+                    "market_tier": 2,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    "id": 200107,
+                    "source": "kalshi",
+                    "external_id": "IDX-AWD-TAIL",
+                    "sport_id": 1,
+                    "name": "2027 Pro Basketball Clutch Player",
+                    "llm_sport_category": "basketball",
+                    "market_tier": 2,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    "id": 200108,
+                    "source": "kalshi",
+                    "external_id": "IDX-M8-ORL-TAIL",
+                    "sport_id": 1,
+                    "name": "Southeast Division Champion",
+                    "llm_sport_category": "basketball",
+                    "market_tier": 2,
+                    "status": "open",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            ],
+        )
+        await db.execute(
+            insert(FuturesOutcome),
+            [
+                {
+                    "id": 300201,
+                    "market_id": 200106,
+                    "external_id": "IDX-O6",
+                    "name": "Celtics Tag",
+                    "team_id": 2001,
+                    "current_probability": 0.62,
+                    "current_yes_bid": 0.61,
+                    "current_yes_ask": 0.63,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+                {
+                    "id": 300202,
+                    "market_id": 200107,
+                    "external_id": "IDX-O7",
+                    "name": "Jayson Tatum",
+                    "team_id": None,
+                    "current_probability": 0.34,
+                    "current_yes_bid": 0.33,
+                    "current_yes_ask": 0.35,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+                {
+                    # Tail-only team (2003 had 0 indexed outcomes when snap_before ran)
+                    "id": 300203,
+                    "market_id": 200108,
+                    "external_id": "IDX-O8",
+                    "name": "ORL",
+                    "team_id": 2003,
+                    "current_probability": 0.51,
+                    "current_yes_bid": 0.50,
+                    "current_yes_ask": 0.52,
+                    "last_updated": now,
+                    "volume_24h": 500,
+                    "volume_24h_at": now,
+                },
+            ],
+        )
+        # 3) Add an in-place team_id link to pre-existing outcome 300103 (id <= outcome_watermark).
+        await db.execute(
+            update(FuturesOutcome).where(FuturesOutcome.id == 300103).values(team_id=2002)
+        )
+        await db.commit()
+
+        async def _run_mode(*, snap: sc_mod.OpenFkIndexSnapshot | None, tids: list[int]):
+            user_route._award_outcomes_cache.clear()
+            sc_mod.clear_team_futures_shared_cache()
+            timings: dict = {}
+            ofo_mod._memo["at"] = None
+            ofo_mod._memo["state"] = None
+            with patch.object(
+                ofo_mod,
+                "_fetch_state",
+                lambda: {"reader_floor": 1_000_000, "pass_at": now.timestamp(), "cycle_complete": True},
+            ), patch.object(
+                user_route,
+                "read_open_fk_index_cache",
+                return_value=(snap, "l1" if snap is not None else "miss"),
+            ):
+                res = await _query_team_futures(tids, db, limit=50, timings=timings)
+            return res, timings
+
+        # Before refresh: teams [2001] match identically (closed 200102/200105 dropped, tail 200106/200107 included).
+        res_idx_1, tim_idx_1 = await _run_mode(snap=snap_before, tids=[2001])
+        res_fb_1, tim_fb_1 = await _run_mode(snap=None, tids=[2001])
+        assert res_idx_1["items"] == res_fb_1["items"]
+        assert [it["market_id"] for it in res_idx_1["items"]] == [200106, 200101, 200107, 200104]
+        assert tim_idx_1["fk_path"] == "index"
+        assert tim_idx_1["award_mids_path"] == "index"
+        assert tim_fb_1["fk_path"] == "db_fallback"
+        assert tim_fb_1["award_mids_path"] == "db_fallback"
+
+        # Tail-only path check: team 2003 had 0 indexed outcomes, sees 200108 via tail_only.
+        res_tail_only, tim_tail_only = await _run_mode(snap=snap_before, tids=[2003])
+        res_tail_fb, _ = await _run_mode(snap=None, tids=[2003])
+        assert res_tail_only["items"] == res_tail_fb["items"]
+        assert [it["market_id"] for it in res_tail_only["items"]] == [200108]
+        assert tim_tail_only["fk_path"] == "tail_only"
+
+        # In-place team_id update on pre-existing row 300103 is absent before refresh, then appears cleanly after refresh.
+        res_before_refresh, _ = await _run_mode(snap=snap_before, tids=[2002])
+        assert res_before_refresh["items"] == []
+
+        snap_after, _ = await sc_mod.build_open_fk_index(db)
+        res_idx_all, tim_idx_all = await _run_mode(snap=snap_after, tids=[2001, 2002, 2003])
+        res_fb_all, _ = await _run_mode(snap=None, tids=[2001, 2002, 2003])
+        assert res_idx_all["items"] == res_fb_all["items"]
+        assert {it["market_id"] for it in res_idx_all["items"]} == {
+            200101,
+            200103,
+            200104,
+            200106,
+            200107,
+            200108,
+        }
+        assert tim_idx_all["fk_path"] == "index"
+
+        # Verify index fk_stmt plan on PG uses CTE Scan + PK lookups (zero Seq Scan on futures_outcomes).
+        captured_idx_sql: list[str] = []
+        orig_exec = db.execute
+
+        async def spy_exec(stmt, *a, **k):
+            if hasattr(stmt, "compile"):
+                s = str(
+                    stmt.compile(
+                        dialect=postgresql.dialect(),
+                        compile_kwargs={"literal_binds": True},
+                    )
+                )
+                if "WITH fk_hits AS MATERIALIZED" in s and "unnest(" in s:
+                    captured_idx_sql.append(s)
+            return await orig_exec(stmt, *a, **k)
+
+        db.execute = spy_exec  # type: ignore[method-assign]
+        await _run_mode(snap=snap_after, tids=[2001, 2002, 2003])
+        db.execute = orig_exec  # type: ignore[method-assign]
+        assert len(captured_idx_sql) == 1
+        explain_idx = "\n".join(
+            (await db.execute(text("EXPLAIN (ANALYZE, BUFFERS) " + captured_idx_sql[0]))).scalars().all()
+        )
+        assert "Seq Scan on futures_outcomes" not in explain_idx
 
 
 async def test_get_team_pg_cache_miss_hit_and_expiry(q1_pg_session, monkeypatch):

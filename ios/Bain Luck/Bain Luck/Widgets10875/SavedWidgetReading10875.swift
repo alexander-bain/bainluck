@@ -74,9 +74,15 @@ nonisolated struct SavedWidgetReading10875: Equatable, Sendable {
     let becomesLastRecordedAt: Date?
     /// The whole reading as one sentence, for VoiceOver.
     let spoken: String
+    /// True when the game has not started and has had no probability number yet.
+    var hasNotStartedWithoutNumber: Bool = false
     /// #698: a settled row whose result is unknown keeps its last price
     /// ("50%"), printed only as "Last recorded", never as a value or a result.
     var lastRecordedFigure: String? = nil
+
+    var unavailableProbabilityText: String {
+        ExternalSurfaceProbabilityFormat.missingProbabilityText(hasStarted: !hasNotStartedWithoutNumber)
+    }
     /// #12466 — what the chance bar draws: the same pair the figures above
     /// were printed from, as shares. Nil wherever no figure is printed (a
     /// result, an unknown result, a choice with no price), so a bar can never
@@ -131,10 +137,12 @@ enum SavedWidgetReadingRules10875 {
         func reading(_ phase: SavedWidgetReading10875.Phase, status: String, rows: [SavedWidgetReading10875.Row],
                      headline: SavedWidgetReading10875.Row?, caption: String? = nil, observedAt: Date? = nil,
                      flipsAt: Date? = nil, spoken: String,
-                     shares: SavedWidgetReading10875.Shares? = nil) -> SavedWidgetReading10875 {
+                     shares: SavedWidgetReading10875.Shares? = nil,
+                     hasNotStartedWithoutNumber: Bool = false) -> SavedWidgetReading10875 {
             .init(phase: phase, subject: subject, shortSubject: shortSubject, status: status, rows: rows,
                   headline: headline, priceCaption: caption, observedAt: observedAt,
-                  becomesLastRecordedAt: flipsAt, spoken: spoken, shares: shares)
+                  becomesLastRecordedAt: flipsAt, spoken: spoken,
+                  hasNotStartedWithoutNumber: hasNotStartedWithoutNumber, shares: shares)
         }
         // A score is printed only when both sides are held (`EventState`'s
         // partial-line rule): half a score is not a score.
@@ -212,9 +220,21 @@ enum SavedWidgetReadingRules10875 {
         guard let shown,
               let pair = DrawPricedWinner.printablePair(away: shown.away, home: shown.home, sport: event.sport)
         else {
+            let hasStarted = (event.status == "live" || event.status == "in_progress")
+                || EventState.hasStarted(commenceTime: commence, now: now)
+                || stopped
+            let hadPriorNumber = event.heroProbabilityObservedAt != nil
+                || event.heroProbability != nil
+                || event.currentOdds?.homeProbability != nil
+                || event.currentOdds?.awayProbability != nil
+            let missingText = ExternalSurfaceProbabilityFormat.missingProbabilityText(
+                hasStarted: hasStarted,
+                hadPriorNumber: hadPriorNumber
+            )
             return reading(.unavailable, status: status,
                            rows: [row(false, figure: nil), row(true, figure: nil)], headline: nil,
-                           spoken: "\(subject). Bain Luck has no chance to show right now. \(status).")
+                           spoken: "\(subject). \(missingText). \(status).",
+                           hasNotStartedWithoutNumber: !hasStarted && !hadPriorNumber)
         }
 
         var awayFigure: String?
@@ -283,9 +303,10 @@ enum SavedWidgetReadingRules10875 {
             return "\(event.homeTeam) \(homeFigure)"
         }()
         let when = observedAt == nil && phase == .lastRecorded ? " No time was recorded for it." : ""
+        let spokenSentence = spokenTextExpandingProbabilitySymbols("\(subject). \(caption): \(said).\(when) \(status).")
         return reading(phase, status: status, rows: rows, headline: headline, caption: caption,
                        observedAt: shown.isOpeningLine ? nil : observedAt, flipsAt: flipsAt,
-                       spoken: "\(subject). \(caption): \(said).\(when) \(status).", shares: shares)
+                       spoken: spokenSentence, shares: shares)
     }
 
     /// The pair the hero prints. Older detail bodies can still declare an
@@ -335,7 +356,7 @@ enum SavedWidgetReadingRules10875 {
         if startIsTbd {
             return "Starts " + commenceTime.formatted(.dateTime.month(.abbreviated).day()) + " · time TBD"
         }
-        return "Starts " + commenceTime.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        return "Starts " + commenceTime.formatted(.dateTime.month(.abbreviated).day()) + ", " + commenceTime.formatted(.dateTime.hour().minute())
     }
 
     // MARK: - Markets
@@ -390,7 +411,7 @@ enum SavedWidgetReadingRules10875 {
             let row = SavedWidgetReading10875.Row(label: outcome.name, shortLabel: outcome.name, figure: nil,
                                                   verdict: "Result unknown", emphasized: false)
             let observedAt = last == nil ? nil : SavedWidgetDetailDecoding10875.date(outcome.observedAt ?? outcome.lastUpdated)
-            let lastSaid = last.map { " Its last recorded chance was \($0)." } ?? ""
+            let lastSaid = last.map { " Its last recorded chance was \(spokenProbabilityText($0))." } ?? ""
             return reading(.noResult, status: "Settled", rows: [row], headline: row, observedAt: observedAt,
                            spoken: "\(market.name) has settled. The result for \(outcome.name) is unknown.\(lastSaid)",
                            lastRecorded: last)
@@ -408,7 +429,7 @@ enum SavedWidgetReadingRules10875 {
             let row = SavedWidgetReading10875.Row(label: outcome.name, shortLabel: outcome.name, figure: nil,
                                                   verdict: nil, emphasized: false)
             return reading(.unavailable, status: standing, rows: [row], headline: row,
-                           spoken: "\(market.name): Bain Luck has no price for \(outcome.name) right now.")
+                           spoken: "\(market.name): \(ExternalSurfaceProbabilityFormat.missingProbabilityText) for \(outcome.name).")
         }
 
         let printed = renderedPercents(market.outcomes)[outcome.id]
@@ -428,14 +449,14 @@ enum SavedWidgetReadingRules10875 {
             return reading(.current, status: standing, rows: [row], headline: row, caption: nil,
                            observedAt: observedAt,
                            flipsAt: observedAt.addingTimeInterval(SavedWidgetStaleness10875.futuresStaleAfter),
-                           spoken: "\(market.name): \(outcome.name) \(figure).", shares: shares)
+                           spoken: "\(market.name): \(outcome.name) \(spokenProbabilityText(figure)).", shares: shares)
         }
         let when = observedAt == nil ? " No time was recorded for it." : ""
         let closedSaid = resolved ? " has closed"
             : (isOpen || market.status == nil ? "" : " is \(standing.lowercased())")
         return reading(.lastRecorded, status: standing, rows: [row], headline: row,
                        caption: "Last recorded chance", observedAt: observedAt,
-                       spoken: "\(market.name)\(closedSaid): \(outcome.name) \(figure), last recorded chance.\(when)",
+                       spoken: "\(market.name)\(closedSaid): \(outcome.name) \(spokenProbabilityText(figure)), last recorded chance.\(when)",
                        shares: shares)
     }
 

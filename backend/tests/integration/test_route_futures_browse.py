@@ -257,12 +257,71 @@ class TestFuturesBrowseEndpoint:
             _page_result([]),
         ]
 
-        resp = await client.get("/api/futures/browse")
+        resp = await client.get("/api/futures/browse?sort=soonest")
 
         assert resp.status_code == 200
         page_query = mock_db.execute.call_args_list[0].args[0]
         compiled_sql = str(page_query.compile()).lower()
         assert "order by futures_markets.resolution_date asc nulls last" in compiled_sql
+
+    async def test_default_page_query_orders_biggest_first(self, client, mock_db):
+        mock_db.execute.side_effect = [
+            _page_result([]),
+        ]
+
+        resp = await client.get("/api/futures/browse?category=economics")
+
+        assert resp.status_code == 200
+        page_query = mock_db.execute.call_args_list[0].args[0]
+        compiled = page_query.compile()
+        compiled_sql = str(compiled).lower()
+        assert "%up or down%" in compiled.params.values()
+        assert "volume_24h" in compiled_sql
+        assert "futures_markets.id asc" in compiled_sql
+
+    async def test_default_biggest_applies_template_cap_and_demotes_intraday(self, client, mock_db):
+        now = datetime.now(timezone.utc)
+        rows = [
+            _market(100, name="USD/MXN Up or Down – 15 minutes", llm_sport_category="politics", resolution_date=now + timedelta(minutes=15)),
+            _market(101, name="Spain General Election: Seat A", llm_sport_category="politics"),
+            _market(102, name="Spain General Election: Seat B", llm_sport_category="politics"),
+            _market(103, name="Spain General Election: Seat C", llm_sport_category="politics"),
+            _market(104, name="Spain General Election: Seat D", llm_sport_category="politics"),
+            _market(201, name="2028 US Presidential Election Winner", llm_sport_category="politics"),
+            _market(202, name="2026 House Control", llm_sport_category="politics"),
+            _market(203, name="2026 Senate Control", llm_sport_category="politics"),
+            _market(204, name="Next Supreme Court Nominee?", llm_sport_category="politics"),
+            _market(205, name="2027 French Presidential Election", llm_sport_category="politics"),
+            _market(206, name="UK Next Prime Minister?", llm_sport_category="politics"),
+            _market(207, name="2028 Democratic Nominee?", llm_sport_category="politics"),
+            _market(208, name="2028 Republican Nominee?", llm_sport_category="politics"),
+        ]
+        mock_db.execute.side_effect = [_page_result(rows, total=13)]
+
+        resp = await client.get("/api/futures/browse?category=politics&limit=10&offset=0")
+        assert resp.status_code == 200
+        assert mock_db.execute.call_count == 1
+        body = resp.json()
+        assert body["total"] == 13
+        names = [item["name"] for item in body["items"]]
+        assert len(names) == 10
+        assert "USD/MXN Up or Down – 15 minutes" not in names
+        assert sum(1 for n in names if n.startswith("Spain General Election:")) == 2
+
+    async def test_sort_soonest_skips_cap_and_keeps_resolution_order(self, client, mock_db):
+        soon_rows = [
+            _market(1, name="USD/MXN Up or Down – 15 minutes"),
+            _market(2, name="Spain General Election: Seat A"),
+            _market(3, name="Spain General Election: Seat B"),
+            _market(4, name="Spain General Election: Seat C"),
+        ]
+        mock_db.execute.side_effect = [_page_result(soon_rows, total=4)]
+
+        resp = await client.get("/api/futures/browse?category=economics&limit=10&offset=0&sort=soonest")
+        assert resp.status_code == 200
+        sql = str(mock_db.execute.call_args_list[0].args[0].compile()).lower()
+        assert "order by futures_markets.resolution_date asc nulls last, futures_markets.id asc" in sql
+        assert [item["id"] for item in resp.json()["items"]] == [1, 2, 3, 4]
 
     async def test_limit_too_high_returns_403(self, client):
         resp = await client.get("/api/futures/browse?limit=999")

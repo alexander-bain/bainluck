@@ -15,11 +15,13 @@ export default function MarketBrowser({
   label,
   pageSize = 12,
   searchable = true,
+  footer,
 }: {
   items: MarketBrowserItem[];
   label: string;
   pageSize?: number;
   searchable?: boolean;
+  footer?: (visibleItems: MarketBrowserItem[]) => ReactNode;
 }) {
   const id = useId();
   const [selected, setSelected] = useState<string | null>(null);
@@ -43,6 +45,7 @@ export default function MarketBrowser({
       ? item.search.toLocaleLowerCase().includes(term)
       : item.group === active,
   );
+  const visibleItems = matches.slice(0, limit);
   if (!items.length) return null;
   return (
     <div className="min-w-0" aria-label={label}>
@@ -82,7 +85,7 @@ export default function MarketBrowser({
         </div>
       </div>
       <div id={id} className="space-y-2">
-        {matches.slice(0, limit).map((item) => (
+        {visibleItems.map((item) => (
           <div key={item.key}>{item.content}</div>
         ))}
         {!matches.length && (
@@ -91,6 +94,7 @@ export default function MarketBrowser({
           </p>
         )}
       </div>
+      {footer?.(visibleItems)}
       {matches.length > pageSize && (
         <div className="flex items-center justify-between gap-3 mt-3 text-sm">
           <span role="status" className="text-text-secondary">

@@ -47,6 +47,8 @@ nonisolated struct PriceAgeMarkView: View {
     /// work, which is what keeps the sentence reachable everywhere.
     var onReveal: ((String) -> Void)?
 
+    @ScaledMetric(relativeTo: .caption2) private var ageSize12312: CGFloat = 10
+
     /// THE WHOLE RULE, and the only way to make one of these.
     ///
     /// Nil when the price is inside its cadence or cannot be dated. `cadence`
@@ -78,7 +80,7 @@ nonisolated struct PriceAgeMarkView: View {
                 .frame(width: 5, height: 5)
 
             Text(age)
-                .font(.system(size: 10))
+                .font(.system(size: ageSize12312))
                 .foregroundStyle(DS.textMuted)
                 .lineLimit(1)
                 // The rungs are bounded ("59m ago", "23h ago"), so this cannot

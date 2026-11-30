@@ -117,8 +117,7 @@ struct StatusBadge: View {
                     .foregroundStyle(DS.textSecondaryReadable)
             } else {
                 HStack(spacing: 3) {
-                    Image(systemName: "checkmark.circle")
-                        .font(.system(size: 8))
+                    StatusBadgeGlyph12312(systemName: "checkmark.circle")
                     Text(EventState.venueSettledLabel)
                         .font(.caption2)
                         .fontWeight(.medium)
@@ -158,8 +157,7 @@ struct StatusBadge: View {
                     .foregroundStyle(DS.textSecondaryReadable)
             } else {
                 HStack(spacing: 3) {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 8))
+                    StatusBadgeGlyph12312(systemName: "exclamationmark.circle")
                     Text(EventState.suspendedLabel(authorityPeriod: period))
                         .font(.caption2)
                         .fontWeight(.medium)
@@ -177,8 +175,8 @@ struct StatusBadge: View {
                     Text(gameCardLeadingDot ? "\u{00B7} \(when)" : when)
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                        .lineLimit(dynamicTypeSize >= .xxxLarge ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: dynamicTypeSize >= .xxxLarge)
                 } else {
                     EmptyView()
                 }
@@ -186,8 +184,7 @@ struct StatusBadge: View {
                 if let countdown = StatusBadge.countdownText(
                     commenceTime: commenceTime, startIsTbd: startIsTbd, now: clock.now) {
                     HStack(spacing: 3) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 8))
+                        StatusBadgeGlyph12312(systemName: "clock")
                         Text("In \(countdown)")
                             .font(.caption2)
                             .fontWeight(.medium)
@@ -290,13 +287,27 @@ extension StatusBadge {
 }
 
 private struct PulseAnimation: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var animating = false
 
     func body(content: Content) -> some View {
+        let reduceMotion = ReduceMotionSupport.isReduced(accessibilityReduceMotion)
         content
-            .scaleEffect(animating ? 1.3 : 1.0)
-            .opacity(animating ? 0.6 : 1.0)
-            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: animating)
-            .onAppear { animating = true }
+            .scaleEffect(reduceMotion ? 1.0 : (animating ? 1.3 : 1.0))
+            .opacity(reduceMotion ? 1.0 : (animating ? 0.6 : 1.0))
+            .motionAnimation(ReduceMotionSupport.pulseAnimation(reduceMotion: reduceMotion), value: animating, reduceMotion: reduceMotion)
+            .onAppear {
+                animating = !reduceMotion
+            }
+    }
+}
+
+private struct StatusBadgeGlyph12312: View {
+    let systemName: String
+    @ScaledMetric(relativeTo: .caption2) private var scaledSize: CGFloat = 8
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: min(scaledSize, 16)))
     }
 }

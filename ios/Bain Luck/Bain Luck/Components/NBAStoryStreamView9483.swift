@@ -358,7 +358,7 @@ struct NBAStoryStreamView9483: View {
         let current = latest.cards.map { $0.current(at: now) }
         let plan = NBAStoryStreamPolicy9483.plan(eventID: token.eventID, phase: latest.phase,
                                                 cards: current, now: now)
-        withAnimation {
+        ReduceMotionSupport.withMotion(reduceMotion: reduceMotion) {
             state.advanceNBAStream(plan, present: Set(current.map(\.id)))
         }
         programmaticTarget = state.nbaStreamState?.activeID

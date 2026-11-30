@@ -1,0 +1,415 @@
+/** @jest-environment jsdom */
+import React, { StrictMode, act } from "react";
+import { createRoot } from "react-dom/client";
+
+const mockTrackEvent = jest.fn();
+
+jest.mock("@/lib/analytics/core", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}));
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/lib/guess/winChance", () => ({
+  winChances: (_pack: unknown, entries: unknown[]) =>
+    entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+  winChanceHistory: (_pack: unknown, entries: unknown[], upTo: number) =>
+    Array.from({ length: upTo + 1 }, () =>
+      entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+    ),
+}));
+
+import ChanceGame from "@/app/guess/ChanceGame";
+import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import {
+  DAILY_CHECK_INS,
+  dailyCheckInForPack,
+  loadDailyCheckInState,
+} from "@/lib/guess/dailyCheckIn";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveGame } from "@/lib/guess/storage";
+import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
+import type { GamePack, PlayerEntry } from "@/lib/guess/types";
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeFinishedPlayers(pack: GamePack): PlayerEntry[] {
+  return [
+    {
+      ...emptyEntry(pack, "Alex", "here"),
+      guesses: pack.cards.map((c) => fullGuess(c)),
+      times: [12, 14, 18],
+    },
+  ];
+}
+
+function mockJsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+async function flushUi(): Promise<void> {
+  for (let i = 0; i < 16; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+function trackedEventsOf(name: string): Record<string, unknown>[] {
+  return mockTrackEvent.mock.calls
+    .filter(([evName]) => evName === name)
+    .map(([, params]) => (params ?? {}) as Record<string, unknown>);
+}
+
+describe("Daily Guess post-result check-in rotation (471: A, #12619 Item 2)", () => {
+  it("contains the exact three prompt wordings and option sets", () => {
+    expect(DAILY_CHECK_INS).toEqual([
+      {
+        topic: "length",
+        prompt: "How long did today's set feel?",
+        options: [
+          { value: "too_short", label: "Too short" },
+          { value: "about_right", label: "About right" },
+          { value: "too_long", label: "Too long" },
+        ],
+      },
+      {
+        topic: "difficulty",
+        prompt: "How hard was today's set?",
+        options: [
+          { value: "too_easy", label: "Too easy" },
+          { value: "about_right", label: "About right" },
+          { value: "too_hard", label: "Too hard" },
+        ],
+      },
+      {
+        topic: "reminder",
+        prompt: "Want a reminder when tomorrow's set is ready?",
+        options: [
+          { value: "yes", label: "Yes" },
+          { value: "no", label: "No" },
+        ],
+      },
+    ]);
+  });
+
+  it("picks a different prompt on consecutive calendar days including month rollover", () => {
+    const days = ["2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01"];
+    const specs = days.map((d) => dailyCheckInForPack(d));
+
+    for (let i = 1; i < specs.length; i += 1) {
+      expect(specs[i].topic).not.toBe(specs[i - 1].topic);
+    }
+    expect(new Set(specs.slice(0, 3).map((s) => s.topic))).toEqual(
+      new Set(["length", "difficulty", "reminder"]),
+    );
+    expect(specs[3].topic).toBe(specs[0].topic);
+  });
+
+  it("survives real analytics sanitizeEvent intact while stripping unknown PII", () => {
+    expect(KNOWN_EVENT_NAMES.has("guess_daily_prompt")).toBe(true);
+    const clean = sanitizeEvent("guess_daily_prompt", {
+      guess_day: "2026-11-28",
+      prompt_topic: "length",
+      prompt_answer: "about_right",
+      has_group: true,
+      is_legacy_pack: false,
+      nickname: "Alex",
+      user_id: "should-strip",
+      email: "user@example.com",
+    });
+    expect(clean).not.toBeNull();
+    expect(clean!.name).toBe("guess_daily_prompt");
+    expect(clean!.params).toEqual({
+      guess_day: "2026-11-28",
+      prompt_topic: "length",
+      prompt_answer: "about_right",
+      has_group: true,
+      is_legacy_pack: false,
+    });
+  });
+});
+
+describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
+  const origFetch = globalThis.fetch;
+  const origScrollTo = window.scrollTo;
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot> | null = null;
+
+  beforeEach(() => {
+    mockTrackEvent.mockReset();
+    window.localStorage.clear();
+    window.scrollTo = jest.fn();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    host.remove();
+    globalThis.fetch = origFetch;
+    window.scrollTo = origScrollTo;
+    window.localStorage.clear();
+  });
+
+  function setupResultsPack(dayId: string): { pack: GamePack; postUrls: string[] } {
+    const pack: GamePack = { ...GUESS_PACK, id: dayId, code: "p099" };
+    const players = makeFinishedPlayers(pack);
+    const groupCode = "grp1234567";
+    window.history.replaceState(null, "", `/guess?group=${groupCode}&day=${dayId}`);
+    saveGame({
+      packId: dayId,
+      groupCode,
+      joinedGroups: [groupCode],
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: players,
+      link: [],
+    });
+
+    const postUrls: string[] = [];
+    globalThis.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method !== "GET") {
+        postUrls.push(String(url));
+        return mockJsonResponse(201, { entries: [] });
+      }
+      if (String(url).includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: dayId,
+          edition_code: pack.code,
+          page: 1,
+          page_size: 25,
+          total_players: 1,
+          total_pages: 1,
+          entries: [],
+        });
+      }
+      return mockJsonResponse(200, {
+        day: dayId,
+        edition_code: pack.code,
+        group_code: groupCode,
+        entries: [
+          {
+            entry_id: 1,
+            nickname: "Alex",
+            answers: players[0].guesses.map((g) => (typeof g === "number" ? g : 0)),
+            step_times: players[0].times.map((t) => Math.round(t)),
+            points: 200,
+            step_points: [60, 70, 70],
+            total_time_seconds: 44,
+          },
+        ],
+      });
+    }) as typeof fetch;
+
+    return { pack, postUrls };
+  }
+
+  async function mountGame(pack: GamePack, groupCode = "grp1234567"): Promise<void> {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(
+        <StrictMode>
+          <ChanceGame pack={pack} initialGroupCode={groupCode} />
+        </StrictMode>,
+      );
+    });
+    await flushUi();
+  }
+
+  function optionButtons(): HTMLButtonElement[] {
+    return Array.from(
+      host.querySelectorAll('[data-testid="daily-check-in"] button[aria-pressed]'),
+    ) as HTMLButtonElement[];
+  }
+
+  it("keeps result & fun-vote unblocked, persists one-tap answer across reload, and blocks any second count", async () => {
+    const dayId = "2026-11-28";
+    const expected = dailyCheckInForPack(dayId);
+    const { pack, postUrls } = setupResultsPack(dayId);
+
+    await mountGame(pack);
+
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fun-vote"]')?.textContent).toContain(
+      "Which step was the most fun?",
+    );
+    const panel = host.querySelector('[data-testid="daily-check-in"]');
+    expect(panel?.textContent).toContain(expected.prompt);
+
+    const opt0 = expected.options[0];
+    const opt1 = expected.options[1];
+    const btn0 = host.querySelector(
+      `[data-testid="daily-check-in-${opt0.value}"]`,
+    ) as HTMLButtonElement;
+    const btn1 = host.querySelector(
+      `[data-testid="daily-check-in-${opt1.value}"]`,
+    ) as HTMLButtonElement;
+    expect(btn0).not.toBeNull();
+    expect(btn1).not.toBeNull();
+
+    await act(async () => {
+      btn0.click();
+    });
+    await flushUi();
+
+    expect(btn0.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).toBeNull();
+    expect(optionButtons().every((b) => b.disabled)).toBe(true);
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
+      "Thanks — noted for today.",
+    );
+
+    // Second tap — both disabled and even with disabled stripped — must not count again
+    await act(async () => {
+      btn0.click();
+      btn1.click();
+    });
+    await flushUi();
+    await act(async () => {
+      btn1.removeAttribute("disabled");
+      btn1.click();
+    });
+    await flushUi();
+
+    expect(trackedEventsOf("guess_daily_prompt")).toHaveLength(1);
+
+    // Remount fresh page against same browser storage -> answer persists, buttons disabled, no second count
+    await mountGame(pack);
+
+    const btn0After = host.querySelector(
+      `[data-testid="daily-check-in-${opt0.value}"]`,
+    ) as HTMLButtonElement;
+    const btn1After = host.querySelector(
+      `[data-testid="daily-check-in-${opt1.value}"]`,
+    ) as HTMLButtonElement;
+    expect(btn0After.getAttribute("aria-pressed")).toBe("true");
+    expect(btn1After.getAttribute("aria-pressed")).toBe("false");
+    expect(optionButtons().every((b) => b.disabled)).toBe(true);
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).toBeNull();
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
+      "Thanks — noted for today.",
+    );
+
+    await act(async () => {
+      btn0After.click();
+      btn1After.removeAttribute("disabled");
+      btn1After.click();
+    });
+    await flushUi();
+
+    const promptEvents = trackedEventsOf("guess_daily_prompt");
+    expect(promptEvents).toHaveLength(1);
+    expect(promptEvents[0]).toEqual({
+      guess_day: dayId,
+      prompt_topic: expected.topic,
+      prompt_answer: opt0.value,
+      has_group: true,
+      is_legacy_pack: false,
+    });
+    expect(postUrls).toEqual([]);
+  });
+
+  it("renders a different prompt on another day and keeps skip dismissed across reload without blocking results", async () => {
+    const dayId = "2026-11-29";
+    const otherDaySpec = dailyCheckInForPack("2026-11-28");
+    const todaySpec = dailyCheckInForPack(dayId);
+    expect(todaySpec.topic).not.toBe(otherDaySpec.topic);
+
+    const { pack, postUrls } = setupResultsPack(dayId);
+
+    await mountGame(pack);
+
+    expect(host.querySelector('[data-testid="daily-check-in"]')?.textContent).toContain(
+      todaySpec.prompt,
+    );
+
+    const skipBtn = host.querySelector('[data-testid="daily-check-in-skip"]') as HTMLButtonElement;
+    expect(skipBtn).not.toBeNull();
+    await act(async () => {
+      skipBtn.click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="daily-check-in"]')).toBeNull();
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fun-vote"]')?.textContent).toContain(
+      "Which step was the most fun?",
+    );
+
+    // Remount fresh page against same browser storage -> skip remains remembered
+    await mountGame(pack);
+
+    expect(host.querySelector('[data-testid="daily-check-in"]')).toBeNull();
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fun-vote"]')?.textContent).toContain(
+      "Which step was the most fun?",
+    );
+    expect(trackedEventsOf("guess_daily_prompt")).toHaveLength(0);
+    expect(postUrls).toEqual([]);
+  });
+
+  it("ignores stored check-in payloads for a different prompt topic or an unknown choice", async () => {
+    const dayId = "2026-11-28";
+    const todaySpec = dailyCheckInForPack(dayId);
+    const otherTopic = todaySpec.topic === "length" ? "difficulty" : "length";
+    expect(todaySpec.options.some((o) => o.value === "about_right")).toBe(true);
+
+    const { pack } = setupResultsPack(dayId);
+
+    // Case 1: stored answer matches a valid option value ("about_right") but belongs to another topic
+    window.localStorage.setItem(
+      `bainluck_guess_checkin_v1:${dayId}`,
+      JSON.stringify({ topic: otherTopic, status: "answered", answer: "about_right" }),
+    );
+    expect(loadDailyCheckInState(dayId, todaySpec)).toEqual({ status: "open" });
+
+    await mountGame(pack);
+    expect(host.querySelector('[data-testid="daily-check-in"]')?.textContent).toContain(
+      todaySpec.prompt,
+    );
+    expect(optionButtons().every((b) => b.getAttribute("aria-pressed") === "false" && !b.disabled)).toBe(true);
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
+      "One quick tap, optional.",
+    );
+
+    // Case 2: stored answer has today's topic but an unknown answer value not in today's options
+    window.localStorage.setItem(
+      `bainluck_guess_checkin_v1:${dayId}`,
+      JSON.stringify({ topic: todaySpec.topic, status: "answered", answer: "not_a_real_choice" }),
+    );
+    expect(loadDailyCheckInState(dayId, todaySpec)).toEqual({ status: "open" });
+
+    await mountGame(pack);
+    expect(optionButtons().every((b) => b.getAttribute("aria-pressed") === "false" && !b.disabled)).toBe(true);
+    expect(host.querySelector('[data-testid="daily-check-in-skip"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
+      "One quick tap, optional.",
+    );
+  });
+});

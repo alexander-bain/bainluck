@@ -12,6 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import re
 from typing import Any, Mapping, Sequence
 
@@ -760,7 +761,7 @@ _SECTION_THEME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:sandbox\s+escape|training\s+pause|self-improvement|millennium\s+prize|#1\s+ai|frontier\s+model|humanity.?s\s+last\s+exam|benchmark|agi|superintelligence)\b", re.I), "AI & safety"),
     (re.compile(r"\b(?:earbuds|headphones|clip-on|hardware|wearable|(?:hardware|wearable|ai|consumer)\s+device|smart\s+glasses|headset)\b", re.I), "hardware & devices"),
     (re.compile(r"\b(?:valuation|market\s+cap|ipo|revenue|trillion|billion)\b", re.I), "market valuations"),
-    (re.compile(r"\b(?:s&p\s+500|nasdaq|bankrupt\w*|default|acqui\w*|merger|spin[- ]?off|stock\s+split|auditor)\b", re.I), "corporate milestones"),
+    (re.compile(r"\b(?:s&p\s+500|nasdaq|bankrupt\w*|default|be\s+acquired|corporate\s+acquisition|buyout|takeover|merger|spin[- ]?off|stock\s+split|auditor)\b", re.I), "corporate milestones"),
     (re.compile(r"\b(?:operate\s+in|expand\s+to|service\s+in\s+[A-Z])\b", re.I), "city expansion"),
     (re.compile(r"\b(?:join\s+a\s+new|found\s+a\s+new|resign|step\s+down|removed|removal|oust|ceo|chair|(?:join|leave|sit\s+on|appointed\s+to)\s+(?:the\s+)?board|board\s+of\s+directors)\b", re.I), "career & roles"),
     (re.compile(r"\b(?:halftime\s+show|super\s+bowl|coachella|big\s+game|meet\s+[A-Z]|concert|world\s+tour|eras\s+tour|perform\s+at|public\s+appearance)\b", re.I), "public appearances"),
@@ -1143,16 +1144,21 @@ def _caption_for_row(label: str, clause: str) -> str:
 
 
 def resolve_kicker(markets: Sequence[Mapping[str, Any]], default: str = "MARKETS") -> str:
-    """Resolve the display category kicker from market categories (never sports noise first)."""
+    """Resolve the display category kicker only when one category holds a >= 2/3 supermajority."""
     counts: dict[str, int] = defaultdict(int)
     for m in markets:
         cat = str(m.get("llm_sport_category") or m.get("category") or "").strip().lower()
         if cat and cat not in {"championship", "prop", "unknown", "futures", "other"}:
             counts[cat] += 1
     if not counts:
-        return default
-    top_cat = max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
-    return top_cat.upper()
+        return default.upper()
+    total = sum(counts.values())
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    if len(ranked) > 1 and ranked[1][1] == ranked[0][1]:
+        return default.upper()
+    if ranked[0][1] * 3 < total * 2:
+        return default.upper()
+    return ranked[0][0].upper()
 
 
 def _parse_date_marker(
@@ -1763,7 +1769,8 @@ def _build_scoreboard_grid_section(
             2 <= len(words) <= 4
             and low not in seen_low
             and not any(banned in low for banned in _BANNED_SECTION_HEADINGS)
-            and (not bkey or bkey not in seen_base)
+            and bool(bkey)
+            and bkey not in seen_base
             and _passes_taste_and_harm(cand)
         )
 
@@ -1780,9 +1787,15 @@ def _build_scoreboard_grid_section(
         for t in all_titles
         if t
     ]
+    cleaned_sb_low = [c.lower() for c in cleaned_sb if c]
     hl_direct, err_direct = derive_common_headline(None, cleaned_sb)
     if not err_direct and hl_direct and not hl_direct.lower().endswith(" outlook") and _sb_ok(hl_direct):
-        scoreboard_hl = hl_direct
+        sig_hl = [
+            w.lower() for w in hl_direct.split()
+            if len(w) > 2 and w.lower() not in _GENERIC_STOPWORDS
+        ]
+        if sig_hl and cleaned_sb_low and all(all(tok in c for c in cleaned_sb_low) for tok in sig_hl):
+            scoreboard_hl = hl_direct
     if scoreboard_hl is None:
         # Stem-normalized common content tokens (e.g. capture/captures/captured + city/cities -> Cities Russia Captures).
         tok_sets = [
@@ -2514,7 +2527,10 @@ def _build_countdown_section(
         variant="countdown",
         kicker=f"{kicker} · SOON",
         common_headline=headline,
-        stat_caption=_caption_for_row(first_title, f"stands at {first_pct_str} with {first_days} days left"),
+        stat_caption=_caption_for_row(
+            first_title,
+            f"stands at {first_pct_str} with {first_days} {'day' if first_days == 1 else 'days'} left",
+        ),
         source_count=src_count,
         route_slug=slug,
         body={"header_layout": "none", "header_marks": [], "items": items},
@@ -2726,6 +2742,88 @@ def _build_casting_sheet_section(
     return None
 
 
+_NUMERIC_SCALE_FACTORS: dict[str, float] = {
+    "k": 1_000.0,
+    "m": 1_000_000.0,
+    "b": 1_000_000_000.0,
+    "t": 1_000_000_000_000.0,
+}
+_RUNG_NUM_EXPR = (
+    r"(?:[+-]\s*\$?|\$\s*[+-]?)?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    r"(?:\s*[kKmMbBtT])?(?:\s*(?:%|°\s*[CFcf]?|°))?"
+)
+_RUNG_CLOSED_RANGE_RE = re.compile(
+    rf"^(?P<lo>{_RUNG_NUM_EXPR})\s*(?:[-–—]|\bto\b)\s*(?P<hi>{_RUNG_NUM_EXPR})$",
+    re.IGNORECASE,
+)
+_RUNG_UPPER_PREFIX_RE = re.compile(
+    rf"^(?:<=|≤|<|under|below|less\s+than|fewer\s+than|at\s+most)\s*(?P<val>{_RUNG_NUM_EXPR})$",
+    re.IGNORECASE,
+)
+_RUNG_UPPER_SUFFIX_RE = re.compile(
+    rf"^(?P<val>{_RUNG_NUM_EXPR})\s*(?:or\s+(?:less|fewer|lower)|and\s+(?:below|under))$",
+    re.IGNORECASE,
+)
+_RUNG_LOWER_PREFIX_RE = re.compile(
+    rf"^(?:>=|≥|>|over|above|more\s+than|greater\s+than|at\s+least)\s*(?P<val>{_RUNG_NUM_EXPR})$",
+    re.IGNORECASE,
+)
+_RUNG_LOWER_SUFFIX_RE = re.compile(
+    rf"^(?P<val>{_RUNG_NUM_EXPR})\s*(?:\+(?:\s*(?:%|°\s*[CFcf]?|°))?|or\s+(?:more|higher|greater|above)|and\s+(?:above|over|up))$",
+    re.IGNORECASE,
+)
+_RUNG_EXACT_RE = re.compile(rf"^(?P<val>{_RUNG_NUM_EXPR})$", re.IGNORECASE)
+
+
+def _parse_rung_number_token(token: str) -> float | None:
+    """Parse a single signed/scaled/currency/percent numeric token into a float."""
+    cleaned = re.sub(r"\s+", "", str(token or ""))
+    cleaned = re.sub(r"(?:%|°[CFcf]?|°)$", "", cleaned)
+    cleaned = cleaned.replace("$", "").replace(",", "")
+    if not cleaned:
+        return None
+    scale = 1.0
+    if cleaned[-1].lower() in _NUMERIC_SCALE_FACTORS:
+        scale = _NUMERIC_SCALE_FACTORS[cleaned[-1].lower()]
+        cleaned = cleaned[:-1]
+    try:
+        val = float(cleaned) * scale
+    except ValueError:
+        return None
+    if math.isnan(val) or math.isinf(val):
+        return None
+    return val
+
+
+def _numeric_rung_sort_key(label: str) -> tuple[float, int, float] | None:
+    """Return canonical ascending ``(primary, kind, secondary)`` key for numeric rungs/ranges."""
+    text = re.sub(r"\s+", " ", str(label or "")).strip()
+    if not text:
+        return None
+    m_range = _RUNG_CLOSED_RANGE_RE.match(text)
+    if m_range:
+        lo = _parse_rung_number_token(m_range.group("lo"))
+        hi = _parse_rung_number_token(m_range.group("hi"))
+        if lo is None or hi is None or lo > hi:
+            return None
+        return (lo, 2, hi)
+    for pat in (_RUNG_UPPER_PREFIX_RE, _RUNG_UPPER_SUFFIX_RE):
+        m_up = pat.match(text)
+        if m_up:
+            val = _parse_rung_number_token(m_up.group("val"))
+            return (val, 0, val) if val is not None else None
+    for pat in (_RUNG_LOWER_PREFIX_RE, _RUNG_LOWER_SUFFIX_RE):
+        m_lo = pat.match(text)
+        if m_lo:
+            val = _parse_rung_number_token(m_lo.group("val"))
+            return (val, 3, math.inf) if val is not None else None
+    m_exact = _RUNG_EXACT_RE.match(text)
+    if m_exact:
+        val = _parse_rung_number_token(m_exact.group("val"))
+        return (val, 1, val) if val is not None else None
+    return None
+
+
 def _build_plain_bar_stack_section(
     slug: str,
     kicker: str,
@@ -2748,6 +2846,11 @@ def _build_plain_bar_stack_section(
         outs = _eligible_multi_contender_outcomes(m, ref_now=ref_now, exclude_other=False)
         if not outs:
             continue
+        top_o = max(outs, key=lambda o: (float(o["prob"]), str(o.get("name") or "")))
+        rung_keys = [_numeric_rung_sort_key(str(o.get("name") or "")) for o in outs]
+        is_numeric_rungs = len(outs) >= 2 and all(k is not None for k in rung_keys)
+        if is_numeric_rungs:
+            outs = sorted(outs, key=lambda o: _numeric_rung_sort_key(str(o.get("name") or "")) or (0.0, 0, 0.0))
         items = []
         for idx_o, o in enumerate(outs):
             prob = float(o["prob"])
@@ -2759,12 +2862,11 @@ def _build_plain_bar_stack_section(
                 "id": f"{slug}-bar-m-{mid}-{idx_o}",
                 "provenance": {"market_id": prov_mid, "outcome_id": prov_oid},
                 "marks": [
-                    _mark_word(o["name"], style="row", tone="primary", align="left", width="flex", bold=(idx_o == 0)),
+                    _mark_word(o["name"], style="row", tone="primary", align="left", width="flex", bold=(o is top_o)),
                     _mark_bar_single(prob, width="sm"),
                     _mark_number(pct, pct_str, unit="%", tone="primary", prominence="primary", align="right", width="auto"),
                 ],
             })
-        top_o = outs[0]
         top_pct_str = _pct_display(float(top_o["prob"]), int(top_o["rendered_percent"]))
         headline = _derive_single_market_field_headline(
             str(m.get("name") or ""),
@@ -2777,11 +2879,12 @@ def _build_plain_bar_stack_section(
             headline,
             mutually_exclusive=m.get("mutually_exclusive"),
         )
+        sec_tag = "RANGE" if is_numeric_rungs else "RACE"
         card = _finalize_section(_make_kit_card(
             card_id=f"{slug}-plain-bars",
             layout="stack",
             variant="plain_bar_stack",
-            kicker=f"{kicker} · RACE",
+            kicker=f"{kicker} · {sec_tag}",
             common_headline=headline,
             stat_caption=stat_caption,
             source_count=_sources_count(m),
@@ -3214,7 +3317,19 @@ def audit_container_page_invariants(
                 if any(g in hl_low.split() for g in ("milestones", "developments", "watch", "watchlist")):
                     violations.append(f"{sec_id}: generic field heading ({hl!r})")
                 if row_items:
-                    lead_marks = row_items[0].get("marks") or ()
+                    bold_item = next(
+                        (
+                            it
+                            for it in row_items
+                            if any(
+                                isinstance(mk, Mapping) and mk.get("mark") == "word" and mk.get("bold")
+                                for mk in (list(it.get("leading") or ()) + list(it.get("marks") or ()))
+                            )
+                        ),
+                        None,
+                    )
+                    cap_item = bold_item or row_items[0]
+                    lead_marks = cap_item.get("marks") or ()
                     lead_num_txt = next(
                         (
                             str(mk.get("display") or mk.get("text") or "")
@@ -3229,6 +3344,7 @@ def audit_container_page_invariants(
                             f"{sec_id}: caption {cap!r} does not show lead row {lead_num_txt!r}"
                         )
 
+            row_labels: list[str] = []
             for it in row_items:
                 mid = (it.get("provenance") or {}).get("market_id")
                 if mid is not None:
@@ -3238,6 +3354,7 @@ def audit_container_page_invariants(
                     (str(mk.get("text") or "") for mk in marks if isinstance(mk, Mapping) and mk.get("mark") == "word"),
                     "",
                 )
+                row_labels.append(lbl)
                 pct_val = next(
                     (
                         _parse_rendered_pct_value(str(mk.get("display") or mk.get("text") or ""))
@@ -3270,6 +3387,14 @@ def audit_container_page_invariants(
                             "pct_by_col": {"p": pct_val},
                         })
                     raw_texts_for_theme.append(full_name)
+
+            if len(row_labels) >= 2:
+                rung_keys = [_numeric_rung_sort_key(lbl) for lbl in row_labels]
+                if all(k is not None for k in rung_keys) and any(
+                    rung_keys[i] > rung_keys[i + 1]  # type: ignore[operator]
+                    for i in range(len(rung_keys) - 1)
+                ):
+                    violations.append(f"{sec_id}: numeric rung order is not ascending")
 
         elif variant == "scoreboard_grid":
             for row in body.get("rows") or ():

@@ -17,6 +17,7 @@ private struct SourceRowWidthKey: PreferenceKey {
 struct EventDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var marketPageVisible = false
     // Only presentation/event identity is retained, never a withdrawn quote.
     @State private var duringDetailEventID: Int?
@@ -47,6 +48,10 @@ struct EventDetailView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var eventHeadlineChanceSize9483: CGFloat = 44
     /// v476 — actual score and projected final share one scaled figure style.
     @ScaledMetric(relativeTo: .title2) private var eventHeadlineScoreSize9483: CGFloat = 24
+    /// #12312 — Game Info icons and Sources controls scale with reader text size.
+    @ScaledMetric(relativeTo: .caption2) private var glyph8Size12312: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption2) private var text10Size12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var text12Size12312: CGFloat = 12
     /// #9483 — the NFL cards' open card and selections, owned by the page so
     /// they survive the deck → full size → deck round trip.
     @StateObject private var nflCards = NFLCardDeckState9483()
@@ -648,15 +653,30 @@ struct EventDetailView: View {
                     // thing left in the card and read as stranded.
                     if Self.hasAnyProbabilityEvidence(event: event, history: vm.history) {
                         NavigationLink(value: Route.eventModels(id: event.id)) {
-                            HStack {
-                                Spacer()
-                                HStack(spacing: 4) {
-                                    Image(systemName: "function")
-                                        .font(.caption2.weight(.bold))
-                                    Text("View Probability Models")
-                                        .font(.caption2.weight(.medium))
+                            Group {
+                                if dynamicTypeSize >= .xxxLarge {
+                                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                        Image(systemName: "function")
+                                            .font(.caption2.weight(.bold))
+                                        Text("View Probability Models")
+                                            .font(.caption2.weight(.medium))
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .foregroundStyle(DS.blueReadable)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    HStack {
+                                        Spacer()
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "function")
+                                                .font(.caption2.weight(.bold))
+                                            Text("View Probability Models")
+                                                .font(.caption2.weight(.medium))
+                                        }
+                                        .foregroundStyle(DS.blueReadable)
+                                    }
                                 }
-                                .foregroundStyle(DS.blueReadable)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
@@ -3014,42 +3034,50 @@ struct EventDetailView: View {
         let handedOver = heroHandedOver.isEmpty ? nflHandedOver : heroHandedOver
         let hasData = showsBroadcast || event.commenceTime != nil || !handedOver.isEmpty
         if hasData {
+            let isAX = dynamicTypeSize >= .xLarge
+            let metaPillShape = RoundedRectangle(cornerRadius: isAX ? 12 : 999)
+            let metaLayout = isAX
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
-                        .font(.system(size: 12))
+                        .font(.system(size: isAX ? text12Size12312 : 12))
                         .foregroundStyle(DS.textSecondaryReadable)
                     Text("Game Info")
                         .font(.subheadline)
                         .fontWeight(.semibold)
                 }
-                HStack(spacing: 12) {
+                metaLayout {
                     if let broadcast = event.espn?.broadcast, showsBroadcast {
                         HStack(spacing: 5) {
                             Image(systemName: "tv")
-                                .font(.system(size: 10))
+                                .font(.system(size: isAX ? text10Size12312 : 10))
                             Text(broadcast)
                                 .font(.caption)
                                 .fontWeight(.medium)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(Color.secondary.opacity(0.08))
-                        .clipShape(Capsule())
+                        .clipShape(metaPillShape)
                     }
                     if let commenceTime = event.commenceTime, let date = commenceTime.asDate {
                         HStack(spacing: 5) {
                             Image(systemName: "clock")
-                                .font(.system(size: 10))
+                                .font(.system(size: text10Size12312))
                             if isFinished {
                                 Text("Final · \(date, format: .dateTime.month(.abbreviated).day().hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else if isLive {
                                 Text("Started \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else if isSuspended {
                                 // #4002 — `isFinished` and `isLive` each had a
                                 // tensed arm and `suspended` fell to the one
@@ -3061,6 +3089,7 @@ struct EventDetailView: View {
                                 Text("Started \(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else if event.startIsTbd == true,
                                       let tbd = RelativeTimeText.tbdText(
                                         for: commenceTime, relativeDays: false) {
@@ -3068,17 +3097,19 @@ struct EventDetailView: View {
                                 Text(tbd)
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else {
                                 Text("\(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(Color.secondary.opacity(0.08))
-                        .clipShape(Capsule())
+                        .clipShape(metaPillShape)
                     }
                 }
                 // One per line: each carries two team names, so two side by
@@ -3086,16 +3117,17 @@ struct EventDetailView: View {
                 ForEach(handedOver, id: \.text) { item in
                     HStack(spacing: 5) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 10))
+                            .font(.system(size: text10Size12312))
                         Text(item.text)
                             .font(.caption)
                             .fontWeight(.medium)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(DS.textSecondaryReadable)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Color.secondary.opacity(0.08))
-                    .clipShape(Capsule())
+                    .clipShape(metaPillShape)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3160,7 +3192,7 @@ struct EventDetailView: View {
                 Divider()
                 Button {
                     let willExpand = !showSources
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         showSources = willExpand
                     }
                     AnalyticsService.trackGamePageAction(
@@ -3177,7 +3209,7 @@ struct EventDetailView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(DS.textSecondaryReadable)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
+                                .font(.system(size: dynamicTypeSize >= .xxxLarge ? glyph8Size12312 : 8, weight: .bold))
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .rotationEffect(.degrees(showSources ? 180 : 0))
                         }
@@ -3201,9 +3233,10 @@ struct EventDetailView: View {
                         // ones included and marked with their age, so its count
                         // is not the "Based on N sportsbooks" count above it.
                         Text(Self.bookmakerTableHeading(rowCount: bookmakers.count))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: dynamicTypeSize >= .xxxLarge ? text10Size12312 : 10, weight: .semibold))
                             .foregroundStyle(DS.textSecondaryReadable)
                             .textCase(.uppercase)
+                            .fixedSize(horizontal: false, vertical: dynamicTypeSize >= .xxxLarge)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, 8)
@@ -3706,7 +3739,7 @@ struct EventDetailView: View {
             }
             if allRows.count > Self.collapsedBookmakerRowLimit {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         showAllBookmakers.toggle()
                     }
                 } label: {

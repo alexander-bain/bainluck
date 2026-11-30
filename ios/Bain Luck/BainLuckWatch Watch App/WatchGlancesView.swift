@@ -89,14 +89,17 @@ struct WatchGlancesView: View {
             Spacer(minLength: 2)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text("\(market.probability)%")
+                Text(market.probabilityText)
                     .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .accessibilityLabel(spokenProbabilityText(market.probabilityText))
 
                 if let movement = market.movement, movement != 0 {
+                    let delta = movement * 100.0
+                    let points = abs(Int(delta.rounded()))
                     HStack(spacing: 1) {
                         Image(systemName: movement > 0 ? "arrow.up" : "arrow.down")
                             .font(.system(size: 11, weight: .bold))
-                        Text("\(abs(Int((movement * 100).rounded())))")
+                        Text("\(points)")
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(movement > 0 ? .green : .red)
@@ -107,26 +110,6 @@ struct WatchGlancesView: View {
         .padding(.horizontal, 8)
         .background(Color.white.opacity(0.05))
         .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-struct WatchMarket: Identifiable {
-    let id: Int
-    let name: String
-    let leader: String
-    let probability: Int
-    let movement: Double?
-    let category: String?
-
-    var dotColor: Color {
-        switch category?.lowercased() {
-        case "basketball", "football", "baseball", "hockey": return .green
-        case "politics", "geopolitics": return .purple
-        case "economics": return .blue
-        case "weather": return .cyan
-        case "entertainment": return .orange
-        default: return .gray
-        }
     }
 }
 
@@ -161,9 +144,13 @@ final class WatchGlancesViewModel: ObservableObject {
                     id: f.id,
                     name: f.name,
                     leader: leader.name,
-                    probability: Int((prob * 100).rounded()),
+                    probability: renderedPercent(prob) ?? {
+                        let scaled = prob * 100.0
+                        return Int(scaled.rounded())
+                    }(),
                     movement: leader.movement,
-                    category: f.llmSportCategory
+                    category: f.llmSportCategory,
+                    rawProbability: prob
                 )
             }
             logger.info("Glances: \(self.markets.count) markets from \(feed.items.count) items")

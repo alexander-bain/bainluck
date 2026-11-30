@@ -112,6 +112,45 @@ def mark_kalshi_ask_ceilings(
             row["ask_ceiling"] = float(ask) if ask is not None and 0 < ask <= 1 else None
 
 
+def fresh_kalshi_no_bid_outcome_ids(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    stale_outcome_ids: Collection[int] = (),
+) -> set[int]:
+    """Open ungraded Kalshi outcomes with a fresh zero-bid book (no share of 100%)."""
+    if getattr(market, "source", None) != "kalshi":
+        return set()
+    stale = set(stale_outcome_ids)
+    return {
+        oid
+        for o in outcomes
+        if (oid := getattr(o, "id", None)) is not None
+        and oid not in stale
+        and open_kalshi_yes_bid(market, o) == 0
+    }
+
+
+def display_field_is_complete(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    withheld_ids: Collection[int],
+    stale_outcome_ids: Collection[int] = (),
+) -> bool:
+    """Shared completeness rule for page and chart: fresh Kalshi zero-bids carry zero share."""
+    if not withheld_ids:
+        return True
+    withheld = set(withheld_ids)
+    no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
+        market, outcomes, stale_outcome_ids=stale_outcome_ids
+    )
+    return not any(
+        (oid := getattr(o, "id", None)) in withheld and oid not in no_bid_ids
+        for o in outcomes
+    )
+
+
 def encode_one_cent_kalshi_bounds(
     market: Any, outcomes: list[dict], source_outcomes: Mapping[int, Any]
 ) -> None:

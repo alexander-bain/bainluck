@@ -183,6 +183,10 @@ async def test_with_the_raw_rank_the_month_out_games_lead_again(maker, search, m
     comes back — Jets @ New England (88 days) above Sunday's Bears @ Jets."""
     from app.routes import events as ev
 
+    # Ruling 479: B (#13992) promotes <=48h lead-tier city games ahead of
+    # search_rank_key, so disarm _city_lead_tier_order_key here to isolate
+    # raw ts_rank_cd ordering.
+    monkeypatch.setattr(ev, "_city_lead_tier_order_key", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         ev, "_search_rank_order_key", lambda rank, *, names_a_club: rank.desc()
     )

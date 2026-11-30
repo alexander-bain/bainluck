@@ -156,13 +156,15 @@ export default function AdminAuthProvider({ children }: { children: ReactNode })
     };
 
     const timer = setInterval(refresh, ACCOUNT_TOKEN_REFRESH_MS);
-    // Coming back to a tab left open past the token's life is the common case,
-    // so refresh on focus too rather than waiting out the interval.
+    // Coming back to a tab left open past the token's life or returning from an
+    // offline period is the common case, so refresh on focus and online.
     window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
     return () => {
       cancelled = true;
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
     };
   }, [auth.mode, auth.secret]);
 

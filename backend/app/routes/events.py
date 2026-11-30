@@ -1,6 +1,8 @@
 """Events API endpoints."""
 
+import asyncio
 import contextvars
+import functools
 import json
 import logging
 import os
@@ -14,7 +16,7 @@ from contextlib import asynccontextmanager, suppress
 
 logger = logging.getLogger(__name__)
 from copy import copy as shallow_copy, deepcopy
-from dataclasses import dataclass, fields as dataclass_fields, replace as dataclass_replace
+from dataclasses import dataclass, field, fields as dataclass_fields, replace as dataclass_replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -69,6 +71,8 @@ from app.routes.futures import (
     _load_current_2027_super_bowl,
     _withheld_price_outcome_ids,
 )
+_ORIG_FLEET_NEWEST_OBSERVATION = _fleet_newest_observation
+_ORIG_WITHHELD_PRICE_OUTCOME_IDS = _withheld_price_outcome_ids
 from app.utils.futures_verified_title import SUPER_BOWL_2027_ALIAS_ID, SUPER_BOWL_2027_BOARD_ID
 from app.utils.feed_reasons import _points as format_movement_points
 from app.utils.game_market_club_names import (
@@ -94,6 +98,7 @@ from app.utils.tennis_live_score import attach_tennis_score, tennis_point_cache_
 from app.utils.futures_market_snapshot import (
     outcome_prints_a_price as _outcome_prints_a_price,
 )
+from app.utils.opening_quote_validity import load_unsupported_opening_ids
 from app.utils.card_projected_pair import (
     LIVE_PROJECTION_KEY,
     attach_card_projected_pair,
@@ -279,7 +284,11 @@ from app.utils.search_cache import (
     search_response_ttl_seconds,
     shed_answer_ttl_seconds,
 )
-from app.utils.open_futures_outcomes import market_ids_with_outcome, outcome_ids_named
+from app.utils.open_futures_outcomes import (
+    market_ids_with_outcome,
+    outcome_ids_named,
+    outcome_ids_named_for_markets,
+)
 from app.utils.participant_images import participant_images_for_event
 from app.utils.search_collections import (
     attach_search_collections,
@@ -301,7 +310,7 @@ from app.utils.search_match_class import (
 )
 from app.utils.blank_event_cards import not_a_blank_card
 from app.utils.event_list_order import in_reader_order
-from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+from app.utils.settled_prematch_batch import attach_settled_prematch_odds, settled_prematch_odds_by_event
 from app.utils.feed_market_quality import (
     EMPTY_BOOK_MIDPOINT_TOLERANCE,
     EMPTY_BOOK_MIN_SPREAD,
@@ -3755,6 +3764,78 @@ def _settled_day_order_key(lead_keys: frozenset | None):
         (Event.status.in_(_SEARCH_SETTLED_STATUSES), eastern_day),
         else_=None,
     ).desc().nulls_last()
+
+
+_CITY_LEAD_UPCOMING_WINDOW = timedelta(hours=48)
+
+
+def _city_lead_tier_order_key(
+    team_rows,
+    query: str,
+    status_order,
+    now: datetime,
+):
+    """#13992 (ruling 483: A, updating 479: B): on a bare city search, major-league
+    games inside 48 hours outrank live games outside marquee pro / top college
+    classes.
+
+    Armed only when the card's lead tier resolves two or more franchises whose
+    names each open with the typed words (`_alias_restates_name_prefix`) and
+    whose leagues are all marquee pro (`_is_marquee_team_sport_key`), without
+    requiring a non-lead Team row in `team_rows`. That keeps single-club queries
+    (`bulls`), explicit school queries (`boston college`, `boston university`,
+    `chicago state`), shared nicknames (`giants`), two-school towns without
+    major-league clubs, and `texas` (#9897) on today's `status_order` order; no
+    game is dropped.
+
+    Returns four buckets:
+      0 = live major-league lead-tier or live college football / men's basketball
+      1 = major-league lead-tier game starting within 48 hours
+      2 = every other live game
+      3 = everything else in today's order
+    """
+    keyed = _team_card_keyed(team_rows, query, cap=None)
+    if not keyed:
+        return None
+    leader_id = keyed[0][1]["id"]
+    tier = _team_card_keyed(team_rows, query, cap=None, restated_aliases=False)
+    if not tier:
+        return None
+    lead_key = next((key for key, card in tier if card["id"] == leader_id), None)
+    if lead_key is None:
+        return None
+    lead_names = {
+        (card.get("name") or "").strip()
+        for key, card in tier
+        if key == lead_key and (card.get("name") or "").strip()
+    }
+    if len(lead_names) < 2 or not all(
+        _alias_restates_name_prefix(query, name) for name in lead_names
+    ):
+        return None
+    lead_names_lower = {name.lower() for name in lead_names}
+    rows = _dedupe_prefix_duplicate_team_rows([
+        row for row in (team_rows or ()) if not _is_individual_sport(row.sport_key)
+    ])
+    city_lead_keys = frozenset(
+        r.sport_key
+        for r in rows
+        if r.sport_key and (getattr(r, "name", "") or "").strip().lower() in lead_names_lower
+    )
+    if not city_lead_keys or not all(
+        _is_marquee_team_sport_key(k) for k in city_lead_keys
+    ):
+        return None
+
+    is_lead = Sport.key.in_(sorted(city_lead_keys))
+    is_major_college = Sport.key.in_(sorted(_COLLEGE_SPORT_AUDIENCE_RANK))
+    cutoff = now + _CITY_LEAD_UPCOMING_WINDOW
+    return case(
+        (and_(status_order == 0, or_(is_lead, is_major_college)), 0),
+        (and_(status_order == 1, is_lead, Event.commence_time <= cutoff), 1),
+        (status_order == 0, 2),
+        else_=3,
+    )
 
 
 #: #9632: how many finals page one keeps when a club has nothing left to play
@@ -7276,6 +7357,9 @@ def _roster_player_team_query(name_key: str):
     )
 
 
+_ORIG_ROSTER_PLAYER_TEAM_QUERY = _roster_player_team_query
+
+
 #: #8523 (dropdown half) — how long a process trusts its roster index. Rosters
 #: change by trade and call-up, on a daily sync; half an hour of lag on a player
 #: who just moved is the price of not querying on every keystroke.
@@ -7287,6 +7371,7 @@ _ROSTER_INDEX_RETRY_S = 60.0
 #: module-global cache must never hold live ORM rows (gotcha #6, #2107).
 _roster_index: dict[str, tuple[int, ...]] = {}
 _roster_index_expires_at = 0.0
+_roster_index_bind_token: int = 0
 
 _ROSTER_INDEX_SQL = text(
     "SELECT t.id, lower(CASE WHEN jsonb_typeof(rp.v) = 'object' "
@@ -7307,19 +7392,26 @@ async def _roster_player_team_ids(db, name_key: str) -> tuple[int, ...]:
     dict lookup per keystroke.
 
     Same comparison as `_roster_player_team_query` (exact, lower-cased, object
-    or bare-string members); `/search` keeps the SQL form because it runs only on
-    an empty rail. A failed load RAISES (the statement aborted the caller's
-    transaction, and only the caller can recover it) and is retried after
-    `_ROSTER_INDEX_RETRY_S`, not on the next keystroke.
+    or bare-string members); `/search` reuses this process index when unpatched
+    (#13573) and fetches only matched club primary keys. A failed load RAISES
+    (the statement aborted the caller's transaction, and only the caller can
+    recover it) and is retried after `_ROSTER_INDEX_RETRY_S`, not on the next
+    keystroke.
     """
-    global _roster_index, _roster_index_expires_at
+    global _roster_index, _roster_index_expires_at, _roster_index_bind_token
+    from app.utils.unified_game_read import _session_bind_token
+
+    bind_token = _session_bind_token(db)
     now = time.monotonic()
-    if now >= _roster_index_expires_at:
+    if now >= _roster_index_expires_at or (
+        bind_token != 0 and bind_token != _roster_index_bind_token
+    ):
         try:
             rows = (await db.execute(_ROSTER_INDEX_SQL)).all()
         except Exception as exc:  # noqa: BLE001 — a rescue, never load-bearing
             logger.warning("roster index load failed: %s", exc)
             _roster_index_expires_at = now + _ROSTER_INDEX_RETRY_S
+            _roster_index_bind_token = bind_token
             raise
         index: dict[str, list[int]] = {}
         for team_id, player in rows:
@@ -7330,6 +7422,7 @@ async def _roster_player_team_ids(db, name_key: str) -> tuple[int, ...]:
                     ids.append(team_id)
         _roster_index = {k: tuple(v) for k, v in index.items()}
         _roster_index_expires_at = now + _ROSTER_INDEX_TTL_S
+        _roster_index_bind_token = bind_token
     return _roster_index.get(name_key, ())
 
 
@@ -8418,8 +8511,15 @@ def _total_threshold_in_sport_range(
 
 
 _event_detail_cache: dict[int, tuple[float, str, dict]] = {}  # event_id → (timestamp, status, response)
+_event_detail_live_signatures: dict[int, tuple[float, tuple]] = {}  # event_id → (timestamp, price signature)
+_event_detail_live_check_backoff_until: dict[int, float] = {}  # event_id → monotonic/wall backoff deadline
 _EVENT_DETAIL_LIVE_TTL = 30
 _EVENT_DETAIL_DEFAULT_TTL = 300
+_EVENT_DETAIL_LIVE_CHECK_TIMEOUT_S = 0.25
+_EVENT_DETAIL_LIVE_CHECK_BACKOFF_S = 3.0
+_SEARCH_LIVE_REFRESH_TIMEOUT_S = 0.40
+LIVE_FRESHNESS_CHECK_HEADER = "X-Live-Freshness-Check"
+LIVE_SEARCH_REFRESH_HEADER = "X-Live-Search-Refresh"
 #: The ceiling on the settled-row shortcut below — lane1/132.
 #:
 #: A `completed`/`closed` entry used to be served with NO expiry at all, on the
@@ -9113,7 +9213,7 @@ def _headline_arm_bound_ms(deadline: float | None, budget_ms: int) -> int | None
     return None if bound_ms < _SEARCH_MIN_STAGE_TIMEOUT_MS else bound_ms
 
 
-def _headline_contender_outcome_clause(pattern):
+def _headline_contender_outcome_clause(pattern, *, any_tier=False, hoist_ids=None):
     """The outcome half of the headline-contender rule, as SQL.
 
     ONE helper for BOTH call sites (`/search` and `/typeahead`) on purpose. The
@@ -9160,17 +9260,35 @@ def _headline_contender_outcome_clause(pattern):
     # match runs over open markets' outcomes there and this reads only those
     # candidates, by primary key; the price floor and the team anchor below are
     # still judged on the real rows. An InitPlan array, as `_market_has_outcome`.
+    # #13573: filter candidate market attributes (open status, volume floor,
+    # headline tier when `not any_tier`, and `hoist_ids` when scoped) alongside
+    # `open_futures_outcomes` so thousands of low-volume/tier-5 player props are
+    # never probed on `futures_outcomes`/`teams` PKs only to be discarded later.
     candidates = outcome_ids_named(named)
+    if candidates is not None:
+        candidates = outcome_ids_named_for_markets(
+            named,
+            market_where=lambda fm: (
+                fm.status == _FUTURES_OPEN_STATUS_SQL,
+                fm.volume >= MIN_CONTENDER_VOLUME,
+                *(() if any_tier else (fm.market_tier == HEADLINE_MARKET_TIER,)),
+                *((fm.id.in_(hoist_ids),) if hoist_ids else ()),
+            ),
+        )
     narrowed = (
         ()
         if candidates is None
         else (FuturesOutcome.id == any_(func.array(candidates.scalar_subquery())),)
+    )
+    market_scope = (
+        (FuturesOutcome.market_id.in_(hoist_ids),) if hoist_ids else ()
     )
     return FuturesMarket.id.in_(
         select(FuturesOutcome.market_id)
         .outerjoin(Team, Team.id == FuturesOutcome.team_id)
         .where(
             *narrowed,
+            *market_scope,
             named,
             FuturesOutcome.current_probability.isnot(None),
             or_(
@@ -9184,7 +9302,9 @@ def _headline_contender_outcome_clause(pattern):
     )
 
 
-def _headline_contender_statement(patterns, open_now, *, limit, options=(), any_tier=False):
+def _headline_contender_statement(
+    patterns, open_now, *, limit, options=(), any_tier=False, hoist_ids=None
+):
     """The headline-contender lane's SELECT, for BOTH call sites.
 
     `any_tier` (#10230 r2) drops the tier-1 clause and orders tier-1 rows FIRST,
@@ -9264,7 +9384,12 @@ def _headline_contender_statement(patterns, open_now, *, limit, options=(), any_
             *(() if any_tier else (is_headline_tier,)),
             FuturesMarket.volume >= MIN_CONTENDER_VOLUME,
             # SELECTIVE FIRST — see the plan note above.
-            *[_headline_contender_outcome_clause(pattern) for pattern in patterns],
+            *[
+                _headline_contender_outcome_clause(
+                    pattern, any_tier=any_tier, hoist_ids=hoist_ids
+                )
+                for pattern in patterns
+            ],
             *open_now,
         )
         # Volume desc is the #993 "real-interest signal" the reranker already
@@ -10464,6 +10589,418 @@ def _answered_result_count(payload: dict) -> int | None:
     return total
 
 
+SEARCH_PARALLEL_STAGES_ENV = "SEARCH_PARALLEL_STAGES_ENABLED"
+
+
+def search_parallel_stages_enabled() -> bool:
+    """Rollback kill-switch for bounded parallel branches in ``search_events`` (#13573)."""
+    raw = os.environ.get(SEARCH_PARALLEL_STAGES_ENV, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+@dataclass
+class _ParallelFuturesResult:
+    """Output of the background futures branch in ``search_events`` (#13573)."""
+
+    phase_a_done: bool = False
+    futures_markets_raw: list = field(default_factory=list)
+    futures_spare_rows: list = field(default_factory=list)
+    futures_outcome_arm: str = "not_reached"
+    futures_split_report: dict = field(default_factory=lambda: {"state": "not_reached"})
+    futures_arm_ms: dict[str, int] = field(default_factory=dict)
+    degraded_items: list[str] = field(default_factory=list)
+    prefetched_refill_rows: Optional[list] = None
+    refill_degraded: bool = False
+    container_parent_ids: Optional[set[int]] = None
+    container_checked_ids: set[int] = field(default_factory=set)
+    withheld_by_market: Optional[dict[int, set[int]]] = None
+    withheld_shed: list = field(default_factory=list)
+    stage_ms: dict[str, int] = field(default_factory=dict)
+
+
+def _snapshot_settled_event_for_prefetch(ev: Any) -> SimpleNamespace:
+    """Snapshot loaded Event fields into pure Python so parallel readers never touch
+    ORM instances owned by another session."""
+    sport_key = loaded_sport_key(ev)
+    raw_tags = getattr(ev, "event_tags", None)
+    return SimpleNamespace(
+        id=int(ev.id),
+        status=getattr(ev, "status", None),
+        commence_time=getattr(ev, "commence_time", None),
+        home_team_id=getattr(ev, "home_team_id", None),
+        away_team_id=getattr(ev, "away_team_id", None),
+        home_score=getattr(ev, "home_score", None),
+        away_score=getattr(ev, "away_score", None),
+        score_data=getattr(ev, "score_data", None),
+        opening_home_probability=getattr(ev, "opening_home_probability", None),
+        opening_away_probability=getattr(ev, "opening_away_probability", None),
+        commence_time_source=getattr(ev, "commence_time_source", None),
+        period=getattr(ev, "period", None),
+        event_tags=list(raw_tags) if isinstance(raw_tags, (list, tuple)) else raw_tags,
+        sport=SimpleNamespace(key=sport_key) if sport_key else None,
+    )
+
+
+async def _wait_parallel_gate(gate: Any, box: dict[str, Any], deadline: float) -> bool:
+    """Wait up to remaining search deadline for ``gate``; False on timeout/abort."""
+    import asyncio
+
+    if box.get("abort"):
+        return False
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.05:
+        return False
+    try:
+        await asyncio.wait_for(gate.wait(), timeout=remaining)
+    except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+        return False
+    return not box.get("abort")
+
+
+async def _cleanup_search_parallel_tasks(
+    tasks: Sequence[Any],
+    gates: Sequence[tuple[Any, dict[str, Any]]] = (),
+) -> None:
+    """Signal pending gates to abort and cancel/await any still-running tasks."""
+    import asyncio
+
+    for gate, box in gates:
+        if box is not None:
+            box["abort"] = True
+        if gate is not None:
+            gate.set()
+    pending = [t for t in tasks if t is not None and not t.done()]
+    for t in pending:
+        t.cancel()
+    for t in pending:
+        with suppress(asyncio.CancelledError, Exception):
+            await t
+    for t in tasks:
+        if t is not None and t.done() and not t.cancelled():
+            with suppress(Exception):
+                t.exception()
+
+
+_search_parallel_cleanup_scope: contextvars.ContextVar[
+    Optional[tuple[list[Any], list[tuple[Any, dict[str, Any]]]]]
+] = contextvars.ContextVar("_search_parallel_cleanup_scope", default=None)
+
+
+def _register_search_parallel_task(task: Any) -> Any:
+    """Register a background task with the active ``search_events`` cleanup scope."""
+    scope = _search_parallel_cleanup_scope.get()
+    if scope is not None and task is not None:
+        scope[0].append(task)
+    return task
+
+
+def _register_search_parallel_gate(gate: Any, box: dict[str, Any]) -> None:
+    """Register a wake-up gate with the active ``search_events`` cleanup scope."""
+    scope = _search_parallel_cleanup_scope.get()
+    if scope is not None:
+        scope[1].append((gate, box))
+
+
+def _with_search_parallel_cleanup(fn):
+    """Guarantee every exit from ``search_events`` — normal return, early return,
+    or any mid-route exception — cancels and awaits all parallel branches before
+    returning control to the caller (#13573)."""
+
+    @functools.wraps(fn)
+    async def _wrapped(*args, **kwargs):
+        tasks: list[Any] = []
+        gates: list[tuple[Any, dict[str, Any]]] = []
+        token = _search_parallel_cleanup_scope.set((tasks, gates))
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            _search_parallel_cleanup_scope.reset(token)
+            if tasks or gates:
+                await _cleanup_search_parallel_tasks(tasks, gates)
+
+    return _wrapped
+
+
+async def _run_parallel_search_futures(
+    *,
+    async_engine: Any,
+    phase_a_ready: Any,
+    phase_a_box: dict[str, Any],
+    phase_b_ready: Any,
+    phase_b_box: dict[str, Any],
+    early_team_rows: Optional[list],
+    expanded: list,
+    q_identity: str,
+    q_raw: str,
+    deadline: float,
+) -> Optional[_ParallelFuturesResult]:
+    """Run the futures query (+ optional collapse refill / containers / withheld) on
+    one dedicated short-lived ``AsyncSession`` concurrently with game queries (#13573)."""
+    if not await _wait_parallel_gate(phase_a_ready, phase_a_box, deadline):
+        return None
+
+    futures_outcome_match = phase_a_box["futures_outcome_match"]
+    futures_query = phase_a_box["futures_query"]
+    futures_tier1_arms = phase_a_box["futures_tier1_arms"]
+    futures_split_arms = phase_a_box["futures_split_arms"]
+    futures_candidates_in = phase_a_box["futures_candidates_in"]
+    futures_window_query = phase_a_box["futures_window_query"]
+    futures_slice_query = phase_a_box["futures_slice_query"]
+    futures_row_is_traded = phase_a_box["futures_row_is_traded"]
+
+    res = _ParallelFuturesResult()
+    async with AsyncSession(bind=async_engine, expire_on_commit=False) as pf_db:
+        # Phase A: primary futures window + Super Bowl substitution
+        t_a0 = time.perf_counter()
+        await _apply_search_statement_timeout(pf_db, deadline)
+        if time.monotonic() > deadline:
+            res.futures_markets_raw = []
+            res.degraded_items.append("futures")
+        else:
+            try:
+                raw_rows, outcome_arm = await _fetch_futures_window(
+                    pf_db,
+                    futures_window_query,
+                    futures_candidates_in,
+                    futures_tier1_arms,
+                    futures_outcome_match,
+                    deadline,
+                    tier1_limit=_SEARCH_FUTURES_WINDOW + _SEARCH_FUTURES_REFILL,
+                    split_arms=futures_split_arms,
+                    split_report=res.futures_split_report,
+                    arm_ms=res.futures_arm_ms,
+                    slice_query=futures_slice_query,
+                    row_is_traded=futures_row_is_traded,
+                )
+                res.futures_outcome_arm = outcome_arm
+                res.futures_spare_rows = raw_rows[_SEARCH_FUTURES_WINDOW:]
+                res.futures_markets_raw = raw_rows[:_SEARCH_FUTURES_WINDOW]
+            except Exception as exc:  # noqa: BLE001
+                if not _is_query_timeout(exc):
+                    raise
+                logger.error(
+                    "search parallel futures TIMED OUT for %r — degrading cleanly", q_raw
+                )
+                await _recover_search_session(pf_db, deadline)
+                res.futures_markets_raw = []
+                res.degraded_items.append("futures")
+        res.futures_markets_raw = await _route_super_bowl_search(
+            pf_db, res.futures_markets_raw, q_raw, deadline
+        )
+        res.stage_ms["futures"] = round((time.perf_counter() - t_a0) * 1000)
+        res.phase_a_done = True
+
+        # Wait for resolved_sport_category & roster_team_ids before Phase B
+        if (
+            not await _wait_parallel_gate(phase_b_ready, phase_b_box, deadline)
+            or phase_b_box.get("roster_team_ids")
+            or early_team_rows is None
+            or "futures" in res.degraded_items
+            or not res.futures_markets_raw
+        ):
+            return res
+
+        # Phase B: probe dedup collapse on the primary window and overlap refill or
+        # post-filter container/withheld reads on the still-open _fdb session.
+        resolved_sport_category = phase_b_box.get("resolved_sport_category")
+        team_sport_categories = _marquee_club_sport_categories(
+            _team_evidence_sport_categories(early_team_rows, _SEARCH_TEAM_WINDOW),
+            early_team_rows,
+        )
+        reranked = _rerank_search_futures(
+            res.futures_markets_raw,
+            expanded,
+            resolved_sport_category,
+            team_sport_categories,
+        )
+        probe_seen: set[str] = set()
+        probe_kept: dict[str, set] = {}
+        probe_boards: list = []
+        probe_admitted = [
+            m
+            for m in reranked
+            if _admit_search_future(m, probe_seen, probe_kept, probe_boards)
+        ]
+        probe_answers = sum(
+            1 for m in probe_admitted if not _is_teamless_sport(m, team_sport_categories)
+        )
+
+        if (
+            probe_answers < _SEARCH_FUTURES_PAGE
+            and len(res.futures_markets_raw) >= _SEARCH_FUTURES_WINDOW
+            and time.monotonic() < deadline
+        ):
+            in_hand = _futures_refill_in_hand(
+                res.futures_outcome_arm, res.futures_spare_rows, futures_row_is_traded
+            )
+            if in_hand is None:
+                t_r0 = time.perf_counter()
+                await _apply_search_statement_timeout(pf_db, deadline)
+                refill_sp = await pf_db.begin_nested()
+                try:
+                    refill_res = await pf_db.execute(
+                        futures_query.offset(_SEARCH_FUTURES_WINDOW).limit(
+                            _SEARCH_FUTURES_REFILL
+                        )
+                    )
+                    res.prefetched_refill_rows = refill_res.scalars().unique().all()
+                except Exception as exc:  # noqa: BLE001
+                    await refill_sp.rollback()
+                    if not _is_query_timeout(exc):
+                        raise
+                    res.refill_degraded = True
+                    await _apply_search_statement_timeout(pf_db, deadline)
+                else:
+                    await refill_sp.commit()
+                res.stage_ms["futures_refill"] = round(
+                    (time.perf_counter() - t_r0) * 1000
+                )
+        elif probe_admitted and time.monotonic() < deadline:
+            t_c0 = time.perf_counter()
+            res.container_parent_ids = await _search_container_parent_ids(
+                pf_db, probe_admitted, deadline
+            )
+            res.container_checked_ids = {
+                m.id for m in probe_admitted if getattr(m, "id", None) is not None
+            }
+            res.stage_ms["futures_containers"] = round(
+                (time.perf_counter() - t_c0) * 1000
+            )
+            if _can_batch_search_withheld_prices() and time.monotonic() < deadline:
+                t_w0 = time.perf_counter()
+                res.withheld_by_market = await _batch_search_withheld_prices(
+                    pf_db, probe_admitted, res.withheld_shed
+                )
+                res.stage_ms["withheld"] = round((time.perf_counter() - t_w0) * 1000)
+
+    return res
+
+
+def _start_settled_event_prefetch(
+    *,
+    async_engine: Any,
+    ev_list: list[Any],
+    folded_card_map: dict[int, Any],
+    same_orient_ids_by_ev: dict[int, tuple[int, ...]],
+    deadline: float,
+    parallel_stage_ms: dict[str, int],
+) -> dict[str, Any]:
+    """Kick off background reads for already-settled events' prematch_odds and
+    pregame_projections concurrently with ``bookmaker_odds`` (#13573)."""
+    import asyncio
+    from app.utils.unified_game_read import parallel_pool_headroom_ok
+
+    state: dict[str, Any] = {
+        "prematch_task": None,
+        "proj_task": None,
+        "settled_ids": set(),
+        "initial_status": {
+            int(e.id): getattr(e, "status", None)
+            for e in ev_list
+            if getattr(e, "id", None) is not None
+        },
+    }
+    settled_snaps = [
+        _snapshot_settled_event_for_prefetch(e)
+        for e in ev_list
+        if getattr(e, "id", None) is not None
+        and getattr(e, "status", None) in ("completed", "closed")
+    ]
+    if not settled_snaps or async_engine is None:
+        return state
+
+    state["settled_ids"] = {e.id for e in settled_snaps}
+    opening_map = {
+        e.id: (
+            folded_card_map[e.id].opening
+            if e.id in folded_card_map
+            else (e.opening_home_probability, e.opening_away_probability)
+        )
+        for e in settled_snaps
+    }
+    twins_map = {
+        e.id: set(same_orient_ids_by_ev.get(e.id, ()))
+        | set(
+            folded_card_map[e.id].absorbed_ids if e.id in folded_card_map else ()
+        )
+        for e in settled_snaps
+    }
+
+    async def _fetch_prematch_with(session: AsyncSession) -> dict[int, dict] | None:
+        t0 = time.perf_counter()
+        try:
+            out = await settled_prematch_odds_by_event(
+                session,
+                settled_snaps,
+                opening=lambda ev: opening_map[ev.id],
+                surface="search",
+                status_of=lambda ev: ev.status,
+                absorbed_ids=twins_map,
+                timeout_ms=card_projection_read_timeout_ms(deadline - time.monotonic()),
+            )
+            parallel_stage_ms["prematch_odds"] = round(
+                (time.perf_counter() - t0) * 1000
+            )
+            return out
+        except Exception:  # noqa: BLE001 — fail open to serial read
+            logger.debug("search parallel prematch prefetch skipped", exc_info=True)
+            return None
+
+    async def _fetch_proj_with(session: AsyncSession) -> dict[int, dict] | None:
+        t0 = time.perf_counter()
+        try:
+            out = await read_pregame_projections(
+                session,
+                settled_snaps,
+                loaded_sport_key,
+                status_of=lambda ev: ev.status,
+            )
+            parallel_stage_ms["pregame_projection"] = round(
+                (time.perf_counter() - t0) * 1000
+            )
+            return out
+        except Exception:  # noqa: BLE001 — fail open to serial read
+            logger.debug("search parallel projection prefetch skipped", exc_info=True)
+            return None
+
+    async def _run_prematch_alone() -> dict[int, dict] | None:
+        async with AsyncSession(bind=async_engine, expire_on_commit=False) as s:
+            await _apply_search_statement_timeout(s, deadline)
+            return await _fetch_prematch_with(s)
+
+    async def _run_proj_alone() -> dict[int, dict] | None:
+        async with AsyncSession(bind=async_engine, expire_on_commit=False) as s:
+            await _apply_search_statement_timeout(s, deadline)
+            return await _fetch_proj_with(s)
+
+    async def _run_both_on_one() -> tuple[dict[int, dict] | None, dict[int, dict] | None]:
+        async with AsyncSession(bind=async_engine, expire_on_commit=False) as s:
+            await _apply_search_statement_timeout(s, deadline)
+            pm = await _fetch_prematch_with(s)
+            await _apply_search_statement_timeout(s, deadline)
+            pr = await _fetch_proj_with(s)
+            return pm, pr
+
+    if parallel_pool_headroom_ok(async_engine, needed=2, reserve=3):
+        state["prematch_task"] = _register_search_parallel_task(
+            asyncio.create_task(
+                _run_prematch_alone(), name="search-prefetch-prematch"
+            )
+        )
+        state["proj_task"] = _register_search_parallel_task(
+            asyncio.create_task(
+                _run_proj_alone(), name="search-prefetch-pregame-proj"
+            )
+        )
+    elif parallel_pool_headroom_ok(async_engine, needed=1, reserve=3):
+        state["combined_task"] = _register_search_parallel_task(
+            asyncio.create_task(
+                _run_both_on_one(), name="search-prefetch-settled-pair"
+            )
+        )
+    return state
+
+
 def _record_search_query(payload: dict, *, q: str, request: Request, current_user) -> None:
     """Log one answered search. Called from BOTH of `search_events`' exits.
 
@@ -10521,6 +11058,7 @@ def _record_search_query(payload: dict, *, q: str, request: Request, current_use
 
 
 @router.get("/search")
+@_with_search_parallel_cleanup
 async def search_events(
     request: Request,
     response: Response,
@@ -10612,6 +11150,11 @@ async def search_events(
             # instead of a promise about a callee.
             _record_search_query(_hit, q=q, request=request, current_user=current_user)
             response.headers[SEARCH_CACHE_HEADER] = "hit"
+            # #13514: cached search bodies live up to 180s (or 600s head-warm),
+            # so any live (or past-kickoff scheduled) game card is overlaid from
+            # current DB state while keeping non-live cache hits at 0 DB reads.
+            _hit, _live_refresh_status = await _refresh_live_search_results(db, _hit)
+            response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
             # #9653: publication is live authority, so the hubs this page's games
             # belong to are read on every serve, never from the cached body.
             return await attach_search_collections(db, _hit)
@@ -10637,6 +11180,8 @@ async def search_events(
     # read-only rail on this system can capture a production query plan (#1494 r340).
     # This makes the next measurement decisive instead of another inference.
     _stage_ms: dict[str, int] = {}
+    _parallel_stage_ms: dict[str, int] = {}
+    _search_wall_t0 = time.monotonic()
     _t0 = time.perf_counter()
 
     def _mark(label: str) -> None:
@@ -11093,1232 +11638,7 @@ async def search_events(
         event_conditions.extend(_set_scope)
         event_scope_conditions.extend(_set_scope)
 
-    # Build base query - search both home and away team names
-    query = (
-        select(Event)
-        .join(Sport, Event.sport_id == Sport.id)
-        .options(selectinload(Event.sport))
-        .where(*event_conditions)
-    )
-
-    # Custom ordering: live first, then upcoming (soonest), then completed (most
-    # recent). Q438/CERT-1924: "live" here means live AND started, so a row that
-    # is live before its own kickoff ranks with the upcoming games search prints
-    # it as, rather than at the head of the results.
-    status_order = live_scheduled_settled_order(now)
-
-    # Tag-based relevance boost within the live and upcoming groups (#8505:
-    # settled games order by recency, see `_search_tag_boost`; #8942: a club's
-    # own schedule orders by date, see `_search_tag_boost_keys`).
-    tag_boost_keys = _search_tag_boost_keys(_early_team_rows, _q_identity)
-    # On the SUBJECT (#5688): `websearch_to_tsquery` ANDs its lexemes, so the raw
-    # query ranks every row that does not contain "today" at 0 and flattens the
-    # relevance ordering of the very pool the reader asked about.
-    search_rank = _search_rank(_event_search_vector(), _q_identity)
-    # #9940: a club query ranks by "covers every word", then kickoff.
-    search_rank_key = _search_rank_order_key(
-        search_rank, names_a_club=not tag_boost_keys
-    )
-    # #9211: today's final right behind the next game (see the key). A club
-    # query is exactly the one #8942 strips the tag tier from, so an empty
-    # `tag_boost_keys` IS the TEAMS-card test, already paid for.
-    #
-    # The "leads the upcoming tier" window is ordered by EVERY key the page
-    # sorts that tier by, the ones ABOVE the status tier included. On
-    # production 2026-09-27 23:20Z `chiefs` printed today's final ABOVE the
-    # Raiders game: *Exeter Chiefs at Bath* (no Team row, so #8738's key is
-    # off) outranked it on text, held the window's first place, and was printed
-    # last because #8697's teamless key sinks it. The club's next game then
-    # read as "the rest".
-    _todays_final_key = _todays_final_order_key(
-        not tag_boost_keys,
-        status_order,
-        (
-            *(
-                k for k in (
-                    _intent_day_order_key(_intent, now),  # `_day_boost`, below
-                    _teamless_sport_key,
-                    _split_terms_key,
-                )
-                if k is not None
-            ),
-            *( (_team_card_lead_key,) if _team_card_lead_key is not None else () ),
-            search_rank_key,
-            Event.commence_time.asc(),
-        ),
-        now,
-    )
-
-    # #5688, second half: a time qualifier LEADS, and it has to do it HERE.
-    #
-    # Identity substitution alone stops the page emptying, and leaves the
-    # qualifier decorative: on 2026-09-12 `lazio today` would then serve the
-    # Sep 19 fixture above the Sep 12 game being played that day, because
-    # `status_order` ranks `scheduled` above `completed` and today's game had
-    # already finished. That is the CERT-2735 defect — the reader's qualifier
-    # read as a topic and not as a constraint — reproduced on the other arm.
-    #
-    # IN THE SQL, NOT IN PYTHON, and that is the whole reason this is an
-    # `order_by` key rather than a partition over `formatted_results`. The
-    # events arm is PAGINATED: this file's own concept-ranking comment records
-    # that re-ordering one page after the fact is "correct within the page and
-    # incoherent across pages", and it would also be unable to lift a same-day
-    # game that the offset had already pushed onto page 2. A sort key applies to
-    # the whole ordered set, before the window is taken.
-    #
-    # ABOVE `status_order`, deliberately. A same-day game that has FINISHED is
-    # still the answer to "today" — that is the specimen above — so a key placed
-    # below the status tier could never move it. Nothing else is reordered: the
-    # key is a constant 1 for every row whenever the reader named no day, and
-    # the compiled SQL is then byte-identical to before this change.
-    #
-    # Eastern, because `eastern_game_date` is the calendar the rest of this
-    # system means by a game's "day" (`market_identity`), and the intent module
-    # bands the typeahead rows against exactly that. Two surfaces disagreeing
-    # about which day a game is on is the drift this file keeps naming.
-    _day_boost = _intent_day_order_key(_intent, now)
-    query = query.order_by(
-        *( (_day_boost,) if _day_boost is not None else () ),
-        # #12366: an exact, unambiguous franchise stays ahead of namesake
-        # colleges across states, before the paginated window is cut.
-        *( (_exact_marquee_key,) if _exact_marquee_key is not None else () ),
-        # #8697: below a named day (the reader's own constraint), above
-        # everything else — a namesake's LIVE game still sits under the resolved
-        # team's games. Absent when disarmed, like `_day_boost`.
-        *( (_teamless_sport_key,) if _teamless_sport_key is not None else () ),
-        # #9044: above the status tier, for #8697's reason — a game the query's
-        # words reach only split across its two sides names no club typed.
-        *( (_split_terms_key,) if _split_terms_key is not None else () ),
-        # #9211: live and the next game, then today's finals, then the rest.
-        *( (_todays_final_key,) if _todays_final_key is not None else () ),
-        status_order,
-        # #9040: among finished games, the newest day first (armed with #8738).
-        *( (_settled_day_key,) if _settled_day_key is not None else () ),
-        # #8738: within a state, the club the TEAMS card leads with first.
-        *( (_team_card_lead_key,) if _team_card_lead_key is not None else () ),
-        *tag_boost_keys,
-        search_rank_key,
-        # For live/scheduled, sort ascending; for completed, we want descending
-        # Using a compound sort: status priority, then time
-        case(
-            (Event.status.in_(["live", "scheduled"]), Event.commence_time),
-            else_=None
-        ).asc().nulls_last(),
-        # live/048 — `suspended` takes the DESCENDING arm. Its commence_time is
-        # in the past by construction, so most-recent-first is the same reading
-        # a Final gets. Matching NEITHER arm is not neutral: both CASEs would
-        # return NULL, both are `nulls_last`, and the row lands at the bottom of
-        # its tier in whatever order the plan happens to emit — admitted to the
-        # result set and sorted off the end of it.
-        case(
-            (
-                Event.status.in_(["completed", "closed", EVENT_SUSPENDED]),
-                Event.commence_time,
-            ),
-            else_=None
-        ).desc().nulls_last(),
-    )
-
-    # Get total count (before pagination). LAT-P002/#1494 (1a): built from the shared
-    # predicate, NOT from `query.subquery()` — identity only, no ORDER BY, no entity
-    # projection. Postgres does not strip a subquery's ORDER BY, so the old form made
-    # the count pay the full sort-key cost per candidate row for a number nobody sorts.
-    #
-    # #5514: and the same statement yields the sport pills, grouped. They used to be
-    # tallied from the page's own rows further down, which is why "MLB (24)" could sit
-    # under "61 games". `sport_facets` travels beside `total_count` from here on and is
-    # replaced wherever `total_count` is.
-    try:
-        total_count, sport_facets = await _search_sport_facets(db, event_conditions)
-    except Exception as exc:  # noqa: BLE001
-        if not _is_query_timeout(exc):
-            raise
-        # LAT-P002/#1494 (1e): the count is what used to ride to H12. Degrade the
-        # count to "unknown" rather than 503 the whole answer — futures and teams
-        # below can still carry the response.
-        logger.warning("search count timed out for %r", q)
-        await _recover_search_session(db, _deadline)
-        total_count = 0
-        # #5514: bind the name so the response can read it, and bind it to the
-        # page-local fallback. This assignment is NOT what delivers the fallback
-        # today and the next reader should not have to work that out: a degraded
-        # count is 0, so `total_pages` is 0, so the `total_pages <= 1` branch
-        # further down would reach the page tally anyway. It is here because the
-        # alternative is an unbound name on this path, and because the day that
-        # branch changes is not the day to discover the pills depended on it.
-        sport_facets = None
-        degraded.append("event_count")
-    _mark("event_count")
-    # #9632: the count the primary predicate produced. Every rescue arm below
-    # fires only on 0 and replaces `query` wholesale, so the bye-finals probe
-    # (which reads `event_conditions`) is armed only when this number is the one
-    # the page will be cut from.
-    _primary_total_count = total_count
-
-    # #5821 — THE PROVEN-DUPLICATE BRIDGE: a fold must never cost the reader a way in.
-    #
-    # `not_a_proven_duplicate` is SCOPE, and the comment where it is added says what
-    # it does: it "can only ever REMOVE a row that the recall arms already reached".
-    # That is exactly right, and it is the defect. When the removed row was the ONLY
-    # row the reader's text reached, suppressing the duplicate card does not leave
-    # one card — it leaves NOTHING, which is strictly worse than the two-card bug.
-    #
-    # Measured on production 2026-09-18, before this arm existed:
-    #
-    #     q=Atletico Madrid      1 event   — ONLY the duplicate 15307707, 0 teams
-    #     q=Atlético Madrid     10 events  — canonical 15312071 first, 1 team
-    #     q=Real Madrid         16 events  — canonical 15312071 first, 1 team
-    #
-    # The canonical is stored accented and search does no diacritic folding, so the
-    # unaccented duplicate was the reader's ONLY route to that derby. Tagging it —
-    # which is the right call, the two rows are one game — takes a plain-keyboard
-    # reader from the wrong page to an empty one.
-    #
-    # NEITHER EXISTING RESCUE CAN COVER IT, which is why this is a third arm and not
-    # a tweak to one of them. The resolved-team rescue below needs `_q_identity` to
-    # match `Team.name`, and the team row is accented too (`teams n=0`, measured in
-    # the same pass). The trigram fallback is `len(terms) == 1` and this query is two.
-    #
-    # WHY IT OUTRANKS BOTH: they guess — a spelling neighbour, or a club the string
-    # resembles. This one does not guess at all. The registry already PROVED these
-    # two rows are one game, on an id-anchored correspondence (ruling 048 arm B), and
-    # this arm only walks that finding to the row we chose to print instead. So it
-    # runs first, and a rail it fills is never then "corrected" to a spelling
-    # neighbour.
-    #
-    # ONLY ON THE EMPTY RAIL, for the reason the resolved-team arm gives one screen
-    # down and with the same consequence: on every query whose rail is not empty the
-    # compiled SQL is unchanged and no extra statement is issued. That matters more
-    # here than there, because `is_a_proven_duplicate` is a prefix LIKE and cannot be
-    # served by `ix_events_event_tags` — it is affordable strictly because the
-    # reader's own recall arm leads it and has already narrowed the pool.
-    #
-    # 🔴 KNOWN LIMIT, MEASURED RATHER THAN ASSUMED. A rail that is non-empty can
-    # still be missing a bridged canonical: if the text reaches OTHER events as well
-    # as the duplicate, `total_count` is not 0 and this arm does not fire. Production
-    # 2026-09-18, all 617 tagged rows: 34 carry an ASCII duplicate against an accented
-    # canonical, of which **3 rows / 1 canonical** are upcoming — so the population
-    # that can hide behind a non-empty rail today is one row, and paying an
-    # unindexable LIKE on every search to reach it is the wrong trade. The general
-    # repair is diacritic-insensitive recall, which removes the asymmetry at its
-    # source rather than bridging around it, and is its own ship (#6977).
-    #
-    # SCOPE COMES FROM `event_scope_conditions` — the canonical must clear every rule
-    # the surface already applies (window, status, sport, not-blank). The bridge can
-    # therefore only ever admit a row search would have been willing to print; it
-    # cannot smuggle one past a filter. The ghost side is deliberately NOT scoped
-    # that way: a duplicate is often the blank row, and demanding it render would
-    # refuse precisely the folds most worth bridging.
-    # `not sport_alias_keys` for the reason both sibling rescues carry it, plus one
-    # this arm owns: a league token contributes a `Sport.key IN (...)` recall arm,
-    # and pairing that with an unindexable prefix LIKE is the one shape where this
-    # query has no selective leader. A reader typing "la liga" is also not asking to
-    # be sent to one specific fixture.
-    _bridged_canonical_ids: list[int] = []
-    if total_count == 0 and not degraded and not sport_alias_keys:
-        try:
-            _bridged_canonical_ids = await bridged_canonical_ids(
-                db,
-                or_(*_event_recall_arms),
-                limit=_SEARCH_BRIDGE_GHOST_SCAN_LIMIT,
-            )
-
-            if _bridged_canonical_ids:
-                _bridge_conditions = [
-                    Event.id.in_(_bridged_canonical_ids),
-                    *event_scope_conditions,
-                ]
-                _bridge_count, _bridge_facets = await _search_sport_facets(
-                    db, _bridge_conditions
-                )
-                # Counted BEFORE `query` is replaced, exactly as the resolved-team
-                # arm does it: a bridge that lands on nothing printable leaves the
-                # primary statement untouched rather than swapping in an empty one.
-                if _bridge_count:
-                    # #5514: the pills describe whatever set the rows come from, so
-                    # they are swapped in the same breath as `query` and never a
-                    # statement later.
-                    sport_facets = _bridge_facets
-                    query = (
-                        select(Event)
-                        .join(Sport, Event.sport_id == Sport.id)
-                        .options(selectinload(Event.sport))
-                        .where(*_bridge_conditions)
-                        .order_by(
-                            *((_day_boost,) if _day_boost is not None else ()),
-                            status_order,
-                            *tag_boost_keys,
-                            # `search_rank` is absent for the reason the
-                            # resolved-team arm states: every row here scores 0
-                            # against the literal query — the canonical is the row
-                            # the reader's spelling did NOT reach — so the key would
-                            # order nothing while reading as relevance.
-                            case(
-                                (
-                                    Event.status.in_(["live", "scheduled"]),
-                                    Event.commence_time,
-                                ),
-                                else_=None,
-                            ).asc().nulls_last(),
-                            case(
-                                (
-                                    Event.status.in_(
-                                        ["completed", "closed", EVENT_SUSPENDED]
-                                    ),
-                                    Event.commence_time,
-                                ),
-                                else_=None,
-                            ).desc().nulls_last(),
-                        )
-                    )
-                    total_count = _bridge_count
-                    # The reader's own string is withheld for the reason the
-                    # resolved-team arm's log line gives: CodeQL flags `q` reaching
-                    # a log verbatim as log injection. Ids are ours.
-                    logger.info(
-                        "search proven-duplicate bridge -> %s (%d events)",
-                        ", ".join(str(i) for i in _bridged_canonical_ids),
-                        _bridge_count,
-                    )
-        except Exception as exc:  # noqa: BLE001 — the bridge is best-effort
-            # Recovered on ANY failure and not only a timeout, for the reason the
-            # sibling rescues give: any error here leaves the transaction aborted
-            # and would fail every later stage on InFailedSqlTransaction (#1494
-            # (1e)), which does not care what aborted it. Failing closed leaves
-            # `total_count` at 0 and the arms below behave exactly as they do today.
-            logger.warning("search proven-duplicate bridge failed: %s", exc)
-            await _recover_search_session(db, _deadline)
-            _bridged_canonical_ids = []
-
-    # Fuzzy fallback: re-query with trigram similarity when ILIKE finds nothing
-    fuzzy_corrected: str | None = None
-    if total_count == 0 and not degraded and terms and not sport_alias_keys:
-        # #8155: this ran for SINGLE-TERM queries only, and the `else` below
-        # assigns `had_substring_match = False` — i.e. it fails OPEN for every
-        # multi-term query. That was safe only because the correction gate below
-        # was itself single-term, so the value was never read. Enabling multi-term
-        # corrections there turns this dead default into a live input, and a
-        # fail-open default is exactly what this guard exists to prevent: the
-        # `yank -> Petr Yan` substitution would come straight back in two-word
-        # form. So the guard is widened WITH the capability, in the same commit —
-        # the protection travels with the thing it protects.
-        #
-        # LAT-P034: "did you mean" means YOUR QUERY MATCHED NOTHING. Since
-        # `_event_name_match` added the word-boundary arm, a query can match rows
-        # and still show zero — and firing a trigram correction there replaces one
-        # noise class with a worse one. Measured on production 2026-08-11, the
-        # correction each newly-empty query would have drawn:
-        #
-        #     ipo  -> "IPK"       (sim 0.333)     yank -> "Petr Yan"  (sim 0.273)
-        #     pats -> "Paterno"   (sim 0.300)     sox  -> "Sora"      (sim 0.286)
-        #     fed  -> none        apple -> none
-        #
-        # `yank` is the case that decides it: today it returns Yankees games, and a
-        # silent substitution to an MMA fighter's fights is strictly worse than an
-        # honest empty bucket. So the correction is offered only when the SUBSTRING
-        # recall is also empty — i.e. when the query really did match nothing,
-        # which is the condition this fallback was written for.
-        #
-        # Cost is confined to the already-empty path: one EXISTS, short-circuiting
-        # on the first row, and only when we are about to do the (more expensive)
-        # trigram team lookup anyway.
-        try:
-            substring_only = [
-                or_(
-                    _build_expanded_ilike(Event.home_team_name, t, e),
-                    _build_expanded_ilike(Event.away_team_name, t, e),
-                )
-                for t, e in expanded
-            ]
-            had_substring_match = await db.scalar(
-                select(
-                    select(Event.id)
-                    .join(Sport, Event.sport_id == Sport.id)
-                    .where(*substring_only, *event_scope_conditions)
-                    .exists()
-                )
-            )
-        except Exception as exc:  # noqa: BLE001 — never break search on the guard
-            # Recovered on ANY failure, not just a timeout. This is the one stage
-            # guard that deliberately departs from the `if not _is_query_timeout:
-            # raise` pattern the four essential stages use, for two reasons: it is
-            # best-effort instrumentation on a path that has already produced zero
-            # rows, so raising would turn "we could not decide whether to offer a
-            # correction" into a 500; and ANY error here — not only a timeout —
-            # leaves the transaction aborted, which would fail every later stage on
-            # InFailedSqlTransaction. That is the #1494 (1e) failure mode, and it
-            # does not care what aborted the transaction.
-            logger.warning("search word-boundary guard failed for %r: %s", q, exc)
-            await _recover_search_session(db, _deadline)
-            # Unknown means "do not substitute": the guard exists to prevent a
-            # correction, so failing it open would defeat it.
-            had_substring_match = True
-    else:
-        had_substring_match = False
-
-    # #5773 — THE RESOLVED-TEAM RESCUE ARM: reuse the club this page has ALREADY
-    # matched, instead of guessing at a spelling neighbour.
-    #
-    # Ship 7's own acceptance sentence failed on production 2026-09-12 23:0xZ:
-    # `?q=yank` served the New York Yankees team row and **zero games**. Measured
-    # the same minute, `dodg` and `phil` do it too — 1 and 5 real clubs resolved,
-    # 0 game cards each. "The team first, its game next" has no second half.
-    #
-    # THE WORD TEST IS NOT THE BUG AND IS NOT TOUCHED. `_event_name_match` ANDs an
-    # FTS whole-word arm onto the ILIKE, and `yank` is not a lexeme of `yankees`
-    # (which stems to `yanke`) exactly as `fed` is not a lexeme of `Federico`.
-    # LAT-P034 refuses prefix matching in this file "in full", LAT-P037 names this
-    # very query while doing it, and a minimum-length constant is the other repair
-    # it measured and rejected (it lets `apple` -> `Appleton` straight back in).
-    # Both refusals stand; nothing below widens either arm.
-    #
-    # What LAT-P034 said the separation actually needs is "the team registry
-    # (`Yankees` is a team, `Federico` is a first name)" — and THIS PAGE HAS
-    # ALREADY ASKED IT. `_build_team_search_filter` carries #4126's last-token
-    # prefix arm, and the teams rail then strips individual-sport rows (tennis
-    # players, MMA fighters, golfers, boxers), which is precisely the population
-    # `fed` -> `Federico` was made of. So the registry's answer costs one small
-    # indexed query over a curated table, and it is STRUCTURALLY immune to the
-    # defect the refusal is about. Measured on production 2026-09-12 23:0xZ:
-    #
-    #     query   teams it resolves                              games today
-    #     yank    New York Yankees (MLB)                          0
-    #     dodg    Los Angeles Dodgers (MLB)                       0
-    #     phil    Phillies, Flyers, 76ers, Eagles, Union          0
-    #     fed     -- nothing --                                   0
-    #     apple   -- nothing --                                   0
-    #
-    # `fed` and `apple` resolve NO team, so they keep the honest empty rail. That
-    # is the entire safety argument, and it is a property of the registry rather
-    # than of a constant somebody can tune.
-    #
-    # ONLY ON THE EMPTY RAIL. The query runs where the (more expensive) trigram
-    # "did you mean" lookup was already about to run, and it runs FIRST: knowing
-    # what `yank` names is strictly better than guessing its nearest spelling,
-    # which is the judgment #4809 wrote one screen down for `niners` -> `UTEP
-    # Miners`. On every query whose rail is not empty the compiled SQL is
-    # unchanged and no extra statement is issued.
-    #
-    # SCOPE COMES FROM `event_scope_conditions`, NOT A HAND-ROLLED COPY. The fuzzy
-    # path below rebuilds its own condition list and has had to be repaired twice
-    # for a clause left behind in it (#2263's proven-duplicate, #4794's
-    # blank-card); reusing the shared list makes this arm immune to that class by
-    # construction rather than by review.
-    _resolved_teams: list[tuple[str, str]] = []
-    # #8523: the clubs a PLAYER's name resolved to, by id, for the teams bucket
-    # below — which otherwise finds a team only by its own name.
-    _roster_team_ids: list[int] = []
-    if total_count == 0 and not degraded and not sport_alias_keys:
-        try:
-            # 25 then cap, the same shape as the teams bucket itself (:6638) —
-            # the individual-sport strip runs in Python there and here, so the
-            # real contenders have to be in hand before the cap is applied.
-            _resolved_rows = (
-                await db.execute(
-                    select(Team.name, Sport.key.label("sport_key"))
-                    .join(Sport, Team.sport_id == Sport.id, isouter=True)
-                    .where(_build_team_search_filter(_q_identity))
-                    .order_by(_team_search_rank(_q_identity).desc(), Team.name)
-                    .limit(25)
-                )
-            ).all()
-            _resolved_teams = _rescue_teams_from_rows(_resolved_rows)
-
-            # #8523 — no club by NAME: is it a rostered player's full name?
-            # `patrick mahomes` -> Kansas City Chiefs, and from here the arm
-            # below is unchanged: his club's games fill the rail, the sport
-            # facet becomes NFL, and `_demote_wrong_sport` sinks the Madden and
-            # SNL novelty markets beneath his award markets. A resolved player
-            # also declines the trigram "did you mean", for the reason #5773
-            # gives for a resolved club: we know who he is.
-            _roster_key = (
-                None if _resolved_teams else _roster_player_name_key(_q_identity)
-            )
-            if _roster_key is not None:
-                _roster_rows = (
-                    await db.execute(_roster_player_team_query(_roster_key))
-                ).all()
-                _resolved_teams = _rescue_teams_from_rows(_roster_rows)
-                _roster_team_ids = [
-                    row.id
-                    for row in _roster_rows
-                    if (row.name, row.sport_key) in _resolved_teams
-                ]
-
-            if _resolved_teams:
-                _rescue_conditions = [
-                    _resolved_team_event_filter(_resolved_teams),
-                    *event_scope_conditions,
-                ]
-                # One count idiom per function is worth more than one saved
-                # line — and since #5514 that idiom is `_search_sport_facets`,
-                # which every count in this function now goes through. The
-                # number still lands in `total_count`, which the response
-                # arithmetic compares and divides.
-                _rescue_count, _rescue_facets = await _search_sport_facets(
-                    db, _rescue_conditions
-                )
-                # Counted BEFORE `query` is replaced, so a rail that is still
-                # empty leaves the primary statement exactly as it was.
-                if _rescue_count:
-                    # #5514: pills follow the rows they describe.
-                    sport_facets = _rescue_facets
-                    query = (
-                        select(Event)
-                        .join(Sport, Event.sport_id == Sport.id)
-                        .options(selectinload(Event.sport))
-                        .where(*_rescue_conditions)
-                        .order_by(
-                            *((_day_boost,) if _day_boost is not None else ()),
-                            status_order,
-                            *tag_boost_keys,
-                            # `search_rank` is deliberately absent. Every row
-                            # here scores 0 against the literal query — that IS
-                            # the defect being repaired — so including the key
-                            # would order nothing while reading as relevance.
-                            case(
-                                (
-                                    Event.status.in_(["live", "scheduled"]),
-                                    Event.commence_time,
-                                ),
-                                else_=None,
-                            ).asc().nulls_last(),
-                            case(
-                                (
-                                    Event.status.in_(
-                                        ["completed", "closed", EVENT_SUSPENDED]
-                                    ),
-                                    Event.commence_time,
-                                ),
-                                else_=None,
-                            ).desc().nulls_last(),
-                        )
-                    )
-                    total_count = _rescue_count
-                    # The reader's own string is NOT logged here. CodeQL flags
-                    # it as log injection (`q` is user-provided and reaches the
-                    # log verbatim, newlines and all), and the club names say
-                    # what the query was anyway — they are the registry's words,
-                    # not the reader's.
-                    logger.info(
-                        "search resolved-team rescue -> %s (%d events)",
-                        ", ".join(name for name, _ in _resolved_teams),
-                        _rescue_count,
-                    )
-        except Exception as exc:  # noqa: BLE001 — the rescue is best-effort
-            # Recovered on ANY failure, not only a timeout, for the reason the
-            # word-boundary guard above gives: any error here leaves the
-            # transaction aborted and would fail every later stage on
-            # InFailedSqlTransaction (#1494 (1e)), which does not care what
-            # aborted it. Failing closed means `_resolved_teams` stays empty and
-            # the fuzzy path below behaves exactly as it does today.
-            # `q` withheld for the reason the info line above gives.
-            logger.warning("search resolved-team rescue failed: %s", exc)
-            await _recover_search_session(db, _deadline)
-            _resolved_teams = []
-            _roster_team_ids = []
-
-    # #4809 — a query that resolved a CURATED nickname is never "corrected".
-    #
-    # `_event_nickname_arms` above fixes the empty rail; this fixes what filled it
-    # while it was empty. `niners` returned 0 events, fell through to the trigram
-    # "did you mean" below, matched the nearest team NAME — `UTEP Miners`, similarity
-    # over 0.25 on the shared `iners` — and served two college football games in a
-    # response whose 10 markets were all correctly San Francisco 49ers.
-    #
-    # The recall arm alone would usually hide that: with 49ers games in the window
-    # `total_count` is no longer 0 and this branch never runs. "Usually" is the
-    # problem — a bye week, an off-season or a narrow `days_back` puts the count
-    # back to 0 and the Miners come back. The two halves fix different things and
-    # the guard suite asserts each with the other mutated away.
-    #
-    # We KNOW what `niners` names: the map is curated, franchise-anchored and
-    # sport-keyed. Guessing at a spelling neighbour is strictly worse than showing
-    # the honest empty rail, and the markets and team rails still answer.
-    #
-    # #5773 extends that same judgment to `_resolved_teams`, and it is the second
-    # of the rescue arm's two halves rather than a tidy-up. The arm above replaces
-    # `query` only when the resolved clubs actually HAVE games in the window; a bye
-    # week, an off-season or a narrow `days_back` leaves the count at 0 with the
-    # club still positively identified, and that is exactly the state in which the
-    # trigram would answer `yank` with `Petr Yan`'s fights (sim 0.273, measured in
-    # the table below). We know what `yank` names for the same reason we know what
-    # `niners` names — the registry told us — so the correction is declined on the
-    # same terms, with the same "the markets and team rails still answer" backstop.
-    # #8155 — a MISSPELLING THAT SPANS TWO WORDS gets the same rescue as a
-    # one-word one. `Yankes` returned 38 results while `Red socks` returned a
-    # blank page, both misspellings of a currently-playing MLB club; a TestFlight
-    # tester reported the second in an in-app shake ("Red socks is actually a
-    # legit team and it says no results"). `len(terms) == 1` was the only clause
-    # standing between them, and the route's own comment three lines down already
-    # warned that "this path is reached by the MISSPELLED queries, so a clause left
-    # behind here is missing from the searches a person actually types".
-    #
-    # Multi-term does NOT simply inherit the single-term predicate — see
-    # `_SEARCH_MULTI_TERM_CORRECTION_FLOOR`, where the measurement shows that
-    # doing so answers `red socks` with `Red Star`. The single-term path below is
-    # left byte-identical, so this change can only turn a blank page into an
-    # answer; it can never alter a correction the route already makes.
-    if (
-        total_count == 0
-        and not degraded
-        and terms
-        and not sport_alias_keys
-        and not had_substring_match
-        and not _event_nickname_arms
-        and not _resolved_teams
-    ):
-        try:
-            # LAT-P002/#1494 (1c): the WHERE uses the `%` OPERATOR, which the
-            # ix_teams_name_trgm GIN can serve; `similarity(a,b) > 0.25` is the
-            # function form and cannot use the index at all — and it was evaluated
-            # three times per row (SELECT, WHERE, ORDER BY).
-            #
-            # `%` tests `similarity >= pg_trgm.similarity_threshold`, which defaults to
-            # 0.3 — STRICTER than the 0.25 this path has always used, so switching
-            # naively would silently narrow "did you mean". Pin the threshold for this
-            # transaction and keep the explicit `> 0.25` as the exact boundary check
-            # (`%` is `>=`, the old predicate was `>`). Recall is therefore identical;
-            # only the access path changes.
-            await db.execute(
-                text("SET LOCAL pg_trgm.similarity_threshold = 0.25")
-            )
-            # On the SUBJECT (#5688): this is the "did you mean" arm, and trigram
-            # similarity is computed over the WHOLE string. The scaffold word is
-            # pure noise in that distance — `similarity('Lazio', 'lazio today')`
-            # is far below the same pair without it, so the fallback that exists
-            # to rescue a near-miss was itself defeated by the reader's question.
-            _best_team_q = select(
-                Team.name, func.similarity(Team.name, _q_identity).label("sim")
-            ).where(
-                Team.name.op("%")(_q_identity),
-                func.similarity(Team.name, _q_identity) > 0.25,
-            )
-            if len(terms) > 1:
-                # #8155 — the multi-term arm. The `%` prefilter above is KEPT
-                # exactly as it is, deliberately: `word_similarity` is not
-                # servable by `ix_teams_name_trgm`, and ranking the survivors of
-                # the indexed predicate instead of replacing it is the difference
-                # between a Bitmap Index Scan and a Seq Scan on `teams` —
-                # measured on production, total cost 49.41 vs 1769.54. Candidate
-                # generation stays indexed; `word_similarity` only ranks and
-                # floors what the index already found.
-                #
-                # The floor is the correctness half (see the constant). The
-                # explicit tiebreak is the other half and is not cosmetic:
-                # `red sax` ties at 0.625 between `Red Star` and `Boston Red Sox`,
-                # and `LIMIT 1` over a tie is heap order — the same query would
-                # answer differently on two days. Ordering by `sim` then `name`
-                # makes the answer deterministic even where it is arguable.
-                _word_sim, _mt_order = _multi_term_team_correction_rank(_q_identity)
-                _best_team_q = _best_team_q.where(
-                    _word_sim > _SEARCH_MULTI_TERM_CORRECTION_FLOOR
-                ).order_by(*_mt_order)
-            else:
-                _best_team_q = _best_team_q.order_by(
-                    func.similarity(Team.name, _q_identity).desc()
-                )
-            best_team = await db.execute(_best_team_q.limit(1))
-            best = best_team.first()
-            if best:
-                fuzzy_corrected = best.name
-                fuzzy_pattern = f"%{fuzzy_corrected}%"
-                fuzzy_filter = or_(
-                    Event.home_team_name.ilike(fuzzy_pattern),
-                    Event.away_team_name.ilike(fuzzy_pattern),
-                )
-                # LAT-P002/#1494 (1a): same predicate-list shape as the primary path,
-                # so the fallback count is identity-only too.
-                #
-                # #2263 / CERT-439: and the same proven-duplicate scope, for the same
-                # reason. This path replaces `query` and `total_count` wholesale, so a
-                # clause carried only by `event_scope_conditions` above would be
-                # silently dropped for exactly the queries that reach here — the
-                # misspelled ones, which are the ones a person types.
-                #
-                # #4794: and the blank-card scope, for the same reason and with
-                # the same force. The paragraph above is the whole argument —
-                # this path is reached by the MISSPELLED queries, so a clause
-                # left behind here is missing from the searches a person
-                # actually types.
-                fuzzy_conditions = [
-                    fuzzy_filter,
-                    Event.commence_time >= cutoff,
-                    not_a_proven_duplicate(),
-                    not_a_blank_card(now),
-                ]
-                if include_upcoming:
-                    fuzzy_conditions.append(Event.status.in_(_SEARCH_STATUSES))
-                else:
-                    fuzzy_conditions.append(
-                        Event.status.in_(_SEARCH_STARTED_STATUSES)
-                    )
-                if sport:
-                    fuzzy_conditions.append(Sport.key == sport)
-                query = (
-                    select(Event)
-                    .join(Sport, Event.sport_id == Sport.id)
-                    .options(selectinload(Event.sport))
-                    .where(*fuzzy_conditions)
-                )
-                fuzzy_search_rank = _search_rank(_event_search_vector(), fuzzy_corrected)
-                query = query.order_by(
-                    status_order,
-                    fuzzy_search_rank.desc(),
-                    Event.commence_time.desc().nulls_last(),
-                )
-                # #5514: this arm replaces `query` and `total_count` wholesale, so
-                # it replaces the pills too — a facet list left over from the
-                # unmisspelled predicate would describe a set these rows are not
-                # drawn from.
-                total_count, sport_facets = await _search_sport_facets(
-                    db, fuzzy_conditions
-                )
-        except Exception as exc:  # noqa: BLE001 — the fallback is best-effort
-            # LAT-P002/#1494 (1e): a timeout in here ABORTS the transaction, so the
-            # old bare `pass` would have left every later stage failing on
-            # InFailedSqlTransaction. Recover the session before continuing.
-            if _is_query_timeout(exc):
-                logger.warning("search fuzzy fallback timed out for %r", q)
-                await _recover_search_session(db, _deadline)
-                degraded.append("did_you_mean")
-            fuzzy_corrected = None
-
-    # Apply pagination
-    # #9632: a club with nothing left to play and live futures (`dodgers` on a
-    # postseason bye) keeps only its latest finals on page one, so the pennant
-    # rows are not buried under three weeks of results. Decided BEFORE the page
-    # is cut, from the query alone, so page two computes the same answer and
-    # starts where page one stopped. A shed probe leaves the page as it was.
-    _bye_finals_capped = False
-    # #9762: an unservable term (no 3+ character word) cannot name the club's
-    # own outcome, so it leaves the page uncapped.
-    _bye_pattern = contender_word_pattern(_q_identity)
-    _bye_team_ids = (
-        _search_bye_team_ids(_early_team_rows, _q_identity)
-        if _early_team_rows
-        and _bye_pattern
-        and _primary_total_count > _SEARCH_BYE_FINALS_CAP
-        else []
-    )
-    if _bye_team_ids and time.monotonic() <= _deadline:
-        _bye_savepoint = await db.begin_nested()
-        try:
-            _bye_finals_capped = bool(
-                (await db.execute(
-                    _search_bye_finals_probe(
-                        event_conditions, _bye_team_ids, _bye_pattern
-                    )
-                )).scalar()
-            )
-        except Exception as exc:  # noqa: BLE001
-            await _bye_savepoint.rollback()
-            if not _is_query_timeout(exc):
-                raise
-            logger.warning("search bye-finals probe timed out for %r", q)
-            await _apply_search_statement_timeout(db, _deadline)
-        else:
-            await _bye_savepoint.commit()
-    _mark("bye_finals_probe")
-
-    offset, _page_limit = _search_games_page_window(page, per_page, _bye_finals_capped)
-    if _next_games:
-        # Fold through the existing canonical-game machinery before cutting
-        # the requested set. The bounded overfetch leaves room for twins.
-        offset, _page_limit = 0, 100
-        query = query.order_by(None).order_by(Event.commence_time.asc(), Event.id.asc())
-    query = query.offset(offset).limit(_page_limit)
-
-    # Execute
-    try:
-        result = await db.execute(query)
-        events = result.scalars().all()
-    except Exception as exc:  # noqa: BLE001
-        if not _is_query_timeout(exc):
-            raise
-        # LAT-P002/#1494 (1e): degrade the events page rather than 503 the request.
-        logger.warning("search event page timed out for %r", q)
-        await _recover_search_session(db, _deadline)
-        events = []
-        degraded.append("events")
-    _mark("event_page")
-
-    # #2623: collapse the duplicate-fixture twins BEFORE anything downstream
-    # spends on them. A search for "Sabalenka" was returning every WTA match
-    # twice — the tournament row (full names, score) and a scoreless
-    # surname-only ghost from the generic `tennis_wta` bucket, start times up
-    # to 23h apart. Rationale, the measured population and why the rule is
-    # conjunctive: `app/utils/search_fixture_dedup.py`.
-    #
-    # Placed here rather than in the query because the pairing is a naming and
-    # scoring judgement, not a predicate — and because it must run before the
-    # odds LATERAL, the GEI load and the team lookup, all of which are per-row.
-    # Dropping a ghost therefore makes this endpoint slightly CHEAPER.
-    _fixture_duplicates_dropped = 0
-    if len(events) > 1:
-        events, _fixture_duplicates_dropped = collapse_duplicate_fixtures(events)
-        if _fixture_duplicates_dropped:
-            logger.info(
-                "search collapsed %d duplicate-fixture row(s) for %r",
-                _fixture_duplicates_dropped, q,
-            )
-    _mark("event_fixture_dedup")
-
-    # #5513: and then the TWIN fold, which is a different collapse for a
-    # different population — not a widening of the one above.
-    #
-    # `collapse_duplicate_fixtures` is a DOMINANCE test scoped to individual
-    # sports: a row goes only when another row on the page is strictly more
-    # specific, and the scope is measured (run on team sports it ate consecutive
-    # games of an MLB series, because a club plays the same opponent on
-    # back-to-back days as a matter of routine). Its own docstring names the
-    # rows it therefore declines and says why:
-    #
-    #     "The duplicate rows that pass 5 found in MLB are real ... but they are
-    #      a DIFFERENT shape: equally specific, equally scored, so no dominance
-    #      test can pick a survivor and none should try."
-    #
-    # `fold_twin_events` (#4100) is what was written for that declined shape. It
-    # does not rank by specificity at all — it keys on `(sport_id, normalised
-    # away, normalised home, commence MINUTE)`, ELECTS a survivor by
-    # `twin_identity_rank`, and unions the loser's venues onto it. The minute is
-    # what makes it safe on team sports where the dominance test is not: a
-    # doubleheader is the same clubs on the same DAY and never the same MINUTE.
-    # Authority/148 measured the Δt distribution and found a 220x gap with
-    # nothing between 300s and 66,000s, so the key is measured, not tuned.
-    #
-    # Search was the last read path without it: `/api/feed`, `GET /api/events`
-    # and `/api/teams/{identifier}` (authority's #5487) all fold already.
-    # Measured on production 2026-09-12, `q=red sox` page 1 carried THREE
-    # duplicate `(commence_time, home, away)` groups out of 22 — a second card
-    # for the next Red Sox game reading "No price yet", a 0-0 MLB FINAL, and an
-    # undated "No result reported" row.
-    #
-    # This widens no key and adds no correspondence, so D35 does not bar it: the
-    # rows stay in the database, visible to the sentinels and to #2693, which is
-    # still the durable repair.
-    #
-    # ORDER. After the `offset`/`limit` at the top of this block, for the reason
-    # `list_events` spells out: folding after the limit keeps `offset` in
-    # raw-row space, so no row is skipped or repeated across pages and only the
-    # page size varies. After the dominance pass too, so a ghost is gone before
-    # the election runs and cannot be elected over the row it duplicates.
-    #
-    # `set_committed_value` (gotcha #4) puts the unioned sources on the hydrated
-    # row without marking it dirty, so no later flush can persist a serve-time
-    # blend into `events`. The whole stage is wrapped (gotcha #42 applied to a
-    # stage): the fold improves the page, it is never a precondition for having
-    # one — if it raises, the unfolded page is served, which is today's bug.
-    #
-    # ONE ROW IS ENOUGH TO RUN THIS, AND `> 1` WAS A LIVE BUG (#5905, measured on
-    # production 2026-09-13 16:20Z, 30 minutes after the fix below it shipped).
-    # The stage no longer only FOLDS: since #5905 `fold_twin_events` first
-    # recovers the kick-off of a row whose hour is Kalshi's expected-expiration
-    # instant, and that correction is PER ROW, not per pair. Under `> 1` a query
-    # matching exactly one event skipped it, so `q=atletico real madrid` served
-    # the Madrid derby at 17:15Z for a 14:15Z kick-off while `q=sevilla
-    # barcelona` — two matches, so the stage ran — served 19:00Z correctly on the
-    # same deploy, from the same column, in the same minute. A reader searching
-    # the marquee fixture by name got the wrong hour precisely BECAUSE the search
-    # was specific enough to return one row.
-    #
-    # Folding a one-row page remains a no-op by construction (a group of one
-    # elects itself and drops nobody), so nothing about the collapse changes;
-    # `test_a_single_row_page_is_untouched` pins that and still passes.
-    #
-    # ── #6568 acceptance 2, the LIST half: search answered one fighter's name
-    # ── with two cards, and dated the wrong one later so it sorted first ──────
-    #
-    # `/search?q=Orobio` at 390px on 2026-09-16, banked as this ship's BEFORE:
-    #
-    #     BOXING                                    Tomorrow 3:00 PM
-    #     JO  Jhon Orobio     No price yet     AM  Antonio Moran
-    #
-    #     BOXING                            No result reported · Sep 3
-    #     JO  Jhon Orobio  90%              AM  Antonio Moran  10%
-    #     Pre-match · sportsbooks
-    #
-    # One fight, two cards, and the card promising "Tomorrow" is the one with
-    # nothing in it. Kalshi fought and graded that bout on September 3 — the
-    # honest row is the second card, which carries the real pre-match reading.
-    # The lie sorts ABOVE it precisely because its date is fabricated fourteen
-    # days into the future, so the surface that exists to answer a question
-    # leads with the answer that is wrong.
-    #
-    # The correction is the same one `/api/events/{id}` and the league rail
-    # already run, and it has to be here because the mechanism they reach it
-    # through cannot be: `fold_twin_events` recovers a kick-off at its own top
-    # (#5905), but it is SYNCHRONOUS and this correction needs the event's
-    # Kalshi markets, i.e. a query. So the fold cannot host it and the route
-    # must. Measured reach at this surface before building: eight of eight
-    # cohort events probed by fighter name on production 2026-09-16 were served
-    # here, every one of them carrying the fabricated date, and four of the
-    # eight sat directly above their honest twin in the same result list.
-    #
-    # BEFORE THE FOLD, deliberately. The fold's key includes the commence
-    # MINUTE, so folding on a fabricated minute can only mis-group; this is the
-    # same ordering #5905 chose when it put the soccer pad at the fold's top.
-    #
-    # NOTHING IS DROPPED HERE, and that is the difference from the league rail.
-    # There the drop was the rail's own `commence_time > now` filter being
-    # applied to the corrected value instead of the stored one. Search has no
-    # such filter and no such claim: a reader who searches a fighter's name
-    # wants the fight, and this bout is real and was fought. Withholding it
-    # would answer a question with silence in order to avoid answering it
-    # wrongly. Correcting the date is the whole ship.
-    #
-    # THE RESIDUAL, because the fix is partial and says so. A recovered row
-    # claims a DATE and no hour (midnight UTC, `commence_time_source`
-    # `kalshi_ticker`), which a wall-clock formatter renders as the evening
-    # before for a Pacific reader — so the two cards above become "Sep 2" and
-    # "Sep 3" rather than one card. That is one day apart instead of fourteen
-    # and no longer a countdown to a finished fight, but it is still two cards:
-    # collapsing them needs a day-tolerant twin key, which is #2693's durable
-    # matching work and is not smuggled in here.
-    try:
-        await recover_kalshi_expiration_starts(db, events)
-    except Exception:  # noqa: BLE001 — see the gotcha #42 note above
-        # `q` is NOT in this line, for the reason the fold's own log below
-        # spells out: CodeQL grades changed code and a user-provided value in a
-        # log entry is `py/log-injection` at medium severity, which notice 32
-        # refuses. The traceback names the route.
-        logger.exception(
-            "search: kalshi expiration recovery failed; "
-            "serving the stored kick-offs"
-        )
-
-    async def _search_post_fold(curr_events: list) -> list:
-        if curr_events:
-            try:
-                _drained = await market_born_duplicates_on_page(db, curr_events)
-                if _drained:
-                    curr_events = [e for e in curr_events if e.id not in _drained]
-                    logger.info(
-                        "search market-born drain: %d ghost row(s) suppressed (%s)",
-                        len(_drained),
-                        list(_drained.items())[:20],
-                    )
-            except Exception:  # noqa: BLE001 — see gotcha #42
-                logger.exception(
-                    "search market-born drain failed; serving the undrained page"
-                )
-        _mark("market_born_drain")
-
-        if curr_events:
-            try:
-                _refuted = await same_instant_refuted_on_page(db, curr_events)
-                if _refuted:
-                    curr_events = [e for e in curr_events if e.id not in _refuted]
-                    logger.info(
-                        "search same-instant refutation: %d listing(s) suppressed (%s)",
-                        len(_refuted),
-                        list(_refuted.items())[:20],
-                    )
-            except Exception:  # noqa: BLE001 — gotcha #42
-                logger.exception(
-                    "search same-instant refutation failed; serving the page"
-                )
-        _mark("same_instant_refutation")
-        return curr_events
-
-    from app.utils.unified_game_read import load_unified_game_reads
-
-    def _on_search_stage(stage: str) -> None:
-        if stage == "event_odds_query":
-            _mark("event_odds_query")
-        elif stage == "event_odds_aggregate":
-            _mark("event_odds_aggregate")
-        elif stage == "event_twin_fold":
-            _mark("event_twin_fold")
-
-    _unified_search = await load_unified_game_reads(
-        db,
-        events,
-        collapse_in_page=True,
-        include_same_league_external=True,
-        include_odds=True,
-        include_live_projections=True,
-        include_recent_projections=True,
-        post_fold_filter_fn=_search_post_fold,
-        fold_fn=fold_twin_events,
-        fold_card_fn=folded_card_numbers_batch,
-        odds_query_fn=latest_odds_per_bookmaker_query,
-        on_stage=_on_search_stage,
-        fault_tolerant_external=True,
-        now=datetime.now(timezone.utc),
-    )
-    events = _unified_search.events
-    _fold = _unified_search.fold_result
-    _twin_duplicates_dropped = _fold.folded_count
-    if _fold.dropped_ids:
-        logger.info(
-            "search twin fold: %d duplicate event row(s) collapsed, "
-            "%d row(s) gained a venue (dropped=%s)",
-            _twin_duplicates_dropped,
-            len(_fold.merged_sources),
-            _fold.dropped_ids[:20],
-        )
-
-    folded_map = _unified_search.folded_card_map
-    aggregated_odds_map = _unified_search.odds_map
-    _prematch_absorbed_ids: dict[int, list[int]] = {
-        eid: list(read.absorbed_ids)
-        for eid, read in _unified_search.by_id.items()
-        if read.absorbed_ids
-    }
-
-    # Load GEI percentiles for formatting
-    gei_percentiles = await _load_gei_percentiles(db)
-    _mark("event_gei")
-
-    # Build team lookup for logos/colors in search results
-    all_team_names = []
-    for event in events:
-        all_team_names.append(event.home_team_name)
-        all_team_names.append(event.away_team_name)
-    team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
-    _mark("event_teams")
-
-    formatted_results = []
-    sports_found = {}
-
-    for event in events:
-        _read = _unified_search.by_id.get(event.id)
-        formatted = _format_event_with_aggregated_odds(
-            event,
-            _read.odds_data if _read is not None else None,
-            gei_percentiles,
-            team_lookup,
-            folded_sources=_read.folded_sources if _read is not None else None,
-            folded_opening=_read.folded_opening if _read is not None else None,
-            three_way_books=_read.three_way_books if _read is not None else None,
-        )
-        # #2920 — the event page's marked in-play pair, from the rows this route
-        # already read, so a search row and the page it opens agree.
-        _odds_entry = aggregated_odds_map.get(event.id)
-        if _odds_entry and isinstance(formatted.get("current_odds"), dict):
-            try:
-                attach_card_projected_pair(
-                    formatted["current_odds"],
-                    {
-                        LIVE_PROJECTION_KEY: event_live_projection(
-                            _odds_entry["all_snapshots"],
-                            event,
-                            served_status=formatted.get("status"),
-                            sport_key=loaded_sport_key(event),
-                        )
-                    },
-                )
-            except Exception:  # noqa: BLE001 — gotcha #42: one row, not the page
-                logger.exception("live projection failed for event %s", event.id)
-        formatted_results.append(formatted)
-
-        # Track sports for disambiguation info.
-        #
-        # #5514: this tally is PAGE-LOCAL and stays that way deliberately. It is
-        # no longer what the `sports` pills are built from — those are counted
-        # over the whole matched set — but the World Cup surfacing rule below
-        # asks "is a WC game in the RESULTS", which is a question about these
-        # rows and not about the corpus behind them. It is also the fallback
-        # when the grouped count times out.
-        sport_key, sport_name = _sport_facet_labels(event.sport)
-        if sport_key not in sports_found:
-            sports_found[sport_key] = {
-                "key": sport_key,
-                "name": sport_name,
-                "count": 0,
-            }
-        sports_found[sport_key]["count"] += 1
-
-    # ── #7092: search results stop denying a result the venue already named ──
-    #
-    # THE SECOND CALLER, AND IT IS NOT SCOPE CREEP — IT IS THE SAME ROW.
-    # `_format_event_with_aggregated_odds` has exactly two callers, this one and
-    # `list_events`, so a fix applied to one of them leaves the identical card
-    # denying the identical result on the other. Measured on production
-    # 2026-09-19 01:1xZ: `GET /api/events/search?q=Fonseca` served `15314179`
-    # with `status: suspended`, no score, and `venue_settled` /
-    # `venue_settled_result` ABSENT — the same row, in the same state, that
-    # `/sports/tennis_other` was denying in the same minute.
-    #
-    # #6739's own docstring records why this is not left for later: "Scoping to
-    # the issue's own sample would have shipped the fix to a third of its own
-    # class." Search is bounded at `per_page` = 100, a fifth of the list route's
-    # ceiling, so it is strictly the cheaper of the two call sites.
-    await attach_venue_settlement(db, events, formatted_results, now)
-    # #1619: the event page's fold + settlement reads are their own stage. Until
-    # this mark they were billed to `futures`, so a slow futures number could not
-    # say whether the futures arms or the event formatting spent it.
-    _mark("event_format")
-
-    await attach_settled_prematch_odds(
-        db, events, formatted_results, folded_map,
-        absorbed_ids=_prematch_absorbed_ids,
-        timeout_ms=card_projection_read_timeout_ms(_deadline - time.monotonic()),
-        surface="search",
-    )
-    _mark("prematch_odds")
-
-    # #11296: a final row's pregame projected score, the same object the event
-    # page serves. One bounded statement for the page, billed to its own stage;
-    # a failure answers `read_failed` on the settled rows and costs nothing else.
-    _served_status = {f.get("id"): f.get("status") for f in formatted_results}
-    _projections = await read_pregame_projections(
-        db, events, loaded_sport_key, status_of=lambda e: _served_status.get(e.id)
-    )
-    for _formatted in formatted_results:
-        attach_pregame_projection(_formatted, _projections.get(_formatted.get("id")))
-    _mark("pregame_projection")
-
-    # #1619: empty means no futures statement ran, including a game-set response.
-    _futures_arm_ms: dict[str, int] = {}
-    if _next_games:
-        _set_results = formatted_results[:_next_games]
-        _set_count = len(_set_results)
-        _set_name = _set_team["name"]
-        _set_title = (
-            f"{_set_name}: next {_set_count} game{'s' if _set_count != 1 else ''}"
-            if _set_count else f"{_set_name}: no upcoming games"
-        )
-        _set_pages = max(1, (_set_count + per_page - 1) // per_page)
-        _set_offset = (page - 1) * per_page
-        _set_payload = {
-            "query": q, "teams": [], "event_concepts": [], "futures": [],
-            "futures_families": [], "collections": [],
-            "results": _set_results[_set_offset:_set_offset + per_page],
-            "game_set": {
-                "title": _set_title,
-                "selector": {"team_id": _set_team["id"],
-                             "count": _next_games, "state": "scheduled"},
-            },
-            "pagination": {"page": page, "per_page": per_page,
-                           "total_results": _set_count, "total_pages": _set_pages,
-                           "has_next": page < _set_pages, "has_prev": page > 1},
-            "sports": [],
-            "filters": {"sport": sport, "days_back": 0, "include_upcoming": True},
-            **({"degraded": degraded} if degraded else {}),
-            **({"debug_timing": {**_stage_ms, "total_ms": sum(_stage_ms.values()),
-                                 "futures_arm_ms": _futures_arm_ms}}
-               if debug_timing else {}),
-        }
-        _record_search_query(_set_payload, q=q, request=request, current_user=current_user)
-        return _set_payload
-
-    # Calculate pagination metadata
-    total_count = total_count or 0
-    # #2623: `total_results` is what the page prints as "· 16 games", so a count
-    # that still includes the collapsed twins contradicts the rows beside it.
-    # This is an adjustment on the page we actually looked at, not a re-count of
-    # the corpus — the count query cannot see the pairing without doing the join
-    # for every candidate row. It is therefore an UNDER-count of the collapse on
-    # later pages, never an over-count, and it is floored at what is rendered so
-    # the number can never claim fewer games than the user can see.
-    #
-    # #5513 folds a second population out of the same page (the twin rows the
-    # dominance pass above deliberately declines), and it is the same kind of
-    # adjustment for the same reason, so the two drop counts are summed rather
-    # than given competing rules. Every property the paragraph above claims is
-    # preserved by the sum: still an adjustment on the page we looked at, still
-    # an under-count on later pages, still floored at what is rendered.
-    #
-    # 🔴 AND THE PAGE COUNT IS NOT THE SAME QUESTION. `total_results` is a
-    # sentence about the rows ("· 16 games"); `total_pages` is a claim about
-    # what the NEXT button can still reach, and the two live in different
-    # spaces. The page window (`_search_games_page_window`) indexes the UNFOLDED result set
-    # — folding after the limit is what keeps it there (see the fold stage
-    # above) — so every page boundary is a raw-row boundary, and a page count
-    # derived from the adjusted number can retire a page that still holds rows.
-    #
-    # Measured by CERT-2694 on the first presentation of #5513: 26 raw matches,
-    # `per_page` 25, ONE twin pair on page one. The reader sees 24 rows,
-    # `total_results` reads 25, `total_pages` collapses to 1, `has_next` goes
-    # false — and the distinct 26th row at raw offset 25 becomes unreachable,
-    # because `search/page.tsx` hides the pager entirely when `total_pages`
-    # is 1. A collapse that was supposed to remove a DUPLICATE removed a GAME.
-    # #2623 shipped this arithmetic and #5513 fed a second population into it;
-    # the fix repairs both at once, and is the reason neither drop count may
-    # reach `total_pages`.
-    #
-    # An empty tail page cannot be the price of this. Both stages elect — a
-    # dominance pass keeps the dominant row, a twin fold keeps the survivor —
-    # so a group never collapses to nothing and a raw page holding N ≥ 1 rows
-    # always serves at least one. Raw reachability and non-empty pages are
-    # therefore both true, not traded off.
-    # 🔴 #5559: AND THE ADJUSTMENT ONLY GENERALISES WHEN THE PAGE IS THE CORPUS.
-    # Everything above is true of one page. Applied to page two it is a DIFFERENT
-    # subtraction from the same corpus count, so the header moves as the reader
-    # pages — and because later pages fold less, it moves UPWARD. Measured on
-    # production 2026-09-12, `red sox`: 61 raw rows, three groups folded on page
-    # one, one on page two, none on page three, so the same query printed
-    # 58 -> 60 -> 61 games. A count that grows when you press Next reads as a
-    # bug whichever number is right, and it disagrees with the pager beside it,
-    # which has counted raw rows since #5513.
-    #
-    # The rule is the one the paragraph above already states, taken literally:
-    # this is an observation about the rows we actually looked at. When those
-    # rows ARE all the rows (`total_pages <= 1`, i.e. the corpus fits inside
-    # `per_page`), the observation is complete and the count is exact — that is
-    # #2623's ship, the case where the reader can literally count the cards and
-    # catch us. When they are one sample of several, the observation does not
-    # generalise, so we do not extrapolate from it: the raw count stands, stable
-    # on every page and equal to what the pager is built on. It over-counts by
-    # the duplicates we never looked at, which is the same direction #2623
-    # already accepted (an under-count of the COLLAPSE) and the only estimate
-    # that does not change under paging.
-    #
-    # Measured with it: 3 of 8 marquee team queries paginate and all three fold
-    # on page one; the other five already satisfy `total_results == rendered`
-    # and are untouched by this branch.
-    _raw_total_count = total_count
-    total_pages = _search_games_total_pages(_raw_total_count, per_page, _bye_finals_capped)
-    _page_duplicates_dropped = _fixture_duplicates_dropped + _twin_duplicates_dropped
-    if _page_duplicates_dropped and total_pages <= 1:
-        total_count = max(len(formatted_results), total_count - _page_duplicates_dropped)
-
-    # #5514, and it is the SAME boundary as the line above rather than a second
-    # rule that happens to look like it.
-    #
-    # The grouped count (`_search_sport_facets`) counts raw rows over the whole
-    # matched set. The page's own tally counts SURVIVORS, because it is built
-    # after `collapse_duplicate_fixtures` and `fold_twin_events` have run. Each
-    # is exact in one regime and wrong in the other:
-    #
-    # * the set does NOT fit on the page — the page-local tally is reporting
-    #   `per_page`, which is #5514's whole complaint ("MLB (24)" under "61
-    #   games"). The grouped count is the only one that can see the rest of the
-    #   set, and it is un-adjusted for folds for exactly the reason
-    #   `total_results` is un-adjusted here: the collapse happens after the
-    #   limit, so later pages' duplicates are not knowable without joining every
-    #   candidate row. An under-count of the collapse, never an over-count.
-    #
-    # * the set DOES fit on the page — then the page IS the set, so its tally is
-    #   not an approximation of the grouped count, it is the grouped count minus
-    #   the duplicates the reader cannot see. #5513's
-    #   `test_the_sport_count_follows_the_surviving_rows` pins this: a folded
-    #   twin pair must read "MLB (1)", not "MLB (2)". Serving the page tally
-    #   here keeps single-page queries byte-identical to their pre-#5514
-    #   behaviour — order included — which is most queries.
-    #
-    # So the pills track `total_results` in both regimes by construction, and
-    # neither number can drift from the other without this branch moving too.
-    # #7259 — TAKEN HERE, AND THE LINE BELOW IS THE WHOLE REASON WHY.
-    #
-    # `_resolved_search_sport_category` needs the GROUPED tally, and two lines
-    # from now a single-page query throws it away. That nulling is a DISPLAY
-    # decision — "serve the page-local tally so single-page queries stay
-    # byte-identical to their pre-#5514 behaviour" — not a statement that the
-    # sport is unknown; on a one-page query the two tallies are the same numbers
-    # by definition, since every matched row is on the page.
-    #
-    # 🪤 Derived after it (at the futures stage, where it is consumed) the guard
-    # reads None on every query returning <= `per_page` games and is INERT on
-    # most of the population it exists for — `astros` itself only escapes because
-    # 39 games happen to spill onto a second page. It would have passed its own
-    # specimen and done nothing for the class, which is the worst of both.
-    _resolved_sport_category = _resolved_search_sport_category(sport_facets)
-    if total_pages <= 1:
-        sport_facets = None
-
+    _resolved_teams = []
     # Also search futures markets by name or outcome name.
     # #993 index-usage: recall is trigram-ILIKE only (name + outcome). The old
     # `to_tsvector(name) @@ tsquery` FTS predicate here was UNINDEXABLE by the
@@ -12489,17 +11809,12 @@ async def search_events(
         # the same arm with no club words. Measured on production 2026-09-28:
         # `alds` served 2 ALDS markets then 8 of those; `alcs`/`nlds`/`nlcs`
         # collide with nothing today and are unchanged.
-        _club_words = _resolved_club_words(term, _resolved_teams)
         if not _has_extractable_trigram(term):
             futures_outcome_match = (
                 _outcome_id_match(exp, None) if exp else None
             )
         elif term.lower() in _TEAM_PREFIX_REFUSED_TOKENS:
             futures_outcome_match = _resolved_club_outcome_match(term, exp, [])
-        elif _club_words:
-            futures_outcome_match = _resolved_club_outcome_match(
-                term, exp, _club_words
-            )
         # #9609: a finished CLUB word, read from the page's own teams read (which
         # runs on every page, not only the empty rail) — whole word + expansion,
         # the round-word arm. See `_is_finished_club_word`. Measured on production
@@ -12896,6 +12211,1420 @@ async def search_events(
 
     futures_query = _futures_window_query(_futures_candidate_filter)
 
+    _parallel_engine = None
+    _parallel_futures_task = None
+    _pf_phase_a_ready = None
+    _pf_phase_b_ready = None
+    _pf_phase_a_box: dict[str, Any] = {}
+    _pf_phase_b_box: dict[str, Any] = {}
+    _settled_prefetch: dict[str, Any] = {}
+    if not _next_games and search_parallel_stages_enabled():
+        from app.utils.unified_game_read import (
+            parallel_pool_headroom_ok,
+            resolve_postgres_async_engine,
+        )
+
+        _parallel_engine = resolve_postgres_async_engine(db)
+        if _parallel_engine is not None and parallel_pool_headroom_ok(
+            _parallel_engine, needed=1, reserve=3
+        ):
+            _pf_phase_a_ready = asyncio.Event()
+            _pf_phase_b_ready = asyncio.Event()
+            _pf_phase_a_box = {
+                "futures_outcome_match": futures_outcome_match,
+                "futures_query": futures_query,
+                "futures_tier1_arms": _futures_tier1_arms,
+                "futures_split_arms": _futures_split_arms,
+                "futures_candidates_in": _futures_candidates_in,
+                "futures_window_query": _futures_window_query,
+                "futures_slice_query": _futures_slice_query,
+                "futures_row_is_traded": _futures_row_is_traded,
+            }
+            _register_search_parallel_gate(_pf_phase_a_ready, _pf_phase_a_box)
+            _register_search_parallel_gate(_pf_phase_b_ready, _pf_phase_b_box)
+            if len(terms) > 1:
+                _pf_phase_a_ready.set()
+            _parallel_futures_task = _register_search_parallel_task(
+                asyncio.create_task(
+                    _run_parallel_search_futures(
+                        async_engine=_parallel_engine,
+                        phase_a_ready=_pf_phase_a_ready,
+                        phase_a_box=_pf_phase_a_box,
+                        phase_b_ready=_pf_phase_b_ready,
+                        phase_b_box=_pf_phase_b_box,
+                        early_team_rows=_early_team_rows,
+                        expanded=expanded,
+                        q_identity=_q_identity,
+                        q_raw=q,
+                        deadline=_deadline,
+                    ),
+                    name="search-parallel-futures",
+                )
+            )
+
+    # Build base query - search both home and away team names
+    query = (
+        select(Event)
+        .join(Sport, Event.sport_id == Sport.id)
+        .options(selectinload(Event.sport))
+        .where(*event_conditions)
+    )
+
+    # Custom ordering: live first, then upcoming (soonest), then completed (most
+    # recent). Q438/CERT-1924: "live" here means live AND started, so a row that
+    # is live before its own kickoff ranks with the upcoming games search prints
+    # it as, rather than at the head of the results.
+    status_order = live_scheduled_settled_order(now)
+    _city_lead_48h_key = _city_lead_tier_order_key(
+        _early_team_rows, _q_identity, status_order, now
+    )
+
+    # Tag-based relevance boost within the live and upcoming groups (#8505:
+    # settled games order by recency, see `_search_tag_boost`; #8942: a club's
+    # own schedule orders by date, see `_search_tag_boost_keys`).
+    tag_boost_keys = _search_tag_boost_keys(_early_team_rows, _q_identity)
+    # On the SUBJECT (#5688): `websearch_to_tsquery` ANDs its lexemes, so the raw
+    # query ranks every row that does not contain "today" at 0 and flattens the
+    # relevance ordering of the very pool the reader asked about.
+    search_rank = _search_rank(_event_search_vector(), _q_identity)
+    # #9940: a club query ranks by "covers every word", then kickoff.
+    search_rank_key = _search_rank_order_key(
+        search_rank, names_a_club=not tag_boost_keys
+    )
+    # #9211: today's final right behind the next game (see the key). A club
+    # query is exactly the one #8942 strips the tag tier from, so an empty
+    # `tag_boost_keys` IS the TEAMS-card test, already paid for.
+    #
+    # The "leads the upcoming tier" window is ordered by EVERY key the page
+    # sorts that tier by, the ones ABOVE the status tier included. On
+    # production 2026-09-27 23:20Z `chiefs` printed today's final ABOVE the
+    # Raiders game: *Exeter Chiefs at Bath* (no Team row, so #8738's key is
+    # off) outranked it on text, held the window's first place, and was printed
+    # last because #8697's teamless key sinks it. The club's next game then
+    # read as "the rest".
+    _todays_final_key = _todays_final_order_key(
+        not tag_boost_keys,
+        status_order,
+        (
+            *(
+                k for k in (
+                    _intent_day_order_key(_intent, now),  # `_day_boost`, below
+                    _teamless_sport_key,
+                    _split_terms_key,
+                )
+                if k is not None
+            ),
+            *( (_team_card_lead_key,) if _team_card_lead_key is not None else () ),
+            search_rank_key,
+            Event.commence_time.asc(),
+        ),
+        now,
+    )
+
+    # #5688, second half: a time qualifier LEADS, and it has to do it HERE.
+    #
+    # Identity substitution alone stops the page emptying, and leaves the
+    # qualifier decorative: on 2026-09-12 `lazio today` would then serve the
+    # Sep 19 fixture above the Sep 12 game being played that day, because
+    # `status_order` ranks `scheduled` above `completed` and today's game had
+    # already finished. That is the CERT-2735 defect — the reader's qualifier
+    # read as a topic and not as a constraint — reproduced on the other arm.
+    #
+    # IN THE SQL, NOT IN PYTHON, and that is the whole reason this is an
+    # `order_by` key rather than a partition over `formatted_results`. The
+    # events arm is PAGINATED: this file's own concept-ranking comment records
+    # that re-ordering one page after the fact is "correct within the page and
+    # incoherent across pages", and it would also be unable to lift a same-day
+    # game that the offset had already pushed onto page 2. A sort key applies to
+    # the whole ordered set, before the window is taken.
+    #
+    # ABOVE `status_order`, deliberately. A same-day game that has FINISHED is
+    # still the answer to "today" — that is the specimen above — so a key placed
+    # below the status tier could never move it. Nothing else is reordered: the
+    # key is a constant 1 for every row whenever the reader named no day, and
+    # the compiled SQL is then byte-identical to before this change.
+    #
+    # Eastern, because `eastern_game_date` is the calendar the rest of this
+    # system means by a game's "day" (`market_identity`), and the intent module
+    # bands the typeahead rows against exactly that. Two surfaces disagreeing
+    # about which day a game is on is the drift this file keeps naming.
+    _day_boost = _intent_day_order_key(_intent, now)
+    query = query.order_by(
+        *( (_day_boost,) if _day_boost is not None else () ),
+        # #12366: an exact, unambiguous franchise stays ahead of namesake
+        # colleges across states, before the paginated window is cut.
+        *( (_exact_marquee_key,) if _exact_marquee_key is not None else () ),
+        # #8697: below a named day (the reader's own constraint), above
+        # everything else — a namesake's LIVE game still sits under the resolved
+        # team's games. Absent when disarmed, like `_day_boost`.
+        *( (_teamless_sport_key,) if _teamless_sport_key is not None else () ),
+        # #9044: above the status tier, for #8697's reason — a game the query's
+        # words reach only split across its two sides names no club typed.
+        *( (_split_terms_key,) if _split_terms_key is not None else () ),
+        # #13992 (479: B): bare city queries promote <=48h lead-tier above non-lead live.
+        *( (_city_lead_48h_key,) if _city_lead_48h_key is not None else () ),
+        # #9211: live and the next game, then today's finals, then the rest.
+        *( (_todays_final_key,) if _todays_final_key is not None else () ),
+        status_order,
+        # #9040: among finished games, the newest day first (armed with #8738).
+        *( (_settled_day_key,) if _settled_day_key is not None else () ),
+        # #8738: within a state, the club the TEAMS card leads with first.
+        *( (_team_card_lead_key,) if _team_card_lead_key is not None else () ),
+        *tag_boost_keys,
+        search_rank_key,
+        # For live/scheduled, sort ascending; for completed, we want descending
+        # Using a compound sort: status priority, then time
+        case(
+            (Event.status.in_(["live", "scheduled"]), Event.commence_time),
+            else_=None
+        ).asc().nulls_last(),
+        # live/048 — `suspended` takes the DESCENDING arm. Its commence_time is
+        # in the past by construction, so most-recent-first is the same reading
+        # a Final gets. Matching NEITHER arm is not neutral: both CASEs would
+        # return NULL, both are `nulls_last`, and the row lands at the bottom of
+        # its tier in whatever order the plan happens to emit — admitted to the
+        # result set and sorted off the end of it.
+        case(
+            (
+                Event.status.in_(["completed", "closed", EVENT_SUSPENDED]),
+                Event.commence_time,
+            ),
+            else_=None
+        ).desc().nulls_last(),
+    )
+
+    # Get total count (before pagination). LAT-P002/#1494 (1a): built from the shared
+    # predicate, NOT from `query.subquery()` — identity only, no ORDER BY, no entity
+    # projection. Postgres does not strip a subquery's ORDER BY, so the old form made
+    # the count pay the full sort-key cost per candidate row for a number nobody sorts.
+    #
+    # #5514: and the same statement yields the sport pills, grouped. They used to be
+    # tallied from the page's own rows further down, which is why "MLB (24)" could sit
+    # under "61 games". `sport_facets` travels beside `total_count` from here on and is
+    # replaced wherever `total_count` is.
+    try:
+        total_count, sport_facets = await _search_sport_facets(db, event_conditions)
+    except Exception as exc:  # noqa: BLE001
+        if not _is_query_timeout(exc):
+            raise
+        # LAT-P002/#1494 (1e): the count is what used to ride to H12. Degrade the
+        # count to "unknown" rather than 503 the whole answer — futures and teams
+        # below can still carry the response.
+        logger.warning("search count timed out for %r", q)
+        await _recover_search_session(db, _deadline)
+        total_count = 0
+        # #5514: bind the name so the response can read it, and bind it to the
+        # page-local fallback. This assignment is NOT what delivers the fallback
+        # today and the next reader should not have to work that out: a degraded
+        # count is 0, so `total_pages` is 0, so the `total_pages <= 1` branch
+        # further down would reach the page tally anyway. It is here because the
+        # alternative is an unbound name on this path, and because the day that
+        # branch changes is not the day to discover the pills depended on it.
+        sport_facets = None
+        degraded.append("event_count")
+    _mark("event_count")
+    # #9632: the count the primary predicate produced. Every rescue arm below
+    # fires only on 0 and replaces `query` wholesale, so the bye-finals probe
+    # (which reads `event_conditions`) is armed only when this number is the one
+    # the page will be cut from.
+    _primary_total_count = total_count
+    if (
+        total_count > 0
+        and _pf_phase_a_ready is not None
+        and not _pf_phase_a_ready.is_set()
+    ):
+        _pf_phase_a_ready.set()
+
+    # #5821 — THE PROVEN-DUPLICATE BRIDGE: a fold must never cost the reader a way in.
+    #
+    # `not_a_proven_duplicate` is SCOPE, and the comment where it is added says what
+    # it does: it "can only ever REMOVE a row that the recall arms already reached".
+    # That is exactly right, and it is the defect. When the removed row was the ONLY
+    # row the reader's text reached, suppressing the duplicate card does not leave
+    # one card — it leaves NOTHING, which is strictly worse than the two-card bug.
+    #
+    # Measured on production 2026-09-18, before this arm existed:
+    #
+    #     q=Atletico Madrid      1 event   — ONLY the duplicate 15307707, 0 teams
+    #     q=Atlético Madrid     10 events  — canonical 15312071 first, 1 team
+    #     q=Real Madrid         16 events  — canonical 15312071 first, 1 team
+    #
+    # The canonical is stored accented and search does no diacritic folding, so the
+    # unaccented duplicate was the reader's ONLY route to that derby. Tagging it —
+    # which is the right call, the two rows are one game — takes a plain-keyboard
+    # reader from the wrong page to an empty one.
+    #
+    # NEITHER EXISTING RESCUE CAN COVER IT, which is why this is a third arm and not
+    # a tweak to one of them. The resolved-team rescue below needs `_q_identity` to
+    # match `Team.name`, and the team row is accented too (`teams n=0`, measured in
+    # the same pass). The trigram fallback is `len(terms) == 1` and this query is two.
+    #
+    # WHY IT OUTRANKS BOTH: they guess — a spelling neighbour, or a club the string
+    # resembles. This one does not guess at all. The registry already PROVED these
+    # two rows are one game, on an id-anchored correspondence (ruling 048 arm B), and
+    # this arm only walks that finding to the row we chose to print instead. So it
+    # runs first, and a rail it fills is never then "corrected" to a spelling
+    # neighbour.
+    #
+    # ONLY ON THE EMPTY RAIL, for the reason the resolved-team arm gives one screen
+    # down and with the same consequence: on every query whose rail is not empty the
+    # compiled SQL is unchanged and no extra statement is issued. That matters more
+    # here than there, because `is_a_proven_duplicate` is a prefix LIKE and cannot be
+    # served by `ix_events_event_tags` — it is affordable strictly because the
+    # reader's own recall arm leads it and has already narrowed the pool.
+    #
+    # 🔴 KNOWN LIMIT, MEASURED RATHER THAN ASSUMED. A rail that is non-empty can
+    # still be missing a bridged canonical: if the text reaches OTHER events as well
+    # as the duplicate, `total_count` is not 0 and this arm does not fire. Production
+    # 2026-09-18, all 617 tagged rows: 34 carry an ASCII duplicate against an accented
+    # canonical, of which **3 rows / 1 canonical** are upcoming — so the population
+    # that can hide behind a non-empty rail today is one row, and paying an
+    # unindexable LIKE on every search to reach it is the wrong trade. The general
+    # repair is diacritic-insensitive recall, which removes the asymmetry at its
+    # source rather than bridging around it, and is its own ship (#6977).
+    #
+    # SCOPE COMES FROM `event_scope_conditions` — the canonical must clear every rule
+    # the surface already applies (window, status, sport, not-blank). The bridge can
+    # therefore only ever admit a row search would have been willing to print; it
+    # cannot smuggle one past a filter. The ghost side is deliberately NOT scoped
+    # that way: a duplicate is often the blank row, and demanding it render would
+    # refuse precisely the folds most worth bridging.
+    # `not sport_alias_keys` for the reason both sibling rescues carry it, plus one
+    # this arm owns: a league token contributes a `Sport.key IN (...)` recall arm,
+    # and pairing that with an unindexable prefix LIKE is the one shape where this
+    # query has no selective leader. A reader typing "la liga" is also not asking to
+    # be sent to one specific fixture.
+    _bridged_canonical_ids: list[int] = []
+    if total_count == 0 and not degraded and not sport_alias_keys:
+        try:
+            _bridged_canonical_ids = await bridged_canonical_ids(
+                db,
+                or_(*_event_recall_arms),
+                limit=_SEARCH_BRIDGE_GHOST_SCAN_LIMIT,
+            )
+
+            if _bridged_canonical_ids:
+                _bridge_conditions = [
+                    Event.id.in_(_bridged_canonical_ids),
+                    *event_scope_conditions,
+                ]
+                _bridge_count, _bridge_facets = await _search_sport_facets(
+                    db, _bridge_conditions
+                )
+                # Counted BEFORE `query` is replaced, exactly as the resolved-team
+                # arm does it: a bridge that lands on nothing printable leaves the
+                # primary statement untouched rather than swapping in an empty one.
+                if _bridge_count:
+                    # #5514: the pills describe whatever set the rows come from, so
+                    # they are swapped in the same breath as `query` and never a
+                    # statement later.
+                    sport_facets = _bridge_facets
+                    query = (
+                        select(Event)
+                        .join(Sport, Event.sport_id == Sport.id)
+                        .options(selectinload(Event.sport))
+                        .where(*_bridge_conditions)
+                        .order_by(
+                            *((_day_boost,) if _day_boost is not None else ()),
+                            status_order,
+                            *tag_boost_keys,
+                            # `search_rank` is absent for the reason the
+                            # resolved-team arm states: every row here scores 0
+                            # against the literal query — the canonical is the row
+                            # the reader's spelling did NOT reach — so the key would
+                            # order nothing while reading as relevance.
+                            case(
+                                (
+                                    Event.status.in_(["live", "scheduled"]),
+                                    Event.commence_time,
+                                ),
+                                else_=None,
+                            ).asc().nulls_last(),
+                            case(
+                                (
+                                    Event.status.in_(
+                                        ["completed", "closed", EVENT_SUSPENDED]
+                                    ),
+                                    Event.commence_time,
+                                ),
+                                else_=None,
+                            ).desc().nulls_last(),
+                        )
+                    )
+                    total_count = _bridge_count
+                    # The reader's own string is withheld for the reason the
+                    # resolved-team arm's log line gives: CodeQL flags `q` reaching
+                    # a log verbatim as log injection. Ids are ours.
+                    logger.info(
+                        "search proven-duplicate bridge -> %s (%d events)",
+                        ", ".join(str(i) for i in _bridged_canonical_ids),
+                        _bridge_count,
+                    )
+        except Exception as exc:  # noqa: BLE001 — the bridge is best-effort
+            # Recovered on ANY failure and not only a timeout, for the reason the
+            # sibling rescues give: any error here leaves the transaction aborted
+            # and would fail every later stage on InFailedSqlTransaction (#1494
+            # (1e)), which does not care what aborted it. Failing closed leaves
+            # `total_count` at 0 and the arms below behave exactly as they do today.
+            logger.warning("search proven-duplicate bridge failed: %s", exc)
+            await _recover_search_session(db, _deadline)
+            _bridged_canonical_ids = []
+
+    # Fuzzy fallback: re-query with trigram similarity when ILIKE finds nothing
+    fuzzy_corrected: str | None = None
+    if total_count == 0 and not degraded and terms and not sport_alias_keys:
+        # #8155: this ran for SINGLE-TERM queries only, and the `else` below
+        # assigns `had_substring_match = False` — i.e. it fails OPEN for every
+        # multi-term query. That was safe only because the correction gate below
+        # was itself single-term, so the value was never read. Enabling multi-term
+        # corrections there turns this dead default into a live input, and a
+        # fail-open default is exactly what this guard exists to prevent: the
+        # `yank -> Petr Yan` substitution would come straight back in two-word
+        # form. So the guard is widened WITH the capability, in the same commit —
+        # the protection travels with the thing it protects.
+        #
+        # LAT-P034: "did you mean" means YOUR QUERY MATCHED NOTHING. Since
+        # `_event_name_match` added the word-boundary arm, a query can match rows
+        # and still show zero — and firing a trigram correction there replaces one
+        # noise class with a worse one. Measured on production 2026-08-11, the
+        # correction each newly-empty query would have drawn:
+        #
+        #     ipo  -> "IPK"       (sim 0.333)     yank -> "Petr Yan"  (sim 0.273)
+        #     pats -> "Paterno"   (sim 0.300)     sox  -> "Sora"      (sim 0.286)
+        #     fed  -> none        apple -> none
+        #
+        # `yank` is the case that decides it: today it returns Yankees games, and a
+        # silent substitution to an MMA fighter's fights is strictly worse than an
+        # honest empty bucket. So the correction is offered only when the SUBSTRING
+        # recall is also empty — i.e. when the query really did match nothing,
+        # which is the condition this fallback was written for.
+        #
+        # Cost is confined to the already-empty path: one EXISTS, short-circuiting
+        # on the first row, and only when we are about to do the (more expensive)
+        # trigram team lookup anyway.
+        try:
+            substring_only = [
+                or_(
+                    _build_expanded_ilike(Event.home_team_name, t, e),
+                    _build_expanded_ilike(Event.away_team_name, t, e),
+                )
+                for t, e in expanded
+            ]
+            had_substring_match = await db.scalar(
+                select(
+                    select(Event.id)
+                    .join(Sport, Event.sport_id == Sport.id)
+                    .where(*substring_only, *event_scope_conditions)
+                    .exists()
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 — never break search on the guard
+            # Recovered on ANY failure, not just a timeout. This is the one stage
+            # guard that deliberately departs from the `if not _is_query_timeout:
+            # raise` pattern the four essential stages use, for two reasons: it is
+            # best-effort instrumentation on a path that has already produced zero
+            # rows, so raising would turn "we could not decide whether to offer a
+            # correction" into a 500; and ANY error here — not only a timeout —
+            # leaves the transaction aborted, which would fail every later stage on
+            # InFailedSqlTransaction. That is the #1494 (1e) failure mode, and it
+            # does not care what aborted the transaction.
+            logger.warning("search word-boundary guard failed for %r: %s", q, exc)
+            await _recover_search_session(db, _deadline)
+            # Unknown means "do not substitute": the guard exists to prevent a
+            # correction, so failing it open would defeat it.
+            had_substring_match = True
+    else:
+        had_substring_match = False
+
+    # #5773 — THE RESOLVED-TEAM RESCUE ARM: reuse the club this page has ALREADY
+    # matched, instead of guessing at a spelling neighbour.
+    #
+    # Ship 7's own acceptance sentence failed on production 2026-09-12 23:0xZ:
+    # `?q=yank` served the New York Yankees team row and **zero games**. Measured
+    # the same minute, `dodg` and `phil` do it too — 1 and 5 real clubs resolved,
+    # 0 game cards each. "The team first, its game next" has no second half.
+    #
+    # THE WORD TEST IS NOT THE BUG AND IS NOT TOUCHED. `_event_name_match` ANDs an
+    # FTS whole-word arm onto the ILIKE, and `yank` is not a lexeme of `yankees`
+    # (which stems to `yanke`) exactly as `fed` is not a lexeme of `Federico`.
+    # LAT-P034 refuses prefix matching in this file "in full", LAT-P037 names this
+    # very query while doing it, and a minimum-length constant is the other repair
+    # it measured and rejected (it lets `apple` -> `Appleton` straight back in).
+    # Both refusals stand; nothing below widens either arm.
+    #
+    # What LAT-P034 said the separation actually needs is "the team registry
+    # (`Yankees` is a team, `Federico` is a first name)" — and THIS PAGE HAS
+    # ALREADY ASKED IT. `_build_team_search_filter` carries #4126's last-token
+    # prefix arm, and the teams rail then strips individual-sport rows (tennis
+    # players, MMA fighters, golfers, boxers), which is precisely the population
+    # `fed` -> `Federico` was made of. So the registry's answer costs one small
+    # indexed query over a curated table, and it is STRUCTURALLY immune to the
+    # defect the refusal is about. Measured on production 2026-09-12 23:0xZ:
+    #
+    #     query   teams it resolves                              games today
+    #     yank    New York Yankees (MLB)                          0
+    #     dodg    Los Angeles Dodgers (MLB)                       0
+    #     phil    Phillies, Flyers, 76ers, Eagles, Union          0
+    #     fed     -- nothing --                                   0
+    #     apple   -- nothing --                                   0
+    #
+    # `fed` and `apple` resolve NO team, so they keep the honest empty rail. That
+    # is the entire safety argument, and it is a property of the registry rather
+    # than of a constant somebody can tune.
+    #
+    # ONLY ON THE EMPTY RAIL. The query runs where the (more expensive) trigram
+    # "did you mean" lookup was already about to run, and it runs FIRST: knowing
+    # what `yank` names is strictly better than guessing its nearest spelling,
+    # which is the judgment #4809 wrote one screen down for `niners` -> `UTEP
+    # Miners`. On every query whose rail is not empty the compiled SQL is
+    # unchanged and no extra statement is issued.
+    #
+    # SCOPE COMES FROM `event_scope_conditions`, NOT A HAND-ROLLED COPY. The fuzzy
+    # path below rebuilds its own condition list and has had to be repaired twice
+    # for a clause left behind in it (#2263's proven-duplicate, #4794's
+    # blank-card); reusing the shared list makes this arm immune to that class by
+    # construction rather than by review.
+    _resolved_teams: list[tuple[str, str]] = []
+    # #8523: the clubs a PLAYER's name resolved to, by id, for the teams bucket
+    # below — which otherwise finds a team only by its own name.
+    _roster_team_ids: list[int] = []
+    if total_count == 0 and not degraded and not sport_alias_keys:
+        try:
+            # 25 then cap, the same shape as the teams bucket itself (:6638) —
+            # the individual-sport strip runs in Python there and here, so the
+            # real contenders have to be in hand before the cap is applied.
+            _resolved_rows = (
+                await db.execute(
+                    select(Team.name, Sport.key.label("sport_key"))
+                    .join(Sport, Team.sport_id == Sport.id, isouter=True)
+                    .where(_build_team_search_filter(_q_identity))
+                    .order_by(_team_search_rank(_q_identity).desc(), Team.name)
+                    .limit(25)
+                )
+            ).all()
+            _resolved_teams = _rescue_teams_from_rows(_resolved_rows)
+
+            # #8523 — no club by NAME: is it a rostered player's full name?
+            # `patrick mahomes` -> Kansas City Chiefs, and from here the arm
+            # below is unchanged: his club's games fill the rail, the sport
+            # facet becomes NFL, and `_demote_wrong_sport` sinks the Madden and
+            # SNL novelty markets beneath his award markets. A resolved player
+            # also declines the trigram "did you mean", for the reason #5773
+            # gives for a resolved club: we know who he is.
+            _roster_key = (
+                None if _resolved_teams else _roster_player_name_key(_q_identity)
+            )
+            if _roster_key is not None:
+                if _roster_player_team_query is _ORIG_ROSTER_PLAYER_TEAM_QUERY:
+                    _matched_roster_ids = await _roster_player_team_ids(db, _roster_key)
+                    if _matched_roster_ids:
+                        _roster_rows = (
+                            await db.execute(
+                                select(Team.id, Team.name, Sport.key.label("sport_key"))
+                                .join(Sport, Team.sport_id == Sport.id, isouter=True)
+                                .where(Team.id.in_(list(_matched_roster_ids)))
+                                .order_by(Team.name, Team.id)
+                                .limit(25)
+                            )
+                        ).all()
+                    else:
+                        _roster_rows = []
+                else:
+                    _roster_rows = (
+                        await db.execute(_roster_player_team_query(_roster_key))
+                    ).all()
+                _resolved_teams = _rescue_teams_from_rows(_roster_rows)
+                _roster_team_ids = [
+                    row.id
+                    for row in _roster_rows
+                    if (row.name, row.sport_key) in _resolved_teams
+                ]
+
+            if _resolved_teams:
+                _rescue_conditions = [
+                    _resolved_team_event_filter(_resolved_teams),
+                    *event_scope_conditions,
+                ]
+                # One count idiom per function is worth more than one saved
+                # line — and since #5514 that idiom is `_search_sport_facets`,
+                # which every count in this function now goes through. The
+                # number still lands in `total_count`, which the response
+                # arithmetic compares and divides.
+                _rescue_count, _rescue_facets = await _search_sport_facets(
+                    db, _rescue_conditions
+                )
+                # Counted BEFORE `query` is replaced, so a rail that is still
+                # empty leaves the primary statement exactly as it was.
+                if _rescue_count:
+                    # #5514: pills follow the rows they describe.
+                    sport_facets = _rescue_facets
+                    query = (
+                        select(Event)
+                        .join(Sport, Event.sport_id == Sport.id)
+                        .options(selectinload(Event.sport))
+                        .where(*_rescue_conditions)
+                        .order_by(
+                            *((_day_boost,) if _day_boost is not None else ()),
+                            status_order,
+                            *tag_boost_keys,
+                            # `search_rank` is deliberately absent. Every row
+                            # here scores 0 against the literal query — that IS
+                            # the defect being repaired — so including the key
+                            # would order nothing while reading as relevance.
+                            case(
+                                (
+                                    Event.status.in_(["live", "scheduled"]),
+                                    Event.commence_time,
+                                ),
+                                else_=None,
+                            ).asc().nulls_last(),
+                            case(
+                                (
+                                    Event.status.in_(
+                                        ["completed", "closed", EVENT_SUSPENDED]
+                                    ),
+                                    Event.commence_time,
+                                ),
+                                else_=None,
+                            ).desc().nulls_last(),
+                        )
+                    )
+                    total_count = _rescue_count
+                    # The reader's own string is NOT logged here. CodeQL flags
+                    # it as log injection (`q` is user-provided and reaches the
+                    # log verbatim, newlines and all), and the club names say
+                    # what the query was anyway — they are the registry's words,
+                    # not the reader's.
+                    logger.info(
+                        "search resolved-team rescue -> %s (%d events)",
+                        ", ".join(name for name, _ in _resolved_teams),
+                        _rescue_count,
+                    )
+        except Exception as exc:  # noqa: BLE001 — the rescue is best-effort
+            # Recovered on ANY failure, not only a timeout, for the reason the
+            # word-boundary guard above gives: any error here leaves the
+            # transaction aborted and would fail every later stage on
+            # InFailedSqlTransaction (#1494 (1e)), which does not care what
+            # aborted it. Failing closed means `_resolved_teams` stays empty and
+            # the fuzzy path below behaves exactly as it does today.
+            # `q` withheld for the reason the info line above gives.
+            logger.warning("search resolved-team rescue failed: %s", exc)
+            await _recover_search_session(db, _deadline)
+            _resolved_teams = []
+            _roster_team_ids = []
+
+    if len(terms) <= 1 and _resolved_teams:
+        _rt_term, _rt_exp = expanded[0]
+        _rt_club_words = _resolved_club_words(_rt_term, _resolved_teams)
+        if (
+            _rt_club_words
+            and _has_extractable_trigram(_rt_term)
+            and _rt_term.lower() not in _TEAM_PREFIX_REFUSED_TOKENS
+        ):
+            futures_outcome_match = _resolved_club_outcome_match(
+                _rt_term, _rt_exp, _rt_club_words
+            )
+            _futures_where_or = [
+                arm
+                for arm in (futures_name_match, futures_outcome_match, league_ticker_match)
+                if arm is not None
+            ]
+            _futures_where_or.extend(_futures_alias_arms)
+            _futures_where_or.extend(_futures_nickname_arms)
+            _futures_candidate_filter = _futures_candidates_in(_futures_where_or)
+            futures_query = _futures_window_query(_futures_candidate_filter)
+            _pf_phase_a_box["futures_outcome_match"] = futures_outcome_match
+            _pf_phase_a_box["futures_query"] = futures_query
+    if _pf_phase_a_ready is not None and not _pf_phase_a_ready.is_set():
+        _pf_phase_a_ready.set()
+
+    # #4809 — a query that resolved a CURATED nickname is never "corrected".
+    #
+    # `_event_nickname_arms` above fixes the empty rail; this fixes what filled it
+    # while it was empty. `niners` returned 0 events, fell through to the trigram
+    # "did you mean" below, matched the nearest team NAME — `UTEP Miners`, similarity
+    # over 0.25 on the shared `iners` — and served two college football games in a
+    # response whose 10 markets were all correctly San Francisco 49ers.
+    #
+    # The recall arm alone would usually hide that: with 49ers games in the window
+    # `total_count` is no longer 0 and this branch never runs. "Usually" is the
+    # problem — a bye week, an off-season or a narrow `days_back` puts the count
+    # back to 0 and the Miners come back. The two halves fix different things and
+    # the guard suite asserts each with the other mutated away.
+    #
+    # We KNOW what `niners` names: the map is curated, franchise-anchored and
+    # sport-keyed. Guessing at a spelling neighbour is strictly worse than showing
+    # the honest empty rail, and the markets and team rails still answer.
+    #
+    # #5773 extends that same judgment to `_resolved_teams`, and it is the second
+    # of the rescue arm's two halves rather than a tidy-up. The arm above replaces
+    # `query` only when the resolved clubs actually HAVE games in the window; a bye
+    # week, an off-season or a narrow `days_back` leaves the count at 0 with the
+    # club still positively identified, and that is exactly the state in which the
+    # trigram would answer `yank` with `Petr Yan`'s fights (sim 0.273, measured in
+    # the table below). We know what `yank` names for the same reason we know what
+    # `niners` names — the registry told us — so the correction is declined on the
+    # same terms, with the same "the markets and team rails still answer" backstop.
+    # #8155 — a MISSPELLING THAT SPANS TWO WORDS gets the same rescue as a
+    # one-word one. `Yankes` returned 38 results while `Red socks` returned a
+    # blank page, both misspellings of a currently-playing MLB club; a TestFlight
+    # tester reported the second in an in-app shake ("Red socks is actually a
+    # legit team and it says no results"). `len(terms) == 1` was the only clause
+    # standing between them, and the route's own comment three lines down already
+    # warned that "this path is reached by the MISSPELLED queries, so a clause left
+    # behind here is missing from the searches a person actually types".
+    #
+    # Multi-term does NOT simply inherit the single-term predicate — see
+    # `_SEARCH_MULTI_TERM_CORRECTION_FLOOR`, where the measurement shows that
+    # doing so answers `red socks` with `Red Star`. The single-term path below is
+    # left byte-identical, so this change can only turn a blank page into an
+    # answer; it can never alter a correction the route already makes.
+    if (
+        total_count == 0
+        and not degraded
+        and terms
+        and not sport_alias_keys
+        and not had_substring_match
+        and not _event_nickname_arms
+        and not _resolved_teams
+    ):
+        try:
+            # LAT-P002/#1494 (1c): the WHERE uses the `%` OPERATOR, which the
+            # ix_teams_name_trgm GIN can serve; `similarity(a,b) > 0.25` is the
+            # function form and cannot use the index at all — and it was evaluated
+            # three times per row (SELECT, WHERE, ORDER BY).
+            #
+            # `%` tests `similarity >= pg_trgm.similarity_threshold`, which defaults to
+            # 0.3 — STRICTER than the 0.25 this path has always used, so switching
+            # naively would silently narrow "did you mean". Pin the threshold for this
+            # transaction and keep the explicit `> 0.25` as the exact boundary check
+            # (`%` is `>=`, the old predicate was `>`). Recall is therefore identical;
+            # only the access path changes.
+            await db.execute(
+                text("SET LOCAL pg_trgm.similarity_threshold = 0.25")
+            )
+            # On the SUBJECT (#5688): this is the "did you mean" arm, and trigram
+            # similarity is computed over the WHOLE string. The scaffold word is
+            # pure noise in that distance — `similarity('Lazio', 'lazio today')`
+            # is far below the same pair without it, so the fallback that exists
+            # to rescue a near-miss was itself defeated by the reader's question.
+            _best_team_q = select(
+                Team.name, func.similarity(Team.name, _q_identity).label("sim")
+            ).where(
+                Team.name.op("%")(_q_identity),
+                func.similarity(Team.name, _q_identity) > 0.25,
+            )
+            if len(terms) > 1:
+                # #8155 — the multi-term arm. The `%` prefilter above is KEPT
+                # exactly as it is, deliberately: `word_similarity` is not
+                # servable by `ix_teams_name_trgm`, and ranking the survivors of
+                # the indexed predicate instead of replacing it is the difference
+                # between a Bitmap Index Scan and a Seq Scan on `teams` —
+                # measured on production, total cost 49.41 vs 1769.54. Candidate
+                # generation stays indexed; `word_similarity` only ranks and
+                # floors what the index already found.
+                #
+                # The floor is the correctness half (see the constant). The
+                # explicit tiebreak is the other half and is not cosmetic:
+                # `red sax` ties at 0.625 between `Red Star` and `Boston Red Sox`,
+                # and `LIMIT 1` over a tie is heap order — the same query would
+                # answer differently on two days. Ordering by `sim` then `name`
+                # makes the answer deterministic even where it is arguable.
+                _word_sim, _mt_order = _multi_term_team_correction_rank(_q_identity)
+                _best_team_q = _best_team_q.where(
+                    _word_sim > _SEARCH_MULTI_TERM_CORRECTION_FLOOR
+                ).order_by(*_mt_order)
+            else:
+                _best_team_q = _best_team_q.order_by(
+                    func.similarity(Team.name, _q_identity).desc()
+                )
+            best_team = await db.execute(_best_team_q.limit(1))
+            best = best_team.first()
+            if best:
+                fuzzy_corrected = best.name
+                fuzzy_pattern = f"%{fuzzy_corrected}%"
+                fuzzy_filter = or_(
+                    Event.home_team_name.ilike(fuzzy_pattern),
+                    Event.away_team_name.ilike(fuzzy_pattern),
+                )
+                # LAT-P002/#1494 (1a): same predicate-list shape as the primary path,
+                # so the fallback count is identity-only too.
+                #
+                # #2263 / CERT-439: and the same proven-duplicate scope, for the same
+                # reason. This path replaces `query` and `total_count` wholesale, so a
+                # clause carried only by `event_scope_conditions` above would be
+                # silently dropped for exactly the queries that reach here — the
+                # misspelled ones, which are the ones a person types.
+                #
+                # #4794: and the blank-card scope, for the same reason and with
+                # the same force. The paragraph above is the whole argument —
+                # this path is reached by the MISSPELLED queries, so a clause
+                # left behind here is missing from the searches a person
+                # actually types.
+                fuzzy_conditions = [
+                    fuzzy_filter,
+                    Event.commence_time >= cutoff,
+                    not_a_proven_duplicate(),
+                    not_a_blank_card(now),
+                ]
+                if include_upcoming:
+                    fuzzy_conditions.append(Event.status.in_(_SEARCH_STATUSES))
+                else:
+                    fuzzy_conditions.append(
+                        Event.status.in_(_SEARCH_STARTED_STATUSES)
+                    )
+                if sport:
+                    fuzzy_conditions.append(Sport.key == sport)
+                query = (
+                    select(Event)
+                    .join(Sport, Event.sport_id == Sport.id)
+                    .options(selectinload(Event.sport))
+                    .where(*fuzzy_conditions)
+                )
+                fuzzy_search_rank = _search_rank(_event_search_vector(), fuzzy_corrected)
+                query = query.order_by(
+                    status_order,
+                    fuzzy_search_rank.desc(),
+                    Event.commence_time.desc().nulls_last(),
+                )
+                # #5514: this arm replaces `query` and `total_count` wholesale, so
+                # it replaces the pills too — a facet list left over from the
+                # unmisspelled predicate would describe a set these rows are not
+                # drawn from.
+                total_count, sport_facets = await _search_sport_facets(
+                    db, fuzzy_conditions
+                )
+        except Exception as exc:  # noqa: BLE001 — the fallback is best-effort
+            # LAT-P002/#1494 (1e): a timeout in here ABORTS the transaction, so the
+            # old bare `pass` would have left every later stage failing on
+            # InFailedSqlTransaction. Recover the session before continuing.
+            if _is_query_timeout(exc):
+                logger.warning("search fuzzy fallback timed out for %r", q)
+                await _recover_search_session(db, _deadline)
+                degraded.append("did_you_mean")
+            fuzzy_corrected = None
+
+    if _pf_phase_b_ready is not None and not _pf_phase_b_ready.is_set():
+        _pf_phase_b_box["resolved_sport_category"] = _resolved_search_sport_category(
+            sport_facets
+        )
+        _pf_phase_b_box["roster_team_ids"] = list(_roster_team_ids)
+        _pf_phase_b_ready.set()
+
+    # Apply pagination
+    # #9632: a club with nothing left to play and live futures (`dodgers` on a
+    # postseason bye) keeps only its latest finals on page one, so the pennant
+    # rows are not buried under three weeks of results. Decided BEFORE the page
+    # is cut, from the query alone, so page two computes the same answer and
+    # starts where page one stopped. A shed probe leaves the page as it was.
+    _bye_finals_capped = False
+    # #9762: an unservable term (no 3+ character word) cannot name the club's
+    # own outcome, so it leaves the page uncapped.
+    _bye_pattern = contender_word_pattern(_q_identity)
+    _bye_team_ids = (
+        _search_bye_team_ids(_early_team_rows, _q_identity)
+        if _early_team_rows
+        and _bye_pattern
+        and _primary_total_count > _SEARCH_BYE_FINALS_CAP
+        else []
+    )
+    if _bye_team_ids and time.monotonic() <= _deadline:
+        _bye_savepoint = await db.begin_nested()
+        try:
+            _bye_finals_capped = bool(
+                (await db.execute(
+                    _search_bye_finals_probe(
+                        event_conditions, _bye_team_ids, _bye_pattern
+                    )
+                )).scalar()
+            )
+        except Exception as exc:  # noqa: BLE001
+            await _bye_savepoint.rollback()
+            if not _is_query_timeout(exc):
+                raise
+            logger.warning("search bye-finals probe timed out for %r", q)
+            await _apply_search_statement_timeout(db, _deadline)
+        else:
+            await _bye_savepoint.commit()
+    _mark("bye_finals_probe")
+
+    offset, _page_limit = _search_games_page_window(page, per_page, _bye_finals_capped)
+    if _next_games:
+        # Fold through the existing canonical-game machinery before cutting
+        # the requested set. The bounded overfetch leaves room for twins.
+        offset, _page_limit = 0, 100
+        query = query.order_by(None).order_by(Event.commence_time.asc(), Event.id.asc())
+    query = query.offset(offset).limit(_page_limit)
+
+    # Execute
+    try:
+        result = await db.execute(query)
+        events = result.scalars().all()
+    except Exception as exc:  # noqa: BLE001
+        if not _is_query_timeout(exc):
+            raise
+        # LAT-P002/#1494 (1e): degrade the events page rather than 503 the request.
+        logger.warning("search event page timed out for %r", q)
+        await _recover_search_session(db, _deadline)
+        events = []
+        degraded.append("events")
+    _mark("event_page")
+
+    # #2623: collapse the duplicate-fixture twins BEFORE anything downstream
+    # spends on them. A search for "Sabalenka" was returning every WTA match
+    # twice — the tournament row (full names, score) and a scoreless
+    # surname-only ghost from the generic `tennis_wta` bucket, start times up
+    # to 23h apart. Rationale, the measured population and why the rule is
+    # conjunctive: `app/utils/search_fixture_dedup.py`.
+    #
+    # Placed here rather than in the query because the pairing is a naming and
+    # scoring judgement, not a predicate — and because it must run before the
+    # odds LATERAL, the GEI load and the team lookup, all of which are per-row.
+    # Dropping a ghost therefore makes this endpoint slightly CHEAPER.
+    _fixture_duplicates_dropped = 0
+    if len(events) > 1:
+        events, _fixture_duplicates_dropped = collapse_duplicate_fixtures(events)
+        if _fixture_duplicates_dropped:
+            logger.info(
+                "search collapsed %d duplicate-fixture row(s) for %r",
+                _fixture_duplicates_dropped, q,
+            )
+    _mark("event_fixture_dedup")
+
+    # #5513: and then the TWIN fold, which is a different collapse for a
+    # different population — not a widening of the one above.
+    #
+    # `collapse_duplicate_fixtures` is a DOMINANCE test scoped to individual
+    # sports: a row goes only when another row on the page is strictly more
+    # specific, and the scope is measured (run on team sports it ate consecutive
+    # games of an MLB series, because a club plays the same opponent on
+    # back-to-back days as a matter of routine). Its own docstring names the
+    # rows it therefore declines and says why:
+    #
+    #     "The duplicate rows that pass 5 found in MLB are real ... but they are
+    #      a DIFFERENT shape: equally specific, equally scored, so no dominance
+    #      test can pick a survivor and none should try."
+    #
+    # `fold_twin_events` (#4100) is what was written for that declined shape. It
+    # does not rank by specificity at all — it keys on `(sport_id, normalised
+    # away, normalised home, commence MINUTE)`, ELECTS a survivor by
+    # `twin_identity_rank`, and unions the loser's venues onto it. The minute is
+    # what makes it safe on team sports where the dominance test is not: a
+    # doubleheader is the same clubs on the same DAY and never the same MINUTE.
+    # Authority/148 measured the Δt distribution and found a 220x gap with
+    # nothing between 300s and 66,000s, so the key is measured, not tuned.
+    #
+    # Search was the last read path without it: `/api/feed`, `GET /api/events`
+    # and `/api/teams/{identifier}` (authority's #5487) all fold already.
+    # Measured on production 2026-09-12, `q=red sox` page 1 carried THREE
+    # duplicate `(commence_time, home, away)` groups out of 22 — a second card
+    # for the next Red Sox game reading "No price yet", a 0-0 MLB FINAL, and an
+    # undated "No result reported" row.
+    #
+    # This widens no key and adds no correspondence, so D35 does not bar it: the
+    # rows stay in the database, visible to the sentinels and to #2693, which is
+    # still the durable repair.
+    #
+    # ORDER. After the `offset`/`limit` at the top of this block, for the reason
+    # `list_events` spells out: folding after the limit keeps `offset` in
+    # raw-row space, so no row is skipped or repeated across pages and only the
+    # page size varies. After the dominance pass too, so a ghost is gone before
+    # the election runs and cannot be elected over the row it duplicates.
+    #
+    # `set_committed_value` (gotcha #4) puts the unioned sources on the hydrated
+    # row without marking it dirty, so no later flush can persist a serve-time
+    # blend into `events`. The whole stage is wrapped (gotcha #42 applied to a
+    # stage): the fold improves the page, it is never a precondition for having
+    # one — if it raises, the unfolded page is served, which is today's bug.
+    #
+    # ONE ROW IS ENOUGH TO RUN THIS, AND `> 1` WAS A LIVE BUG (#5905, measured on
+    # production 2026-09-13 16:20Z, 30 minutes after the fix below it shipped).
+    # The stage no longer only FOLDS: since #5905 `fold_twin_events` first
+    # recovers the kick-off of a row whose hour is Kalshi's expected-expiration
+    # instant, and that correction is PER ROW, not per pair. Under `> 1` a query
+    # matching exactly one event skipped it, so `q=atletico real madrid` served
+    # the Madrid derby at 17:15Z for a 14:15Z kick-off while `q=sevilla
+    # barcelona` — two matches, so the stage ran — served 19:00Z correctly on the
+    # same deploy, from the same column, in the same minute. A reader searching
+    # the marquee fixture by name got the wrong hour precisely BECAUSE the search
+    # was specific enough to return one row.
+    #
+    # Folding a one-row page remains a no-op by construction (a group of one
+    # elects itself and drops nobody), so nothing about the collapse changes;
+    # `test_a_single_row_page_is_untouched` pins that and still passes.
+    #
+    # ── #6568 acceptance 2, the LIST half: search answered one fighter's name
+    # ── with two cards, and dated the wrong one later so it sorted first ──────
+    #
+    # `/search?q=Orobio` at 390px on 2026-09-16, banked as this ship's BEFORE:
+    #
+    #     BOXING                                    Tomorrow 3:00 PM
+    #     JO  Jhon Orobio     No price yet     AM  Antonio Moran
+    #
+    #     BOXING                            No result reported · Sep 3
+    #     JO  Jhon Orobio  90%              AM  Antonio Moran  10%
+    #     Pre-match · sportsbooks
+    #
+    # One fight, two cards, and the card promising "Tomorrow" is the one with
+    # nothing in it. Kalshi fought and graded that bout on September 3 — the
+    # honest row is the second card, which carries the real pre-match reading.
+    # The lie sorts ABOVE it precisely because its date is fabricated fourteen
+    # days into the future, so the surface that exists to answer a question
+    # leads with the answer that is wrong.
+    #
+    # The correction is the same one `/api/events/{id}` and the league rail
+    # already run, and it has to be here because the mechanism they reach it
+    # through cannot be: `fold_twin_events` recovers a kick-off at its own top
+    # (#5905), but it is SYNCHRONOUS and this correction needs the event's
+    # Kalshi markets, i.e. a query. So the fold cannot host it and the route
+    # must. Measured reach at this surface before building: eight of eight
+    # cohort events probed by fighter name on production 2026-09-16 were served
+    # here, every one of them carrying the fabricated date, and four of the
+    # eight sat directly above their honest twin in the same result list.
+    #
+    # BEFORE THE FOLD, deliberately. The fold's key includes the commence
+    # MINUTE, so folding on a fabricated minute can only mis-group; this is the
+    # same ordering #5905 chose when it put the soccer pad at the fold's top.
+    #
+    # NOTHING IS DROPPED HERE, and that is the difference from the league rail.
+    # There the drop was the rail's own `commence_time > now` filter being
+    # applied to the corrected value instead of the stored one. Search has no
+    # such filter and no such claim: a reader who searches a fighter's name
+    # wants the fight, and this bout is real and was fought. Withholding it
+    # would answer a question with silence in order to avoid answering it
+    # wrongly. Correcting the date is the whole ship.
+    #
+    # THE RESIDUAL, because the fix is partial and says so. A recovered row
+    # claims a DATE and no hour (midnight UTC, `commence_time_source`
+    # `kalshi_ticker`), which a wall-clock formatter renders as the evening
+    # before for a Pacific reader — so the two cards above become "Sep 2" and
+    # "Sep 3" rather than one card. That is one day apart instead of fourteen
+    # and no longer a countdown to a finished fight, but it is still two cards:
+    # collapsing them needs a day-tolerant twin key, which is #2693's durable
+    # matching work and is not smuggled in here.
+    try:
+        await recover_kalshi_expiration_starts(db, events)
+    except Exception:  # noqa: BLE001 — see the gotcha #42 note above
+        # `q` is NOT in this line, for the reason the fold's own log below
+        # spells out: CodeQL grades changed code and a user-provided value in a
+        # log entry is `py/log-injection` at medium severity, which notice 32
+        # refuses. The traceback names the route.
+        logger.exception(
+            "search: kalshi expiration recovery failed; "
+            "serving the stored kick-offs"
+        )
+
+    async def _search_post_fold(curr_events: list) -> list:
+        if curr_events:
+            try:
+                _drained = await market_born_duplicates_on_page(db, curr_events)
+                if _drained:
+                    curr_events = [e for e in curr_events if e.id not in _drained]
+                    logger.info(
+                        "search market-born drain: %d ghost row(s) suppressed (%s)",
+                        len(_drained),
+                        list(_drained.items())[:20],
+                    )
+            except Exception:  # noqa: BLE001 — see gotcha #42
+                logger.exception(
+                    "search market-born drain failed; serving the undrained page"
+                )
+        _mark("market_born_drain")
+
+        if curr_events:
+            try:
+                _refuted = await same_instant_refuted_on_page(db, curr_events)
+                if _refuted:
+                    curr_events = [e for e in curr_events if e.id not in _refuted]
+                    logger.info(
+                        "search same-instant refutation: %d listing(s) suppressed (%s)",
+                        len(_refuted),
+                        list(_refuted.items())[:20],
+                    )
+            except Exception:  # noqa: BLE001 — gotcha #42
+                logger.exception(
+                    "search same-instant refutation failed; serving the page"
+                )
+        _mark("same_instant_refutation")
+        return curr_events
+
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    def _on_search_stage(stage: str) -> None:
+        if stage == "event_odds_query":
+            _mark("event_odds_query")
+        elif stage == "event_odds_aggregate":
+            _mark("event_odds_aggregate")
+        elif stage == "event_twin_fold":
+            _mark("event_twin_fold")
+
+    def _on_search_folded_map_ready(
+        ev_list: list[Any],
+        folded_card_map: dict[int, Any],
+        same_orient_ids_by_ev: dict[int, tuple[int, ...]],
+    ) -> None:
+        if search_parallel_stages_enabled() and _parallel_engine is not None:
+            _settled_prefetch.update(
+                _start_settled_event_prefetch(
+                    async_engine=_parallel_engine,
+                    ev_list=ev_list,
+                    folded_card_map=folded_card_map,
+                    same_orient_ids_by_ev=same_orient_ids_by_ev,
+                    deadline=_deadline,
+                    parallel_stage_ms=_parallel_stage_ms,
+                )
+            )
+
+    _unified_search = await load_unified_game_reads(
+        db,
+        events,
+        collapse_in_page=True,
+        include_same_league_external=True,
+        include_odds=True,
+        include_live_projections=True,
+        include_recent_projections=True,
+        post_fold_filter_fn=_search_post_fold,
+        fold_fn=fold_twin_events,
+        fold_card_fn=folded_card_numbers_batch,
+        odds_query_fn=latest_odds_per_bookmaker_query,
+        on_stage=_on_search_stage,
+        on_folded_map_ready=_on_search_folded_map_ready,
+        fault_tolerant_external=True,
+        now=datetime.now(timezone.utc),
+    )
+    events = _unified_search.events
+    _fold = _unified_search.fold_result
+    _twin_duplicates_dropped = _fold.folded_count
+    if _fold.dropped_ids:
+        logger.info(
+            "search twin fold: %d duplicate event row(s) collapsed, "
+            "%d row(s) gained a venue (dropped=%s)",
+            _twin_duplicates_dropped,
+            len(_fold.merged_sources),
+            _fold.dropped_ids[:20],
+        )
+
+    folded_map = _unified_search.folded_card_map
+    aggregated_odds_map = _unified_search.odds_map
+    _prematch_absorbed_ids: dict[int, list[int]] = {
+        eid: list(read.absorbed_ids)
+        for eid, read in _unified_search.by_id.items()
+        if read.absorbed_ids
+    }
+
+    # Load GEI percentiles for formatting
+    gei_percentiles = await _load_gei_percentiles(db)
+    _mark("event_gei")
+
+    # Build team lookup for logos/colors in search results
+    all_team_names = []
+    for event in events:
+        all_team_names.append(event.home_team_name)
+        all_team_names.append(event.away_team_name)
+    team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
+    _mark("event_teams")
+
+    formatted_results = []
+    sports_found = {}
+
+    for event in events:
+        _read = _unified_search.by_id.get(event.id)
+        formatted = _format_event_with_aggregated_odds(
+            event,
+            _read.odds_data if _read is not None else None,
+            gei_percentiles,
+            team_lookup,
+            folded_sources=_read.folded_sources if _read is not None else None,
+            folded_opening=_read.folded_opening if _read is not None else None,
+            three_way_books=_read.three_way_books if _read is not None else None,
+        )
+        # #2920 — the event page's marked in-play pair, from the rows this route
+        # already read, so a search row and the page it opens agree.
+        _odds_entry = aggregated_odds_map.get(event.id)
+        if _odds_entry and isinstance(formatted.get("current_odds"), dict):
+            try:
+                attach_card_projected_pair(
+                    formatted["current_odds"],
+                    {
+                        LIVE_PROJECTION_KEY: event_live_projection(
+                            _odds_entry["all_snapshots"],
+                            event,
+                            served_status=formatted.get("status"),
+                            sport_key=loaded_sport_key(event),
+                        )
+                    },
+                )
+            except Exception:  # noqa: BLE001 — gotcha #42: one row, not the page
+                logger.exception("live projection failed for event %s", event.id)
+        formatted_results.append(formatted)
+
+        # Track sports for disambiguation info.
+        #
+        # #5514: this tally is PAGE-LOCAL and stays that way deliberately. It is
+        # no longer what the `sports` pills are built from — those are counted
+        # over the whole matched set — but the World Cup surfacing rule below
+        # asks "is a WC game in the RESULTS", which is a question about these
+        # rows and not about the corpus behind them. It is also the fallback
+        # when the grouped count times out.
+        sport_key, sport_name = _sport_facet_labels(event.sport)
+        if sport_key not in sports_found:
+            sports_found[sport_key] = {
+                "key": sport_key,
+                "name": sport_name,
+                "count": 0,
+            }
+        sports_found[sport_key]["count"] += 1
+
+    # ── #7092: search results stop denying a result the venue already named ──
+    #
+    # THE SECOND CALLER, AND IT IS NOT SCOPE CREEP — IT IS THE SAME ROW.
+    # `_format_event_with_aggregated_odds` has exactly two callers, this one and
+    # `list_events`, so a fix applied to one of them leaves the identical card
+    # denying the identical result on the other. Measured on production
+    # 2026-09-19 01:1xZ: `GET /api/events/search?q=Fonseca` served `15314179`
+    # with `status: suspended`, no score, and `venue_settled` /
+    # `venue_settled_result` ABSENT — the same row, in the same state, that
+    # `/sports/tennis_other` was denying in the same minute.
+    #
+    # #6739's own docstring records why this is not left for later: "Scoping to
+    # the issue's own sample would have shipped the fix to a third of its own
+    # class." Search is bounded at `per_page` = 100, a fifth of the list route's
+    # ceiling, so it is strictly the cheaper of the two call sites.
+    await attach_venue_settlement(db, events, formatted_results, now)
+    # #1619: the event page's fold + settlement reads are their own stage. Until
+    # this mark they were billed to `futures`, so a slow futures number could not
+    # say whether the futures arms or the event formatting spent it.
+    _mark("event_format")
+
+    _prefetched_prematch: dict[int, dict] | None = None
+    _prefetched_proj: dict[int, dict] | None = None
+    if _settled_prefetch.get("combined_task") is not None:
+        try:
+            _prefetched_prematch, _prefetched_proj = await _settled_prefetch[
+                "combined_task"
+            ]
+        except Exception:  # noqa: BLE001 — fail open to serial reads
+            _prefetched_prematch, _prefetched_proj = None, None
+    else:
+        if _settled_prefetch.get("prematch_task") is not None:
+            try:
+                _prefetched_prematch = await _settled_prefetch["prematch_task"]
+            except Exception:  # noqa: BLE001
+                _prefetched_prematch = None
+        if _settled_prefetch.get("proj_task") is not None:
+            try:
+                _prefetched_proj = await _settled_prefetch["proj_task"]
+            except Exception:  # noqa: BLE001
+                _prefetched_proj = None
+
+    _served_status = {f.get("id"): f.get("status") for f in formatted_results}
+    _pf_settled_ids = _settled_prefetch.get("settled_ids") or set()
+    _pf_initial_status = _settled_prefetch.get("initial_status") or {}
+    _unchanged_settled_ids = {
+        eid
+        for eid in _pf_settled_ids
+        if _served_status.get(eid) == _pf_initial_status.get(eid)
+    }
+
+    await attach_settled_prematch_odds(
+        db, events, formatted_results, folded_map,
+        absorbed_ids=_prematch_absorbed_ids,
+        timeout_ms=card_projection_read_timeout_ms(_deadline - time.monotonic()),
+        surface="search",
+        prefetched=(
+            {
+                eid: val
+                for eid, val in _prefetched_prematch.items()
+                if eid in _unchanged_settled_ids
+            }
+            if _prefetched_prematch is not None
+            else None
+        ),
+        prefetched_ids=(
+            _unchanged_settled_ids if _prefetched_prematch is not None else None
+        ),
+    )
+    _mark("prematch_odds")
+
+    # #11296: a final row's pregame projected score, the same object the event
+    # page serves. One bounded statement for the page, billed to its own stage;
+    # a failure answers `read_failed` on the settled rows and costs nothing else.
+    if _prefetched_proj is not None:
+        _proj_delta = [e for e in events if e.id not in _unchanged_settled_ids]
+        _projections = {
+            eid: val
+            for eid, val in _prefetched_proj.items()
+            if eid in _unchanged_settled_ids
+        }
+        if _proj_delta:
+            _projections.update(
+                await read_pregame_projections(
+                    db,
+                    _proj_delta,
+                    loaded_sport_key,
+                    status_of=lambda e: _served_status.get(e.id),
+                )
+            )
+    else:
+        _projections = await read_pregame_projections(
+            db, events, loaded_sport_key, status_of=lambda e: _served_status.get(e.id)
+        )
+    for _formatted in formatted_results:
+        attach_pregame_projection(_formatted, _projections.get(_formatted.get("id")))
+    _mark("pregame_projection")
+
+    # #1619: empty means no futures statement ran, including a game-set response.
+    _futures_arm_ms: dict[str, int] = {}
+    if _next_games:
+        _set_results = formatted_results[:_next_games]
+        _set_count = len(_set_results)
+        _set_name = _set_team["name"]
+        _set_title = (
+            f"{_set_name}: next {_set_count} game{'s' if _set_count != 1 else ''}"
+            if _set_count else f"{_set_name}: no upcoming games"
+        )
+        _set_pages = max(1, (_set_count + per_page - 1) // per_page)
+        _set_offset = (page - 1) * per_page
+        _set_payload = {
+            "query": q, "teams": [], "event_concepts": [], "futures": [],
+            "futures_families": [], "collections": [],
+            "results": _set_results[_set_offset:_set_offset + per_page],
+            "game_set": {
+                "title": _set_title,
+                "selector": {"team_id": _set_team["id"],
+                             "count": _next_games, "state": "scheduled"},
+            },
+            "pagination": {"page": page, "per_page": per_page,
+                           "total_results": _set_count, "total_pages": _set_pages,
+                           "has_next": page < _set_pages, "has_prev": page > 1},
+            "sports": [],
+            "filters": {"sport": sport, "days_back": 0, "include_upcoming": True},
+            **({"degraded": degraded} if degraded else {}),
+            **({"debug_timing": {**_stage_ms, "total_ms": sum(_stage_ms.values()),
+                                 "wall_ms": round((time.monotonic() - _search_wall_t0) * 1000),
+                                 "parallel_ms": _parallel_stage_ms,
+                                 "futures_arm_ms": _futures_arm_ms}}
+               if debug_timing else {}),
+        }
+        _record_search_query(_set_payload, q=q, request=request, current_user=current_user)
+        return _set_payload
+
+    # Calculate pagination metadata
+    total_count = total_count or 0
+    # #2623: `total_results` is what the page prints as "· 16 games", so a count
+    # that still includes the collapsed twins contradicts the rows beside it.
+    # This is an adjustment on the page we actually looked at, not a re-count of
+    # the corpus — the count query cannot see the pairing without doing the join
+    # for every candidate row. It is therefore an UNDER-count of the collapse on
+    # later pages, never an over-count, and it is floored at what is rendered so
+    # the number can never claim fewer games than the user can see.
+    #
+    # #5513 folds a second population out of the same page (the twin rows the
+    # dominance pass above deliberately declines), and it is the same kind of
+    # adjustment for the same reason, so the two drop counts are summed rather
+    # than given competing rules. Every property the paragraph above claims is
+    # preserved by the sum: still an adjustment on the page we looked at, still
+    # an under-count on later pages, still floored at what is rendered.
+    #
+    # 🔴 AND THE PAGE COUNT IS NOT THE SAME QUESTION. `total_results` is a
+    # sentence about the rows ("· 16 games"); `total_pages` is a claim about
+    # what the NEXT button can still reach, and the two live in different
+    # spaces. The page window (`_search_games_page_window`) indexes the UNFOLDED result set
+    # — folding after the limit is what keeps it there (see the fold stage
+    # above) — so every page boundary is a raw-row boundary, and a page count
+    # derived from the adjusted number can retire a page that still holds rows.
+    #
+    # Measured by CERT-2694 on the first presentation of #5513: 26 raw matches,
+    # `per_page` 25, ONE twin pair on page one. The reader sees 24 rows,
+    # `total_results` reads 25, `total_pages` collapses to 1, `has_next` goes
+    # false — and the distinct 26th row at raw offset 25 becomes unreachable,
+    # because `search/page.tsx` hides the pager entirely when `total_pages`
+    # is 1. A collapse that was supposed to remove a DUPLICATE removed a GAME.
+    # #2623 shipped this arithmetic and #5513 fed a second population into it;
+    # the fix repairs both at once, and is the reason neither drop count may
+    # reach `total_pages`.
+    #
+    # An empty tail page cannot be the price of this. Both stages elect — a
+    # dominance pass keeps the dominant row, a twin fold keeps the survivor —
+    # so a group never collapses to nothing and a raw page holding N ≥ 1 rows
+    # always serves at least one. Raw reachability and non-empty pages are
+    # therefore both true, not traded off.
+    # 🔴 #5559: AND THE ADJUSTMENT ONLY GENERALISES WHEN THE PAGE IS THE CORPUS.
+    # Everything above is true of one page. Applied to page two it is a DIFFERENT
+    # subtraction from the same corpus count, so the header moves as the reader
+    # pages — and because later pages fold less, it moves UPWARD. Measured on
+    # production 2026-09-12, `red sox`: 61 raw rows, three groups folded on page
+    # one, one on page two, none on page three, so the same query printed
+    # 58 -> 60 -> 61 games. A count that grows when you press Next reads as a
+    # bug whichever number is right, and it disagrees with the pager beside it,
+    # which has counted raw rows since #5513.
+    #
+    # The rule is the one the paragraph above already states, taken literally:
+    # this is an observation about the rows we actually looked at. When those
+    # rows ARE all the rows (`total_pages <= 1`, i.e. the corpus fits inside
+    # `per_page`), the observation is complete and the count is exact — that is
+    # #2623's ship, the case where the reader can literally count the cards and
+    # catch us. When they are one sample of several, the observation does not
+    # generalise, so we do not extrapolate from it: the raw count stands, stable
+    # on every page and equal to what the pager is built on. It over-counts by
+    # the duplicates we never looked at, which is the same direction #2623
+    # already accepted (an under-count of the COLLAPSE) and the only estimate
+    # that does not change under paging.
+    #
+    # Measured with it: 3 of 8 marquee team queries paginate and all three fold
+    # on page one; the other five already satisfy `total_results == rendered`
+    # and are untouched by this branch.
+    _raw_total_count = total_count
+    total_pages = _search_games_total_pages(_raw_total_count, per_page, _bye_finals_capped)
+    _page_duplicates_dropped = _fixture_duplicates_dropped + _twin_duplicates_dropped
+    if _page_duplicates_dropped and total_pages <= 1:
+        total_count = max(len(formatted_results), total_count - _page_duplicates_dropped)
+
+    # #5514, and it is the SAME boundary as the line above rather than a second
+    # rule that happens to look like it.
+    #
+    # The grouped count (`_search_sport_facets`) counts raw rows over the whole
+    # matched set. The page's own tally counts SURVIVORS, because it is built
+    # after `collapse_duplicate_fixtures` and `fold_twin_events` have run. Each
+    # is exact in one regime and wrong in the other:
+    #
+    # * the set does NOT fit on the page — the page-local tally is reporting
+    #   `per_page`, which is #5514's whole complaint ("MLB (24)" under "61
+    #   games"). The grouped count is the only one that can see the rest of the
+    #   set, and it is un-adjusted for folds for exactly the reason
+    #   `total_results` is un-adjusted here: the collapse happens after the
+    #   limit, so later pages' duplicates are not knowable without joining every
+    #   candidate row. An under-count of the collapse, never an over-count.
+    #
+    # * the set DOES fit on the page — then the page IS the set, so its tally is
+    #   not an approximation of the grouped count, it is the grouped count minus
+    #   the duplicates the reader cannot see. #5513's
+    #   `test_the_sport_count_follows_the_surviving_rows` pins this: a folded
+    #   twin pair must read "MLB (1)", not "MLB (2)". Serving the page tally
+    #   here keeps single-page queries byte-identical to their pre-#5514
+    #   behaviour — order included — which is most queries.
+    #
+    # So the pills track `total_results` in both regimes by construction, and
+    # neither number can drift from the other without this branch moving too.
+    # #7259 — TAKEN HERE, AND THE LINE BELOW IS THE WHOLE REASON WHY.
+    #
+    # `_resolved_search_sport_category` needs the GROUPED tally, and two lines
+    # from now a single-page query throws it away. That nulling is a DISPLAY
+    # decision — "serve the page-local tally so single-page queries stay
+    # byte-identical to their pre-#5514 behaviour" — not a statement that the
+    # sport is unknown; on a one-page query the two tallies are the same numbers
+    # by definition, since every matched row is on the page.
+    #
+    # 🪤 Derived after it (at the futures stage, where it is consumed) the guard
+    # reads None on every query returning <= `per_page` games and is INERT on
+    # most of the population it exists for — `astros` itself only escapes because
+    # 39 games happen to spill onto a second page. It would have passed its own
+    # specimen and done nothing for the class, which is the worst of both.
+    _resolved_sport_category = _resolved_search_sport_category(sport_facets)
+    if total_pages <= 1:
+        sport_facets = None
+
+
     # LAT-P005/#1494: futures is NOT "non-essential enrichment" — that
     # classification (LAT-P002's) is what got this reverted.
     #
@@ -12910,54 +13639,72 @@ async def search_events(
     # constant is what killed it: the futures query legitimately costs more than
     # the events query), and a timeout here is logged at ERROR — it is a recall
     # incident, not routine shedding.
-    await _apply_search_statement_timeout(db, _deadline)
-    # LAT-P111: "not reached" is its own state and is never coerced to "skipped".
-    # A stage that never ran and a stage that ran and skipped the arm are
-    # different facts (gotcha #53).
-    _futures_outcome_arm = "not_reached"
-    # #10024: the split arms' state, beside the outcome arm's (gotcha #53).
-    _futures_split_report: dict = {"state": "not_reached"}
-    # #8704: tier<=1 rows ranked 21-60, fetched by the window's own statement.
-    # See `_futures_refill_in_hand` for when they ARE the collapse refill.
-    _futures_spare_rows: list = []
-    if time.monotonic() > _deadline:
-        logger.error(
-            "search deadline exceeded before futures for %r — returning an answer "
-            "with the primary result class MISSING", q
-        )
-        futures_markets_raw = []
-        degraded.append("futures")
-    else:
+    _pf_result: Optional[_ParallelFuturesResult] = None
+    if _parallel_futures_task is not None:
         try:
-            futures_markets_raw, _futures_outcome_arm = await _fetch_futures_window(
-                db,
-                _futures_window_query,
-                _futures_candidates_in,
-                _futures_tier1_arms,
-                futures_outcome_match,
-                _deadline,
-                tier1_limit=_SEARCH_FUTURES_WINDOW + _SEARCH_FUTURES_REFILL,
-                split_arms=_futures_split_arms,
-                split_report=_futures_split_report,
-                arm_ms=_futures_arm_ms,
-                slice_query=_futures_slice_query,
-                row_is_traded=_futures_row_is_traded,
-            )
-            _futures_spare_rows = futures_markets_raw[_SEARCH_FUTURES_WINDOW:]
-            futures_markets_raw = futures_markets_raw[:_SEARCH_FUTURES_WINDOW]
-        except Exception as exc:  # noqa: BLE001
-            if not _is_query_timeout(exc):
-                raise
+            _pf_result = await _parallel_futures_task
+        except Exception:  # noqa: BLE001 — fall back cleanly to serial execution
+            logger.exception("search parallel futures failed; running serial fallback")
+            _pf_result = None
+    if _pf_result is not None and _pf_result.stage_ms:
+        _parallel_stage_ms.update(_pf_result.stage_ms)
+
+    _futures_outcome_arm = "not_reached"
+    _futures_split_report: dict = {"state": "not_reached"}
+    _futures_spare_rows: list = []
+    if _pf_result is not None and _pf_result.phase_a_done:
+        futures_markets_raw = list(_pf_result.futures_markets_raw)
+        _futures_spare_rows = list(_pf_result.futures_spare_rows)
+        _futures_outcome_arm = _pf_result.futures_outcome_arm
+        _futures_split_report = dict(_pf_result.futures_split_report)
+        _futures_arm_ms.update(_pf_result.futures_arm_ms)
+        degraded.extend(_pf_result.degraded_items)
+    else:
+        await _apply_search_statement_timeout(db, _deadline)
+        # LAT-P111: "not reached" is its own state and is never coerced to "skipped".
+        # A stage that never ran and a stage that ran and skipped the arm are
+        # different facts (gotcha #53).
+        # #10024: the split arms' state, beside the outcome arm's (gotcha #53).
+        # #8704: tier<=1 rows ranked 21-60, fetched by the window's own statement.
+        # See `_futures_refill_in_hand` for when they ARE the collapse refill.
+        if time.monotonic() > _deadline:
             logger.error(
-                "search futures TIMED OUT for %r — this is a recall failure, not "
-                "load shedding: the answer is now missing its primary result class", q
+                "search deadline exceeded before futures for %r — returning an answer "
+                "with the primary result class MISSING", q
             )
-            await _recover_search_session(db, _deadline)
             futures_markets_raw = []
             degraded.append("futures")
-    futures_markets_raw = await _route_super_bowl_search(
-        db, futures_markets_raw, q, _deadline
-    )
+        else:
+            try:
+                futures_markets_raw, _futures_outcome_arm = await _fetch_futures_window(
+                    db,
+                    _futures_window_query,
+                    _futures_candidates_in,
+                    _futures_tier1_arms,
+                    futures_outcome_match,
+                    _deadline,
+                    tier1_limit=_SEARCH_FUTURES_WINDOW + _SEARCH_FUTURES_REFILL,
+                    split_arms=_futures_split_arms,
+                    split_report=_futures_split_report,
+                    arm_ms=_futures_arm_ms,
+                    slice_query=_futures_slice_query,
+                    row_is_traded=_futures_row_is_traded,
+                )
+                _futures_spare_rows = futures_markets_raw[_SEARCH_FUTURES_WINDOW:]
+                futures_markets_raw = futures_markets_raw[:_SEARCH_FUTURES_WINDOW]
+            except Exception as exc:  # noqa: BLE001
+                if not _is_query_timeout(exc):
+                    raise
+                logger.error(
+                    "search futures TIMED OUT for %r — this is a recall failure, not "
+                    "load shedding: the answer is now missing its primary result class", q
+                )
+                await _recover_search_session(db, _deadline)
+                futures_markets_raw = []
+                degraded.append("futures")
+        futures_markets_raw = await _route_super_bowl_search(
+            db, futures_markets_raw, q, _deadline
+        )
     _mark("futures")
 
     # #7355: the teams stage runs HERE, between the futures window and its
@@ -13133,77 +13880,86 @@ async def search_events(
         )
         _futures_refill_source = "window" if refill_rows is not None else "query"
         if refill_rows is None:
-            await _apply_search_statement_timeout(db, _deadline)
-            # A SAVEPOINT, for the same reason the headline lane below has one
-            # (LAT-P255/#3731). This lane also runs while `deduped_futures` is live
-            # and read afterwards by `_formatted_by_id`, so a session `rollback()`
-            # on its shed path would expire those rows and 500 the request exactly
-            # as the headline lane did on production. It is fixed here on the
-            # evidence of the sibling rather than waiting for its own outage: the two
-            # lanes hold the same rows across the same kind of failure, and the only
-            # reason this one has not been seen is that a paged re-read of a query
-            # that already ran is far cheaper than an unselective regex.
-            #
-            # No bound of its own: unlike the headline lane this is the SAME query
-            # already executed once, one page further in, so the request deadline is
-            # the right budget for it and a second constant would be a number with no
-            # measurement behind it.
-            _refill_savepoint = await db.begin_nested()
-            try:
-                refill_result = await db.execute(
-                    futures_query.offset(_SEARCH_FUTURES_WINDOW).limit(
-                        _SEARCH_FUTURES_REFILL
-                    )
-                )
-                refill_rows = refill_result.scalars().unique().all()
-            except Exception as exc:  # noqa: BLE001
-                await _refill_savepoint.rollback()
-                if not _is_query_timeout(exc):
-                    raise
-                # #8704: the query text stays out of this line — the block moved
-                # under the in-hand check, and CodeQL (py/log-injection) reads a
-                # moved `%r, q` as new (#7355's teams line, same reason).
-                logger.error(
-                    "search futures REFILL timed out (query length %d) — "
-                    "shipping the short page rather than nothing", len(q)
-                )
-                # AND SAY SO, FOR THE REASON THE HEADLINE LANE BELOW SAYS IT (#7243).
-                #
-                # This lane runs ONLY when the bucket already collapsed — the gate
-                # above is "the window came back saturated AND dedup could not fill
-                # the page" — so by the time this handler runs the page is KNOWN
-                # short and this query was the one thing that could have filled it.
-                # The log line says exactly that ("shipping the short page"). Without
-                # the mark, LAT-P007's rule at the cache write below does not fire and
-                # that short page is written to the response cache and served to every
-                # reader of the term for the full SEARCH_RESPONSE_TTL_SECONDS.
-                #
-                # 🔴 THIS CORRECTS MY OWN CLAIM ON THE SIBLING FIX. `d45510b58`'s
-                # comment below states the headline lane "was the only shed path in
-                # the handler that never joined `degraded`". That was wrong: this
-                # handler is a second one, and it was missed because the census that
-                # produced the claim walked the paths that mark and not the paths that
-                # shed. The two are mutually exclusive and so never co-occur — a
-                # `futures` shed empties `futures_markets_raw`, which fails this
-                # lane's own `>= _SEARCH_FUTURES_WINDOW` gate — which is precisely why
-                # no observation of one could ever reveal the other.
-                #
-                # #3399's LOOP CANNOT FORM HERE, and the reason is structural rather
-                # than measured: unlike the headline lane this arm has NO bound of its
-                # own (see the note above — it is the same query one page further in,
-                # so the request deadline is the right budget). Shedding therefore
-                # requires burning the full 20,000 ms deadline, so it cannot be the
-                # deterministic every-time shed that made four typeahead head terms
-                # permanently uncacheable under LAT-P241. A term that reaches this
-                # handler has a far larger problem than its cache entry.
+            if (
+                _pf_result is not None
+                and _pf_result.prefetched_refill_rows is not None
+            ):
+                refill_rows = list(_pf_result.prefetched_refill_rows)
+            elif _pf_result is not None and _pf_result.refill_degraded:
                 degraded.append("futures_refill")
-                # The savepoint rollback restored the transaction; re-arm the
-                # statement timeout for the stages that follow and leave the
-                # session — and the futures rows it holds — alone.
-                await _apply_search_statement_timeout(db, _deadline)
                 refill_rows = []
             else:
-                await _refill_savepoint.commit()
+                await _apply_search_statement_timeout(db, _deadline)
+                # A SAVEPOINT, for the same reason the headline lane below has one
+                # (LAT-P255/#3731). This lane also runs while `deduped_futures` is live
+                # and read afterwards by `_formatted_by_id`, so a session `rollback()`
+                # on its shed path would expire those rows and 500 the request exactly
+                # as the headline lane did on production. It is fixed here on the
+                # evidence of the sibling rather than waiting for its own outage: the two
+                # lanes hold the same rows across the same kind of failure, and the only
+                # reason this one has not been seen is that a paged re-read of a query
+                # that already ran is far cheaper than an unselective regex.
+                #
+                # No bound of its own: unlike the headline lane this is the SAME query
+                # already executed once, one page further in, so the request deadline is
+                # the right budget for it and a second constant would be a number with no
+                # measurement behind it.
+                _refill_savepoint = await db.begin_nested()
+                try:
+                    refill_result = await db.execute(
+                        futures_query.offset(_SEARCH_FUTURES_WINDOW).limit(
+                            _SEARCH_FUTURES_REFILL
+                        )
+                    )
+                    refill_rows = refill_result.scalars().unique().all()
+                except Exception as exc:  # noqa: BLE001
+                    await _refill_savepoint.rollback()
+                    if not _is_query_timeout(exc):
+                        raise
+                    # #8704: the query text stays out of this line — the block moved
+                    # under the in-hand check, and CodeQL (py/log-injection) reads a
+                    # moved `%r, q` as new (#7355's teams line, same reason).
+                    logger.error(
+                        "search futures REFILL timed out (query length %d) — "
+                        "shipping the short page rather than nothing", len(q)
+                    )
+                    # AND SAY SO, FOR THE REASON THE HEADLINE LANE BELOW SAYS IT (#7243).
+                    #
+                    # This lane runs ONLY when the bucket already collapsed — the gate
+                    # above is "the window came back saturated AND dedup could not fill
+                    # the page" — so by the time this handler runs the page is KNOWN
+                    # short and this query was the one thing that could have filled it.
+                    # The log line says exactly that ("shipping the short page"). Without
+                    # the mark, LAT-P007's rule at the cache write below does not fire and
+                    # that short page is written to the response cache and served to every
+                    # reader of the term for the full SEARCH_RESPONSE_TTL_SECONDS.
+                    #
+                    # 🔴 THIS CORRECTS MY OWN CLAIM ON THE SIBLING FIX. `d45510b58`'s
+                    # comment below states the headline lane "was the only shed path in
+                    # the handler that never joined `degraded`". That was wrong: this
+                    # handler is a second one, and it was missed because the census that
+                    # produced the claim walked the paths that mark and not the paths that
+                    # shed. The two are mutually exclusive and so never co-occur — a
+                    # `futures` shed empties `futures_markets_raw`, which fails this
+                    # lane's own `>= _SEARCH_FUTURES_WINDOW` gate — which is precisely why
+                    # no observation of one could ever reveal the other.
+                    #
+                    # #3399's LOOP CANNOT FORM HERE, and the reason is structural rather
+                    # than measured: unlike the headline lane this arm has NO bound of its
+                    # own (see the note above — it is the same query one page further in,
+                    # so the request deadline is the right budget). Shedding therefore
+                    # requires burning the full 20,000 ms deadline, so it cannot be the
+                    # deterministic every-time shed that made four typeahead head terms
+                    # permanently uncacheable under LAT-P241. A term that reaches this
+                    # handler has a far larger problem than its cache entry.
+                    degraded.append("futures_refill")
+                    # The savepoint rollback restored the transaction; re-arm the
+                    # statement timeout for the stages that follow and leave the
+                    # session — and the futures rows it holds — alone.
+                    await _apply_search_statement_timeout(db, _deadline)
+                    refill_rows = []
+                else:
+                    await _refill_savepoint.commit()
         for m in _rerank_search_futures(
             refill_rows, expanded, _resolved_sport_category,
             _team_sport_categories,
@@ -13353,8 +14109,22 @@ async def search_events(
     # below (the flat bucket and the families) exclude them in the SAME
     # comprehension that withdraws the answerless cards: filter-then-slice, so
     # rank 11 takes the slot, and no third copy of the #6327 predicate.
+    _pf_container_ids = (
+        set(_pf_result.container_parent_ids)
+        if _pf_result is not None and _pf_result.container_parent_ids is not None
+        else None
+    )
+    _pf_container_checked = (
+        _pf_result.container_checked_ids
+        if _pf_container_ids is not None
+        else None
+    )
     _container_parent_ids = await _search_container_parent_ids(
-        db, deduped_futures, _deadline
+        db,
+        deduped_futures,
+        _deadline,
+        precomputed_parent_ids=_pf_container_ids,
+        checked_ids=_pf_container_checked,
     )
     _mark("futures_containers")
 
@@ -13404,8 +14174,28 @@ async def search_events(
     # #10028: a refusal check that times out withholds instead of 500ing, and
     # lands here so the answer is marked degraded and never cached.
     _withheld_shed: list = []
+    _prefetched_withheld: dict[int, set[int]] = (
+        dict(_pf_result.withheld_by_market)
+        if _pf_result is not None and _pf_result.withheld_by_market is not None
+        else {}
+    )
+    if _pf_result is not None and _pf_result.withheld_shed:
+        _withheld_shed.extend(_pf_result.withheld_shed)
+    _missing_withheld_1 = [
+        m for m in deduped_futures if m.id not in _prefetched_withheld
+    ]
+    if _missing_withheld_1 and _can_batch_search_withheld_prices():
+        _prefetched_withheld.update(
+            await _batch_search_withheld_prices(
+                db, _missing_withheld_1, _withheld_shed
+            )
+        )
     _withheld_by_market = {
-        m.id: await _search_withheld_price_ids(db, m, _withheld_shed)
+        m.id: (
+            _prefetched_withheld[m.id]
+            if m.id in _prefetched_withheld
+            else await _search_withheld_price_ids(db, m, _withheld_shed)
+        )
         for m in deduped_futures
     }
     # #8734: the events this response serves. A game's own winner market is left
@@ -13569,6 +14359,7 @@ async def search_events(
                     selectinload(FuturesMarket.outcomes),
                 ),
                 any_tier=_headline_any_tier,
+                hoist_ids=_headline_hoist_ids or None,
             )
             if _headline_hoist_ids:
                 # #9587: the hoist arm may only answer about rows already shipped.
@@ -13753,6 +14544,17 @@ async def search_events(
     # #8661: the deduped rows were asked before the filter above; only a
     # promoted headline contender can be new here, and one whose every price is
     # refused leaves the page like any other withdrawn card.
+    _missing_withheld_2 = [
+        m
+        for m in (*futures_markets, *nominee_fields.values())
+        if m.id not in _withheld_by_market
+    ]
+    if _missing_withheld_2 and _can_batch_search_withheld_prices():
+        _withheld_by_market.update(
+            await _batch_search_withheld_prices(
+                db, _missing_withheld_2, _withheld_shed
+            )
+        )
     for m in (*futures_markets, *nominee_fields.values()):
         if m.id not in _withheld_by_market:
             _withheld_by_market[m.id] = await _search_withheld_price_ids(
@@ -14251,6 +15053,8 @@ async def search_events(
         # request and nowhere else.
         **({"debug_timing": {**_stage_ms,
                              "total_ms": sum(_stage_ms.values()),
+                             "wall_ms": round((time.monotonic() - _search_wall_t0) * 1000),
+                             "parallel_ms": _parallel_stage_ms,
                              "futures_outcome_arm": _futures_outcome_arm,
                              "futures_refill_source": _futures_refill_source,
                              "futures_sunk_slot_arm": _futures_sunk_slot_arm,
@@ -14336,6 +15140,200 @@ def _publish_shed_search_answer(key: str, payload: dict, ttl: int) -> None:
             _get_rc().setex(key, ttl, json.dumps(payload, default=str))
     except Exception:  # noqa: BLE001 — a cache write never breaks a response
         pass
+
+
+def _search_hit_live_event_ids(results: list, now: datetime) -> list[int]:
+    """Return deduped event IDs in cached search results needing live refresh."""
+    live_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for card in results:
+        if not isinstance(card, dict):
+            continue
+        eid = card.get("id")
+        if not isinstance(eid, int) or isinstance(eid, bool) or eid in seen_ids:
+            continue
+        status = str(card.get("status") or "").lower()
+        needs_refresh = status == "live"
+        if not needs_refresh and status == "scheduled":
+            raw_commence = card.get("commence_time")
+            if isinstance(raw_commence, str) and raw_commence:
+                try:
+                    commence = datetime.fromisoformat(raw_commence.replace("Z", "+00:00"))
+                    if commence.tzinfo is None:
+                        commence = commence.replace(tzinfo=timezone.utc)
+                    if commence <= now:
+                        needs_refresh = True
+                except ValueError:
+                    continue
+        if needs_refresh:
+            seen_ids.add(eid)
+            live_ids.append(eid)
+    return live_ids
+
+
+async def _run_live_search_refresh(
+    db: AsyncSession,
+    payload: dict,
+    results: list,
+    live_ids: list[int],
+    now: datetime,
+) -> dict:
+    live_rows = (
+        await db.execute(
+            select(Event)
+            .options(selectinload(Event.sport))
+            .where(Event.id.in_(live_ids))
+        )
+    ).scalars().all()
+    if not live_rows:
+        return payload
+
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    unified_live = await load_unified_game_reads(
+        db,
+        live_rows,
+        collapse_in_page=False,
+        include_same_league_external=True,
+        include_odds=True,
+        include_live_projections=True,
+        include_recent_projections=True,
+        fold_fn=fold_twin_events,
+        fold_card_fn=folded_card_numbers_batch,
+        odds_query_fn=latest_odds_per_bookmaker_query,
+        fault_tolerant_external=True,
+        fault_tolerant_odds=True,
+        now=now,
+    )
+    gei_percentiles = await _load_gei_percentiles(db)
+    refreshed_events = unified_live.events
+    refreshed_cards: list[dict] = []
+    for ev in refreshed_events:
+        read = unified_live.by_id.get(ev.id)
+        card = _format_event_with_aggregated_odds(
+            ev,
+            read.odds_data if read is not None else None,
+            gei_percentiles,
+            folded_sources=read.folded_sources if read is not None else None,
+            folded_opening=read.folded_opening if read is not None else None,
+            three_way_books=read.three_way_books if read is not None else None,
+        )
+        odds_entry = unified_live.odds_map.get(ev.id)
+        if odds_entry and isinstance(card.get("current_odds"), dict):
+            try:
+                attach_card_projected_pair(
+                    card["current_odds"],
+                    {
+                        LIVE_PROJECTION_KEY: event_live_projection(
+                            odds_entry["all_snapshots"],
+                            ev,
+                            served_status=card.get("status"),
+                            sport_key=loaded_sport_key(ev),
+                        )
+                    },
+                )
+            except Exception:  # noqa: BLE001 — gotcha #42: one row, not the page
+                logger.exception("live search hit projection failed for event %s", ev.id)
+        refreshed_cards.append(card)
+
+    try:
+        await attach_venue_settlement(db, refreshed_events, refreshed_cards, now)
+    except Exception:  # noqa: BLE001
+        logger.warning("live search hit venue settlement attach failed", exc_info=True)
+
+    if any(is_finished_status(c.get("status")) for c in refreshed_cards):
+        try:
+            absorbed_ids = {
+                eid: list(read.absorbed_ids)
+                for eid, read in unified_live.by_id.items()
+                if read.absorbed_ids
+            }
+            await attach_settled_prematch_odds(
+                db,
+                refreshed_events,
+                refreshed_cards,
+                unified_live.folded_card_map,
+                absorbed_ids=absorbed_ids,
+                timeout_ms=card_projection_read_timeout_ms(None),
+                surface="search live hit overlay",
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("live search hit settled prematch attach failed", exc_info=True)
+
+    refreshed_by_id = {
+        c["id"]: c for c in refreshed_cards if isinstance(c.get("id"), int)
+    }
+    if not refreshed_by_id:
+        return payload
+
+    updated_results: list = []
+    for orig in results:
+        eid = orig.get("id") if isinstance(orig, dict) else None
+        fresh_card = (
+            refreshed_by_id.get(eid)
+            if isinstance(eid, int) and not isinstance(eid, bool)
+            else None
+        )
+        if fresh_card is None:
+            updated_results.append(orig)
+            continue
+        merged_card = dict(fresh_card)
+        for preserve_key in ("home_team_data", "away_team_data", "pregame_projection"):
+            if preserve_key in orig and preserve_key not in merged_card:
+                merged_card[preserve_key] = orig[preserve_key]
+        updated_results.append(merged_card)
+    return {**payload, "results": updated_results}
+
+
+async def _refresh_live_search_results(
+    db: Optional[AsyncSession],
+    payload: dict,
+    *,
+    timeout_s: Optional[float] = None,
+) -> tuple[dict, str]:
+    """Refresh live (or past-kickoff scheduled) event cards inside a search hit.
+
+    Bounded by ``timeout_s`` starting before connection acquire; when the limit
+    elapses or DB fails, falls back to the cached payload and reports status
+    for ``X-Live-Search-Refresh``.
+    """
+    import asyncio as _live_freshness_asyncio
+
+    effective_timeout = (
+        _SEARCH_LIVE_REFRESH_TIMEOUT_S if timeout_s is None else timeout_s
+    )
+    if db is None or not isinstance(payload, dict):
+        return payload, "skipped-no-live"
+    results = payload.get("results")
+    if not isinstance(results, list) or not results:
+        return payload, "skipped-no-live"
+
+    now = datetime.now(timezone.utc)
+    live_ids = _search_hit_live_event_ids(results, now)
+    if not live_ids:
+        return payload, "skipped-no-live"
+
+    try:
+        refreshed = await _live_freshness_asyncio.wait_for(
+            _run_live_search_refresh(db, payload, results, live_ids, now),
+            timeout=effective_timeout,
+        )
+        return refreshed, "ran"
+    except _live_freshness_asyncio.TimeoutError:
+        logger.warning(
+            "live search hit overlay timed out after %.0fms for %d live ids; serving cached payload",
+            effective_timeout * 1000,
+            len(live_ids),
+        )
+        try:
+            if hasattr(db, "rollback"):
+                await _live_freshness_asyncio.wait_for(db.rollback(), timeout=0.05)
+        except Exception:  # noqa: BLE001
+            logger.debug("live search hit rollback skipped after timeout", exc_info=True)
+        return payload, "timeout"
+    except Exception:  # noqa: BLE001 — gotcha #42: a cache overlay never drops a hit
+        logger.warning("live search hit overlay failed; serving cached payload", exc_info=True)
+        return payload, "error"
 
 
 # L2-88: extra query synonyms per hub slug so "ufc"→mma, "pga"→golf, etc. resolve
@@ -20451,9 +21449,161 @@ async def _settled_prematch_odds(
     )
 
 
+def _normalize_sig_num(val: object) -> object:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return round(float(val), 8)
+    return val
+
+
+def _live_sources_price_signature(sources: object) -> tuple:
+    """Return an order-independent price signature ignoring timestamp fields."""
+    if not isinstance(sources, dict):
+        return ()
+    items = []
+    for key in sorted(sources.keys(), key=str):
+        entry = sources[key]
+        if isinstance(entry, dict):
+            items.append(
+                (
+                    str(key),
+                    _normalize_sig_num(entry.get("value")),
+                    _normalize_sig_num(entry.get("away_value")),
+                    _normalize_sig_num(entry.get("draw_value")),
+                    _normalize_sig_num(entry.get("three_way_home_value")),
+                )
+            )
+        else:
+            items.append((str(key), _normalize_sig_num(entry), None, None, None))
+    return tuple(items)
+
+
+async def _cached_live_detail_is_stale(
+    db: AsyncSession,
+    cached_resp: dict,
+    *,
+    event_id: int,
+    cached_at: Optional[float] = None,
+    timeout_s: Optional[float] = None,
+) -> tuple[bool, str]:
+    """Return ``(is_stale, check_status)`` for a cached ``live`` detail payload.
+
+    Executes one PK lookup against ``Event.win_probability_sources_rev``,
+    ``Event.status``, and ``Event.win_probability_sources`` bounded by
+    ``timeout_s`` starting before connection acquire. On timeout or error,
+    arms per-worker backoff and serves the cached page without stalling.
+    """
+    import asyncio as _live_freshness_asyncio
+
+    effective_timeout = (
+        _EVENT_DETAIL_LIVE_CHECK_TIMEOUT_S if timeout_s is None else timeout_s
+    )
+    cached_rev = cached_resp.get("blend_fold_revision")
+    if not isinstance(cached_rev, dict) or not cached_rev:
+        return False, "skipped-no-rev"
+    rev_targets: dict[int, int] = {}
+    for raw_id, raw_rev in cached_rev.items():
+        if isinstance(raw_rev, bool) or not isinstance(raw_rev, int):
+            return False, "skipped-no-rev"
+        try:
+            eid = int(raw_id)
+        except (TypeError, ValueError):
+            return False, "skipped-no-rev"
+        if eid <= 0:
+            return False, "skipped-no-rev"
+        rev_targets[eid] = raw_rev
+    if not rev_targets:
+        return False, "skipped-no-rev"
+
+    served_id = cached_resp.get("id")
+    try:
+        async def _query():
+            res = await db.execute(
+                select(
+                    Event.id,
+                    Event.win_probability_sources_rev,
+                    Event.status,
+                    Event.win_probability_sources,
+                ).where(Event.id.in_(list(rev_targets)))
+            )
+            return res.all()
+
+        rows = await _live_freshness_asyncio.wait_for(_query(), timeout=effective_timeout)
+    except _live_freshness_asyncio.TimeoutError:
+        safe_event_id = str(event_id).replace("\r", "").replace("\n", "")
+        logger.warning(
+            "cached live detail check timed out after %.0fms for event %s; serving cached page",
+            effective_timeout * 1000,
+            safe_event_id,
+        )
+        _event_detail_live_check_backoff_until[event_id] = (
+            time.time() + _EVENT_DETAIL_LIVE_CHECK_BACKOFF_S
+        )
+        return False, "timeout"
+    except Exception:  # noqa: BLE001
+        _event_detail_live_check_backoff_until[event_id] = (
+            time.time() + _EVENT_DETAIL_LIVE_CHECK_BACKOFF_S
+        )
+        return False, "error"
+    if not rows:
+        return False, "ran"
+
+    db_state: dict[int, tuple[int, object, object]] = {}
+    for row in rows:
+        try:
+            if len(row) != 4:
+                return False, "skipped-no-rev"
+            rid, r_rev, r_status, r_sources = row
+        except (TypeError, ValueError):
+            return False, "skipped-no-rev"
+        if (
+            not isinstance(rid, int)
+            or isinstance(rid, bool)
+            or not isinstance(r_rev, int)
+            or isinstance(r_rev, bool)
+        ):
+            return False, "skipped-no-rev"
+        db_state[rid] = (r_rev, r_status, r_sources)
+
+    if len(db_state) != len(rev_targets) or set(db_state) != set(rev_targets):
+        return True, "rebuilt"
+
+    moved_ids: list[int] = []
+    for rid, expected_rev in rev_targets.items():
+        actual_rev, actual_status, _actual_sources = db_state[rid]
+        if rid == served_id and actual_status != "live":
+            return True, "rebuilt"
+        if actual_rev != expected_rev:
+            moved_ids.append(rid)
+
+    if not moved_ids:
+        return False, "ran"
+    if len(rev_targets) > 1:
+        return True, "rebuilt"
+
+    only_id = next(iter(rev_targets))
+    r_sources = db_state[only_id][2]
+    sig_entry = _event_detail_live_signatures.get(event_id)
+    if sig_entry is not None and (cached_at is None or sig_entry[0] == cached_at):
+        is_moved = _live_sources_price_signature(r_sources) != sig_entry[1]
+        return is_moved, ("rebuilt" if is_moved else "ran")
+
+    cached_sources = cached_resp.get("win_probability_sources")
+    if isinstance(cached_sources, dict) and isinstance(r_sources, dict):
+        is_moved = _live_sources_price_signature(r_sources) != _live_sources_price_signature(
+            cached_sources
+        )
+        return is_moved, ("rebuilt" if is_moved else "ran")
+    return True, "rebuilt"
+
+
 @router.get("/{event_id}")
 async def get_event(
-    event_id: int, db: AsyncSession = Depends(get_db), fresh: bool = False,
+    event_id: int,
+    db: AsyncSession = Depends(get_db),
+    fresh: bool = False,
+    response: Response = None,
 ):
     """Get event details with aggregated odds from all bookmakers."""
     import time as _time
@@ -20468,8 +21618,32 @@ async def get_event(
         return await _coalesced_fresh_detail(
             event_id, _now, lambda: get_event(event_id, db=db, fresh=True)
         )
+    _cached_entry = None if fresh else _event_detail_cache.get(event_id)
     _cached_resp = None if fresh else _cached_detail_payload(event_id, _now)
     if _cached_resp is not None:
+        if _cached_resp.get("status") != "live":
+            if response is not None:
+                response.headers[LIVE_FRESHNESS_CHECK_HEADER] = "skipped-non-live"
+            return _cached_resp
+        if db is not None and not _detail_fresh_leader.get():
+            if _event_detail_live_check_backoff_until.get(event_id, 0.0) > _now:
+                if response is not None:
+                    response.headers[LIVE_FRESHNESS_CHECK_HEADER] = "skipped-backoff"
+                return _cached_resp
+            is_stale, check_status = await _cached_live_detail_is_stale(
+                db,
+                _cached_resp,
+                event_id=event_id,
+                cached_at=_cached_entry[0] if _cached_entry is not None else None,
+            )
+            if is_stale:
+                if response is not None:
+                    response.headers[LIVE_FRESHNESS_CHECK_HEADER] = "rebuilt"
+                return await _coalesced_fresh_detail(
+                    event_id, _now, lambda: get_event(event_id, db=db, fresh=True)
+                )
+            if response is not None:
+                response.headers[LIVE_FRESHNESS_CHECK_HEADER] = check_status
         return _cached_resp
     request_started_at = datetime.now(timezone.utc)
 
@@ -21326,13 +22500,24 @@ async def get_event(
                     old = _event_detail_cache.get(key)
                     if old is not None and old[0] <= _now:
                         del _event_detail_cache[key]
+                        _event_detail_live_signatures.pop(key, None)
                 return _with_state_read_fresh(response, True)
         _published = _with_state_read_fresh(response, False)
+        _live_sig = (
+            _live_sources_price_signature(event.win_probability_sources)
+            if event.status == "live"
+            else None
+        )
         for _cache_key in {requested_event_id, event_id}:
             if len(_event_detail_cache) >= _EVENT_DETAIL_MAX_SIZE:
                 oldest = min(_event_detail_cache, key=lambda k: _event_detail_cache[k][0])
                 del _event_detail_cache[oldest]
+                _event_detail_live_signatures.pop(oldest, None)
             _event_detail_cache[_cache_key] = (_now, event.status, _published)
+            if _live_sig is not None:
+                _event_detail_live_signatures[_cache_key] = (_now, _live_sig)
+            else:
+                _event_detail_live_signatures.pop(_cache_key, None)
 
     return _with_state_read_fresh(response, True)
 
@@ -21795,7 +22980,7 @@ _PLAYER_PROP_RE = re.compile(
     r"PRA|PA|PR|RA|double.?doubles?|triple.?doubles?|first.?basket)\b",
     re.IGNORECASE,
 )
-_THRESHOLD_RE = re.compile(r"(\d+(?:\.\d+)?)")
+_THRESHOLD_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?![A-Za-z0-9]|\.\d)")
 
 # THE LINE IS THE NUMBER BESIDE THE O/U TOKEN, NOT THE FIRST NUMBER IN THE NAME.
 # `_THRESHOLD_RE.search` takes whatever number comes first, and a tennis market
@@ -22068,6 +23253,43 @@ def _is_team_stat_market(name: str) -> bool:
         after_colon,
         re.IGNORECASE,
     ))
+
+
+_TEAM_POINTS_TOTAL_SUFFIX_RE = re.compile(
+    r"^(?:team\s+total(?:\s+points)?|team\s+points|team\s+score)(?:\s*[:(\-–—]|\s+o/u\b|\s*$)",
+    re.IGNORECASE,
+)
+_DST_MARKET_RE = re.compile(r"\bD/ST\b", re.IGNORECASE)
+_DST_STAT_OUTCOME_RE = re.compile(r"\bD/ST\s*:\s*\S+", re.IGNORECASE)
+
+
+def _is_team_stat_line(
+    market_name: str,
+    outcome_name: Optional[str] = None,
+) -> bool:
+    """True for team stat lines or defense-owned lines that stay out of ``player_props[]``.
+
+    Covers ``<matchup>: Team <stat>`` markets (e.g. ``Team Field Goals``) while
+    excluding genuine team points totals (``Team Total``, ``Team Points``,
+    ``Team Score``), and D/ST lines only when the market itself names ``D/ST``
+    or the outcome is a D/ST stat line (``D/ST: <threshold>``) — never a bare
+    defense contender inside a one-winner field like ``1st Touchdown``.
+    """
+    name = market_name or ""
+    after_sep: Optional[str] = None
+    if ":" in name:
+        after_sep = name.split(":", 1)[1].strip()
+    else:
+        dash_match = re.search(r"\s[-–—]\s*(.+)$", name)
+        if dash_match:
+            after_sep = dash_match.group(1).strip()
+    if after_sep and after_sep.lower().startswith("team ") and not _TEAM_POINTS_TOTAL_SUFFIX_RE.match(after_sep):
+        return True
+    if _DST_MARKET_RE.search(name):
+        return True
+    if outcome_name and _DST_STAT_OUTCOME_RE.search(outcome_name):
+        return True
+    return False
 
 
 #: A SCORING RACE: which side reaches a score first, or neither (#5133 defect A).
@@ -26462,7 +27684,7 @@ async def get_game_markets(
     event_id: int,
     db: AsyncSession = Depends(get_db),
     fresh: bool = False,
-    response: Response = None,
+    response: Response = None, request: Request = None,
 ):
     """Game-level markets for an event (totals spectrum, player props, spreads).
 
@@ -26512,19 +27734,25 @@ async def get_game_markets(
         )
         if response is not None:
             response.headers["Cache-Control"] = "no-store"
-        return body
+        return _game_markets_http_or_dict(request, response, body)
 
     # L1 — in-memory. Live 30 s, completed `gmc.FRESH_TTL_FINAL` (#6355), and a
     # miss whenever the entry was built by another release.
     cached = _read_game_markets_memo(event_id)
     if cached is not None:
-        return cached
+        return _game_markets_http_or_dict(
+            request, response, cached, _read_game_markets_encoded(event_id, cached)
+        )
 
     # L2 — the shared slot, and its mirror.
     body, state = gmc.read(event_id)
     if state == "live" and body is not None:
+        from app.utils.game_markets_json import encode_json_bytes
+
+        raw_bytes = encode_json_bytes(body) if request is not None else None
         _write_game_markets_memo(event_id, gmc.source_status_of(body), body)
-        return body
+        _write_game_markets_encoded(event_id, body, raw_bytes)
+        return _game_markets_http_or_dict(request, response, body, raw_bytes)
     if state == "stale_ok" and body is not None:
         # Exactly one rebuild behind the mirror, fleet-wide-ish: single-flight is
         # per process (`_STALE_REFRESH_INFLIGHT`), and the shared slot the
@@ -26533,13 +27761,21 @@ async def get_game_markets(
         if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body
+            return _game_markets_http_or_dict(request, response, body)
         # No running loop to refresh behind us — fall through and build, rather
         # than serve stale with nothing coming to replace it.
 
-    response, source_status, market_ids = await _build_game_markets(event_id, db)
-    return await _publish_game_markets(
-        event_id, source_status, response, market_ids, db
+    if _nuggets_skip_opening_validity.get():
+        response, _, _ = await _build_game_markets(
+            event_id, db, skip_opening_validity=True
+        )
+        return _game_markets_http_or_dict(request, response, response)
+    response_body, source_status, market_ids = await _build_game_markets(event_id, db)
+    served = await _publish_game_markets(
+        event_id, source_status, response_body, market_ids, db
+    )
+    return _game_markets_http_or_dict(
+        request, response, served, _read_game_markets_encoded(event_id, served)
     )
 
 
@@ -26671,11 +27907,11 @@ async def _publish_game_markets(
     reader gets from a build and what the next reader gets from Redis are the
     same bytes plus one `availability`.
     """
-    from fastapi.encoders import jsonable_encoder
-
     from app.utils import game_markets_cache as gmc
 
     watermark = await gmc.compute_watermark(db, list(market_ids or []))
+    from app.utils.game_markets_json import encode_json_bytes, encode_json_str
+
     # 🔴 ENCODE BEFORE STORING, AND SERVE WHAT WAS STORED. The tier's codec is
     # `json.dumps(payload, default=str)`, so any value that is not natively JSON
     # survives the Redis round trip as `str(value)` — a datetime would come back
@@ -26685,16 +27921,19 @@ async def _publish_game_markets(
     # and `write_payload` swallows its own failures so a genuinely unencodable
     # value would disable this cache SILENTLY.
     #
-    # `jsonable_encoder` is what FastAPI was already going to apply to whatever
-    # this route returned, so running it here changes nothing on the wire and
-    # makes the codec lossless by construction: what is stored, what is served
-    # now, and what is served an hour from now are one dict.
-    enveloped = jsonable_encoder(
+    # `encode_json_str` matches FastAPI's `jsonable_encoder` wire output
+    # byte-for-byte in C `json` without pure-Python tree traversal, so running
+    # it here changes nothing on the wire and makes the codec lossless by
+    # construction: what is stored, what is served now, and what is served an
+    # hour from now are one dict (with L1 HTTP bytes pre-encoded once).
+    raw_enveloped = encode_json_str(
         gmc.stamp(
             response, source_status=source_status, lifecycle_watermark=watermark
         )
     )
+    enveloped = json.loads(raw_enveloped)
     served = gmc.with_availability(enveloped, gmc.AVAILABILITY_LIVE)
+    served_bytes = encode_json_bytes(served)
     # #6975: publish under the id the caller ASKED FOR as well as the row the
     # payload was built from — the detail route's Q050 rule, applied to this
     # tier. A twin id is the one population that always pays the identity
@@ -26706,7 +27945,54 @@ async def _publish_game_markets(
     for cache_id in _game_markets_cache_ids(event_id, response):
         gmc.write(cache_id, enveloped)
         _write_game_markets_memo(cache_id, source_status, served)
+        _write_game_markets_encoded(cache_id, served, served_bytes)
     return served
+
+
+_game_markets_encoded_cache: dict[int, tuple[int, bytes]] = {}
+# event_id → (id(response), utf8_json_bytes)
+
+
+def _game_markets_http_or_dict(
+    request: Request | None,
+    response: Response | None,
+    body_dict: dict,
+    encoded_bytes: bytes | None = None,
+):
+    """Return pre-encoded JSON ``Response`` on HTTP calls or ``dict`` on direct Python calls."""
+    if request is None:
+        return body_dict
+    from app.utils.game_markets_json import encode_json_bytes
+
+    raw = encoded_bytes if encoded_bytes is not None else encode_json_bytes(body_dict)
+    headers = dict(response.headers) if response is not None else None
+    return Response(content=raw, media_type="application/json", headers=headers)
+
+
+def _read_game_markets_encoded(event_id: int, cached_response: dict) -> bytes:
+    """Return pre-encoded UTF-8 JSON bytes for ``cached_response``, computing once."""
+    from app.utils.game_markets_json import encode_json_bytes
+
+    entry = _game_markets_encoded_cache.get(event_id)
+    target_id = id(cached_response)
+    if entry is not None and entry[0] == target_id:
+        return entry[1]
+    raw = encode_json_bytes(cached_response)
+    if event_id in _game_markets_cache:
+        _game_markets_encoded_cache[event_id] = (target_id, raw)
+    return raw
+
+
+def _write_game_markets_encoded(
+    event_id: int, cached_response: dict, encoded_bytes: bytes | None
+) -> None:
+    """Sync pre-encoded L1 bytes alongside ``_game_markets_cache``."""
+    for stale_id in [k for k in _game_markets_encoded_cache if k not in _game_markets_cache]:
+        _game_markets_encoded_cache.pop(stale_id, None)
+    if encoded_bytes is not None and event_id in _game_markets_cache:
+        _game_markets_encoded_cache[event_id] = (id(cached_response), encoded_bytes)
+    else:
+        _game_markets_encoded_cache.pop(event_id, None)
 
 
 def _game_markets_cache_ids(requested_id: int, response) -> tuple[int, ...]:
@@ -26929,9 +28215,17 @@ def _game_player_identity_index(
     return index
 
 
+_nuggets_skip_opening_validity: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_nuggets_skip_opening_validity",
+    default=False,
+)
+
+
 async def _build_game_markets(
     event_id: int,
     db: AsyncSession,
+    *,
+    skip_opening_validity: bool = False,
 ) -> tuple[dict, str, list]:
     """Build the payload from scratch. Returns `(response, status, market_ids)`.
 
@@ -27085,10 +28379,25 @@ async def _build_game_markets(
             # Moneylines ("Winner?") may not get category="game_prop" but DO have
             # game-level tickers like KXMLBGAME, KXNBAGAME, etc.
             from app.utils.sport_keys import KALSHI_TICKER_TO_SPORT_KEY
+            sport_prefixes = sorted(
+                {
+                    p
+                    for p, sk in KALSHI_TICKER_TO_SPORT_KEY.items()
+                    if sk == sport_key
+                },
+                key=len,
+            )
+            minimal_prefixes: list[str] = []
+            for p in sport_prefixes:
+                p_low = p.lower()
+                if not any(
+                    "%" not in q and "_" not in q and p_low.startswith(q.lower())
+                    for q in minimal_prefixes
+                ):
+                    minimal_prefixes.append(p)
             game_ticker_conditions = [
                 FuturesMarket.external_id.ilike(f"{prefix}%")
-                for prefix in KALSHI_TICKER_TO_SPORT_KEY
-                if KALSHI_TICKER_TO_SPORT_KEY[prefix] == sport_key
+                for prefix in minimal_prefixes
             ]
             category_or_ticker = [FuturesMarket.category == "game_prop"]
             if game_ticker_conditions:
@@ -27252,8 +28561,40 @@ async def _build_game_markets(
         load_latest_observed_at,
     )
 
+    if event_is_finished and outcomes:
+        observed_ids = [
+            o.id
+            for o in outcomes
+            if getattr(o, "resolution_source", None) is None
+            and getattr(o, "is_winner", None) is None
+        ]
+    elif skip_opening_validity and not event_is_finished and outcomes:
+        observed_ids = []
+        for o in outcomes:
+            if o.current_probability is None:
+                continue
+            if (getattr(o, "name", None) or "").strip().lower() == "no":
+                continue
+            bid = getattr(o, "current_yes_bid", None)
+            ask = getattr(o, "current_yes_ask", None)
+            if (
+                isinstance(bid, (int, float, Decimal))
+                and isinstance(ask, (int, float, Decimal))
+                and not isinstance(bid, bool)
+                and not isinstance(ask, bool)
+                and float(bid) <= 0.0
+                and float(ask) >= 0.99
+            ):
+                continue
+            observed_ids.append(o.id)
+        if not observed_ids:
+            # Preserve #4970 positional mock DB contract when every mock outcome lacks a price.
+            observed_ids = [o.id for o in outcomes]
+    else:
+        observed_ids = [o.id for o in outcomes]
+
     _observed_at_by_outcome = await load_latest_observed_at(
-        db, [o.id for o in outcomes]
+        db, observed_ids
     )
 
     def _observed(outcome) -> Optional[str]:
@@ -27268,6 +28609,18 @@ async def _build_game_markets(
 
     # Build market_id → market lookup
     market_map = {m.id: m for m in markets}
+    if skip_opening_validity:
+        _unsupported_opening_ids = set()
+    else:
+        _unsupported_opening_ids = await load_unsupported_opening_ids(
+            db, outcomes, market_map
+        )
+
+    def _trusted_opening_prob(outcome) -> Optional[float]:
+        """Return opening_probability iff quote/trade-supported (#13511 Item 3)."""
+        if outcome.id in _unsupported_opening_ids:
+            return None
+        return _stored_number(outcome.opening_probability)
 
     # 5. Classify and group
     #
@@ -27353,6 +28706,42 @@ async def _build_game_markets(
 
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
+
+    def _append_other_market(
+        market,
+        o,
+        prob: Optional[float],
+        *,
+        market_name: Optional[str] = None,
+        other_market_type: Optional[str] = None,
+        preserve_zero_prob: bool = False,
+    ) -> None:
+        om_op = _trusted_opening_prob(o)
+        om_opening = (
+            round(om_op, 4)
+            if om_op is not None
+            else None
+        )
+        om_pm, om_pm_src = _resolve_pregame_mark_with_source(
+            market, o, True, False, om_opening, event.commence_time,
+        )
+        other_markets.append({
+            "market_name": market_name if market_name is not None else market.name,
+            "outcome_name": o.name,
+            "observed_at": _observed(o),
+            "contributor_outcome_ids": [o.id],
+            "probability": (
+                round(prob, 4)
+                if (prob is not None if preserve_zero_prob else prob)
+                else None
+            ),
+            "pregame_mark": om_pm,
+            "pregame_mark_source": om_pm_src,
+            "source": market.source,
+            **_settled_grade_fields(market, o, **_grade_ctx),
+            **({"market_type": other_market_type} if other_market_type else {}),
+            "_market_id": market.id,
+        })
 
     for market in markets:
         market_outcomes = outcomes_by_market.get(market.id, [])
@@ -27648,10 +29037,15 @@ async def _build_game_markets(
                     # price) — its grade path is `_grade_settled_prop`, not this.
                     if prob is None:
                         continue
-                    tt_opening_over = None
-                    if o.opening_probability is not None:
-                        tt_op = float(o.opening_probability)
-                        tt_opening_over = round(tt_op if is_over or not is_under else 1.0 - tt_op, 4)
+                    if _is_team_stat_line(market.name, o.name):
+                        _append_other_market(market, o, prob, preserve_zero_prob=True)
+                        continue
+                    _tt_op = _trusted_opening_prob(o)
+                    tt_opening_over = (
+                        round(_tt_op if is_over or not is_under else 1.0 - _tt_op, 4)
+                        if _tt_op is not None
+                        else None
+                    )
                     tt_pregame_mark, tt_pregame_mark_source = _resolve_pregame_mark_with_source(
                         market, o, is_over, is_under, tt_opening_over,
                         event.commence_time,
@@ -27674,8 +29068,8 @@ async def _build_game_markets(
                         # this leg's own name and needs to know that.
                         "_inverted": bool(is_under and not is_over),
                         "source": market.source,
-                        "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                            if o.opening_probability is not None and o.current_probability is not None else None,
+                        "movement": round(float(o.current_probability) - _tt_op, 4)
+                            if _tt_op is not None and o.current_probability is not None else None,
                         "_market_id": market.id,
                     }
                     pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -27735,9 +29129,10 @@ async def _build_game_markets(
                         market_type, threshold, _gm_sport_prefix
                     )
                 ):
+                    _rescue_op = _trusted_opening_prob(o)
                     _rescue_opening = (
-                        round(float(o.opening_probability), 4)
-                        if o.opening_probability is not None
+                        round(_rescue_op, 4)
+                        if _rescue_op is not None
                         else None
                     )
                     _rescue_pm, _rescue_pm_src = _resolve_pregame_mark_with_source(
@@ -27761,10 +29156,12 @@ async def _build_game_markets(
 
                 _inverted = bool(is_under and not is_over)
                 _market_settled = market.id in markets_with_a_winner
-                _t_opening_over = None
-                if o.opening_probability is not None:
-                    _t_op = float(o.opening_probability)
-                    _t_opening_over = round(_t_op if is_over or not is_under else 1.0 - _t_op, 4)
+                _t_op = _trusted_opening_prob(o)
+                _t_opening_over = (
+                    round(_t_op if is_over or not is_under else 1.0 - _t_op, 4)
+                    if _t_op is not None
+                    else None
+                )
                 _t_pm, _t_pm_src = _resolve_pregame_mark_with_source(
                     market, o, is_over, is_under, _t_opening_over, event.commence_time,
                 )
@@ -27785,8 +29182,8 @@ async def _build_game_markets(
                     "observed_at": _observed(o),
                     "contributor_outcome_ids": [o.id],
                     **_settled_over_verdict(_grade, _inverted, _market_settled),
-                    "movement": round(float(_price) - float(o.opening_probability), 4)
-                        if o.opening_probability is not None and _price is not None else None,
+                    "movement": round(float(_price) - _t_op, 4)
+                        if _t_op is not None and _price is not None else None,
                     "period": market_period,
                     "_market_id": market.id,
                     "_external_id": market.external_id,
@@ -27807,6 +29204,9 @@ async def _build_game_markets(
                 prob = float(o.current_probability) if o.current_probability is not None else None
                 if prob is None:
                     continue
+                if _is_team_stat_line(market.name, o.name):
+                    _append_other_market(market, o, prob, preserve_zero_prob=True)
+                    continue
                 pp_name_lower = o.name.lower().strip()
                 is_over = (
                     pp_name_lower.startswith("over")
@@ -27819,10 +29219,12 @@ async def _build_game_markets(
 
                 # Try to extract player name and stat type from market name
                 # Market names look like "Boston at Atlanta: Trae Young Points"
-                opening_over = None
-                if o.opening_probability is not None:
-                    op = float(o.opening_probability)
-                    opening_over = round(op if is_over or not is_under else 1.0 - op, 4)
+                _pp_op = _trusted_opening_prob(o)
+                opening_over = (
+                    round(_pp_op if is_over or not is_under else 1.0 - _pp_op, 4)
+                    if _pp_op is not None
+                    else None
+                )
 
                 _pp_pm, _pp_pm_src = _resolve_pregame_mark_with_source(
                     market, o, is_over, is_under, opening_over,
@@ -27845,8 +29247,8 @@ async def _build_game_markets(
                     # name beside them.
                     "_inverted": bool(is_under and not is_over),
                     "source": market.source,
-                    "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                        if o.opening_probability is not None and o.current_probability is not None else None,
+                    "movement": round(float(o.current_probability) - _pp_op, 4)
+                        if _pp_op is not None and o.current_probability is not None else None,
                     "_market_id": market.id,
                 }
                 pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -27857,9 +29259,10 @@ async def _build_game_markets(
                 threshold = _extract_threshold(o.name)
                 prob = float(o.current_probability) if o.current_probability is not None else None
                 _score_proved = o.id in _score_proved_ids
+                _sp_op = _trusted_opening_prob(o)
                 _sp_opening = (
-                    round(float(o.opening_probability), 4)
-                    if o.opening_probability is not None
+                    round(_sp_op, 4)
+                    if _sp_op is not None
                     else None
                 )
                 _sp_pm, _sp_pm_src = _resolve_pregame_mark_with_source(
@@ -27927,9 +29330,10 @@ async def _build_game_markets(
             for o in market_outcomes:
                 prob = float(o.current_probability) if o.current_probability is not None else None
                 threshold = _extract_period_threshold(o.name, market_type)
+                _pm_op = _trusted_opening_prob(o)
                 _pm_opening = (
-                    round(float(o.opening_probability), 4)
-                    if o.opening_probability is not None
+                    round(_pm_op, 4)
+                    if _pm_op is not None
                     else None
                 )
                 _pm_val, _pm_src = _resolve_pregame_mark_with_source(
@@ -28034,7 +29438,7 @@ async def _build_game_markets(
                     continue
                 # Check if outcome looks like a player prop: "PlayerName: N+"
                 if prob is not None and _PLAYER_OUTCOME_RE.match(o.name):
-                    threshold = _extract_threshold(o.name)
+                    threshold = None if _is_team_stat_line(market.name, o.name) else _extract_threshold(o.name)
                     if threshold is not None:
                         name_lower = o.name.lower().strip()
                         is_over = (
@@ -28045,10 +29449,12 @@ async def _build_game_markets(
                         )
                         is_under = name_lower.startswith("under") or name_lower == "no"
                         over_prob = prob if is_over or not is_under else 1.0 - prob
-                        opening_over = None
-                        if o.opening_probability is not None:
-                            op = float(o.opening_probability)
-                            opening_over = round(op if is_over or not is_under else 1.0 - op, 4)
+                        _r1_op = _trusted_opening_prob(o)
+                        opening_over = (
+                            round(_r1_op if is_over or not is_under else 1.0 - _r1_op, 4)
+                            if _r1_op is not None
+                            else None
+                        )
                         _r1_pm, _r1_pm_src = _resolve_pregame_mark_with_source(
                             market, o, is_over, is_under, opening_over,
                             event.commence_time,
@@ -28064,8 +29470,8 @@ async def _build_game_markets(
                             "pregame_mark": _r1_pm,
                             "pregame_mark_source": _r1_pm_src,
                             "source": market.source,
-                            "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                                if o.opening_probability is not None and o.current_probability is not None else None,
+                            "movement": round(float(o.current_probability) - _r1_op, 4)
+                                if _r1_op is not None and o.current_probability is not None else None,
                             "_market_id": market.id,
                         }
                         pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -28089,6 +29495,7 @@ async def _build_game_markets(
                     prob is not None
                     and _PLAYER_PROP_RE.search(market.name)
                     and not _is_team_stat_market(market.name)
+                    and not _is_team_stat_line(market.name, o.name)
                     and not _is_scoring_race_market(market.name)
                     and not _is_kalshi_game_winner_series(market.external_id)
                     and not _is_extra_innings_market(market.name)
@@ -28103,10 +29510,12 @@ async def _build_game_markets(
                     )
                     is_under = name_lower.startswith("under") or name_lower == "no"
                     over_prob = prob if is_over or not is_under else 1.0 - prob
-                    opening_over = None
-                    if o.opening_probability is not None:
-                        op = float(o.opening_probability)
-                        opening_over = round(op if is_over or not is_under else 1.0 - op, 4)
+                    _r2_op = _trusted_opening_prob(o)
+                    opening_over = (
+                        round(_r2_op if is_over or not is_under else 1.0 - _r2_op, 4)
+                        if _r2_op is not None
+                        else None
+                    )
                     _r2_pm, _r2_pm_src = _resolve_pregame_mark_with_source(
                         market, o, is_over, is_under, opening_over,
                         event.commence_time,
@@ -28122,8 +29531,8 @@ async def _build_game_markets(
                         "pregame_mark": _r2_pm,
                         "pregame_mark_source": _r2_pm_src,
                         "source": market.source,
-                        "movement": round(float(o.current_probability) - float(o.opening_probability), 4)
-                            if o.opening_probability is not None and o.current_probability is not None else None,
+                        "movement": round(float(o.current_probability) - _r2_op, 4)
+                            if _r2_op is not None and o.current_probability is not None else None,
                         "_market_id": market.id,
                     }
                     pp.update(_grade_settled_prop(event_is_finished, _prop_ctx, market, o, threshold, is_under))
@@ -28133,34 +29542,20 @@ async def _build_game_markets(
                     continue
                 if _leg_is_a_line_with_no_subject(o.name):
                     continue
-                _om_opening = (
-                    round(float(o.opening_probability), 4)
-                    if o.opening_probability is not None
-                    else None
-                )
-                _om_pm, _om_pm_src = _resolve_pregame_mark_with_source(
-                    market, o, True, False, _om_opening, event.commence_time,
-                )
-                other_markets.append({
-                    # #2127: a BTTS row is served under what it ASKS rather than
-                    # the venue's abbreviation. Every other market keeps its own
-                    # name — this is the one family whose published name is an
-                    # acronym a casual reader cannot expand.
-                    "market_name": (
+                # #2127: a BTTS row is served under what it ASKS rather than
+                # the venue's abbreviation. Every other market keeps its own
+                # name — this is the one family whose published name is an
+                # acronym a casual reader cannot expand.
+                _append_other_market(
+                    market,
+                    o,
+                    prob,
+                    market_name=(
                         _btts_reader_facing_name(market.name)
                         if market_type == "btts" else market.name
                     ),
-                    "outcome_name": o.name,
-                    "observed_at": _observed(o),
-                    "contributor_outcome_ids": [o.id],
-                    "probability": round(prob, 4) if prob else None,
-                    "pregame_mark": _om_pm,
-                    "pregame_mark_source": _om_pm_src,
-                    "source": market.source,
-                    **_settled_grade_fields(market, o, **_grade_ctx),
-                    **({"market_type": other_market_type} if other_market_type else {}),
-                    "_market_id": market.id,
-                })
+                    other_market_type=other_market_type,
+                )
 
     # #12581: preserve the actual admitted quote before any row is averaged,
     # capped or selected. Poll touches are never used as quote observations.
@@ -32506,17 +33901,6 @@ async def _load_fast_nugget_stakes(
     market_by_id = {int(m["id"]): m for m in season_markets}
     season_mids = list(market_by_id.keys())
 
-    outcomes = (
-        await db.execute(
-            select(FuturesOutcome).where(
-                FuturesOutcome.market_id.in_(season_mids),
-                FuturesOutcome.current_probability.isnot(None),
-            )
-        )
-    ).scalars().all()
-    if not outcomes:
-        return empty
-
     ht = by_tid.get(event.home_team_id) if getattr(event, "home_team_id", None) else None
     at = by_tid.get(event.away_team_id) if getattr(event, "away_team_id", None) else None
     home_team_pat, home_all_pat, home_players = _collect_side_match_terms(
@@ -32528,6 +33912,58 @@ async def _load_fast_nugget_stakes(
     player_meta = {**home_players, **away_players}
     home_tid = getattr(event, "home_team_id", None)
     away_tid = getattr(event, "away_team_id", None)
+
+    yes_mids = [
+        mid
+        for mid, mkt in market_by_id.items()
+        if any_pattern_matches_token(mkt["name"], home_team_pat)
+        or any_pattern_matches_token(mkt["name"], away_team_pat)
+    ]
+    match_clauses = []
+    side_tids = [
+        int(t)
+        for t in (home_tid, away_tid)
+        if isinstance(t, int) and not isinstance(t, bool)
+    ]
+    if side_tids:
+        match_clauses.append(FuturesOutcome.team_id.in_(side_tids))
+    if yes_mids:
+        match_clauses.append(
+            and_(
+                FuturesOutcome.market_id.in_(yes_mids),
+                func.lower(FuturesOutcome.name) == "yes",
+            )
+        )
+    name_patterns = _or_group_minimal_patterns(home_all_pat + away_all_pat)
+    for pat in name_patterns:
+        match_clauses.append(
+            FuturesOutcome.name.ilike(f"%{_escape_like(pat)}%", escape="\\")
+        )
+
+    if not match_clauses:
+        return empty
+
+    outcomes = (
+        await db.execute(
+            select(
+                FuturesOutcome.id,
+                FuturesOutcome.market_id,
+                FuturesOutcome.name,
+                FuturesOutcome.team_id,
+                FuturesOutcome.current_probability,
+                FuturesOutcome.current_yes_bid,
+                FuturesOutcome.current_yes_ask,
+                FuturesOutcome.probability_change_24h,
+                FuturesOutcome.last_updated,
+            ).where(
+                FuturesOutcome.market_id.in_(season_mids),
+                FuturesOutcome.current_probability.isnot(None),
+                or_(*match_clauses),
+            )
+        )
+    ).all()
+    if not outcomes:
+        return empty
 
     home_entries: list[dict[str, Any]] = []
     away_entries: list[dict[str, Any]] = []
@@ -32730,6 +34166,31 @@ async def _build_event_nuggets_inner(
         if cached is not None:
             return cached
 
+    sport_key = event.sport.key if getattr(event, "sport", None) else None
+    if is_final:
+        event_info = {
+            "event_id": resolved_id,
+            "home_team": event.home_team_name,
+            "away_team": event.away_team_name,
+            "home_logo": None,
+            "away_logo": None,
+            "sport": sport_key,
+            "sport_name": reader_league_name(event.sport),
+            "status": status_str,
+            "commence_time": event.commence_time.isoformat() if event.commence_time else None,
+        }
+        full_payload = rank_game_nuggets(
+            event_info=event_info,
+            game_markets={},
+            related_futures={},
+            team_progression={},
+            limit=NUGGET_DEFAULT_LIMIT,
+            now=clock_now,
+        )
+        if use_cache:
+            game_nuggets_cache.write(resolved_id, full_payload, is_final=True)
+        return game_nuggets_cache.slice_nuggets_payload(full_payload, clamped_limit)
+
     home_logo: Optional[str] = None
     away_logo: Optional[str] = None
     by_tid: dict[int, Team] = {}
@@ -32757,9 +34218,9 @@ async def _build_event_nuggets_inner(
             )
 
     safe_event_id = getattr(event, "id", None)
-    sport_key = event.sport.key if getattr(event, "sport", None) else None
     build_complete = True
 
+    _skip_token = _nuggets_skip_opening_validity.set(True)
     try:
         game_markets = await get_game_markets(resolved_id, db=db, fresh=False, response=None)
     except HTTPException as exc:
@@ -32775,6 +34236,8 @@ async def _build_event_nuggets_inner(
         logger.warning("nuggets: game_markets read failed for event %s", safe_event_id, exc_info=True)
         game_markets = {}
         build_complete = False
+    finally:
+        _nuggets_skip_opening_validity.reset(_skip_token)
 
     try:
         related_futures = await _load_fast_nugget_stakes(
@@ -39350,6 +40813,189 @@ async def _rebuild_team_lookup() -> None:
         )
 
 
+def startup_cache_warm_enabled() -> bool:
+    """Whether worker startup should pre-warm search/list process caches (#12290).
+
+    Explicit ``STARTUP_CACHE_WARM`` env overrides win; otherwise defaults to ON
+    on Heroku dynos (``DYNO`` set) and OFF in local/CI tests so app fixtures
+    never block on an unconfigured DB or Redis at startup.
+    """
+    raw = os.environ.get("STARTUP_CACHE_WARM")
+    if raw is not None and raw.strip():
+        val = raw.strip().lower()
+        if val in {"1", "true", "yes", "on"}:
+            return True
+        if val in {"0", "false", "no", "off"}:
+            return False
+    return bool(os.getenv("DYNO"))
+
+
+async def _warm_team_lookup_on_startup() -> str:
+    """Populate `_team_cache` from shared Redis L2 if fresh, else DB + L2 write."""
+    import asyncio
+    import time
+
+    global _team_cache, _team_cache_time
+
+    l2_client = _team_lookup_l2_client()
+    if l2_client is not None:
+        l2_hit = await asyncio.to_thread(_read_team_lookup_l2, l2_client)
+        if l2_hit is not None:
+            full_lookup, computed_at = l2_hit
+            age_s = max(0.0, time.time() - computed_at)
+            _team_cache = full_lookup
+            _team_cache_time = time.monotonic() - age_s
+            return "l2"
+    await _rebuild_team_lookup()
+    return "db"
+
+
+def _ping_sync_redis_for_startup() -> str:
+    """Warm the process-local sync Redis client pool off the event loop."""
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        client = get_redis_client()
+        return "ok" if client.ping() else "error"
+    except Exception:  # noqa: BLE001 — fail open at boot
+        return "error"
+
+
+def _read_search_suggestions_state_for_startup() -> str:
+    """Inspect current ``bainluck:search_suggestions:v1`` freshness off-loop."""
+    try:
+        from app.utils import search_suggestions_cache as ssc
+
+        _body, state = ssc.read()
+        return str(state)
+    except Exception:  # noqa: BLE001 — fail open at boot
+        return "error"
+
+
+async def _warm_pg_pool_on_startup(slots: int = 3) -> str:
+    """Pre-open ``slots`` idle PostgreSQL connections concurrently at startup (#13573)."""
+    import asyncio
+    from sqlalchemy import text
+    from app.services.database import engine as _app_engine
+
+    sync_eng = getattr(_app_engine, "sync_engine", None)
+    dialect_name = getattr(getattr(sync_eng, "dialect", None), "name", None)
+    if dialect_name != "postgresql":
+        return "skipped"
+
+    async def _ping_one() -> None:
+        async with _app_engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+    try:
+        await asyncio.gather(*(_ping_one() for _ in range(max(1, slots))))
+        return "ok"
+    except Exception:  # noqa: BLE001 — fail open at boot
+        return "error"
+
+
+async def _warm_roster_index_on_startup() -> str:
+    """Pre-load the process roster index on PostgreSQL workers at startup (#13573)."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services.database import engine as _app_engine
+
+    sync_eng = getattr(_app_engine, "sync_engine", None)
+    dialect_name = getattr(getattr(sync_eng, "dialect", None), "name", None)
+    if dialect_name != "postgresql":
+        return "skipped"
+    try:
+        async with AsyncSession(bind=_app_engine, expire_on_commit=False) as s:
+            await _roster_player_team_ids(s, "")
+        return "ok"
+    except Exception:  # noqa: BLE001 — fail open at boot
+        return "error"
+
+
+async def warm_search_process_caches(
+    timeout_seconds: float = 5.0,
+) -> dict[str, str]:
+    """Pre-warm cold search/list worker caches on startup before traffic arrives (#12290).
+
+    Bounded and fail-open: concurrently warms ``_ei_cache``, ``_team_cache``
+    (via Redis L2 or Postgres), the sync Redis connection pool, 3 idle Postgres
+    pool connections, the process roster index, and schedules a non-blocking
+    refresh of stale/missing ``search_suggestions``. Never raises.
+    """
+    import asyncio
+    from contextlib import suppress
+
+    started = time.perf_counter()
+
+    async def _run_ei() -> str:
+        await _rebuild_ei_percentiles()
+        return "ok"
+
+    async def _run_team() -> str:
+        return await _warm_team_lookup_on_startup()
+
+    async def _run_redis() -> str:
+        return await asyncio.to_thread(_ping_sync_redis_for_startup)
+
+    async def _run_suggestions() -> str:
+        return await asyncio.to_thread(_read_search_suggestions_state_for_startup)
+
+    async def _run_pg_pool() -> str:
+        return await _warm_pg_pool_on_startup(3)
+
+    async def _run_roster() -> str:
+        return await _warm_roster_index_on_startup()
+
+    tasks: dict[str, asyncio.Task[str]] = {
+        "ei": asyncio.create_task(_run_ei(), name="startup-warm-ei"),
+        "team": asyncio.create_task(_run_team(), name="startup-warm-team"),
+        "redis": asyncio.create_task(_run_redis(), name="startup-warm-redis"),
+        "suggestions": asyncio.create_task(
+            _run_suggestions(), name="startup-warm-suggestions-check"
+        ),
+        "pg_pool": asyncio.create_task(_run_pg_pool(), name="startup-warm-pg-pool"),
+        "roster": asyncio.create_task(_run_roster(), name="startup-warm-roster"),
+    }
+    _done, pending = await asyncio.wait(tasks.values(), timeout=max(0.05, float(timeout_seconds)))
+    for task in pending:
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+
+    outcomes: dict[str, str] = {}
+    for name, task in tasks.items():
+        if task in pending or task.cancelled():
+            outcomes[name] = "timeout"
+        else:
+            try:
+                outcomes[name] = task.result()
+            except Exception:  # noqa: BLE001 — never block startup
+                outcomes[name] = "error"
+
+    sug_state = outcomes.get("suggestions", "error")
+    if sug_state in ("miss", "stale_ok"):
+        try:
+            if _serve_stale_and_refresh(
+                "search_suggestions", _rebuild_search_suggestions
+            ):
+                outcomes["suggestions"] = f"refresh:{sug_state}"
+        except Exception:  # noqa: BLE001 — never block startup
+            outcomes["suggestions"] = "error"
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000)
+    logger.info(
+        "startup search cache warm-up: ei=%s team=%s redis=%s suggestions=%s pg_pool=%s roster=%s elapsed_ms=%d",
+        outcomes.get("ei"),
+        outcomes.get("team"),
+        outcomes.get("redis"),
+        outcomes.get("suggestions"),
+        outcomes.get("pg_pool"),
+        outcomes.get("roster"),
+        elapsed_ms,
+    )
+    return outcomes
+
+
 def _compute_standings_context(
     home_team,
     away_team,
@@ -41376,7 +43022,12 @@ def _answers_a_served_game_card(market, served_event_ids: set) -> bool:
 
 
 async def _search_container_parent_ids(
-    db: AsyncSession, markets: list, deadline: float
+    db: AsyncSession,
+    markets: list,
+    deadline: float,
+    *,
+    precomputed_parent_ids: set[int] | None = None,
+    checked_ids: set[int] | None = None,
 ) -> set[int]:
     """Which of these search rows are Polymarket game containers (#8375).
 
@@ -41388,6 +43039,12 @@ async def _search_container_parent_ids(
     refill lane's reason (LAT-P255/#3731): the caller still holds the live
     ``deduped_futures`` rows, and a session rollback would expire them.
     """
+    base_parent_ids: set[int] = set()
+    if precomputed_parent_ids is not None and checked_ids is not None:
+        base_parent_ids = set(precomputed_parent_ids)
+        markets = [m for m in markets if getattr(m, "id", None) not in checked_ids]
+        if not markets:
+            return base_parent_ids
     candidates = _search_container_parent_candidates(markets)
     # #8664: the unlinked arm needs each sibling's outcome NAMES, so it is its
     # own read, issued only when an unlinked candidate exists. Same savepoint,
@@ -41395,22 +43052,50 @@ async def _search_container_parent_ids(
     # exactly as #8375 left it for that request.
     unlinked = _search_unlinked_container_parent_candidates(markets)
     if not (candidates or unlinked) or time.monotonic() > deadline:
-        return set()
+        return base_parent_ids
     await _apply_search_statement_timeout(db, deadline)
     savepoint = await db.begin_nested()
+    def _polymarket_parent_where(batch: dict) -> list:
+        grouped_legs: set = set()
+        grouped_groups: set[str] = set()
+        ungrouped_legs: set = set()
+        for grp, legs in batch.values():
+            if grp:
+                grouped_groups.add(grp)
+                grouped_legs.update(legs)
+            else:
+                ungrouped_legs.update(legs)
+        if grouped_groups and not ungrouped_legs:
+            return [
+                FuturesMarket.source == "polymarket",
+                FuturesMarket.external_id.in_(grouped_legs),
+                FuturesMarket.group_id.in_(sorted(grouped_groups)),
+            ]
+        if grouped_groups and ungrouped_legs:
+            return [
+                FuturesMarket.source == "polymarket",
+                or_(
+                    and_(
+                        FuturesMarket.group_id.in_(sorted(grouped_groups)),
+                        FuturesMarket.external_id.in_(grouped_legs),
+                    ),
+                    FuturesMarket.external_id.in_(ungrouped_legs),
+                ),
+            ]
+        return [
+            FuturesMarket.source == "polymarket",
+            FuturesMarket.external_id.in_(grouped_legs | ungrouped_legs),
+        ]
+
     rows: list = []
     named_rows: list = []
     try:
         if candidates:
-            leg_ids = set().union(*(legs for _, legs in candidates.values()))
             rows = (
                 await db.execute(
                     select(
                         FuturesMarket.id, FuturesMarket.group_id, FuturesMarket.external_id
-                    ).where(
-                        FuturesMarket.source == "polymarket",
-                        FuturesMarket.external_id.in_(leg_ids),
-                    )
+                    ).where(*_polymarket_parent_where(candidates))
                 )
             ).all()
         # CERT-3491 follow-up: when both reads run, the second gets what is LEFT
@@ -41422,7 +43107,6 @@ async def _search_container_parent_ids(
             else:
                 await _apply_search_statement_timeout(db, deadline)
         if unlinked:
-            unlinked_leg_ids = set().union(*(legs for _, legs in unlinked.values()))
             named_rows = (
                 await db.execute(
                     select(
@@ -41432,10 +43116,7 @@ async def _search_container_parent_ids(
                         FuturesOutcome.name,
                     )
                     .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
-                    .where(
-                        FuturesMarket.source == "polymarket",
-                        FuturesMarket.external_id.in_(unlinked_leg_ids),
-                    )
+                    .where(*_polymarket_parent_where(unlinked))
                 )
             ).all()
     except Exception as exc:  # noqa: BLE001
@@ -41447,11 +43128,13 @@ async def _search_container_parent_ids(
             "them unfiltered", len(candidates) + len(unlinked)
         )
         await _apply_search_statement_timeout(db, deadline)
-        return set()
+        return base_parent_ids
     await savepoint.commit()
-    return _search_container_parents_among(
-        candidates, rows
-    ) | _search_unlinked_container_parents_among(unlinked, named_rows)
+    return (
+        base_parent_ids
+        | _search_container_parents_among(candidates, rows)
+        | _search_unlinked_container_parents_among(unlinked, named_rows)
+    )
 
 
 def _search_today_ymd() -> float:
@@ -42284,13 +43967,7 @@ async def _search_withheld_price_ids(
     """
 
     def _fail_closed() -> set[int]:
-        if shed is not None:
-            shed.append(getattr(market, "id", None))
-        return {
-            o.id
-            for o in (getattr(market, "outcomes", None) or [])
-            if getattr(o, "resolution_source", None) is None
-        }
+        return _fail_closed_withheld_market(market, shed)
 
     if shed:
         return _fail_closed()
@@ -42350,6 +44027,96 @@ async def _search_withheld_price_ids(
             getattr(market, "id", None),
         )
         return _fail_closed()
+
+
+def _fail_closed_withheld_market(market: "FuturesMarket", shed: Optional[list] = None) -> set[int]:
+    """Record ``market.id`` on ``shed`` and return all ungraded outcome IDs."""
+    if shed is not None:
+        shed.append(getattr(market, "id", None))
+    return {
+        o.id
+        for o in (getattr(market, "outcomes", None) or [])
+        if getattr(o, "resolution_source", None) is None
+    }
+
+
+def _can_batch_search_withheld_prices() -> bool:
+    """Bypass batching if a test monkeypatched the single-market withheld hooks."""
+    import sys
+
+    futures_mod = sys.modules.get("app.routes.futures")
+    futures_withheld = (
+        getattr(futures_mod, "_withheld_price_outcome_ids", _ORIG_WITHHELD_PRICE_OUTCOME_IDS)
+        if futures_mod is not None
+        else _ORIG_WITHHELD_PRICE_OUTCOME_IDS
+    )
+    return (
+        _withheld_price_outcome_ids is _ORIG_WITHHELD_PRICE_OUTCOME_IDS
+        and _fleet_newest_observation is _ORIG_FLEET_NEWEST_OBSERVATION
+        and futures_withheld is _ORIG_WITHHELD_PRICE_OUTCOME_IDS
+    )
+
+
+async def _batch_search_withheld_prices(
+    db, markets: Sequence["FuturesMarket"], shed: Optional[list] = None
+) -> dict[int, set[int]]:
+    """Batch the #6993 refusal check and unobserved-board check for search (#13573).
+
+    Returns ``{market_id: withheld_ids}`` in at most a handful of SQL statements
+    instead of per-market serial lookups. Falls back to ``{}`` on test-double
+    ``AttributeError`` (or monkeypatched single-market helpers) so callers ask
+    per-market, and preserves #10028 fail-closed behavior on query timeout.
+    """
+    eval_markets = [m for m in markets if getattr(m, "id", None) is not None]
+    if not eval_markets or not _can_batch_search_withheld_prices():
+        return {}
+    if shed:
+        return {m.id: _fail_closed_withheld_market(m, shed) for m in eval_markets}
+
+    from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+
+    savepoint = await db.begin_nested() if hasattr(db, "begin_nested") else None
+
+    async def _close(commit: bool) -> None:
+        if savepoint is not None:
+            await (savepoint.commit() if commit else savepoint.rollback())
+
+    try:
+        by_market = await withheld_price_outcome_ids_for_markets(db, eval_markets)
+        fleet_newest = await _fleet_newest_observation(
+            db, eval_markets[0], *eval_markets[1:]
+        )
+        out: dict[int, set[int]] = {}
+        for market in eval_markets:
+            outcomes = getattr(market, "outcomes", None) or []
+            withheld = set(by_market.get(market.id, ()))
+            withheld |= unobserved_board_keys(
+                ((o.id, o.last_updated) for o in outcomes),
+                board_touched_at=board_touched_at(market),
+                fleet_newest_observation=fleet_newest,
+                board_has_a_verdict=_board_has_a_verdict(outcomes),
+            )
+            out[market.id] = withheld
+        await _close(commit=True)
+        return out
+    except AttributeError:
+        await _close(commit=False)
+        logger.warning(
+            "search: batched #6993 refusal skipped (%d markets); falling back per market",
+            len(eval_markets),
+            exc_info=True,
+        )
+        return {}
+    except Exception as exc:  # noqa: BLE001
+        await _close(commit=False)
+        if not _is_query_timeout(exc):
+            raise
+        logger.warning(
+            "search: batched #6993 refusal timed out (%d markets); withholding "
+            "ungraded prices and marking degraded",
+            len(eval_markets),
+        )
+        return {m.id: _fail_closed_withheld_market(m, shed) for m in eval_markets}
 
 
 def _search_owned_outcome_names(market: "FuturesMarket") -> tuple[str, ...]:

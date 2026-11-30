@@ -117,16 +117,26 @@ class TestBrowsePagesOnATotalOrder:
         )
 
     async def test_browse_still_sorts_by_resolution_date_first(self, client, mock_db):
-        """The tiebreaker is a tiebreaker: it must not become the sort."""
+        """When sort=soonest is requested, resolution_date leads and id breaks ties."""
         mock_db.execute.side_effect = [_page_result([_market(1)], 88)]
 
-        await client.get("/api/futures/browse?category=golf&limit=20")
+        await client.get("/api/futures/browse?category=golf&limit=20&sort=soonest")
 
         order_by = _order_by_clause(_sql(mock_db.execute.call_args_list[0]))
         assert order_by.startswith("futures_markets.resolution_date asc"), (
-            "browse no longer leads on resolution_date — soonest-first is the "
-            f"product order, `id` only breaks its ties. Got: ORDER BY {order_by}"
+            "browse sort=soonest no longer leads on resolution_date — `id` only "
+            f"breaks its ties. Got: ORDER BY {order_by}"
         )
+
+    async def test_browse_default_biggest_still_ends_on_primary_key(self, client, mock_db):
+        """Ruling 480: A default (biggest) also carries a unique PK tiebreaker."""
+        mock_db.execute.side_effect = [_page_result([_market(1)], 88)]
+
+        await client.get("/api/futures/browse?category=economics&limit=20")
+
+        order_by = _order_by_clause(_sql(mock_db.execute.call_args_list[0]))
+        assert order_by.rstrip().endswith("futures_markets.id asc")
+        assert "volume" in order_by
 
 
 class TestFacetedPagesOnATotalOrder:

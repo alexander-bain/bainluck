@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from types import SimpleNamespace
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import AbstractSet, Any, Callable, Iterable, Mapping, Optional
 
 from sqlalchemy import text
 
@@ -149,19 +149,33 @@ async def settled_prematch_odds_by_event(
 async def attach_settled_prematch_odds(
     db: Any, events: Iterable[Any], formatted: list[dict], folded: Mapping,
     *, absorbed_ids: Mapping[int, Iterable[int]], timeout_ms: int, surface: str,
+    prefetched: Mapping[int, Any] | None = None,
+    prefetched_ids: AbstractSet[int] | None = None,
 ) -> None:
     """Attach the detail page's prior after the list's folds and settlement."""
     status = {row["id"]: row.get("status") for row in formatted}
     twins = {eid: set(ids) for eid, ids in absorbed_ids.items()}
     for eid, numbers in folded.items():
         twins.setdefault(eid, set()).update(numbers.absorbed_ids)
-    readings = await settled_prematch_odds_by_event(
-        db, events, surface=surface, status_of=lambda e: status.get(e.id),
-        opening=lambda e: folded[e.id].opening if e.id in folded else (
-            e.opening_home_probability, e.opening_away_probability
-        ),
-        absorbed_ids=twins, timeout_ms=timeout_ms,
-    )
+    ev_list = list(events)
+    if prefetched is not None:
+        readings = dict(prefetched)
+        covered_ids = prefetched_ids if prefetched_ids is not None else readings.keys()
+        missing_events = [
+            e for e in ev_list if getattr(e, "id", None) not in covered_ids
+        ]
+    else:
+        readings = {}
+        missing_events = ev_list
+    if missing_events:
+        fetched = await settled_prematch_odds_by_event(
+            db, missing_events, surface=surface, status_of=lambda e: status.get(e.id),
+            opening=lambda e: folded[e.id].opening if e.id in folded else (
+                e.opening_home_probability, e.opening_away_probability
+            ),
+            absorbed_ids=twins, timeout_ms=timeout_ms,
+        )
+        readings.update(fetched)
     for row in formatted:
         if row["id"] in readings:
             row["prematch_odds"] = readings[row["id"]]

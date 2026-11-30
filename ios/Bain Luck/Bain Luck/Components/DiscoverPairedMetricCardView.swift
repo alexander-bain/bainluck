@@ -261,7 +261,7 @@ struct PairedQuietNumberBox<Label: View>: View {
     }
 
     var body: some View {
-        let resolvedWidth: CGFloat? = dynamicTypeSize.isAccessibilitySize ? nil : fixedWidth
+        let resolvedWidth: CGFloat? = (dynamicTypeSize >= .xLarge) ? nil : fixedWidth
         label()
             .fixedSize(horizontal: !expandToFillWidth, vertical: false)
             .padding(.horizontal, horizontalPadding)
@@ -311,6 +311,7 @@ struct DiscoverPairedMetricCardView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     @ScaledMetric(relativeTo: .caption2) private var badgeSize: CGFloat = 10
     @ScaledMetric(relativeTo: .caption2) private var kickerSize: CGFloat = 11
@@ -521,11 +522,12 @@ struct DiscoverPairedMetricCardView: View {
     }
 
     @ViewBuilder
-    private func marketFooterLink(marketId: Int, title: String, identifier: String) -> some View {
+    private func marketFooterLink(marketId: Int, title: String, identifier: String, wraps: Bool = false) -> some View {
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
             .foregroundStyle(DS.emerald)
-            .fixedSize(horizontal: true, vertical: false)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenMarket {
             Button {
                 onOpenMarket(marketId)
@@ -544,14 +546,15 @@ struct DiscoverPairedMetricCardView: View {
     }
 
     @ViewBuilder
-    private func collectionFooterLink(dest: (slug: String, name: String)) -> some View {
+    private func collectionFooterLink(dest: (slug: String, name: String), wraps: Bool = false) -> some View {
         let isOscars = metricSet.setId.hasPrefix("oscars-") || dest.slug == "oscars-2027"
         let title = isOscars ? "All Oscars categories ›" : "View the \(dest.name) collection ›"
         let identifier = isOscars ? "discover.pairedMetric.allOscarsCategories" : "discover.pairedMetric.collectionLink"
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
             .foregroundStyle(DS.emerald)
-            .fixedSize(horizontal: true, vertical: false)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenCollection {
             Button {
                 onOpenCollection(dest.slug, dest.name)
@@ -605,18 +608,20 @@ struct DiscoverPairedMetricCardView: View {
                         marketFooterLink(
                             marketId: s2Id,
                             title: "\(metricSet.stage2Label) market ›",
-                            identifier: "discover.pairedMetric.stage2MarketLink"
+                            identifier: "discover.pairedMetric.stage2MarketLink",
+                            wraps: true
                         )
                     }
                     if let s1Id {
                         marketFooterLink(
                             marketId: s1Id,
                             title: "\(metricSet.stage1Label) market ›",
-                            identifier: "discover.pairedMetric.stage1MarketLink"
+                            identifier: "discover.pairedMetric.stage1MarketLink",
+                            wraps: true
                         )
                     }
                     if let footerCollectionDest {
-                        collectionFooterLink(dest: footerCollectionDest)
+                        collectionFooterLink(dest: footerCollectionDest, wraps: true)
                     }
                 }
             }
@@ -736,7 +741,7 @@ struct DiscoverPairedMetricCardView: View {
                 collapsedCount: collapsedCount
             ) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         expanded.toggle()
                     }
                 } label: {
@@ -773,7 +778,7 @@ struct DiscoverPairedMetricCardView: View {
         let s1 = PairedMetricPresentation.formatStage1Display(entry: entry, set: metricSet)
         let s2 = PairedMetricPresentation.formatStage2Display(entry: entry, set: metricSet)
         let rowContent: some View = Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 10) {
                         PairedArtThumbnailView(
@@ -893,7 +898,7 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage1BarLine(entry: PairedSubjectEntry, s1: FormattedPairedStageDisplay) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(metricSet.stage1Label)
@@ -917,6 +922,7 @@ struct DiscoverPairedMetricCardView: View {
                                     .font(.system(size: effectiveDetailSize, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(primaryInk)
                                     .lineLimit(1)
+                                    .accessibilityLabel(spokenProbabilityText(s1.label))
                             }
                             .fixedSize(horizontal: true, vertical: false)
                             stage1SourceMarkButton(for: entry)
@@ -974,6 +980,7 @@ struct DiscoverPairedMetricCardView: View {
                         }
                     }
                     .frame(height: 9)
+                    .accessibilityHidden(true)
                 }
             }
         } else {
@@ -997,6 +1004,7 @@ struct DiscoverPairedMetricCardView: View {
                         }
                     }
                     .frame(height: 8)
+                    .accessibilityHidden(true)
 
                     HStack(spacing: 3) {
                         PairedQuietNumberBox(
@@ -1012,6 +1020,7 @@ struct DiscoverPairedMetricCardView: View {
                                 .font(.system(size: effectiveDetailSize, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(primaryInk)
                                 .lineLimit(1)
+                                .accessibilityLabel(spokenProbabilityText(s1.label))
                         }
                         stage1SourceMarkButton(for: entry)
                     }
@@ -1061,7 +1070,7 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage2BarLine(entry: PairedSubjectEntry, s2: FormattedPairedStageDisplay) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(metricSet.stage2Label)
@@ -1085,6 +1094,7 @@ struct DiscoverPairedMetricCardView: View {
                                     .font(.system(size: effectiveSubjectSize, weight: .bold).monospacedDigit())
                                     .foregroundStyle(primaryInk)
                                     .lineLimit(1)
+                                    .accessibilityLabel(spokenProbabilityText(s2.label))
                             }
                             .fixedSize(horizontal: true, vertical: false)
                             stage2SourceMarkButton(for: entry)
@@ -1117,6 +1127,7 @@ struct DiscoverPairedMetricCardView: View {
                         }
                     }
                     .frame(height: 11)
+                    .accessibilityHidden(true)
                 }
             }
         } else {
@@ -1140,6 +1151,7 @@ struct DiscoverPairedMetricCardView: View {
                         }
                     }
                     .frame(height: 10)
+                    .accessibilityHidden(true)
 
                     HStack(spacing: 3) {
                         PairedQuietNumberBox(
@@ -1155,6 +1167,7 @@ struct DiscoverPairedMetricCardView: View {
                                 .font(.system(size: effectiveSubjectSize, weight: .bold).monospacedDigit())
                                 .foregroundStyle(primaryInk)
                                 .lineLimit(1)
+                                .accessibilityLabel(spokenProbabilityText(s2.label))
                         }
                         stage2SourceMarkButton(for: entry)
                     }
@@ -1186,7 +1199,7 @@ struct DiscoverPairedMetricCardView: View {
     private var podiumAndTiersBody: some View {
         if let partition = PairedMetricPresentation.podiumPartition(for: metricSet) {
             VStack(alignment: .leading, spacing: 0) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xLarge {
                     VStack(spacing: 8) {
                         ForEach(partition.podiumSpots.sorted(by: { $0.rank < $1.rank }), id: \.entry.id) { spot in
                             podiumCard(spot: spot)
@@ -1268,6 +1281,7 @@ struct DiscoverPairedMetricCardView: View {
                                 Text(s2.label)
                                     .font(.system(size: effectivePodiumValueSize, weight: .bold).monospacedDigit())
                                     .foregroundStyle(DS.textPrimary)
+                                    .accessibilityLabel(spokenProbabilityText(s2.label))
                                 Text(s2Short)
                                     .font(.system(size: effectiveKickerSize, weight: .medium))
                                     .foregroundStyle(DS.textSecondaryReadable)
@@ -1282,6 +1296,7 @@ struct DiscoverPairedMetricCardView: View {
                                         .foregroundStyle(DS.textPrimary)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.85)
+                                        .accessibilityLabel(spokenProbabilityText(s2.label))
                                     stage2SourceMarkButton(for: spot.entry, numberSize: effectiveDetailSize)
                                 }
                                 Text(s2Short)
@@ -1321,6 +1336,7 @@ struct DiscoverPairedMetricCardView: View {
                                     .font(.system(size: effectiveDetailSize, weight: .medium).monospacedDigit())
                                     .foregroundStyle(DS.textPrimary)
                                     .lineLimit(1)
+                                    .accessibilityLabel("\(spokenProbabilityText(s1.label)) \(s1Short)")
                                 stage1SourceMarkButton(for: spot.entry)
                             }
                             .fixedSize(horizontal: true, vertical: false)
@@ -1331,6 +1347,8 @@ struct DiscoverPairedMetricCardView: View {
                                         .font(.system(size: effectiveDetailSize, weight: .medium).monospacedDigit())
                                         .foregroundStyle(DS.textPrimary)
                                         .lineLimit(1)
+                                        .accessibilityLabel(spokenProbabilityText(s1.label))
+                                        .accessibilityLabel(spokenProbabilityText(s1.label))
                                     stage1SourceMarkButton(for: spot.entry)
                                 }
                                 Text(s1Short)
@@ -1458,12 +1476,14 @@ struct DiscoverPairedMetricCardView: View {
                             .font(.system(size: effectiveDetailSize, weight: .medium).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
                             .lineLimit(1)
+                            .accessibilityLabel(spokenProbabilityText(s1.label))
                     }
                     stage1SourceMarkButton(for: entry)
                 } else {
                     Text(s1.label)
                         .font(.system(size: effectiveKickerSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
+                        .accessibilityLabel(spokenProbabilityText(s1.label))
                 }
 
                 PairedQuietNumberBox(
@@ -1479,6 +1499,7 @@ struct DiscoverPairedMetricCardView: View {
                         .font(.system(size: effectiveDetailSize, weight: .bold).monospacedDigit())
                         .foregroundStyle(DS.textPrimary)
                         .lineLimit(1)
+                        .accessibilityLabel(spokenProbabilityText(s2.label))
                 }
                 stage2SourceMarkButton(for: entry, numberSize: effectiveDetailSize)
             }
@@ -1498,6 +1519,7 @@ struct DiscoverPairedMetricCardView: View {
                         .font(.system(size: effectiveDetailSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(DS.textPrimary)
                         .lineLimit(1)
+                        .accessibilityLabel(spokenProbabilityText(s1.label))
                 }
                 stage1SourceMarkButton(for: entry)
                 Text(s2.label)
@@ -1520,7 +1542,7 @@ struct DiscoverPairedMetricCardView: View {
         let s1 = PairedMetricPresentation.formatStage1Display(entry: entry, set: metricSet)
         let s2 = PairedMetricPresentation.formatStage2Display(entry: entry, set: metricSet)
         let rowBody: some View = Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xLarge {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .center, spacing: 8) {
                         PairedArtThumbnailView(

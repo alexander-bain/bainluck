@@ -239,7 +239,10 @@ struct SavedGameHeadlineWidgetModel12616: Equatable, Sendable {
                 smallFooterSegments = []
                 if let winnerIsHome, let pct = winnerPregamePct, pct < 50 {
                     let winnerName = winnerIsHome ? homeSide.shortName : awaySide.shortName
-                    mediumFooter = "\(winnerName) won from a \(pct)% pregame chance"
+                    let pctText = winnerPregameText
+                        ?? ExternalSurfaceProbabilityFormat.openWholePercent(pct)
+                        ?? ExternalSurfaceProbabilityFormat.missingProbabilityText
+                    mediumFooter = "\(winnerName) won from a \(pctText) pregame chance"
                     mediumFooterSegments = [TextSegment(text: mediumFooter, ink: .emerald)]
                     footerIsEmerald = true
                 } else {
@@ -991,7 +994,7 @@ struct SavedGameHeadlineWidgetView12616<BarContent: View>: View {
         .allowsTightening(true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.trailing, model.clearsRefreshTrailing ? 24 : 0)
-        .accessibilityLabel(text)
+        .accessibilityLabel(spokenTextExpandingProbabilitySymbols(text))
     }
 
     private func composedSegmentsText(_ segments: [SavedGameHeadlineWidgetModel12616.TextSegment]) -> Text {

@@ -127,7 +127,7 @@ final class MarketMapLadderTests: XCTestCase {
     func testTheValueColumnHoldsEveryVerdictAndEveryPercentage() {
         let font = Font.system(size: 10, weight: .black, design: .monospaced)
         var widest: (text: String, width: CGFloat) = ("", 0)
-        for text in ["HIT", "MISS", "PUSH", "100%", "0%", "99%"] {
+        for text in ["✓", "✗", "PUSH", "100%", "0%", "99%"] {
             let wanted = naturalWidth(of: Text(text).font(font))
             if wanted > widest.width { widest = (text, wanted) }
         }
@@ -140,18 +140,21 @@ final class MarketMapLadderTests: XCTestCase {
     }
 
     /// The premise the test above rests on: a monospaced four-character verdict
-    /// occupies exactly what a four-character percentage does, so `MISS` cannot
+    /// occupies at most what a four-character percentage does, so `✓`/`✗`/`PUSH` cannot
     /// need room `100%` did not already have. Stated as a measurement rather
     /// than as a claim about fonts.
     @MainActor
     func testTheVerdictFontMatchesThePercentageItReplaces() {
         let font = Font.system(size: 10, weight: .black, design: .monospaced)
+        let pctWidth = naturalWidth(of: Text("100%").font(font))
         XCTAssertEqual(
-            naturalWidth(of: Text("MISS").font(font)),
-            naturalWidth(of: Text("100%").font(font)),
+            naturalWidth(of: Text("PUSH").font(font)),
+            pctWidth,
             accuracy: 0.5,
             "monospaced means four characters is four characters — if this fails the "
             + "design is no longer monospaced and the column needs re-sizing")
+        XCTAssertLessThanOrEqual(naturalWidth(of: Text("✓").font(font)), pctWidth + 0.5)
+        XCTAssertLessThanOrEqual(naturalWidth(of: Text("✗").font(font)), pctWidth + 0.5)
     }
 
     @MainActor

@@ -81,7 +81,11 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
             let matchup = "\(event.awayTeam) at \(event.homeTeam)"
             if homeScore == awayScore {
                 guard let drawPre = renderedPercent(event.prematchOdds?.drawProbability),
-                      (0...100).contains(drawPre) else {
+                      (0...100).contains(drawPre),
+                      let drawText = ExternalSurfaceProbabilityFormat.openWholePercent(
+                        drawPre,
+                        probability: event.prematchOdds?.drawProbability
+                      ) else {
                     return .fallbackText
                 }
                 return .matchup(
@@ -89,17 +93,22 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
                         stage: .after,
                         away: buildSide(short: art.away.short, primaryHex: art.away.primaryHex, secondaryHex: art.away.secondaryHex, logo: awayLogo, score: awayScore, isWinner: false),
                         home: buildSide(short: art.home.short, primaryHex: art.home.primaryHex, secondaryHex: art.home.secondaryHex, logo: homeLogo, score: homeScore, isWinner: false),
-                        bigText: "\(drawPre)%",
+                        bigText: drawText,
                         bigOwnerLabel: "Draw",
                         bigIsHome: true,
                         smallLine: "Pregame · Final",
-                        accessibilityText: "Final. \(matchup), \(awayScore)–\(homeScore). Draw had \(drawPre)% pregame. Open your game in Bain Luck."
+                        accessibilityText: spokenTextExpandingProbabilitySymbols("Final. \(matchup), \(awayScore)–\(homeScore). Draw had \(drawText) pregame. Open your game in Bain Luck.")
                     )
                 )
             }
             let homeWon = homeScore > awayScore
             guard let pct = homeWon ? art.pregameChances?.homePercent : art.pregameChances?.awayPercent,
-                  (0...100).contains(pct) else {
+                  (0...100).contains(pct),
+                  let pregameText = (homeWon ? art.pregameChances?.homeText : art.pregameChances?.awayText)
+                    ?? ExternalSurfaceProbabilityFormat.openWholePercent(
+                        pct,
+                        probability: homeWon ? event.prematchOdds?.homeProbability : event.prematchOdds?.awayProbability
+                    ) else {
                 return .fallbackText
             }
             let winnerAbbr = homeWon ? art.home.short : art.away.short
@@ -110,11 +119,11 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
                     stage: .after,
                     away: buildSide(short: art.away.short, primaryHex: art.away.primaryHex, secondaryHex: art.away.secondaryHex, logo: awayLogo, score: awayScore, isWinner: !homeWon),
                     home: buildSide(short: art.home.short, primaryHex: art.home.primaryHex, secondaryHex: art.home.secondaryHex, logo: homeLogo, score: homeScore, isWinner: homeWon),
-                    bigText: "\(pct)%",
+                    bigText: pregameText,
                     bigOwnerLabel: winnerAbbr,
                     bigIsHome: homeWon,
                     smallLine: "Pregame · Final",
-                    accessibilityText: "Final. \(winnerName) \(max(homeScore, awayScore)), \(loserName) \(min(homeScore, awayScore)). \(winnerName) had \(pct)% pregame. Open your game in Bain Luck."
+                    accessibilityText: spokenTextExpandingProbabilitySymbols("Final. \(winnerName) \(max(homeScore, awayScore)), \(loserName) \(min(homeScore, awayScore)). \(winnerName) had \(pregameText) pregame. Open your game in Bain Luck.")
                 )
             )
         }
@@ -202,6 +211,15 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
         let ownerAbbr: String
         let ownerName: String
 
+        let effectiveAwayProb = isThreeWaySport
+            ? odds.awayProbability
+            : (odds.awayProbability.flatMap { $0.isFinite ? $0 : nil } ?? (1.0 - homeProb))
+        let hasStarted = isLive || EventState.hasStarted(commenceTime: art.commenceTime, now: now)
+        let hadPriorNumber = event.heroProbabilityObservedAt != nil || event.heroProbability != nil
+        let missingText = ExternalSurfaceProbabilityFormat.missingProbabilityText(
+            hasStarted: hasStarted,
+            hadPriorNumber: hadPriorNumber
+        )
         if side == nil, isThreeWaySport, let drawPct = drawPercentInt, let awayPct = awayPercentInt {
             let out = WatchMatchupReading217.resolveOutcomePresentation(
                 homePercent: homePct,
@@ -211,7 +229,14 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
                 awayAbbreviation: art.away.short,
                 isThreeWay: true,
                 drawPercent: drawPct,
-                awayPercent: awayPct
+                awayPercent: awayPct,
+                homeSubOne: ExternalSurfaceProbabilityFormat.isSubOne(homeProb),
+                homeAboveNinetyNine: ExternalSurfaceProbabilityFormat.isAboveNinetyNine(homeProb),
+                drawSubOne: ExternalSurfaceProbabilityFormat.isSubOne(odds.drawProbability),
+                drawAboveNinetyNine: ExternalSurfaceProbabilityFormat.isAboveNinetyNine(odds.drawProbability),
+                awaySubOne: ExternalSurfaceProbabilityFormat.isSubOne(odds.awayProbability),
+                awayAboveNinetyNine: ExternalSurfaceProbabilityFormat.isAboveNinetyNine(odds.awayProbability),
+                missingProbabilityText: missingText
             )
             threeWay = out.threeWay
             bigText = out.bigText
@@ -220,13 +245,19 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
             ownerName = out.ownerName
         } else if side == .away, let awayPct = awayPercentInt {
             threeWay = nil
-            bigText = "\(awayPct)%"
+            bigText = ExternalSurfaceProbabilityFormat.openWholePercent(
+                awayPct,
+                probability: effectiveAwayProb
+            ) ?? missingText
             bigIsHome = false
             ownerAbbr = art.away.short
             ownerName = event.awayTeam
         } else if side == .home || isThreeWaySport {
             threeWay = nil
-            bigText = "\(homePct)%"
+            bigText = ExternalSurfaceProbabilityFormat.openWholePercent(
+                homePct,
+                probability: homeProb
+            ) ?? missingText
             bigIsHome = true
             ownerAbbr = art.home.short
             ownerName = event.homeTeam
@@ -239,7 +270,12 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
                 awayAbbreviation: art.away.short,
                 isThreeWay: false,
                 drawPercent: nil,
-                awayPercent: awayPercentInt
+                awayPercent: awayPercentInt,
+                homeSubOne: ExternalSurfaceProbabilityFormat.isSubOne(homeProb),
+                homeAboveNinetyNine: ExternalSurfaceProbabilityFormat.isAboveNinetyNine(homeProb),
+                awaySubOne: ExternalSurfaceProbabilityFormat.isSubOne(effectiveAwayProb),
+                awayAboveNinetyNine: ExternalSurfaceProbabilityFormat.isAboveNinetyNine(effectiveAwayProb),
+                missingProbabilityText: missingText
             )
             threeWay = nil
             bigText = out.bigText
@@ -253,9 +289,9 @@ nonisolated enum SavedLockScreenMatchupAdapter13432 {
         let scorePart = validScores.map { " \(event.awayTeam) \($0.away), \(event.homeTeam) \($0.home)." } ?? ""
         let speech: String = {
             if let tw = threeWay {
-                return "\(matchup).\(scorePart) \(event.homeTeam) \(tw.homeText), Draw \(tw.drawText), \(event.awayTeam) \(tw.awayText). \(when). Open your game in Bain Luck."
+                return spokenTextExpandingProbabilitySymbols("\(matchup).\(scorePart) \(event.homeTeam) \(tw.homeText), Draw \(tw.drawText), \(event.awayTeam) \(tw.awayText). \(when). Open your game in Bain Luck.")
             }
-            return "\(matchup).\(scorePart) \(ownerName) \(bigText) to win. \(when). Open your game in Bain Luck."
+            return spokenTextExpandingProbabilitySymbols("\(matchup).\(scorePart) \(ownerName) \(bigText) to win. \(when). Open your game in Bain Luck.")
         }()
 
         return .matchup(

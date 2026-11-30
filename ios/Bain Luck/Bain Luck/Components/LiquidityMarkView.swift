@@ -262,10 +262,11 @@ nonisolated struct LiquidityMarkView: View {
 /// three future surfaces cannot invent three different panels.
 nonisolated struct LiquidityRevealCaption: View {
     let sentence: String
+    @ScaledMetric(relativeTo: .caption) private var sentenceSize12312: CGFloat = 11.5
 
     var body: some View {
         Text(sentence)
-            .font(.system(size: 11.5))
+            .font(.system(size: sentenceSize12312))
             .foregroundColor(DS.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 9)

@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import (
     select,
     and_,
+    not_,
     or_,
     func,
     case,
@@ -261,6 +262,7 @@ from app.utils.feed_cache import (
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
     FEED_PREWARM_SCOPE_KEY,
+    FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY,
     FEED_RESPONSE_STALE_TTL_LIVE_GROUPING_ONLY_SECONDS,
     FEED_RESPONSE_STALE_TTL_LIVE_SECONDS,
     FEED_RESPONSE_STALE_TTL_SECONDS,
@@ -268,6 +270,7 @@ from app.utils.feed_cache import (
     FEED_PAGE_BASE_BUILT_AT_FIELD,
     base_from_last_good,
     build_feed_cache_metadata,
+    build_feed_prewarm_request,
     dumps_feed_cache,
     encode_base_last_good,
     feed_edition_token,
@@ -352,7 +355,14 @@ from app.utils.futures_field_coverage import (
 from app.utils.futures_unsupported_price import row_carries_a_verdict
 from app.utils.event_twin_fold import fold_twin_events
 from app.utils.name_normalization import names_match as _team_name_matches
-from app.utils.sport_keys import SPORT_LEAGUE_MAP, sport_display_name
+from app.utils.sport_keys import (
+    SPORT_LEAGUE_MAP,
+    _WOMENS_COMPETITION_KEYS,
+    competition_gender,
+    same_sport_same_gender,
+    sport_display_name,
+    sport_family_key,
+)
 from app.utils.outcome_display import (
     display_rank_order,
     drop_dominant_field_outcomes,
@@ -538,6 +548,7 @@ _DISCOVER_ACTIONS = {
     "open",
     "dismiss",
     "like",
+    "like_undo",
     "unlike",
     "share",
     "group_expand",
@@ -3926,6 +3937,296 @@ def _split_tag_filter(
     return parsed, static_tags, dynamic_tags
 
 
+FEED_STALE_REFRESH_ENV = "FEED_STALE_REFRESH_ENABLED"
+_FEED_STALE_REFRESH_MAX_CONCURRENT = 2
+_FEED_STALE_REFRESH_LOCK_TTL_SECONDS = 20
+_FEED_STALE_REFRESH_TIMEOUT_SECONDS = 15.0
+_STALE_REFRESH_LOG_MODES = {"discover": "discover", "sports": "sports"}
+_FEED_STALE_REFRESH_INFLIGHT: set[str] = set()
+_FEED_STALE_REFRESH_TASKS: set[asyncio.Task] = set()
+_STALE_REFRESH_SESSION_FACTORY: Any = None
+
+
+def feed_stale_refresh_enabled() -> bool:
+    """Rollback kill-switch for anonymous stale_hit background refresh (#13573)."""
+    raw = os.environ.get(FEED_STALE_REFRESH_ENV, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _is_postgres_async_session(db: Any) -> bool:
+    if not isinstance(db, AsyncSession):
+        return False
+    for candidate in (
+        db,
+        getattr(db, "_session", None),
+        getattr(db, "base", None),
+        getattr(db, "sync_session", None),
+    ):
+        bind = getattr(candidate, "bind", None) if candidate is not None else None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            return True
+    return False
+
+
+def _schedule_anonymous_stale_feed_refresh(
+    cache_key: str,
+    *,
+    request: Request,
+    db: Any,
+    shared_redis: Any,
+    rebuild_kwargs: dict[str, Any],
+) -> bool:
+    """Schedule a bounded singleflight background rebuild behind anonymous
+    ``stale_hit`` / ``page_base_stale_hit`` responses (#13573).
+    """
+    from app.utils import request_cache as _rc
+
+    if not feed_stale_refresh_enabled() or not cache_key:
+        return False
+    if cache_key in _FEED_STALE_REFRESH_INFLIGHT:
+        return False
+    if len(_FEED_STALE_REFRESH_INFLIGHT) >= _FEED_STALE_REFRESH_MAX_CONCURRENT:
+        return False
+
+    session_factory = _STALE_REFRESH_SESSION_FACTORY
+    if session_factory is None:
+        if not _is_postgres_async_session(db):
+            return False
+        from app.services.database import async_session_maker
+
+        session_factory = async_session_maker
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+
+    _FEED_STALE_REFRESH_INFLIGHT.add(cache_key)
+    kw = dict(rebuild_kwargs)
+    tier = "page_base" if cache_key.startswith("feed_cache:pagebase:") else "response"
+    mode_label = _STALE_REFRESH_LOG_MODES.get(
+        str(kw.get("mode") or "discover").strip().lower(), "other"
+    )
+    limit_val = int(kw["limit"])
+    offset_val = int(kw["offset"])
+    has_sport = 1 if kw.get("sport") else 0
+    has_category = 1 if kw.get("category") else 0
+    has_tags = 1 if kw.get("tags") else 0
+    machinery_label = (
+        "1"
+        if str(kw.get("machinery") or "").strip().lower() in {"1", "true", "yes"}
+        else "0"
+    )
+
+    async def _run() -> None:
+        started_at = time.monotonic()
+        outcome = "failed"
+        err_type = "none"
+        try:
+            if shared_redis is not None and callable(getattr(shared_redis, "set", None)):
+                lock_res = await _rc.bounded_redis_call(
+                    lambda: shared_redis.set(
+                        f"{cache_key}:bg_refresh",
+                        "1",
+                        ex=_FEED_STALE_REFRESH_LOCK_TTL_SECONDS,
+                        nx=True,
+                    )
+                )
+                if lock_res.is_failure:
+                    outcome = "failed"
+                    err_type = "redis_lock_error"
+                    return
+                if not lock_res.is_ok or not lock_res.value:
+                    outcome = "lock_held"
+                    return
+
+            bg_request = build_feed_prewarm_request(
+                allow_machinery=machinery_label == "1"
+            )
+            async with session_factory() as bg_db:
+                await asyncio.wait_for(
+                    get_feed(
+                        response=Response(),
+                        request=bg_request,
+                        limit=kw["limit"],
+                        offset=kw["offset"],
+                        sport=kw["sport"],
+                        category=kw["category"],
+                        include_events=kw["include_events"],
+                        include_futures=kw["include_futures"],
+                        my_teams_only=False,
+                        mode=kw["mode"],
+                        tags=kw["tags"],
+                        event_pct=kw["event_pct"],
+                        edition=None,
+                        debug=False,
+                        debug_ground_truth=False,
+                        debug_personalization=False,
+                        exclude_reviewed=False,
+                        reviewer=None,
+                        reviewed_surface=None,
+                        machinery=kw["machinery"],
+                        secret=None,
+                        db=bg_db,
+                        user=None,
+                    ),
+                    timeout=_FEED_STALE_REFRESH_TIMEOUT_SECONDS,
+                )
+            outcome = "rebuilt"
+        except asyncio.TimeoutError:
+            outcome = "timed_out"
+            err_type = "TimeoutError"
+        except Exception as exc:  # noqa: BLE001 — background refresh never escapes
+            outcome = "failed"
+            err_type = type(exc).__name__
+            logger.warning(
+                "Feed stale_hit background refresh failed for %s (%s)",
+                cache_key,
+                err_type,
+            )
+        finally:
+            _FEED_STALE_REFRESH_INFLIGHT.discard(cache_key)
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
+            logger.info(
+                "Feed stale_hit background refresh outcome=%s elapsed_ms=%.1f "
+                "tier=%s mode=%s limit=%d offset=%d sport=%d category=%d tags=%d "
+                "machinery=%s key=%s err_type=%s",
+                outcome,
+                elapsed_ms,
+                tier,
+                mode_label,
+                limit_val,
+                offset_val,
+                has_sport,
+                has_category,
+                has_tags,
+                machinery_label,
+                cache_key,
+                err_type,
+            )
+
+    task = loop.create_task(_run())
+    _FEED_STALE_REFRESH_TASKS.add(task)
+    task.add_done_callback(_FEED_STALE_REFRESH_TASKS.discard)
+    return True
+
+
+#: Hard Postgres statement bound for ``_load_live_sports_size_scores`` so a
+#: slow pregame lookup can never stall ``GET /api/feed`` (#11937).
+LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS = 250
+
+
+async def _load_live_sports_size_scores(
+    db: AsyncSession,
+    feed_items: list[dict],
+    *,
+    timeout_ms: int = LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS,
+) -> dict[int, float]:
+    """Compute stored #11937 game size scores for live event cards on Sports 'All'.
+
+    Isolated inside a database savepoint with a strict Postgres
+    ``statement_timeout`` and explicit rollback in ``finally`` so:
+    1) A failed or timed-out query can NEVER abort the outer session's
+       transaction and break ``_attach_feed_venue_settlement`` afterwards.
+    2) ``SET LOCAL statement_timeout`` never leaks onto subsequent queries on
+       clean exit (gotcha #42 / #7807 savepoint GUC rule).
+    """
+    from types import SimpleNamespace
+    from sqlalchemy import text as sa_text
+
+    live_ids: list[int] = []
+    seen: set[int] = set()
+    for item in feed_items:
+        if item.get("type") != "event":
+            continue
+        data = item.get("data")
+        if not isinstance(data, dict):
+            continue
+        status = str(data.get("status") or "").strip().lower()
+        if status not in ("live", "in_progress"):
+            continue
+        eid = data.get("id")
+        if isinstance(eid, int) and not isinstance(eid, bool) and eid not in seen:
+            seen.add(eid)
+            live_ids.append(eid)
+    if db is None:
+        return {}
+    if not live_ids:
+        logger.info("sports_live_size_lookup path=no_live_events live_count=0 scored=0 elapsed_ms=0.0")
+        return {}
+
+    from app.utils.size_score import _is_postgres_session, compute_game_size_scores
+
+    started = time.monotonic()
+    nested = None
+    try:
+        if hasattr(db, "begin_nested"):
+            nested = await db.begin_nested()
+        if _is_postgres_session(db):
+            await db.execute(
+                sa_text("SELECT set_config('statement_timeout', CAST(:ms AS text), true)"),
+                {"ms": f"{int(timeout_ms)}ms"},
+            )
+        rows = (
+            await db.execute(
+                select(
+                    Event.id,
+                    Event.sport_id,
+                    Event.home_team_name,
+                    Event.away_team_name,
+                    Event.win_probability_sources,
+                    Event.espn_win_prob_home,
+                    Event.commence_time,
+                ).where(Event.id.in_(live_ids))
+            )
+        ).all()
+        if not rows:
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            logger.info(
+                "sports_live_size_lookup path=stored_empty live_count=%d scored=0 elapsed_ms=%.1f",
+                len(live_ids),
+                elapsed_ms,
+            )
+            return {}
+        events = [
+            SimpleNamespace(
+                id=int(r.id),
+                sport_id=r.sport_id,
+                home_team_name=r.home_team_name,
+                away_team_name=r.away_team_name,
+                win_probability_sources=r.win_probability_sources,
+                espn_win_prob_home=r.espn_win_prob_home,
+                commence_time=r.commence_time,
+            )
+            for r in rows
+        ]
+        scores = await compute_game_size_scores(db, events)
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        logger.info(
+            "sports_live_size_lookup path=stored live_count=%d scored=%d elapsed_ms=%.1f",
+            len(live_ids),
+            len(scores),
+            elapsed_ms,
+        )
+        return scores
+    except Exception as exc:
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        logger.warning(
+            "sports_live_size_lookup path=fallback live_count=%d elapsed_ms=%.1f error=%s",
+            len(live_ids),
+            elapsed_ms,
+            str(exc)[:200],
+        )
+        return {}
+    finally:
+        if nested is not None:
+            try:
+                await nested.rollback()
+            except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
+                pass
+
+
 @router.get("")
 async def get_feed(
     response: Response,
@@ -4721,10 +5022,15 @@ async def get_feed(
         if isinstance(machinery, (str, int))
         else ""
     )
+    _allow_stale_refresh_machinery = bool(
+        getattr(request, "scope", None)
+        and request.scope.get(FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY)
+    )
     _include_machinery_preview = _machinery_raw == "preview" and not _prewarm_rebuild
-    _include_machinery_feed = (
-        _include_machinery_preview or _machinery_raw in {"1", "true", "yes"}
-    ) and not _prewarm_rebuild
+    _include_machinery_feed = _include_machinery_preview or (
+        _machinery_raw in {"1", "true", "yes"}
+        and (not _prewarm_rebuild or _allow_stale_refresh_machinery)
+    )
     _machinery_cache_mode: bool | str = (
         "preview" if _include_machinery_preview else _include_machinery_feed
     )
@@ -4895,6 +5201,34 @@ async def get_feed(
                             returned=len(payload.get("items") or []),
                         ),
                     )
+                    if (
+                        feed_user is None
+                        and feed_session_id is None
+                        and not _prewarm_rebuild
+                        and not my_teams_only
+                        and not _edition_request
+                        and not _include_machinery_preview
+                        and not debug
+                        and not exclude_reviewed
+                    ):
+                        _schedule_anonymous_stale_feed_refresh(
+                            _cache_key,
+                            request=request,
+                            db=db,
+                            shared_redis=_shared_redis,
+                            rebuild_kwargs={
+                                "limit": limit,
+                                "offset": offset,
+                                "sport": sport,
+                                "category": category,
+                                "include_events": include_events,
+                                "include_futures": include_futures,
+                                "mode": mode,
+                                "tags": tags,
+                                "event_pct": event_pct,
+                                "machinery": machinery,
+                            },
+                        )
                     return await _finish_feed_payload(sanitize_feed_response_images(payload))
             if _fresh.is_failure or _stale.is_failure:
                 # Redis stalled/errored (NOT a clean miss). Serve process-local
@@ -5772,6 +6106,36 @@ async def get_feed(
                         returned=len(_base_page.get("items") or []),
                     ),
                 )
+                if (
+                    _pb_status == "page_base_stale_hit"
+                    and _page_base_key
+                    and feed_user is None
+                    and feed_session_id is None
+                    and not _prewarm_rebuild
+                    and not my_teams_only
+                    and not _edition_request
+                    and not _include_machinery_preview
+                    and not debug
+                    and not exclude_reviewed
+                ):
+                    _schedule_anonymous_stale_feed_refresh(
+                        _page_base_key,
+                        request=request,
+                        db=db,
+                        shared_redis=_shared_redis,
+                        rebuild_kwargs={
+                            "limit": limit,
+                            "offset": 0,
+                            "sport": sport,
+                            "category": category,
+                            "include_events": include_events,
+                            "include_futures": include_futures,
+                            "mode": mode,
+                            "tags": tags,
+                            "event_pct": event_pct,
+                            "machinery": machinery,
+                        },
+                    )
                 return await _finish_feed_payload(sanitize_feed_response_images(_base_page))
 
         # Build team name set once (used by both scoring functions + response).
@@ -5783,6 +6147,10 @@ async def get_feed(
         # Used by futures matching (BR53) to prevent cross-sport false positives
         # like "Aliya Boston" (WNBA) matching "Boston Bruins" (NHL).
         my_team_sport_categories: dict[str, set[str]] = {}
+        # Map team name -> set of exact Sport.key values the user follows that
+        # team in, so name matching for events never leaks e.g. Notre Dame
+        # basketball games to a user following only Notre Dame football.
+        my_team_sport_keys: dict[str, set[str]] = {}
         if my_teams_only and feed_user and ctx.team_relations:
             team_ids = list(ctx.team_relations.keys())
             team_name_result = await db.execute(
@@ -5793,6 +6161,8 @@ async def get_feed(
             for name, sport_key in team_name_result.all():
                 if name:
                     my_team_names.append(name)
+                    if sport_key:
+                        my_team_sport_keys.setdefault(name, set()).add(sport_key)
                     cat = _personalization_category_from_sport_key(sport_key)
                     if cat:
                         my_team_sport_categories.setdefault(name, set()).add(cat)
@@ -5951,6 +6321,7 @@ async def get_feed(
                             ctx,
                             my_teams_only=my_teams_only,
                             my_team_names=my_team_names,
+                            my_team_sport_keys=my_team_sport_keys,
                             tag_filter=dynamic_tag_filter or None,
                             static_tag_filter=static_tag_filter or None,
                             sports_mode=(mode or "").lower() == "sports",
@@ -6696,6 +7067,58 @@ async def get_feed(
         )
         if _capture is not None:
             _capture.record_chain_exit(feed_items, _chain_meta)
+
+        # #13013 (Rulings 256: B & 267: A): Sports "All" four-block order
+        # (live -> starting within 6h -> recent finals -> futures shelf) and
+        # approved major/minor league classification (`sports_all_tucked: True`
+        # on minor-league event cards for Builder C's "and more" control).
+        # Applies ONLY to Sports "All" (mode=sports, no sport/category/tag
+        # filter, not My Stuff).
+        if (
+            _is_sports_mode
+            and not sport
+            and not category
+            and not tags
+            and not my_teams_only
+        ):
+            from app.utils.sports_all_order import (
+                mark_sports_all_tucked,
+                order_sports_all_feed,
+            )
+
+            _followed_ids = (
+                {
+                    tid
+                    for tid, rels in ctx.team_relations.items()
+                    if "follow" in rels or "local" in rels or "alma_mater" in rels
+                }
+                if ctx.team_relations
+                else None
+            )
+            if include_futures:
+                _live_size_scores = await _load_live_sports_size_scores(db, feed_items)
+                feed_items = order_sports_all_feed(
+                    feed_items,
+                    now=now,
+                    followed_team_ids=_followed_ids or None,
+                    pinned_event_ids=(
+                        set(ctx.pinned_event_ids) if ctx.pinned_event_ids else None
+                    ),
+                    game_size_scores=_live_size_scores or None,
+                )
+                if _capture is not None:
+                    _capture.abandon("sports_all_order")
+            else:
+                # #13887 / #4454: `mode=sports&include_futures=false` powers the
+                # website's Finished lookup and keeps display-chain order, while
+                # still stamping minor-league `sports_all_tucked` metadata.
+                feed_items = mark_sports_all_tucked(
+                    feed_items,
+                    followed_team_ids=_followed_ids or None,
+                    pinned_event_ids=(
+                        set(ctx.pinned_event_ids) if ctx.pinned_event_ids else None
+                    ),
+                )
 
         # #12091 (Decide 32-A): movement orders the concept cards. Dark unless
         # DISCOVER_CONCEPT_MOVEMENT is on; Discover deck only. A permutation of
@@ -11685,6 +12108,44 @@ async def build_discover_market_trace(
     return trace
 
 
+def _net_active_like_interactions(
+    events,
+) -> tuple[dict[str, int], dict[tuple[str, str, str], int]]:
+    """Reconcile chronological ``like`` and ``like_undo`` events per card.
+
+    ``like_undo`` cancels that reader's prior ``like`` on the same card and does
+    nothing else: ``like -> like_undo`` nets ``0``, ``like -> like_undo -> like``
+    nets ``1``, and an unmatched ``like_undo`` is a no-op (never negative).
+    """
+    active_by_card: dict[tuple[str, str], list[tuple[str, str | None, str | None]]] = {}
+    for item_type, item_id, category, item_name, action in events:
+        card_key = (
+            str(item_type or "").strip(),
+            str(item_id or "").strip(),
+        )
+        if action == "like":
+            active_by_card.setdefault(card_key, []).append(
+                (
+                    str(item_type or "futures"),
+                    item_name,
+                    category,
+                )
+            )
+        elif action == "like_undo":
+            active_by_card.pop(card_key, None)
+
+    category_likes: dict[str, int] = {}
+    feature_likes: dict[tuple[str, str, str], int] = {}
+    for card_likes in active_by_card.values():
+        for itype, iname, cat in card_likes:
+            if cat is not None:
+                category_likes[cat] = category_likes.get(cat, 0) + 1
+            if iname is not None and cat is not None:
+                fkey = (itype, iname, cat)
+                feature_likes[fkey] = feature_likes.get(fkey, 0) + 1
+    return category_likes, feature_likes
+
+
 async def _load_personalization_context(
     db: AsyncSession,
     user: Optional[User],
@@ -11836,6 +12297,49 @@ async def _load_personalization_context(
             )
         )
         feature_interaction_rows = feature_interactions_result.all()
+        if any(
+            action == "like_undo" and int(count or 0) > 0
+            for _, action, count in category_interaction_rows
+        ):
+            like_events_result = await db.execute(
+                select(
+                    DiscoverInteraction.item_type,
+                    DiscoverInteraction.item_id,
+                    DiscoverInteraction.category,
+                    DiscoverInteraction.item_name,
+                    DiscoverInteraction.action,
+                )
+                .where(
+                    DiscoverInteraction.user_id == user.id,
+                    DiscoverInteraction.created_at >= interaction_cutoff,
+                    DiscoverInteraction.action.in_(("like", "like_undo")),
+                )
+                .order_by(
+                    DiscoverInteraction.created_at.asc(),
+                    DiscoverInteraction.id.asc(),
+                )
+            )
+            active_cat_likes, active_feat_likes = _net_active_like_interactions(
+                like_events_result.all()
+            )
+            category_interaction_rows = [
+                (category, action, count)
+                for category, action, count in category_interaction_rows
+                if action not in ("like", "like_undo")
+            ] + [
+                (category, "like", count)
+                for category, count in active_cat_likes.items()
+                if count > 0
+            ]
+            feature_interaction_rows = [
+                (item_type, item_name, category, action, count)
+                for item_type, item_name, category, action, count in feature_interaction_rows
+                if action not in ("like", "like_undo")
+            ] + [
+                (item_type, item_name, category, "like", count)
+                for (item_type, item_name, category), count in active_feat_likes.items()
+                if count > 0
+            ]
     recent_items_result = await db.execute(
         select(
             DiscoverInteraction.item_type,
@@ -12106,7 +12610,11 @@ def _build_discover_category_affinities(rows) -> dict[str, float]:
         "unlike": -1.0,
         "dismiss": -2.0,
     }
-    all_rows = list(rows)
+    all_rows = [
+        (category, action, count)
+        for category, action, count in rows
+        if action != "like_undo"
+    ]
     total_interactions = sum(int(count or 0) for _, _, count in all_rows)
     _cold_start = total_interactions < 20
     cold_start_boost = 2.0 if _cold_start else 1.0
@@ -12545,6 +13053,61 @@ def _personalization_category_from_sport_key(sport_key: str | None) -> str | Non
     return root
 
 
+def _sport_key_compatible_sql(followed_keys: Collection[str] | None):
+    """SQL twin of ``same_sport_same_gender(fk, Sport.key)`` for My Stuff filtering.
+
+    Matches across competitions within the same sport family (e.g., an Arsenal
+    Premier League follow in ``soccer_epl`` keeps ``soccer_uefa_champs_league``)
+    while rejecting cross-sport matches (e.g., football vs basketball) and
+    men's/women's crossovers when the key identifies competition gender.
+    """
+    if not followed_keys:
+        return None
+
+    low_key = func.lower(Sport.key)
+    womens_sql = or_(
+        low_key.in_(sorted(_WOMENS_COMPETITION_KEYS)),
+        low_key.like("%/_women%", escape="/"),
+        low_key == "tennis_wta",
+        low_key.like("tennis/_wta/_%", escape="/"),
+    )
+    catch_all_sql = low_key.like("%/_other", escape="/")
+
+    clauses = []
+    for fk in sorted(followed_keys):
+        fam = sport_family_key(fk)
+        if fam is None:
+            return true()
+        fam_lower = fam.lower()
+        escaped_fam = (
+            fam_lower.replace("/", "//").replace("%", "/%").replace("_", "/_")
+        )
+        if fam_lower == "rugby":
+            fam_cond = low_key.like("rugby%")
+        elif fam_lower in ("rugbyleague", "rugbyunion"):
+            fam_cond = or_(
+                low_key == fam_lower,
+                low_key.like(f"{escaped_fam}/_%", escape="/"),
+                low_key == "rugby",
+                low_key == "rugby_other",
+            )
+        else:
+            fam_cond = or_(
+                low_key == fam_lower,
+                low_key.like(f"{escaped_fam}/_%", escape="/"),
+            )
+
+        gender = competition_gender(fk)
+        if gender is None:
+            clauses.append(fam_cond)
+        elif gender == "women":
+            clauses.append(and_(fam_cond, or_(catch_all_sql, womens_sql)))
+        else:
+            clauses.append(and_(fam_cond, or_(catch_all_sql, not_(womens_sql))))
+
+    return or_(*clauses) if clauses else None
+
+
 def _build_personalization_trace(
     *,
     ctx: PersonalizationContext,
@@ -12642,6 +13205,7 @@ async def _score_events(
     ctx: PersonalizationContext,
     my_teams_only: bool = False,
     my_team_names: Optional[list] = None,
+    my_team_sport_keys: Optional[dict[str, set[str]]] = None,
     tag_filter: Optional[list[str]] = None,
     static_tag_filter: Optional[list[str]] = None,
     price_refresh_events: list | None = None,
@@ -12866,12 +13430,22 @@ async def _score_events(
                 team_conditions.append(Event.home_team_id.in_(user_team_ids_list))
                 team_conditions.append(Event.away_team_id.in_(user_team_ids_list))
             if my_team_names:
-                for tn in my_team_names:
+                for tn in dict.fromkeys(my_team_names):
                     escaped = (
                         tn.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                     )
-                    team_conditions.append(Event.home_team_name.ilike(f"%{escaped}%"))
-                    team_conditions.append(Event.away_team_name.ilike(f"%{escaped}%"))
+                    name_cond = or_(
+                        Event.home_team_name.ilike(f"%{escaped}%"),
+                        Event.away_team_name.ilike(f"%{escaped}%"),
+                    )
+                    if my_team_sport_keys is not None:
+                        allowed_keys = my_team_sport_keys.get(tn)
+                        sport_cond = _sport_key_compatible_sql(allowed_keys)
+                        if sport_cond is None:
+                            continue
+                        team_conditions.append(and_(name_cond, sport_cond))
+                    else:
+                        team_conditions.append(name_cond)
             if team_conditions:
                 query = query.where(or_(*team_conditions))
             else:
@@ -13023,6 +13597,7 @@ async def _score_events(
                     len(_unified_feed.fold_result.merged_sources),
                     _unified_feed.fold_result.dropped_ids[:20],
                 )
+            _mark_event_stage("unified_read")
         if _unified_feed is not None:
             _proven_absorbed_by_canonical = {
                 eid: read.absorbed_ids
@@ -13223,7 +13798,17 @@ async def _score_events(
                 if not matched_by_id and my_team_names:
                     home_name = event.home_team_name or ""
                     away_name = event.away_team_name or ""
+                    event_sport_key = (
+                        event.sport.key if getattr(event, "sport", None) else None
+                    )
                     for team_name in my_team_names or []:
+                        if my_team_sport_keys is not None:
+                            allowed_keys = my_team_sport_keys.get(team_name)
+                            if not allowed_keys or not any(
+                                same_sport_same_gender(fk, event_sport_key)
+                                for fk in allowed_keys
+                            ):
+                                continue
                         if _team_name_matches(team_name, home_name):
                             matched_by_name = True
                             break
@@ -13970,11 +14555,30 @@ async def _score_events(
         # above (see `card_projected_pair`). After the loop, so only cards that were
         # admitted are read. `projection_budget_s` is the request budget still left
         # (the events stage passes it), so the optional read is bounded inside it.
+        # Reuse owner-scoped snapshots already loaded by `load_unified_game_reads`
+        # so the feed build never executes `latest_odds_per_bookmaker_query` twice.
+        from app.utils.unified_game_read import UnifiedGameReadBatch
+
+        _preloaded_card_snaps: dict[int, list] | None = None
+        if (
+            isinstance(_unified_feed, UnifiedGameReadBatch)
+            and _unified_feed.odds_resolved
+            and _unified_feed.odds_complete
+        ):
+            _preloaded_card_snaps = {
+                eid: [
+                    s
+                    for s in read.latest_raw_snapshots
+                    if getattr(s, "event_id", None) == eid
+                ]
+                for eid, read in _unified_feed.by_id.items()
+            }
         await _attach_card_projected_pairs(
             db,
             scored_items,
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
+            preloaded_snapshots_by_event=_preloaded_card_snaps,
         )
         # #11296 — a finished card's pregame projection, by the same served status,
         # so no card carries both pairs, under its own bound inside what is left
@@ -14102,6 +14706,7 @@ async def _attach_card_projected_pairs(
     events: list,
     *,
     remaining_s: float | None = None,
+    preloaded_snapshots_by_event: dict[int, list] | None = None,
 ) -> None:
     """Add the detail page's projected pair to each scheduled/live game card.
 
@@ -14142,9 +14747,18 @@ async def _attach_card_projected_pairs(
     if not cards:
         return
     try:
-        pairs = await read_card_projected_pairs_bounded(
-            db, cards, timeout_ms=card_projection_read_timeout_ms(remaining_s)
-        )
+        timeout_ms = card_projection_read_timeout_ms(remaining_s)
+        if preloaded_snapshots_by_event is not None:
+            pairs = await read_card_projected_pairs_bounded(
+                db,
+                cards,
+                timeout_ms=timeout_ms,
+                preloaded_snapshots_by_event=preloaded_snapshots_by_event,
+            )
+        else:
+            pairs = await read_card_projected_pairs_bounded(
+                db, cards, timeout_ms=timeout_ms
+            )
     except Exception:  # noqa: BLE001 — see the docstring
         logger.exception("Feed: projected-pair read failed; cards keep no pair")
         return

@@ -615,15 +615,43 @@ async def test_redis_down_reads_the_database_and_says_so(redis, caplog):
 
 @pytest.mark.asyncio
 async def test_a_stalled_redis_is_cut_at_the_deadline(redis, monkeypatch):
-    import time as _time
+    import threading
 
     monkeypatch.setattr(pr, "PREMATCH_READING_CACHE_L2_DEADLINE_S", 0.05)
-    redis.mget = lambda keys: _time.sleep(0.5)
+    seen_timeouts: list[object] = []
+    real_wait_for = pr.asyncio.wait_for
+
+    async def _spy_wait_for(aw, timeout=None):
+        seen_timeouts.append(timeout)
+        return await real_wait_for(aw, timeout=timeout)
+
+    monkeypatch.setattr(pr.asyncio, "wait_for", _spy_wait_for)
+
+    release = threading.Event()
+    finished = threading.Event()
+
+    def _stalled_mget(keys):
+        # Block until released (5s safety ceiling so a broken/removed deadline
+        # fails deterministically instead of hanging the suite).
+        release.wait(timeout=5.0)
+        finished.set()
+        return [None for _ in keys]
+
+    redis.mget = _stalled_mget
     db = _FakeDb(_slate())
-    started = _time.monotonic()
-    await fetch_prematch_prior_rows(db, _binds([(1, KICK_1)]))
-    assert _time.monotonic() - started < 0.4
-    assert len(db.calls) == 1
+    try:
+        rows = await fetch_prematch_prior_rows(db, _binds([(1, KICK_1)]))
+        # Proves deterministically (independent of runner CPU/GC pauses) that
+        # fetch_prematch_prior_rows cut the stalled L2 call before mget
+        # completed, honored PREMATCH_READING_CACHE_L2_DEADLINE_S, fell back
+        # to the database, and counted the L2 error.
+        assert 0.05 in seen_timeouts
+        assert not finished.is_set()
+        assert len(db.calls) == 1
+        assert len(rows) == 2
+        assert pr._stats["l2_errors"] >= 1
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio

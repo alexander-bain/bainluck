@@ -105,11 +105,13 @@ test("a finished game's team total prints its result, not 'Last quote 0%'", () =
   expect(lines()).toEqual([
     "San Diego Padres Team Total: O/U 4.5 · OverLost",
     "Milwaukee Brewers Team Total: O/U 2.5 · OverWon",
-    "San Diego vs Milwaukee: Team Total · San Diego over 1.5 runs scoredWon",
+    "Team Total · San Diego over 1.5 runs scoredWon",
     "Milwaukee Brewers Team Total: O/U 5.5 · UnderWon",
     "Milwaukee Brewers Team Total: O/U 6.5 · OverLast quote 2%",
     "Milwaukee Brewers Team Total: O/U 7.5 · OverLast quote 0%",
   ]);
+  expect(host.textContent).not.toContain("polymarket");
+  expect(host.textContent).not.toContain("kalshi");
   // A result replaces the quote; it never sits beside it.
   const padres = host.querySelectorAll("div.py-3")[0];
   expect(padres.querySelector("strong")).toBeNull();
@@ -133,7 +135,7 @@ test("during play only an authoritative win is printed; a loss waits for the fin
   ).map((v) => v.closest("div.py-3")?.children[0].textContent + " " + v.textContent);
   expect(verdicts).toEqual([
     "Milwaukee Brewers Team Total: O/U 2.5 Won",
-    "San Diego vs Milwaukee: Team Total Won",
+    "Team Total Won",
   ]);
   expect(host.textContent).not.toContain("Lost");
 });

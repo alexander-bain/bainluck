@@ -170,9 +170,10 @@ struct DiscoverView: View {
     @State private var machineryGateRevision: Int = 0
 
     /// Width available to the card area, in points. 0 until the first
-    /// geometry pass resolves, which `DiscoverMasonry.columnCount` reads as one
-    /// column (#3651).
+    /// geometry pass resolves, which `DiscoverMasonry.discoverColumnCount`
+    /// seeds from `measuredContainerWidth` and falls back to one column (#3651, #13914).
     @State private var gridWidth: CGFloat = 0
+    @State private var measuredContainerWidth: CGFloat = 0
 
     // First-render attribution (L2-206 Item 3 / L2-210 Item 2 / L2-212 Item 2):
     // `lastEmittedRenderGenerationId` guards a single `discover_feed_first_render`
@@ -670,6 +671,7 @@ struct DiscoverView: View {
         switch action {
         case .detailOpen: actionName = "open"
         case .like: actionName = "like"
+        case .likeUndo: actionName = "like_undo"
         case .unlike: actionName = "unlike"
         case .share: actionName = "share"
         case .contextExpand: actionName = "context_expand"
@@ -2506,6 +2508,18 @@ struct DiscoverView: View {
     }
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.discoverLayoutIsPhone13914) private var discoverLayoutIsPhoneOverride
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+
+    private var isPhoneDiscoverLayout: Bool {
+        if let override = discoverLayoutIsPhoneOverride { return override }
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .phone && sizeClass == .compact
+        #else
+        return false
+        #endif
+    }
 
     /// Max content width — phone-style on compact, wider on iPad/Mac
     private var contentMaxWidth: CGFloat {
@@ -2648,7 +2662,7 @@ struct DiscoverView: View {
                         }
                         Spacer()
                         Button {
-                            withAnimation { showSwipeHint = false }
+                            ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
                             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
                         } label: {
                             Image(systemName: "xmark")
@@ -2663,8 +2677,25 @@ struct DiscoverView: View {
                     .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal)
                     .padding(.bottom, 8)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .motionTransition(.opacity.combined(with: .move(edge: .top)), reduceMotion: accessibilityReduceMotion)
                 }
+
+                let effectiveGridWidth: CGFloat = gridWidth > 0
+                    ? gridWidth
+                    : DiscoverMasonry.cardAreaWidth(
+                        containerWidth: measuredContainerWidth,
+                        maxContentWidth: contentMaxWidth
+                    )
+                let columnCount = DiscoverMasonry.discoverColumnCount(
+                    availableWidth: effectiveGridWidth,
+                    dynamicTypeSize: dynamicTypeSize,
+                    isPhone: isPhoneDiscoverLayout
+                )
+                let isNarrowTwoColumn = DiscoverMasonry.usesNarrowMultiColumn(
+                    availableWidth: effectiveGridWidth,
+                    dynamicTypeSize: dynamicTypeSize,
+                    isPhone: isPhoneDiscoverLayout
+                )
 
                 // #12288 (`252: A`): Owner-only machinery groupings preview (Alex + Preferences switch ON),
                 // deduplicated against any `machinery-*` slugs already served in `vm.items` (`machinery=1`).
@@ -2675,26 +2706,54 @@ struct DiscoverView: View {
                     guard let slug = entry.machineryCard?.slug else { return false }
                     return !servedMachinerySlugs.contains(slug)
                 }
+                let previewEntries = unservedPreviewItems.filter { $0.machineryCard != nil }
                 if GroupingMachineryGate12288.canAccessMachinery(user: authManager.user),
-                   !unservedPreviewItems.isEmpty {
-                    VStack(spacing: DiscoverMasonry.spacing) {
-                        ForEach(unservedPreviewItems) { entry in
-                            if let card = entry.machineryCard {
-                                MachineryDiscoverEntryCardView(
-                                    card: card,
-                                    pairedMetricSet: entry.pairedMetricSet,
-                                    onOpenContainer: { slug, _ in
-                                        navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
-                                    },
-                                    onOpenMarket: { marketId in
-                                        navigationPath.append(Route.futuresDetail(id: marketId))
+                   !previewEntries.isEmpty {
+                    Group {
+                        if columnCount <= 1 {
+                            VStack(spacing: DiscoverMasonry.spacing) {
+                                ForEach(previewEntries) { entry in
+                                    if let card = entry.machineryCard {
+                                        MachineryDiscoverEntryCardView(
+                                            card: card,
+                                            pairedMetricSet: entry.pairedMetricSet,
+                                            onOpenContainer: { slug, _ in
+                                                navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
+                                            },
+                                            onOpenMarket: { marketId in
+                                                navigationPath.append(Route.futuresDetail(id: marketId))
+                                            }
+                                        )
                                     }
-                                )
+                                }
+                            }
+                        } else {
+                            LazyMasonryColumns(
+                                range: 0..<previewEntries.count,
+                                columnCount: columnCount,
+                                spacing: DiscoverMasonry.spacing,
+                                horizontalAlignment: .center,
+                                cardAlignment: .center
+                            ) { idx in
+                                let entry = previewEntries[idx]
+                                if let card = entry.machineryCard {
+                                    MachineryDiscoverEntryCardView(
+                                        card: card,
+                                        pairedMetricSet: entry.pairedMetricSet,
+                                        onOpenContainer: { slug, _ in
+                                            navigationPath.append(Route.containerHub(slug: slug, name: entry.displayName))
+                                        },
+                                        onOpenMarket: { marketId in
+                                            navigationPath.append(Route.futuresDetail(id: marketId))
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                     .padding(.horizontal)
                     .padding(.bottom, DiscoverMasonry.spacing)
+                    .environment(\.discoverNarrowTwoColumn13914, isNarrowTwoColumn)
                     .accessibilityIdentifier("discover.ownerMachineryPreview")
                 }
 
@@ -2711,7 +2770,9 @@ struct DiscoverView: View {
                 // `LazyVStack`s, which pack at exactly their spacing. At one
                 // column that is one `LazyVStack` holding every card in feed
                 // order — the phone keeps the single file it always had.
-                let columnCount = DiscoverMasonry.columnCount(availableWidth: gridWidth)
+                // #13914: `columnCount` comes from `DiscoverMasonry.discoverColumnCount`
+                // so upright iPad portrait stays two columns even when split-view/
+                // sidebar width narrows the card area below 616 pt, while iPhone stays one.
                 // #5105: with an accepted seated edition the SAME visible window
                 // is split where the continuation begins: the heading takes no
                 // card slot, and every card keeps its index in the whole window,
@@ -2759,15 +2820,13 @@ struct DiscoverView: View {
                         }
                     }
                 }
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { gridWidth = geo.size.width }
-                            .onChange(of: geo.size.width) { _, newValue in
-                                gridWidth = newValue
-                            }
+                .frame(maxWidth: .infinity)
+                .environment(\.discoverNarrowTwoColumn13914, isNarrowTwoColumn)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                    if newWidth > 0, abs(gridWidth - newWidth) > 0.5 {
+                        gridWidth = newWidth
                     }
-                )
+                }
                 // #6444: the standing refill. The per-card `onAppear` trigger
                 // above runs once per card identity, so a page that lands and is
                 // ALSO filtered short re-mounts nothing and asks for nothing.
@@ -2910,6 +2969,11 @@ struct DiscoverView: View {
             }
             .frame(maxWidth: contentMaxWidth)
             .frame(maxWidth: .infinity)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 0, abs(measuredContainerWidth - newWidth) > 0.5 {
+                measuredContainerWidth = newWidth
+            }
         }
         .macReadingOffset(macPlace)
         // #7074. HOW A REFRESH ENDED, drawn where the reader is looking whichever
@@ -3157,7 +3221,7 @@ struct DiscoverView: View {
         }
         if let next = nextGuessIdx, next < items.count {
             let targetId = itemId(items[next])
-            withAnimation(.easeInOut(duration: 0.3)) {
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.3), reduceMotion: accessibilityReduceMotion) {
                 proxy.scrollTo(targetId, anchor: .top)
             }
         }
@@ -3168,7 +3232,7 @@ struct DiscoverView: View {
             (i + 1) % 5 == 0
         }
         if let next = nextIdx, next < items.count {
-            withAnimation(.easeInOut(duration: 0.3)) {
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.3), reduceMotion: accessibilityReduceMotion) {
                 proxy.scrollTo(items[next].id, anchor: .top)
             }
         }
@@ -3375,7 +3439,7 @@ struct DiscoverView: View {
             orderingProfileVersion &+= 1
             pullEpoch &+= 1
             if let proxy {
-                withAnimation { proxy.scrollTo(Self.feedTopAnchor, anchor: .top) }
+                ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { proxy.scrollTo(Self.feedTopAnchor, anchor: .top) }
             }
             // Deliberately NOT awaited by this function: `.refreshable` holds the
             // pull-to-refresh spinner — and the header with it — until the closure
@@ -3432,7 +3496,7 @@ struct DiscoverView: View {
             recordInteraction(for: item, action: .like, source: source)
         }
         if showSwipeHint {
-            withAnimation { showSwipeHint = false }
+            ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
     }
@@ -3449,8 +3513,11 @@ struct DiscoverView: View {
                 recordInteraction(for: item, action: .like, source: source)
             }
         } else {
-            // Undo removes the heart locally only and NEVER sends .unlike (#13769, 420: D).
+            // Undo keeps the card on screen and records neutral `like_undo` (#13829), NEVER `.unlike`.
             likedStore.unmarkLiked(key)
+            if resolution.emittedAction == "like_undo", let item {
+                recordInteraction(for: item, action: .likeUndo, source: source)
+            }
         }
     }
 
@@ -3593,7 +3660,7 @@ struct DiscoverView: View {
             Task { await vm.loadMoreIfNeeded() }
         }
         if showSwipeHint {
-            withAnimation { showSwipeHint = false }
+            ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showSwipeHint = false }
             UserDefaults.standard.set(true, forKey: "discover_swipe_hinted")
         }
     }
@@ -3855,12 +3922,14 @@ struct NativeGroupCard: View {
     @Binding var navigationPath: NavigationPath
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.discoverNarrowTwoColumn13914) private var isNarrowTwoColumn
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .caption2) private var eyebrowFontSize: CGFloat = 11
     @Environment(\.discoverGroupBundleArt12840) private var envBundleArt
     @Environment(\.discoverGroupOnOpenCollection13094) private var envOnOpenCollection
     @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var category: String {
         items.first?.futures?.llmSportCategory?.lowercased() ?? ""
@@ -3962,7 +4031,7 @@ struct NativeGroupCard: View {
             } else if canExpand {
                 Button {
                     guard tapGuard?.allowsTap() != false else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) { expanded.toggle() }
                 } label: {
                     groupHeaderContent
                 }
@@ -4005,7 +4074,7 @@ struct NativeGroupCard: View {
                 Divider()
                 Button {
                     guard tapGuard?.allowsTap() != false else { return }
-                    withAnimation { expanded = true }
+                    ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { expanded = true }
                 } label: {
                     // #12364 — readable blue, and the whole 44 pt row is the button.
                     Text(footer)
@@ -4052,7 +4121,7 @@ struct NativeGroupCard: View {
                         .font(isAX ? .system(size: min(eyebrowFontSize, 18), weight: .bold) : .caption2.weight(.bold))
                         .tracking(isAX ? 0 : 0.8)
                         .foregroundStyle(secondaryReadableInk)
-                        .lineLimit(isAX ? nil : 2)
+                        .lineLimit((isAX || isNarrowTwoColumn) ? nil : 2)
                         .minimumScaleFactor(isAX ? 0.85 : 1.0)
                         .fixedSize(horizontal: false, vertical: true)
                     if !isAX && sharedQuestion?.isEmpty != false {
@@ -4142,13 +4211,13 @@ struct NativeGroupCard: View {
                 Text(data.name)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(primaryInk)
-                    .lineLimit(isAX ? nil : 3)
+                    .lineLimit((isAX || isNarrowTwoColumn) ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)
                 if let label = summary.label {
                     Text(label)
                         .font(.caption)
                         .foregroundStyle(secondaryInk)
-                        .lineLimit(isAX ? nil : 2)
+                        .lineLimit((isAX || isNarrowTwoColumn) ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -4446,6 +4515,7 @@ private struct NativeCompactFuturesRow: View {
     let data: FeedFuturesData
     @Binding var navigationPath: NavigationPath
     @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
+    @Environment(\.discoverNarrowTwoColumn13914) private var isNarrowTwoColumn
 
     /// What a UI test can find a group card's tappable row by (#7074).
     ///
@@ -4461,13 +4531,13 @@ private struct NativeCompactFuturesRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(data.name)
                         .font(.caption.weight(.semibold))
-                        .lineLimit(2)
+                        .lineLimit(isNarrowTwoColumn ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
                     if let leader = data.topOutcomes?.first {
                         Text(leader.name)
                             .font(.caption2)
                             .foregroundStyle(DS.textSecondaryReadable)
-                            .lineLimit(2)
+                            .lineLimit(isNarrowTwoColumn ? nil : 2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -4768,35 +4838,52 @@ struct NativeGuessCard: View {
     private var onNextQuestion: (() -> Void)? = nil
     private var nextButtonLabel: String = "Next"
     private var onGuessCompleted: (() -> Void)? = nil
+    private let fixedThresholdForTest: Int?
     @State private var guess: String? = nil
-    @State private var threshold: Int = 50
+    @State private var threshold: Int
     @State private var streak: Int? = nil
     @State private var displayPct: Int = 0
     @State private var showShare = false
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .caption2) private var headerSize12312: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption) private var statusColumnWidth12312: CGFloat = 42
+    @ScaledMetric(relativeTo: .largeTitle) private var thresholdNumeralSize12312: CGFloat = 46
+    @ScaledMetric(relativeTo: .largeTitle) private var resultNumeralSize12312: CGFloat = 52
+
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     init(
         data: FeedFuturesData,
         onNextQuestion: (() -> Void)? = nil,
         nextButtonLabel: String = "Next",
-        onGuessCompleted: (() -> Void)? = nil
+        onGuessCompleted: (() -> Void)? = nil,
+        fixedThresholdForTest: Int? = nil
     ) {
         self.content = .futures(data)
         self.onNextQuestion = onNextQuestion
         self.nextButtonLabel = nextButtonLabel
         self.onGuessCompleted = onGuessCompleted
+        self.fixedThresholdForTest = fixedThresholdForTest
+        self._threshold = State(initialValue: fixedThresholdForTest ?? 50)
     }
 
     init(
         event: FeedEventData,
         onNextQuestion: (() -> Void)? = nil,
         nextButtonLabel: String = "Next",
-        onGuessCompleted: (() -> Void)? = nil
+        onGuessCompleted: (() -> Void)? = nil,
+        fixedThresholdForTest: Int? = nil
     ) {
         self.content = .event(event)
         self.onNextQuestion = onNextQuestion
         self.nextButtonLabel = nextButtonLabel
         self.onGuessCompleted = onGuessCompleted
+        self.fixedThresholdForTest = fixedThresholdForTest
+        self._threshold = State(initialValue: fixedThresholdForTest ?? 50)
     }
 
     private var actualPct: Int { content.actualPct }
@@ -4816,7 +4903,7 @@ struct NativeGuessCard: View {
         displayPct = content.animatesResult ? 0 : actualPct
         let isCorrect = g == "higher" ? actualPct > threshold : actualPct < threshold
         if content.animatesResult {
-            withAnimation(.easeOut(duration: 0.6)) { displayPct = actualPct }
+            ReduceMotionSupport.withMotion(.easeOut(duration: 0.6), reduceMotion: accessibilityReduceMotion) { displayPct = actualPct }
         }
         onGuessCompleted?()
         AnalyticsService.trackPredictionSubmit(
@@ -4873,20 +4960,29 @@ struct NativeGuessCard: View {
     }
 
     private func guessHeader(category: String?) -> some View {
-        HStack {
+        let layout = isAX
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return layout {
             Label("What's the probability?", systemImage: "target")
-                .font(.system(size: 11, weight: .heavy))
-                .tracking(0.8)
+                .font(.system(size: min(headerSize12312, 24), weight: .heavy))
+                .tracking(isAX ? 0 : 0.8)
                 .foregroundStyle(.orange)
                 .textCase(.uppercase)
-            Spacer()
+                .fixedSize(horizontal: false, vertical: true)
+            if !isAX {
+                Spacer()
+            }
             if let category {
                 Text(category.uppercased())
-                    .font(.system(size: 9, weight: .heavy))
+                    .font(.system(size: labelSize12312, weight: .heavy))
                     .foregroundStyle(DS.textSecondaryReadable)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color.secondary.opacity(0.10), in: Capsule())
+                    .background(
+                        Color.secondary.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: isAX ? 8 : 999)
+                    )
             }
         }
     }
@@ -4898,14 +4994,14 @@ struct NativeGuessCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(data.name)
                     .font(.headline.weight(.bold))
-                    .lineLimit(4)
+                    .lineLimit(isAX ? nil : 4)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let leader = data.topOutcomes?.first {
                     Text(leader.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(3)
+                        .lineLimit(isAX ? nil : 3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -4919,15 +5015,16 @@ struct NativeGuessCard: View {
             Text(content.questionPrompt)
                 .font(.caption)
                 .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(threshold)%")
-                    .font(.system(size: 46, weight: .black, design: .rounded).monospacedDigit())
+                    .font(.system(size: thresholdNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
                     .foregroundStyle(content.thresholdColor)
                 if let subject = content.questionSubject {
                     Text(subject)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(4)
+                        .lineLimit(isAX ? nil : 4)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -4938,7 +5035,10 @@ struct NativeGuessCard: View {
     }
 
     private func guessButtons() -> some View {
-        HStack(spacing: 12) {
+        let layout = isAX
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             guessButton(label: "Higher", systemImage: "arrow.up", color: .green) {
                 submitGuess("higher")
             }
@@ -4960,7 +5060,10 @@ struct NativeGuessCard: View {
         // #3430 — two chips, one matchup: resolve the labels together.
         let sides = NativeGuessCardContent.pair(event)
 
-        return HStack(spacing: 10) {
+        let layout = isAX
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             // #2977: the same ladder the Sports row climbs — `event.sport` whole,
             // never a truncated key, or the flag rung stops seeing the World Cup.
             teamBadge(
@@ -4971,7 +5074,7 @@ struct NativeGuessCard: View {
 
             VStack(spacing: 4) {
                 Text(event.status == "live" ? (event.espn?.period ?? "LIVE") : (EventState.isFinished(event.status) ? "FINAL" : "VS"))
-                    .font(.system(size: 9, weight: .heavy))
+                    .font(.system(size: labelSize12312, weight: .heavy))
                     .foregroundStyle(event.status == "live" ? .red : .secondary)
                 if let a = event.awayScore, let h = event.homeScore,
                    (event.status == "live" || EventState.isFinished(event.status)) {
@@ -4979,7 +5082,7 @@ struct NativeGuessCard: View {
                         .font(.caption.weight(.black).monospacedDigit())
                 }
             }
-            .frame(width: 42)
+            .frame(width: isAX ? nil : 42, alignment: isAX ? .leading : .center)
 
             teamBadge(
                 label: sides.home,
@@ -4990,35 +5093,52 @@ struct NativeGuessCard: View {
     }
 
     private func teamBadge(label: String, slot: TeamAvatarSlot, color: Color) -> some View {
-        VStack(spacing: 6) {
-            switch slot {
-            case let .image(url, isPhotograph):
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        // Crest fits; headshot fills and is cropped square — see
-                        // `ParticipantAvatar.isPhotograph`.
-                        img.resizable()
-                            .aspectRatio(contentMode: isPhotograph ? .fill : .fit)
-                            .frame(width: 36, height: 36)
-                            .clipShape(RoundedRectangle(cornerRadius: isPhotograph ? 9 : 0, style: .continuous))
-                    } else if phase.error != nil {
-                        // `placeholder:` was the failure state too, so a dead url
-                        // drew a 36pt hole rather than the team's colour (#2977).
-                        RoundedRectangle(cornerRadius: 9).fill(color).frame(width: 36, height: 36)
-                    } else {
-                        Color.clear.frame(width: 36, height: 36)
-                    }
+        Group {
+            if isAX {
+                HStack(spacing: 10) {
+                    teamAvatarView(slot: slot, color: color)
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            case .tile:
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(color)
-                    .frame(width: 36, height: 36)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(spacing: 6) {
+                    teamAvatarView(slot: slot, color: color)
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
             }
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func teamAvatarView(slot: TeamAvatarSlot, color: Color) -> some View {
+        switch slot {
+        case let .image(url, isPhotograph):
+            AsyncImage(url: url) { phase in
+                if let img = phase.image {
+                    // Crest fits; headshot fills and is cropped square — see
+                    // `ParticipantAvatar.isPhotograph`.
+                    img.resizable()
+                        .aspectRatio(contentMode: isPhotograph ? .fill : .fit)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: isPhotograph ? 9 : 0, style: .continuous))
+                } else if phase.error != nil {
+                    // `placeholder:` was the failure state too, so a dead url
+                    // drew a 36pt hole rather than the team's colour (#2977).
+                    RoundedRectangle(cornerRadius: 9).fill(color).frame(width: 36, height: 36)
+                } else {
+                    Color.clear.frame(width: 36, height: 36)
+                }
+            }
+        case .tile:
+            RoundedRectangle(cornerRadius: 9)
+                .fill(color)
+                .frame(width: 36, height: 36)
+        }
     }
 
     private func guessButton(label: String, systemImage: String, color: Color, action: @escaping () -> Void) -> some View {
@@ -5085,17 +5205,18 @@ struct NativeGuessCard: View {
     private func resultProbabilityText() -> some View {
         if content.animatesResult {
             Text("\(displayPct)%")
-                .font(.system(size: 52, weight: .black, design: .rounded).monospacedDigit())
+                .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
                 .foregroundStyle(content.resultColor ?? .primary)
-                .contentTransition(.numericText())
+                .motionContentTransition(.numericText(), reduceMotion: accessibilityReduceMotion)
         } else {
             Text("\(actualPct)%")
-                .font(.system(size: 52, weight: .black, design: .rounded).monospacedDigit())
+                .font(.system(size: resultNumeralSize12312, weight: .black, design: .rounded).monospacedDigit())
                 .foregroundStyle(content.resultColor ?? .primary)
         }
     }
 
     private func generateThreshold() {
+        guard fixedThresholdForTest == nil else { return }
         let actual = Double(actualPct) / 100.0
         let goHigher = Bool.random()
         let offset = 0.10 + Double.random(in: 0...0.15)
@@ -5132,6 +5253,7 @@ private struct DiscoverGroupedSwipeContainer13668<Content: View>: View {
 
 private struct SwipeToDismiss<Content: View>: View {
     @EnvironmentObject private var authManager: AuthManager
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     let onSwipeLeft: () -> Void
     let onSwipeRight: () -> Void
     let onRequiresSignIn: () -> Void
@@ -5240,7 +5362,7 @@ private struct SwipeToDismiss<Content: View>: View {
                     feedbackStartedWith = nil
                     if commits,
                        !DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
-                        withAnimation(.spring(response: 0.3)) {
+                        ReduceMotionSupport.withMotion(.spring(response: 0.3), reduceMotion: accessibilityReduceMotion) {
                             swipe.settleAfterCommit()
                         }
                         onRequiresSignIn()
@@ -5253,7 +5375,7 @@ private struct SwipeToDismiss<Content: View>: View {
                     let curve: Animation = commits
                         ? (isRightCommit ? .spring(response: 0.32, dampingFraction: 0.82) : .easeOut(duration: 0.2))
                         : .spring(response: 0.3)
-                    let outcome = withAnimation(curve) {
+                    let outcome = ReduceMotionSupport.withMotion(curve, reduceMotion: accessibilityReduceMotion) {
                         swipe.end(width: v.translation.width)
                     }
                     guard outcome != .none else { return }
