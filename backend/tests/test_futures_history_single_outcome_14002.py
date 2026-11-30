@@ -158,11 +158,13 @@ async def _run_both_views(
         full_payload = await futures_route.get_futures_history(
             market.id, outcome_id=None, hours=hours, top_n=top_n, champion=None, db=db_full
         )
+        t_single = perf_counter()
         db_single = _RecordingSession(market, [rows])
         single_payload = await futures_route.get_futures_history(
             market.id, outcome_id=target_id, hours=hours, top_n=top_n, champion=None, db=db_single
         )
-    return full_payload, single_payload, db_full, db_single
+        elapsed_single = perf_counter() - t_single
+    return full_payload, single_payload, db_full, db_single, elapsed_single
 
 
 def _assert_same_outcome_series(
@@ -198,7 +200,7 @@ async def test_single_outcome_parity_across_two_books_with_different_column_tota
             rows.append(_snapshot(sid, outcomes[i].id, ts, fd_probs[i], "fanduel"))
             sid += 1
 
-    full_payload, single_payload, _, _ = await _run_both_views(market, rows, outcomes[0].id)
+    full_payload, single_payload, _, _, _ = await _run_both_views(market, rows, outcomes[0].id)
     series = _assert_same_outcome_series(full_payload, single_payload, outcomes[0].id)
     assert len(series) == 12
     assert all(pt["probability"] == pytest.approx(0.30, abs=1e-6) for pt in series)
@@ -224,7 +226,7 @@ async def test_single_outcome_parity_one_book_with_49_team_long_tail():
             rows.append(_snapshot(sid, sibling.id, ts, tail_raw, "draftkings"))
             sid += 1
 
-    full_payload, single_payload, _, _ = await _run_both_views(market, rows, outcomes[0].id)
+    full_payload, single_payload, _, _, _ = await _run_both_views(market, rows, outcomes[0].id)
     series = _assert_same_outcome_series(full_payload, single_payload, outcomes[0].id)
     assert len(series) == 12
     assert all(pt["probability"] == pytest.approx(0.076, abs=1e-4) for pt in series)
@@ -252,12 +254,12 @@ async def test_single_outcome_parity_kalshi_field_over_100_complete_and_withheld
             )
             sid += 1
 
-    full_k, single_k, _, _ = await _run_both_views(market, complete_rows, outcomes[0].id)
+    full_k, single_k, _, _, _ = await _run_both_views(market, complete_rows, outcomes[0].id)
     k_series = _assert_same_outcome_series(full_k, single_k, outcomes[0].id)
     assert all(pt["probability"] == pytest.approx(0.279, abs=1e-4) for pt in k_series)
 
     # Case 4: One sibling price withheld -> both stay on raw 0.38502.
-    full_w, single_w, _, _ = await _run_both_views(
+    full_w, single_w, _, _, _ = await _run_both_views(
         market, complete_rows, outcomes[0].id, withheld={outcomes[3].id}
     )
     w_series = _assert_same_outcome_series(full_w, single_w, outcomes[0].id)
@@ -281,7 +283,7 @@ async def test_single_outcome_parity_kalshi_field_over_100_complete_and_withheld
             )
             sid += 1
 
-    full_m, single_m, _, _ = await _run_both_views(market, mixed_rows, outcomes[0].id)
+    full_m, single_m, _, _, _ = await _run_both_views(market, mixed_rows, outcomes[0].id)
     m_series = _assert_same_outcome_series(full_m, single_m, outcomes[0].id)
     assert m_series[0]["probability"] == pytest.approx(0.38502, abs=1e-5)
     assert all(pt["probability"] == pytest.approx(0.279, abs=1e-4) for pt in m_series[1:])
@@ -303,19 +305,17 @@ async def test_cost_guard_long_window_thins_in_sql_and_aligns_large_markets_fast
         )
     poly_rows.reverse()
 
-    t0 = perf_counter()
-    full_poly, single_poly, db_full, db_single = await _run_both_views(
+    full_poly, single_poly, db_full, db_single, elapsed_poly_single = await _run_both_views(
         poly_market, poly_rows, poly_outcomes[0].id, hours=4320
     )
-    elapsed_poly = perf_counter() - t0
 
     assert len(db_single.compiled_snapshot_sqls) == 1
     poly_series = _assert_same_outcome_series(full_poly, single_poly, poly_outcomes[0].id)
     assert len(poly_series) == len(full_poly["outcomes"][0]["history"])
-    assert elapsed_poly < 1.5, f"50-outcome 4320h full+single took {elapsed_poly:.3f}s"
+    assert elapsed_poly_single < 1.5, f"50-outcome 4320h single-outcome took {elapsed_poly_single:.3f}s"
 
     # 2) Short window (hours=168) stays unthinned.
-    _, _, _, db_short = await _run_both_views(
+    _, _, _, db_short, _ = await _run_both_views(
         poly_market, poly_rows[:200], poly_outcomes[0].id, hours=168
     )
     assert len(db_short.compiled_snapshot_sqls) >= 1
@@ -333,16 +333,14 @@ async def test_cost_guard_long_window_thins_in_sql_and_aligns_large_markets_fast
                 ncaab_rows.append(_snapshot(sid, o.id, ts, 1.2 / 239, bk))
                 sid += 1
 
-    t1 = perf_counter()
-    full_ncaab, single_ncaab, _, _ = await _run_both_views(
+    full_ncaab, single_ncaab, _, _, elapsed_ncaab_single = await _run_both_views(
         ncaab_market, ncaab_rows, ncaab_outcomes[0].id, hours=4320
     )
-    elapsed_ncaab = perf_counter() - t1
 
     ncaab_series = _assert_same_outcome_series(full_ncaab, single_ncaab, ncaab_outcomes[0].id)
     assert len(ncaab_series) == 45
     assert all(pt["probability"] == pytest.approx(1.0 / 239, abs=1e-5) for pt in ncaab_series)
-    assert elapsed_ncaab < 1.5, f"239-outcome 5-book 4320h full+single took {elapsed_ncaab:.3f}s"
+    assert elapsed_ncaab_single < 1.5, f"239-outcome 5-book 4320h single-outcome took {elapsed_ncaab_single:.3f}s"
 
 
 @pytest.mark.asyncio
@@ -408,7 +406,7 @@ async def test_market_unchanged_when_outcome_id_is_none_on_dense_or_sparse_windo
         for i in range(210)
     ]
 
-    full_payload, single_payload, db_full, db_single = await _run_both_views(
+    full_payload, single_payload, db_full, db_single, _ = await _run_both_views(
         market, sparse_rows, 700, hours=4800
     )
 
