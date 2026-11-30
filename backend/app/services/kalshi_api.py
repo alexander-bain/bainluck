@@ -1015,9 +1015,9 @@ _OPEN_DERIVATIVE_SERIES_TICKERS = [
     "KXNHLPTS", "KXNHLGOAL", "KXNHLAST", "KXNHLSAVES",
 ]
 #: Seconds the open pass may spend, carved from the main scan like every other
-#: rescue reserve (its cursor is resumable). Keep the existing 15s and add
-#: 4s for NBA: the three measured pages took 0.88s plus request pacing.
-_OPEN_DERIVATIVE_RESERVE_S = 19.0
+#: rescue reserve (its cursor is resumable). The three NBA pages took 0.88s
+#: plus pacing and share the existing open-pass window.
+_OPEN_DERIVATIVE_RESERVE_S = 15.0
 
 # #995 attempt-8 (targeted): game-level series (GAME/SPREAD/TOTAL/1H/2H/
 # WINNER/SERIES) explode into monster nested-markets payloads — the exact
