@@ -42,6 +42,18 @@ class ServerDockTests(unittest.TestCase):
             },
         )
 
+    def test_live_names_the_next_server_turn_after_the_app_slot(self):
+        dock = server_dock_from(
+            [self.posts[key] for key in ("open", "merging", "merged", "handoff")]
+        )
+        self.assertEqual(
+            dock["turns"],
+            [
+                {"turn": 61, "builder": "S", "number": 14028},
+                {"turn": 62, "builder": "B", "number": 14032},
+            ],
+        )
+
     def test_unsigned_and_quoted_turns_report_no_order(self):
         upcoming = self.posts["open"]
         self.assertIsNone(

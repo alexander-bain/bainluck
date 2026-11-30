@@ -7,7 +7,7 @@ from signals import CREW_LABELS, CREW_LANES, TRUSTED, moment
 FABLE_SIGNOFF = "— Fable (coordinator)"
 LIVE = re.compile(r"^LIVE [1-9][0-9]*\b")
 OPEN_TURN = re.compile(
-    rf"(?:^| · )TURN ([1-9][0-9]*)(?:[:=]\s*| · [^·]+ · )"
+    rf"(?:^| · |, then )TURN ([1-9][0-9]*)(?:[:=]\s*| · [^·]+ · )"
     rf"({CREW_LABELS}) merges #([1-9][0-9]*)\b"
 )
 NEXT_TURN = re.compile(
