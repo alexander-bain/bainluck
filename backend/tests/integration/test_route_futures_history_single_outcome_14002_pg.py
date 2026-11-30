@@ -360,3 +360,149 @@ async def test_large_market_180d_cost_guard_and_sparse_retention_real_pg():
             assert max(single_series.values()) == pytest.approx(0.62, abs=1e-4)
             assert min(single_series.values()) == pytest.approx(0.11, abs=1e-4)
             assert single_ms < 2000.0
+
+
+async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
+    """Fable's own_rival scenario + converse denominator-drop extrema must appear on one contender."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+
+        async with Session() as s:
+            market = FuturesMarket(
+                id=93001,
+                source="kalshi",
+                external_id="rival-move-14002",
+                name="Rival Move Normalization Contract",
+                category="politics",
+                status="open",
+                mutually_exclusive=True,
+                volume=750000,
+            )
+            s.add(market)
+            await s.flush()
+
+            # Raw field sums to 1.38: leader 0.385 (0.279 normalized), rival 0.185, rest 0.81 across 4 siblings.
+            init_probs = [0.385, 0.185, 0.25, 0.20, 0.18, 0.18]
+            outcomes = []
+            for idx, p in enumerate(init_probs):
+                o = FuturesOutcome(
+                    id=93100 + idx,
+                    market_id=market.id,
+                    external_id=f"kalshi-rival-{idx}",
+                    name=f"Rival Field Contender {idx}",
+                    current_probability=p,
+                    current_yes_bid=p,
+                    current_yes_ask=p,
+                    last_updated=now,
+                )
+                s.add(o)
+                outcomes.append(o)
+            await s.flush()
+
+            leader_id = outcomes[0].id
+            rival_id = outcomes[1].id
+            start = now - timedelta(days=29, hours=22)
+            bucket_sec = 720 * 3600 // 180
+
+            # Window A (day 20): rival jumps 0.185 -> 0.60 for 2h (field_sum = 1.795 > 1.60 -> raw 0.385).
+            spike_bucket = int((start + timedelta(days=20)).timestamp() // bucket_sec)
+            spike_start = spike_bucket * bucket_sec + 3600
+            spike_end = spike_start + 7200
+
+            # Window B (day 10): rival drops 0.185 -> 0.05 for 2h (field_sum = 1.245 <= 1.60 -> 0.3092).
+            drop_bucket = int((start + timedelta(days=10)).timestamp() // bucket_sec)
+            drop_start = drop_bucket * bucket_sec + 3600
+            drop_end = drop_start + 7200
+
+            rows = []
+            for step in range(2870):
+                ts = start + timedelta(minutes=15 * step)
+                ts_epoch = ts.timestamp()
+                in_spike = spike_start <= ts_epoch < spike_end
+                in_drop = drop_start <= ts_epoch < drop_end
+                rival_p = 0.60 if in_spike else (0.05 if in_drop else 0.185)
+
+                # Leader's own reading stays completely flat at 0.385 at every instant.
+                rows.append(
+                    {
+                        "outcome_id": leader_id,
+                        "bookmaker": "kalshi",
+                        "probability": 0.385,
+                        "yes_bid": 0.385,
+                        "yes_ask": 0.385,
+                        "last_price": 0.385,
+                        "captured_at": ts,
+                        "reading_count": 1,
+                    }
+                )
+                # Write rival at baseline boundaries and during both 2h rival moves (write-dedup style).
+                is_spike_edge = abs(ts_epoch - spike_end) <= 1800
+                is_drop_edge = abs(ts_epoch - drop_end) <= 1800
+                if step == 0 or in_spike or in_drop or is_spike_edge or is_drop_edge:
+                    rows.append(
+                        {
+                            "outcome_id": rival_id,
+                            "bookmaker": "kalshi",
+                            "probability": rival_p,
+                            "yes_bid": rival_p,
+                            "yes_ask": rival_p,
+                            "last_price": rival_p,
+                            "captured_at": ts,
+                            "reading_count": 1,
+                        }
+                    )
+                if step == 0:
+                    for sib_idx in range(2, len(outcomes)):
+                        sp = init_probs[sib_idx]
+                        rows.append(
+                            {
+                                "outcome_id": outcomes[sib_idx].id,
+                                "bookmaker": "kalshi",
+                                "probability": sp,
+                                "yes_bid": sp,
+                                "yes_ask": sp,
+                                "last_price": sp,
+                                "captured_at": ts,
+                                "reading_count": 1,
+                            }
+                        )
+
+            await s.execute(
+                text(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, last_price, captured_at, reading_count)
+                    VALUES
+                        (:outcome_id, :bookmaker, :probability, :yes_bid, :yes_ask, :last_price, :captured_at, :reading_count)
+                    """
+                ),
+                rows,
+            )
+            await s.commit()
+
+        async with Session() as s:
+            full_payload = await _run_history(s, 93001, hours=720, outcome_id=None)
+            full_series = _series_map(full_payload, leader_id)
+            assert len(full_series) >= 2860
+
+            t0 = perf_counter()
+            single_payload = await _run_history(s, 93001, hours=720, outcome_id=leader_id)
+            elapsed_ms = (perf_counter() - t0) * 1000.0
+            single_series = _series_map(single_payload, leader_id)
+            print(
+                f"[14002-pg own_rival] hours=720 full_pts={len(full_series)} "
+                f"single_pts={len(single_series)} elapsed_ms={elapsed_ms:.1f}"
+            )
+
+            assert 0 < len(single_series) < len(full_series)
+            for ts_iso, single_p in single_series.items():
+                assert single_p == pytest.approx(full_series[ts_iso], abs=1e-9)
+
+            full_max = max(full_series.values())
+            full_min = min(full_series.values())
+            assert full_max == pytest.approx(0.385, abs=1e-5)
+            assert full_min == pytest.approx(0.385 / 1.38, abs=1e-4)
+            assert max(single_series.values()) == pytest.approx(full_max, abs=1e-9)
+            assert min(single_series.values()) == pytest.approx(full_min, abs=1e-9)
+            # Converse continuous shift peak (0.385 / 1.245 = 0.309237) must also be retained.
+            assert any(abs(p - (0.385 / 1.245)) < 1e-4 for p in single_series.values())
