@@ -261,6 +261,7 @@ def market_block(journal, monkeypatch):
     calls = Counter()
     titles = {}
     timeouts = Counter()
+    responses = {}
 
     async def read_market(_engine, market_id):
         reads[market_id] += 1
@@ -286,7 +287,13 @@ def market_block(journal, monkeypatch):
             cost_usd=0.0001,
             response=SimpleNamespace(
                 id="fixture-completion",
-                choices=[SimpleNamespace(message=SimpleNamespace(content=raw_profile))],
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=responses.get(market_id, raw_profile)
+                        )
+                    )
+                ],
             ),
         )
 
@@ -298,7 +305,7 @@ def market_block(journal, monkeypatch):
         journal.undo[market_id] = {"written_sha256": store.profile_hash(raw_profile)}
         return "written"
 
-    async def run(*market_ids, **overrides):
+    async def run(*market_ids, initial_new_left_out_count=0, **overrides):
         payload = {
             "manifest_sha256": frozen.ROSTER_SHA256,
             "pilot_sha256": frozen.PILOT_SHA256,
@@ -310,7 +317,12 @@ def market_block(journal, monkeypatch):
             "sample_cutoff": None,
             "excluded_sample_ids": [],
         } | overrides
-        return await worker.run_chunk(payload, object(), object())
+        return await worker.run_chunk(
+            payload,
+            object(),
+            object(),
+            initial_new_left_out_count=initial_new_left_out_count,
+        )
 
     monkeypatch.setattr(worker, "read_market", read_market)
     monkeypatch.setattr(worker, "market_prompt", lambda row: (row["name"], [], {}, {}))
@@ -319,8 +331,133 @@ def market_block(journal, monkeypatch):
     monkeypatch.setattr(worker, "daily_budget_micros", lambda: 10_000_000)
     monkeypatch.setattr(store, "write_profile", write_profile)
     return SimpleNamespace(
-        run=run, reads=reads, calls=calls, titles=titles, timeouts=timeouts
+        run=run,
+        reads=reads,
+        calls=calls,
+        titles=titles,
+        timeouts=timeouts,
+        responses=responses,
     )
+
+
+async def save_paid_answer(journal, market_id, content):
+    reservation = budget.Reservation(
+        market_id,
+        _today(),
+        worker.MODEL,
+        hashlib.sha256(f"{market_id}: Fixture market".encode()).hexdigest(),
+        1000,
+    )
+    db = journal.session
+    await budget.initialize(
+        db,
+        manifest_sha256=frozen.ROSTER_SHA256,
+        model=worker.MODEL,
+        pilot_sha256=frozen.PILOT_SHA256,
+    )
+    await budget.reserve(
+        db,
+        manifest_sha256=frozen.ROSTER_SHA256,
+        reservation=reservation,
+        shared_daily_micros=10_000_000,
+    )
+    await budget.settle(
+        db,
+        manifest_sha256=frozen.ROSTER_SHA256,
+        reservation=reservation,
+        actual_micros=100,
+        content=content,
+    )
+
+
+async def test_last_pass_writes_only_selected_roster_ids_and_reuses_paid_answer(
+    journal, market_block
+):
+    roster = frozen.load_roster()
+    first, second = (roster["roster_ids"][index] for index in (14, 2104))
+    await save_paid_answer(journal, first, '{"topic":"weather"}')
+    for market_id in (first, second):
+        await budget.record_left_out(
+            journal.session,
+            market_id=market_id,
+            reason="market write statement timed out",
+            launch_id="older-launch",
+        )
+    payload, roster = worker.parse_launch(
+        ["--market-ids", str(second), str(first)], None
+    )
+    result = await worker.run_roster(
+        payload,
+        roster,
+        object(),
+        object(),
+        stop_at=worker.monotonic() + 60,
+        verify_lock=lock_is_held,
+    )
+
+    assert market_block.reads == {first: 1, second: 1}
+    assert market_block.calls == {second: 1}
+    assert set(journal.undo) == {first, second}
+    assert result["counts"] == {"written": 2}
+    assert result["actual_usd"] == 0.0002
+    assert result["rows_reported"] == 2
+
+
+@pytest.mark.parametrize("response", ['{"topic":"weather"}', '{"topic":'])
+async def test_last_pass_replaces_market_70208649s_unreadable_answer_only_once(
+    journal, market_block, response
+):
+    mid = budget.UNREADABLE_ANSWER_MARKET
+    await save_paid_answer(journal, mid, '{"topic":')
+    market_block.responses[mid] = response
+
+    result = await market_block.run(mid, last_pass_ids=[mid])
+    replay = await market_block.run(mid, last_pass_ids=[mid])
+
+    assert market_block.calls == {mid: 1}
+    assert result["failures"] == replay["failures"] == []
+    assert result["actual_usd"] == replay["actual_usd"] == 0.0002
+    prior = journal.entries[f"{budget.attempt_identity(mid)}:before-last-pass"]
+    assert prior.payload["content"] == '{"topic":'
+    if response.endswith("}"):
+        assert result["counts"] == {"written": 1}
+        assert replay["counts"] == {"already_written": 1}
+    else:
+        assert (
+            result["left_out"]
+            == replay["left_out"]
+            == [{"id": mid, "reason": "paid answer could not be read as JSON"}]
+        )
+        assert result["new_left_out_count"] == 1
+        assert replay["new_left_out_count"] == 0
+
+
+async def test_replayed_leave_outs_do_not_use_the_launch_limit(journal, market_block):
+    for mid in range(1, 16, 2):
+        await budget.record_left_out(
+            journal.session,
+            market_id=mid,
+            reason="PostgreSQL lock timed out",
+            launch_id="older-launch",
+        )
+    market_block.timeouts.update({19: 2, 21: 2})
+    result = await market_block.run(*range(1, 23), left_out_ids=[17])
+
+    assert result["next_index"] == 22
+    assert result["pause"] is None
+    assert result["counts"] == {"left_out": 11, "written": 11}
+    assert result["new_left_out_count"] == 2
+    assert result["left_out"][-1]["id"] == 21
+
+
+async def test_leave_out_is_new_after_a_commit_retry_only_in_the_same_launch(journal):
+    for launch_id, is_new in (("one", True), ("one", True), ("two", False)):
+        assert await budget.record_left_out(
+            journal.session,
+            market_id=1,
+            reason="PostgreSQL lock timed out",
+            launch_id=launch_id,
+        ) == ("PostgreSQL lock timed out", is_new)
 
 
 @pytest.mark.parametrize("timeouts", [1, 2])
@@ -438,14 +575,14 @@ async def test_changed_paid_input_retries_the_read_and_lists_the_market(
 
 
 @pytest.mark.parametrize(
-    ("previous_ids", "first_unprocessed", "pause"),
+    ("prior_new_left_outs", "first_unprocessed", "pause"),
     [
-        ([], 6, "five consecutive market failures"),
-        (list(range(101, 110)), 2, "ten markets left out"),
+        (0, 6, "five consecutive market failures"),
+        (9, 2, "ten markets left out"),
     ],
 )
 async def test_block_does_not_start_a_market_beyond_the_failure_limit(
-    market_block, monkeypatch, previous_ids, first_unprocessed, pause
+    market_block, monkeypatch, prior_new_left_outs, first_unprocessed, pause
 ):
     attempts = Counter()
 
@@ -454,7 +591,9 @@ async def test_block_does_not_start_a_market_beyond_the_failure_limit(
         raise worker.PaidInputChanged("input changed after a paid call")
 
     monkeypatch.setattr(worker, "process_market", changed)
-    report = await market_block.run(*range(1, 8), left_out_ids=previous_ids)
+    report = await market_block.run(
+        *range(1, 8), initial_new_left_out_count=prior_new_left_outs
+    )
 
     assert attempts == {mid: 2 for mid in range(1, first_unprocessed)}
     assert report["next_index"] == first_unprocessed - 1
@@ -622,6 +761,9 @@ def test_plain_text_launch_uses_the_frozen_roster_and_saved_retry():
     [
         ["--start", "3020", "--left-out", "9999999999999"],
         ["--start", "51668"],
+        ["--market-ids", "9999999999999"],
+        ["--market-ids", "182", "182"],
+        ["--market-ids", "182", "--left-out", "108481"],
     ],
 )
 def test_plain_text_launch_rejects_values_outside_the_frozen_roster(argv):
@@ -630,7 +772,7 @@ def test_plain_text_launch_rejects_values_outside_the_frozen_roster(argv):
     assert refusal.value.code == 2
 
 
-def block_report(payload, *, skip=None, pause=None, cursor=None):
+def block_report(payload, *, skip=None, pause=None, cursor=None, prior_new_left_outs=0):
     start = payload["start"]
     cursor = payload["end"] if cursor is None else cursor
     offset = start % frozen.BLOCK_SIZE
@@ -646,6 +788,7 @@ def block_report(payload, *, skip=None, pause=None, cursor=None):
             [{"id": skip, "reason": "test timeout"}] if skip is not None else []
         ),
         "consecutive_failures": int(skip is not None),
+        "new_left_out_count": prior_new_left_outs + int(skip is not None),
         "actual_usd": 0.75,
         "held_usd": 0.75,
         "in_flight": 0,
@@ -669,7 +812,11 @@ async def test_one_launch_verifies_blocks_and_carries_forward_skips(
 
     async def run_block(payload, _engine, _client, **kwargs):
         calls.append((payload, kwargs))
-        return block_report(payload, skip=skipped if len(calls) == 1 else None)
+        return block_report(
+            payload,
+            skip=skipped if len(calls) == 1 else None,
+            prior_new_left_outs=kwargs["initial_new_left_out_count"],
+        )
 
     monkeypatch.setattr(worker, "run_chunk", run_block)
     report = await worker.run_roster(
@@ -680,10 +827,12 @@ async def test_one_launch_verifies_blocks_and_carries_forward_skips(
         (50000, 51000),
         (51000, 51668),
     ]
-    assert calls[1][0]["left_out_ids"] == sorted([182, skipped])
+    assert calls[1][0]["left_out_ids"] == [182]
     assert calls[1][1] == {
         "stop_at": 10,
         "initial_failure_streak": 1,
+        "initial_new_left_out_count": 1,
+        "launch_id": calls[0][1]["launch_id"],
         "report_progress": False,
     }
     assert report["next_index"] == 51668

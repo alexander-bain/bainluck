@@ -26,6 +26,7 @@ ELEVATED_SHARED_MICROS = 40_000_000
 UNCLEAR_LIMIT_MICROS = 1_000_000
 LOCK_TIMEOUT_MARKET = 71935916
 LOCK_TIMEOUT_RESERVATION_MICROS = 1_652
+UNREADABLE_ANSWER_MARKET = 70208649
 MAX_IN_FLIGHT = 4
 
 _LOCK_BUDGET = text(
@@ -151,6 +152,8 @@ async def reserve(
     reservation: Reservation,
     shared_daily_micros: int,
     use_elevated_cap: bool = False,
+    last_pass: bool = False,
+    replace_unreadable: bool = False,
 ) -> None:
     """Bank a conservative provider reservation before the request leaves."""
     if (
@@ -163,6 +166,12 @@ async def reserve(
     )
     identity = attempt_identity(reservation.market_id)
     expected = asdict(reservation) | {"status": "in_flight"}
+    if last_pass:
+        expected["last_pass"] = True
+    if replace_unreadable and (
+        not last_pass or reservation.market_id != UNREADABLE_ANSWER_MARKET
+    ):
+        raise CoverageBudgetError("this market cannot replace a paid answer")
     async with db.begin():
         record = await _locked_budget(db, manifest_sha256)
         if record is None:
@@ -175,12 +184,31 @@ async def reserve(
             return
         if totals["uncertain"] or totals["in_flight"] >= MAX_IN_FLIGHT:
             raise CoverageBudgetStopped("there is no reconciled provider slot")
-        if unanswered_requests(old.payload if old is not None else None) >= 2:
-            raise CoverageBudgetStopped("the market already used its provider retry")
-        if old is not None and old.payload["status"] not in {"refused", "abandoned"}:
-            raise CoverageBudgetStopped(
-                f"market {reservation.market_id} already has an attempt"
-            )
+        if last_pass:
+            previous = old.payload if old is not None else {}
+            if (
+                previous.get("last_pass")
+                or previous.get("last_pass_left_out")
+                or previous.get("status")
+                in {"in_flight", "uncertain", "over_reservation"}
+                or (previous.get("content") is not None and not replace_unreadable)
+                or (replace_unreadable and previous.get("content") is None)
+            ):
+                raise CoverageBudgetStopped(
+                    f"market {reservation.market_id} cannot buy a last-pass answer"
+                )
+        else:
+            if unanswered_requests(old.payload if old is not None else None) >= 2:
+                raise CoverageBudgetStopped(
+                    "the market already used its provider retry"
+                )
+            if old is not None and old.payload["status"] not in {
+                "refused",
+                "abandoned",
+            }:
+                raise CoverageBudgetStopped(
+                    f"market {reservation.market_id} already has an attempt"
+                )
         amount = reservation.reserved_micros
         day_amount = totals["days"].get(reservation.utc_day, 0)
         if day_amount + amount > daily_cap:
@@ -191,6 +219,8 @@ async def reserve(
         totals["days"][reservation.utc_day] = day_amount + amount
         totals["held_micros"] += amount
         totals["in_flight"] += 1
+        if last_pass and old is not None:
+            await _stage(db, f"{identity}:before-last-pass", old.payload, None)
         await _stage(
             db,
             identity,
@@ -219,6 +249,7 @@ async def settle(
     refused: bool = False,
     provider_response_id: str | None = None,
     timed_out: bool = False,
+    last_pass: bool = False,
 ) -> dict[str, Any]:
     """Account for a paid answer, or retain its full reservation on timeout."""
     if refused and (actual_micros != 0 or content is not None):
@@ -249,6 +280,8 @@ async def settle(
     elif billed > reservation.reserved_micros:
         status = "over_reservation"
     expected = asdict(reservation) | {"status": "in_flight"}
+    if last_pass:
+        expected["last_pass"] = True
     settled = expected | {
         "status": status,
         "billed_micros": actual_micros,
@@ -359,7 +392,14 @@ async def read_attempt(db: AsyncSession, market_id: int) -> dict[str, Any] | Non
     return None if record is None else record.payload
 
 
-async def record_left_out(db: AsyncSession, *, market_id: int, reason: str) -> str:
+async def record_left_out(
+    db: AsyncSession,
+    *,
+    market_id: int,
+    reason: str,
+    launch_id: str,
+    last_pass: bool = False,
+) -> tuple[str, bool]:
     """Keep the skip with its spend history across cursor replay."""
     async with db.begin():
         identity = attempt_identity(market_id)
@@ -368,12 +408,23 @@ async def record_left_out(db: AsyncSession, *, market_id: int, reason: str) -> s
         status = attempt.get("status")
         if status in {"in_flight", "uncertain", "over_reservation"}:
             raise CoverageBudgetError("cannot leave out a market with unsettled spend")
-        if status == "left_out":
-            return attempt["left_out_reason"]
+        if status == "left_out" and (
+            not last_pass or attempt.get("last_pass_left_out")
+        ):
+            return attempt["left_out_reason"], attempt.get(
+                "left_out_launch"
+            ) == launch_id
+        updated = attempt | {
+            "status": "left_out",
+            "left_out_reason": reason,
+            "left_out_launch": launch_id,
+        }
+        if last_pass:
+            updated["last_pass_left_out"] = True
         await _stage(
             db,
             identity,
-            attempt | {"status": "left_out", "left_out_reason": reason},
+            updated,
             record.generation if record is not None else None,
         )
-        return reason
+        return reason, True
