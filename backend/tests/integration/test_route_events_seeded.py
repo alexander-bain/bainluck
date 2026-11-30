@@ -186,6 +186,10 @@ def _make_event_detail_session(event=None, snapshots=None, futures=None, outcome
         # mention `odds_snapshots`, so it still falls through to the arm below.
         if "odds_snapshots" in stmt_str:
             return make_list_result(snapshots or [])
+        if "from futures_outcomes" in stmt_str:
+            return make_list_result(outcomes or [])
+        if "from futures_markets" in stmt_str:
+            return make_list_result(futures or [])
         if "events" in stmt_str and event:
             return make_scalar_result(event)
         if "futures_outcomes" in stmt_str:

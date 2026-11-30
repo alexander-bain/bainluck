@@ -79,8 +79,10 @@ WHAT IS NOT DONE HERE, NAMED SO IT IS A DECISION.
 
 from __future__ import annotations
 
+import json
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from app.utils.db_session_identity import (
@@ -456,8 +458,49 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
     return with_availability(mirror, AVAILABILITY_STALE_OK), "stale_ok"
 
 
-def write(event_id: int, enveloped: dict[str, Any], rc=None) -> bool:
-    """Publish a stamped payload to both slots. Returns whether it was ATTEMPTED.
+#: Payloads above 1 MB skip the 24h stale mirror slot so a single multi-MB
+#: prop-ladder event cannot displace 10+ MB of smaller live keys from LRU Redis.
+MAX_MIRROR_BYTES = 1_000_000
+
+
+def _json_default(obj: Any) -> Any:
+    """Serialize non-JSON primitives identically to FastAPI's ``jsonable_encoder``."""
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    if isinstance(obj, date):
+        return obj.isoformat()
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    from fastapi.encoders import jsonable_encoder
+
+    return jsonable_encoder(obj)
+
+
+def encode_json_str(payload: dict[str, Any]) -> str:
+    """Fast C-json serialization matching ``jsonable_encoder`` wire output."""
+    return json.dumps(
+        payload,
+        default=_json_default,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def encode_json_bytes(payload: dict[str, Any]) -> bytes:
+    """UTF-8 encoded wire JSON bytes for direct ``Response`` delivery."""
+    return encode_json_str(payload).encode("utf-8")
+
+
+def write(
+    event_id: int,
+    enveloped: dict[str, Any],
+    rc=None,
+    *,
+    encoded: str | None = None,
+) -> bool:
+    """Publish a stamped payload to primary (and mirror unless oversized). Returns whether it was ATTEMPTED.
 
     `write_payload` swallows its own Redis failures and returns None, so the
     honest thing this can report is "there was a client and we handed it the
@@ -467,11 +510,14 @@ def write(event_id: int, enveloped: dict[str, Any], rc=None) -> bool:
     client = rc if rc is not None else get_client()
     if client is None:
         return False
+    size_str = encoded if encoded is not None else encode_json_str(enveloped)
+    allow_mirror = len(size_str.encode("utf-8")) <= MAX_MIRROR_BYTES
     write_payload(
         client,
         keys_for(event_id),
         enveloped,
         primary_ttl=payload_fresh_ttl(source_status_of(enveloped), enveloped),
+        mirror=allow_mirror,
     )
     return True
 

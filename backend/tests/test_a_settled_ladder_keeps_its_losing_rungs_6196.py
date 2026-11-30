@@ -229,6 +229,8 @@ def _ladder_outcomes(ladder, *, market_id=601, label="points scored", first_id=7
 
 
 def _db(markets, outcomes):
+    from app.models import Event, FuturesMarket, FuturesOutcome
+
     rows = [
         SimpleNamespace(
             id=o.id,
@@ -240,18 +242,20 @@ def _db(markets, outcomes):
         for o in outcomes
     ]
     db = AsyncMock()
-    db.execute = AsyncMock(
-        side_effect=[
-            _result(scalar=_db.event),
-            _result(),  # #3391 serve-fold sports read: nothing foldable, no candidate read
-            _result(rows=[]),          # #2693 folded_event_ids
-            _result(rows=markets),
-            _result(all_rows=[]),      # polymarket parent groups
-            _result(rows=[]),          # unlinked fallback
-            _result(rows=outcomes),
-            _result(all_rows=rows),    # #4970 the observation load
-        ]
-    )
+
+    async def _exec(stmt, *a, **k):
+        s = str(stmt).lower() if hasattr(stmt, "__str__") else ""
+        col_descs = getattr(stmt, "column_descriptions", None) or []
+        entity = col_descs[0].get("entity") if col_descs else None
+        if entity is Event and col_descs[0].get("name") == "Event":
+            return _result(scalar=_db.event)
+        if entity is FuturesOutcome:
+            return _result(all_rows=rows) if "futures_odds_snapshots" in s else _result(rows=outcomes)
+        if entity is FuturesMarket and col_descs[0].get("name") == "FuturesMarket":
+            return _result(rows=[]) if "event_id is null" in s else _result(rows=markets)
+        return _result(rows=[])
+
+    db.execute = AsyncMock(side_effect=_exec)
     return db
 
 

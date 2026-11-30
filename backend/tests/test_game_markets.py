@@ -1050,8 +1050,6 @@ class TestPolymarketLinePlacement:
             # lookup has to appear here even when it finds nothing.
             _make_result(rows=[]),
             _make_result(rows=markets),
-            _make_result(all_rows=[]),
-            _make_result(rows=[]),
             _make_result(rows=outcomes),
             # #4970 — `load_latest_observed_at`, the newest priced observation per
             # outcome. Positional contract, so it appears even when empty.
