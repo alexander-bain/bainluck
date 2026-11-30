@@ -516,7 +516,12 @@ final class OddsChartViewModel: ObservableObject {
 // MARK: - View
 
 struct OddsChartView: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     @ScaledMetric(relativeTo: .caption2) private var scaledAxisFontSize: CGFloat = 12
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
     /// #12312 — the expand glyph and key chevrons scale with the reader's text size.
     @ScaledMetric(relativeTo: .caption) private var expandGlyphSize12312: CGFloat = 12
     @ScaledMetric(relativeTo: .caption2) private var chevronSize12312: CGFloat = 8
@@ -1263,6 +1268,13 @@ struct OddsChartView: View {
                             // that edge of the window actually drawn.
                             ChartGutterLabel(run: run) {
                                 HStack(spacing: 3) {
+                                    if differentiateWithoutColor {
+                                        DifferentiateWithoutColorSupport.RoleShapeMark(
+                                            role: .home,
+                                            color: teamColors?.home ?? .blue,
+                                            size: max(6, gutterFont * 0.6)
+                                        )
+                                    }
                                     if let url = ChartGutterCrest.resolvedURL(
                                         servedURL: homeTeamLogo, teamName: homeTeamName, sportKey: sportKey) {
                                         ChartGutterCrest(url: url)
@@ -1287,6 +1299,13 @@ struct OddsChartView: View {
                                     HStack(spacing: 3) {
                                         ChartGutterDirection9483(rising: false, size: gutterFont,
                                                                  color: teamColors?.away ?? .red)
+                                        if differentiateWithoutColor {
+                                            DifferentiateWithoutColorSupport.RoleShapeMark(
+                                                role: .away,
+                                                color: teamColors?.away ?? .red,
+                                                size: max(6, gutterFont * 0.6)
+                                            )
+                                        }
                                         if let url = ChartGutterCrest.resolvedURL(
                                             servedURL: awayTeamLogo, teamName: awayTeamName, sportKey: sportKey) {
                                             ChartGutterCrest(url: url)
@@ -1462,6 +1481,13 @@ struct OddsChartView: View {
                                         // #11356 — the same poles as the inline gutter.
                                         ChartGutterLabel(run: run) {
                                             HStack(spacing: 3) {
+                                                if differentiateWithoutColor {
+                                                    DifferentiateWithoutColorSupport.RoleShapeMark(
+                                                        role: .home,
+                                                        color: teamColors?.home ?? .blue,
+                                                        size: max(6, gutterFont * 0.6)
+                                                    )
+                                                }
                                                 if let url = ChartGutterCrest.resolvedURL(
                                                     servedURL: homeTeamLogo, teamName: homeTeamName, sportKey: sportKey) {
                                                     ChartGutterCrest(url: url)
@@ -1483,6 +1509,13 @@ struct OddsChartView: View {
                                                 HStack(spacing: 3) {
                                                     ChartGutterDirection9483(rising: false, size: gutterFont,
                                                                              color: teamColors?.away ?? .red)
+                                                    if differentiateWithoutColor {
+                                                        DifferentiateWithoutColorSupport.RoleShapeMark(
+                                                            role: .away,
+                                                            color: teamColors?.away ?? .red,
+                                                            size: max(6, gutterFont * 0.6)
+                                                        )
+                                                    }
                                                     if let url = ChartGutterCrest.resolvedURL(
                                                         servedURL: awayTeamLogo, teamName: awayTeamName, sportKey: sportKey) {
                                                         ChartGutterCrest(url: url)
@@ -2255,7 +2288,8 @@ struct OddsChartView: View {
                 segments: soccerThreeLine.segments,
                 homeColor: teamColors?.home ?? .blue,
                 drawColor: HeadlineStyleTable199.drawInk,
-                awayColor: teamColors?.away ?? .red
+                awayColor: teamColors?.away ?? .red,
+                differentiateWithoutColor: differentiateWithoutColor
             )
         } else if let checkpoints {
             PublicationCheckpointLayer4974(
@@ -2905,14 +2939,22 @@ struct OddsChartView: View {
     private func legendKey(_ source: String, sources: [String: WinProbSourceInfo], isPrimary: Bool,
                            reading: (text: String, ink: Color)? = nil) -> some View {
         let stroke = strokeStyleForSource(source, sources: sources)
+        let color = colorForSource(source, sources: sources)
         return HStack(spacing: 4) {
             Path { path in
                 path.move(to: CGPoint(x: 0, y: 2))
                 path.addLine(to: CGPoint(x: 14, y: 2))
             }
-            .stroke(colorForSource(source, sources: sources),
+            .stroke(color,
                     style: StrokeStyle(lineWidth: min(stroke.lineWidth, 3), lineCap: .butt, dash: stroke.dash))
             .frame(width: 14, height: 4)
+            if differentiateWithoutColor {
+                DifferentiateWithoutColorSupport.SeriesShapeMark(
+                    index: DifferentiateWithoutColorSupport.sourceIndex(for: source),
+                    color: color,
+                    size: 7
+                )
+            }
             // #9483 R4 — wraps when its row is narrower than the name (inline
             // key at accessibility sizes), never cut at the edge; one line in
             // the full-size rail, which lays it out at its own width.
@@ -4319,7 +4361,8 @@ struct OddsChartView: View {
     private func strokeStyleForSource(_ source: String, sources: [String: WinProbSourceInfo]) -> StrokeStyle {
         Self.strokeStyle(source: source,
                          isModel: sources[source]?.type == "model",
-                         hasAggregate: vm.history?.aggregateLine != nil && isMultiSource(vm.history!))
+                         hasAggregate: vm.history?.aggregateLine != nil && isMultiSource(vm.history!),
+                         differentiateWithoutColor: differentiateWithoutColor)
     }
 
     /// #10090 / #11105 — every line joins its segments ROUND. The default
@@ -4330,7 +4373,12 @@ struct OddsChartView: View {
     /// BUTT cap: a round cap pushes each run half a line width past its end,
     /// closing short capture holes (#7878) and starting the line before its
     /// first observation; the live tail already rounds its own end.
-    static func strokeStyle(source: String, isModel: Bool, hasAggregate: Bool) -> StrokeStyle {
+    static func strokeStyle(
+        source: String,
+        isModel: Bool,
+        hasAggregate: Bool,
+        differentiateWithoutColor: Bool = false
+    ) -> StrokeStyle {
         if source == "aggregate" {
             // Meta-aggregate across all sources — boldest line
             return StrokeStyle(lineWidth: 3.0, lineJoin: .round)
@@ -4339,11 +4387,30 @@ struct OddsChartView: View {
             // If aggregate exists, consensus is secondary: regular weight,
             // same as other sources. Sportsbooks-only: consensus is the
             // primary line.
-            return StrokeStyle(lineWidth: hasAggregate ? 1.5 : 2.5, lineJoin: .round)
+            let dash: [CGFloat] = (differentiateWithoutColor && hasAggregate) ? [10, 3] : []
+            return StrokeStyle(lineWidth: hasAggregate ? 1.5 : 2.5, lineJoin: .round, dash: dash)
         }
         // Model sources get dashed lines, thinner
         if isModel {
             return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [5, 3])
+        }
+        if differentiateWithoutColor {
+            switch source.lowercased() {
+            case "kalshi":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [6, 3])
+            case "polymarket":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [2, 2])
+            case "espn":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [8, 3, 2, 3])
+            case "mlb":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [4, 2])
+            default:
+                let dash = DifferentiateWithoutColorSupport.seriesDash(
+                    index: DifferentiateWithoutColorSupport.sourceIndex(for: source),
+                    enabled: true
+                )
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: dash)
+            }
         }
         // Market sources (Kalshi, Polymarket) — thin solid
         return StrokeStyle(lineWidth: 1.5, lineJoin: .round)

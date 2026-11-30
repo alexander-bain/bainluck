@@ -36,6 +36,19 @@ struct ProjectedFinalPointsChartView: View {
     @State private var expandedDetailsShown = false
     @State private var plotWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
+
+    static func teamRole(isHome: Bool) -> DifferentiateWithoutColorSupport.TeamRole {
+        isHome ? .home : .away
+    }
+
+    static func pointSymbolSize(isLatest: Bool, differentiateWithoutColor: Bool) -> CGFloat {
+        (isLatest && differentiateWithoutColor) ? 80 : 22
+    }
 
     static let inlinePlotHeight: CGFloat = 300
     static let expandedPlotHeight: CGFloat = 400
@@ -162,8 +175,8 @@ struct ProjectedFinalPointsChartView: View {
             let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
             layout {
                 // #12578 — away first, matching the page title.
-                teamReadout(awayTeam, pagePoints: pair?.away, forecast: series.latest.away, actual: series.latestActual?.away, color: awayColor, phase: series.phase)
-                teamReadout(homeTeam, pagePoints: pair?.home, forecast: series.latest.home, actual: series.latestActual?.home, color: homeColor, phase: series.phase)
+                teamReadout(awayTeam, isHome: false, pagePoints: pair?.away, forecast: series.latest.away, actual: series.latestActual?.away, color: awayColor, phase: series.phase)
+                teamReadout(homeTeam, isHome: true, pagePoints: pair?.home, forecast: series.latest.home, actual: series.latestActual?.home, color: homeColor, phase: series.phase)
                 // #12578 — show an age mark only when the book's own projection is stale.
                 if pair == nil, let mark = Self.ageMark(for: series, now: input.asOf) {
                     mark.padding(.top, 3)
@@ -251,6 +264,7 @@ struct ProjectedFinalPointsChartView: View {
 
     private func teamReadout(
         _ team: String,
+        isHome: Bool,
         pagePoints: Int?,
         forecast: Double,
         actual: Double?,
@@ -258,7 +272,16 @@ struct ProjectedFinalPointsChartView: View {
         phase: ProjectedFinalPointsSeries.Phase
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(team).font(.subheadline.bold()).foregroundStyle(color)
+            HStack(spacing: 5) {
+                if differentiateWithoutColor {
+                    DifferentiateWithoutColorSupport.RoleShapeMark(
+                        role: Self.teamRole(isHome: isHome),
+                        color: color,
+                        size: 10
+                    )
+                }
+                Text(team).font(.subheadline.bold()).foregroundStyle(color)
+            }
             Text(Self.projectedReadoutText(pagePoints: pagePoints, forecast: forecast, phase: phase))
                 .font(.subheadline.monospacedDigit())
             if let actual {
@@ -379,19 +402,25 @@ struct ProjectedFinalPointsChartView: View {
             ForEach(Array(Self.drawnSegments(series).enumerated()), id: \.offset) { segment in
                 let segmentPoints = segment.element
                 ForEach([0, 1], id: \.self) { side in
+                    let role = Self.teamRole(isHome: side == 0)
+                    let lineDash = DifferentiateWithoutColorSupport.dashPattern(
+                        for: role,
+                        enabled: differentiateWithoutColor
+                    )
                     ForEach(Array(segmentPoints.enumerated()), id: \.offset) { entry in
                         let point = entry.element
                         let value = side == 0 ? point.home : point.away
+                        let isLatest = (entry.offset == segmentPoints.count - 1)
                         LineMark(x: .value("Recorded", point.at), y: .value("Projected points", value),
                                  series: .value("Line", "forecast-\(segment.offset)-\(side)"))
                             .interpolationMethod(.linear)
                             .foregroundStyle(side == 0 ? homeColor : awayColor)
-                            .lineStyle(StrokeStyle(lineWidth: 2.5))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, dash: lineDash))
                         if Self.showsReadingMark(at: entry.offset, count: segmentPoints.count) {
                             PointMark(x: .value("Recorded", point.at), y: .value("Projected points", value))
                                 .foregroundStyle(side == 0 ? homeColor : awayColor)
-                                .symbol(side == 0 ? .circle : .diamond)
-                                .symbolSize(22)
+                                .symbol(DifferentiateWithoutColorSupport.symbol(for: role))
+                                .symbolSize(Self.pointSymbolSize(isLatest: isLatest, differentiateWithoutColor: differentiateWithoutColor))
                         }
                     }
                 }
@@ -403,28 +432,37 @@ struct ProjectedFinalPointsChartView: View {
                     PointMark(x: .value("Kickoff", kickoff.at),
                               y: .value("Projected points", side == 0 ? kickoff.home : kickoff.away))
                         .symbol {
-                            Circle()
-                                .strokeBorder(side == 0 ? homeColor : awayColor, lineWidth: 2)
-                                .background(Circle().fill(Color.cardBackground))
-                                .frame(width: 10, height: 10)
+                            if differentiateWithoutColor && side == 1 {
+                                Rectangle()
+                                    .fill(Color.cardBackground)
+                                    .overlay(Rectangle().strokeBorder(awayColor, lineWidth: 2))
+                                    .frame(width: 9, height: 9)
+                                    .rotationEffect(.degrees(45))
+                            } else {
+                                Circle()
+                                    .strokeBorder(side == 0 ? homeColor : awayColor, lineWidth: 2)
+                                    .background(Circle().fill(Color.cardBackground))
+                                    .frame(width: 10, height: 10)
+                            }
                         }
                         .accessibilityLabel("Projection at kickoff")
                 }
             }
             ForEach([0, 1], id: \.self) { side in
+                let actualDash: [CGFloat] = (differentiateWithoutColor && side == 1) ? [2, 2] : [4, 3]
                 ForEach(Array(drawnActuals(series).enumerated()), id: \.offset) { entry in
                     LineMark(x: .value("Score recorded", entry.element.at),
                              y: .value("Points scored", side == 0 ? entry.element.home : entry.element.away),
                              series: .value("Line", "actual-\(side)"))
                         .interpolationMethod(.stepEnd)
                         .foregroundStyle((side == 0 ? homeColor : awayColor).opacity(0.8))
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: actualDash))
                     if drawnActuals(series).count == 1 {
                         PointMark(x: .value("Score recorded", entry.element.at),
                                   y: .value("Points scored", side == 0 ? entry.element.home : entry.element.away))
                             .foregroundStyle((side == 0 ? homeColor : awayColor).opacity(0.8))
-                            .symbol(.square)
-                            .symbolSize(18)
+                            .symbol(differentiateWithoutColor ? DifferentiateWithoutColorSupport.symbol(for: Self.teamRole(isHome: side == 0)) : .square)
+                            .symbolSize(differentiateWithoutColor ? 36 : 18)
                     }
                 }
             }

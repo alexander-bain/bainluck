@@ -9565,14 +9565,27 @@ async def get_futures_history(
     # arm below may not stand a carried price in for a row #5898 refused.
     observed_at: dict[int, set] = defaultdict(set)
     resolved_ids = {
-        o.id for o in charted_outcomes if getattr(o, "resolution_source", None)
+        o.id
+        for o in charted_outcomes
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
     }
+    _kalshi_no_bid_exempt_ids = {
+        o.id
+        for o in (market.outcomes or ())
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
+        or getattr(o, "is_winner", None) is True
+    }
+    _market_is_open = getattr(market, "status", None) in {"open", "active"}
     for row in field_rows:
         if row.probability is not None:
             raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
                 row.probability
             )
-            if row.bookmaker == "kalshi":
+            if (
+                _market_is_open
+                and row.bookmaker == "kalshi"
+                and row.outcome_id not in _kalshi_no_bid_exempt_ids
+            ):
                 _row_bid = getattr(row, "yes_bid", None)
                 if _row_bid is not None:
                     raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
@@ -9629,7 +9642,9 @@ async def get_futures_history(
         r.captured_at for r in field_rows
         if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
         and not (
-            r.bookmaker == "kalshi"
+            _market_is_open
+            and r.bookmaker == "kalshi"
+            and r.outcome_id not in _kalshi_no_bid_exempt_ids
             and getattr(r, "yes_bid", None) is not None
             and float(r.yes_bid) == 0.0
         )

@@ -2360,13 +2360,16 @@ def kalshi_cliff_drain(self, limit: int = 400):
     import time as _time
 
     from app.tasks.kalshi_cliff import run_cliff_drain
+    from app.utils.task_verdict import raise_if_failed_verdict
 
     # Leave the soft limit a margin: the drain banks its watermark at the
     # deadline, so a truncated run is resumable rather than lost.
-    return _tracked_run(
+    result = _tracked_run(
         "kalshi_cliff_drain",
         run_cliff_drain(limit=limit, deadline=_time.monotonic() + 780),
     )
+    raise_if_failed_verdict("kalshi_cliff_drain", result)
+    return result
 
 
 @celery_app.task(

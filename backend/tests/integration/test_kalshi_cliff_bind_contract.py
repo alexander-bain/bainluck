@@ -252,7 +252,7 @@ async def test_the_remaining_count_shares_the_bind_and_therefore_the_fix(
 
 
 async def test_the_at_risk_band_query_executes_against_real_postgres(pg_session):
-    """A cold at-risk watermark selects an outcome inside the 74-86d band."""
+    """A cold at-risk watermark selects an outcome inside the at-risk band."""
     from sqlalchemy import text
     from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
 
@@ -302,6 +302,114 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
     ).fetchall()
 
     assert rows == []
+
+
+async def test_warm_cursor_lower_bound_preserves_same_timestamp_tie_breaking(pg_session):
+    """``fm.resolution_date >= :cursor_date`` preserves tie-breaking across all 4 queries."""
+    from sqlalchemy import text
+    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
+
+    # Inside both the main cohort window and the at-risk band.
+    settled = datetime.now(timezone.utc) - timedelta(days=PROVABLY_PURGED_AGE_DAYS - 5)
+    mid = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_markets
+                    (name, source, category, mutually_exclusive,
+                     status, resolution_date, external_id)
+                VALUES
+                    ('Tie break market', 'kalshi', 'championship', TRUE,
+                     'resolved', :settled, 'KXTIE-26')
+                RETURNING id
+                """
+            ),
+            {"settled": settled},
+        )
+    ).scalar()
+    first_id = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_outcomes
+                    (market_id, name, external_id, is_winner)
+                VALUES (:mid, 'Yes', 'KXTIE-26-YES', FALSE)
+                RETURNING id
+                """
+            ),
+            {"mid": mid},
+        )
+    ).scalar()
+    second_id = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_outcomes
+                    (market_id, name, external_id, is_winner)
+                VALUES (:mid, 'No', 'KXTIE-26-NO', FALSE)
+                RETURNING id
+                """
+            ),
+            {"mid": mid},
+        )
+    ).scalar()
+    await pg_session.commit()
+
+    warm = drain._default_state()
+    warm["cursor_date"] = settled.isoformat()
+    warm["cursor_id"] = first_id
+    warm["at_risk_cursor_date"] = settled.isoformat()
+    warm["at_risk_cursor_id"] = first_id
+
+    cohort_rows = (
+        await pg_session.execute(
+            text(drain._COHORT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "limit": 10,
+                **drain._cursor_params(warm),
+            },
+        )
+    ).fetchall()
+    assert [r.outcome_id for r in cohort_rows] == [second_id]
+
+    remaining = (
+        await pg_session.execute(
+            text(drain._REMAINING_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "cap": drain._REMAINING_CAP,
+                **drain._cursor_params(warm),
+            },
+        )
+    ).scalar()
+    assert remaining == 1
+
+    at_risk_rows = (
+        await pg_session.execute(
+            text(drain._AT_RISK_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "limit": 10,
+                **drain._at_risk_cursor_params(warm),
+            },
+        )
+    ).fetchall()
+    assert [r.outcome_id for r in at_risk_rows] == [second_id]
+
+    at_risk_count = (
+        await pg_session.execute(
+            text(drain._AT_RISK_COUNT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS,
+                **drain._at_risk_cursor_params(warm),
+            },
+        )
+    ).one()
+    assert at_risk_count.ahead == 1
 
 
 async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
