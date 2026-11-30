@@ -2,56 +2,56 @@
   "slate_id": "size-pairs-v1",
   "version": "v1",
   "pass_threshold": 90,
-  "generated_at": "2026-11-30T17:13:29.718778+00:00",
+  "generated_at": "2026-11-30T18:22:19.312596+00:00",
   "pairs": [
     {
       "id": "sp-001",
       "index": 1,
-      "kind": "team",
+      "kind": "game",
       "a": {
-        "key": "team:texas-state-bobcats",
-        "title": "Texas State Bobcats",
-        "subtitle": "College Football (FBS)",
+        "key": "event:15354955",
+        "title": "Rockford IceHogs at Milwaukee Admirals",
+        "subtitle": "AHL Hockey",
         "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 2
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
         },
-        "size_score": 40.0
+        "size_score": 10.2
       },
       "b": {
-        "key": "team:for-you",
-        "title": "For You",
-        "subtitle": "Esports",
+        "key": "event:15350257",
+        "title": "Northwestern State Demons at Ecclesia Royals",
+        "subtitle": "International Basketball",
         "meta": {
-          "sport_key": "esports_other",
-          "game_count": 1
+          "sport_key": "basketball_other",
+          "status": "scheduled"
         },
-        "size_score": 8.0
+        "size_score": 4.0
       }
     },
     {
       "id": "sp-002",
       "index": 2,
-      "kind": "team",
+      "kind": "game",
       "a": {
-        "key": "team:morehead-state-eagles",
-        "title": "Morehead State Eagles",
-        "subtitle": "Women's College Basketball",
+        "key": "event:15356548",
+        "title": "Dallas Stars at Seattle Kraken",
+        "subtitle": "NHL",
         "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 3
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
         },
-        "size_score": 10.0
+        "size_score": 66.8
       },
       "b": {
-        "key": "team:loyola-maryland-greyhounds",
-        "title": "Loyola Maryland Greyhounds",
-        "subtitle": "International Basketball",
+        "key": "event:15352764",
+        "title": "UCF Knights at Colorado Buffaloes",
+        "subtitle": "College Football (FBS)",
         "meta": {
-          "sport_key": "basketball_other",
-          "game_count": 1
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
         },
-        "size_score": 4.0
+        "size_score": 48.5
       }
     },
     {
@@ -59,99 +59,99 @@
       "index": 3,
       "kind": "market",
       "a": {
-        "key": "market:8981616",
-        "title": "How many Senate seats will Democrats hold after the Midterms? (Higher strikes)",
+        "key": "market:31615",
+        "title": "NFC Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 16
+        },
+        "size_score": 73.4
+      },
+      "b": {
+        "key": "market:60516806",
+        "title": "Gambia Presidential Election Winner",
         "subtitle": "Politics",
         "meta": {
           "category": "Politics",
           "outcome_count": 7
         },
-        "size_score": 70.0
-      },
-      "b": {
-        "key": "market:71652282",
-        "title": "Grammy Winner: Best Gospel Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 41.6
+        "size_score": 46.9
       }
     },
     {
       "id": "sp-004",
       "index": 4,
-      "kind": "market",
+      "kind": "game",
       "a": {
-        "key": "market:129037",
-        "title": "Pro Football: 2027 Champion",
-        "subtitle": "Football",
+        "key": "event:15356409",
+        "title": "Denver Nuggets at Detroit Pistons",
+        "subtitle": "NBA",
         "meta": {
-          "category": "Football",
-          "outcome_count": 33
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
         },
-        "size_score": 78.8
+        "size_score": 87.6
       },
       "b": {
-        "key": "market:114444",
-        "title": "Next Prime Minister of Sweden",
-        "subtitle": "Politics",
+        "key": "event:15350813",
+        "title": "Tarleton State Texans at Randall Saints",
+        "subtitle": "International Basketball",
         "meta": {
-          "category": "Politics",
-          "outcome_count": 11
+          "sport_key": "basketball_other",
+          "status": "scheduled"
         },
-        "size_score": 71.7
+        "size_score": 4.0
       }
     },
     {
       "id": "sp-005",
       "index": 5,
-      "kind": "market",
+      "kind": "game",
       "a": {
-        "key": "market:5869749",
-        "title": "Oscar Winner: Best Actor",
-        "subtitle": "Entertainment",
+        "key": "event:15355766",
+        "title": "Los Angeles Clippers at Golden State Warriors",
+        "subtitle": "NBA",
         "meta": {
-          "category": "Entertainment",
-          "outcome_count": 25
+          "sport_key": "basketball_nba",
+          "status": "completed"
         },
-        "size_score": 63.5
+        "size_score": 86.3
       },
       "b": {
-        "key": "market:71652284",
-        "title": "Grammy Winner: Best Historical Album",
-        "subtitle": "Entertainment",
+        "key": "event:15355992",
+        "title": "Carolina Hurricanes at New York Rangers",
+        "subtitle": "NHL",
         "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
         },
-        "size_score": 26.9
+        "size_score": 66.8
       }
     },
     {
       "id": "sp-006",
       "index": 6,
-      "kind": "team",
+      "kind": "market",
       "a": {
-        "key": "team:charlotte-49ers",
-        "title": "Charlotte 49ers",
-        "subtitle": "Men's College Basketball",
+        "key": "market:57574250",
+        "title": "Fed Decision in December?",
+        "subtitle": "Economics",
         "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 3
+          "category": "Economics",
+          "outcome_count": 5
         },
-        "size_score": 17.6
+        "size_score": 78.8
       },
       "b": {
-        "key": "team:south-dakota-state-jackrabbits",
-        "title": "South Dakota State Jackrabbits",
-        "subtitle": "Women's College Basketball",
+        "key": "market:201",
+        "title": "Featherweight Title Holder on Dec 31, 2026?",
+        "subtitle": "Mma",
         "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 2
+          "category": "Mma",
+          "outcome_count": 11
         },
-        "size_score": 14.0
+        "size_score": 54.8
       }
     },
     {
@@ -159,231 +159,41 @@
       "index": 7,
       "kind": "game",
       "a": {
-        "key": "event:15352740",
-        "title": "SMU Mustangs at Stanford Cardinal",
-        "subtitle": "College Football (FBS)",
+        "key": "event:15354937",
+        "title": "Rochester Americans at Toronto Marlies",
+        "subtitle": "AHL Hockey",
         "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "status": "completed"
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
         },
-        "size_score": 45.6
+        "size_score": 10.2
       },
       "b": {
-        "key": "event:15352911",
-        "title": "Army Black Knights at Rice Owls",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "status": "completed"
-        },
-        "size_score": 35.6
-      }
-    },
-    {
-      "id": "sp-008",
-      "index": 8,
-      "kind": "market",
-      "a": {
-        "key": "market:70732924",
-        "title": "UEFA Champions League: 2027 Champion",
-        "subtitle": "Soccer",
-        "meta": {
-          "category": "Soccer",
-          "outcome_count": 36
-        },
-        "size_score": 79.2
-      },
-      "b": {
-        "key": "market:70732968",
-        "title": "Bundesliga: 2027 Champion",
-        "subtitle": "Soccer",
-        "meta": {
-          "category": "Soccer",
-          "outcome_count": 18
-        },
-        "size_score": 62.1
-      }
-    },
-    {
-      "id": "sp-009",
-      "index": 9,
-      "kind": "game",
-      "a": {
-        "key": "event:15344974",
-        "title": "Atalanta BC at Lecce",
-        "subtitle": "Serie A",
-        "meta": {
-          "sport_key": "soccer_italy_serie_a",
-          "status": "scheduled"
-        },
-        "size_score": 40.3
-      },
-      "b": {
-        "key": "event:15353321",
-        "title": "SG BBM Bietigheim at Rhein-Neckar L\u00f6wen",
+        "key": "event:15353323",
+        "title": "HSV Hamburg at MT Melsungen",
         "subtitle": "German Handball Bundesliga",
         "meta": {
           "sport_key": "handball_germany_bundesliga",
           "status": "completed"
         },
-        "size_score": 8.0
-      }
-    },
-    {
-      "id": "sp-010",
-      "index": 10,
-      "kind": "market",
-      "a": {
-        "key": "market:108326",
-        "title": "2028 U.S. Presidential Election winner?",
-        "subtitle": "Politics",
-        "meta": {
-          "category": "Politics",
-          "outcome_count": 53
-        },
-        "size_score": 80.0
-      },
-      "b": {
-        "key": "market:197",
-        "title": "Lightweight Title Holder on Dec 31, 2026?",
-        "subtitle": "Mma",
-        "meta": {
-          "category": "Mma",
-          "outcome_count": 12
-        },
-        "size_score": 63.0
-      }
-    },
-    {
-      "id": "sp-011",
-      "index": 11,
-      "kind": "team",
-      "a": {
-        "key": "team:navy-midshipmen",
-        "title": "Navy Midshipmen",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 2
-        },
-        "size_score": 36.0
-      },
-      "b": {
-        "key": "team:western-carolina-catamounts",
-        "title": "Western Carolina Catamounts",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 2
-        },
-        "size_score": 21.1
-      }
-    },
-    {
-      "id": "sp-012",
-      "index": 12,
-      "kind": "game",
-      "a": {
-        "key": "event:15352418",
-        "title": "Sunderland at Liverpool",
-        "subtitle": "English Premier League",
-        "meta": {
-          "sport_key": "soccer_epl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      },
-      "b": {
-        "key": "event:15344974",
-        "title": "Atalanta BC at Lecce",
-        "subtitle": "Serie A",
-        "meta": {
-          "sport_key": "soccer_italy_serie_a",
-          "status": "scheduled"
-        },
-        "size_score": 40.3
-      }
-    },
-    {
-      "id": "sp-013",
-      "index": 13,
-      "kind": "team",
-      "a": {
-        "key": "team:miami-hurricanes",
-        "title": "Miami Hurricanes",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 2
-        },
-        "size_score": 45.6
-      },
-      "b": {
-        "key": "team:bradley-braves",
-        "title": "Bradley Braves",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "game_count": 1
-        },
         "size_score": 4.0
       }
     },
     {
-      "id": "sp-014",
-      "index": 14,
-      "kind": "team",
-      "a": {
-        "key": "team:duke-blue-devils",
-        "title": "Duke Blue Devils",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 2
-        },
-        "size_score": 32.3
-      },
-      "b": {
-        "key": "team:purdue-boilermakers",
-        "title": "Purdue Boilermakers",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 4
-        },
-        "size_score": 24.6
-      }
-    },
-    {
-      "id": "sp-015",
-      "index": 15,
-      "kind": "market",
-      "a": {
-        "key": "market:71652286",
-        "title": "Grammy Winner: Best Instrumental Composition",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 56.0
-      },
-      "b": {
-        "key": "market:71652294",
-        "title": "Grammy Winner: Best Musical Theater Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 47.1
-      }
-    },
-    {
-      "id": "sp-016",
-      "index": 16,
+      "id": "sp-008",
+      "index": 8,
       "kind": "game",
       "a": {
+        "key": "event:15355878",
+        "title": "Lule\u00e5 HF at \u00d6rebro HK",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "status": "scheduled"
+        },
+        "size_score": 10.0
+      },
+      "b": {
         "key": "event:15350250",
         "title": "Georgia State Panthers at Mercer Bears",
         "subtitle": "International Basketball",
@@ -391,157 +201,97 @@
           "sport_key": "basketball_other",
           "status": "scheduled"
         },
-        "size_score": 8.0
-      },
-      "b": {
-        "key": "event:15356500",
-        "title": "Oasis Gaming at Jade Lions",
-        "subtitle": "Esports",
-        "meta": {
-          "sport_key": "esports_other",
-          "status": "suspended"
-        },
-        "size_score": 4.0
+        "size_score": 6.0
       }
     },
     {
-      "id": "sp-017",
-      "index": 17,
+      "id": "sp-009",
+      "index": 9,
       "kind": "team",
       "a": {
-        "key": "team:saint-louis-billikens",
-        "title": "Saint Louis Billikens",
-        "subtitle": "Men's College Basketball",
+        "key": "team:new-mexico-lobos",
+        "title": "New Mexico Lobos",
+        "subtitle": "College Football (FBS)",
         "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 3
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
         },
-        "size_score": 17.6
+        "size_score": 38.2
       },
       "b": {
-        "key": "team:north-florida-ospreys",
-        "title": "North Florida Ospreys",
+        "key": "team:bryant-bulldogs",
+        "title": "Bryant Bulldogs",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-010",
+      "index": 10,
+      "kind": "team",
+      "a": {
+        "key": "team:maryland-eastern-shore-hawks",
+        "title": "Maryland-Eastern Shore Hawks",
         "subtitle": "Women's College Basketball",
         "meta": {
           "sport_key": "basketball_wncaab",
           "game_count": 2
         },
-        "size_score": 12.6
-      }
-    },
-    {
-      "id": "sp-018",
-      "index": 18,
-      "kind": "team",
-      "a": {
-        "key": "team:purdue-boilermakers",
-        "title": "Purdue Boilermakers",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 4
-        },
-        "size_score": 24.6
+        "size_score": 40.1
       },
       "b": {
-        "key": "team:nc-state-wolfpack",
-        "title": "NC State Wolfpack",
-        "subtitle": "Men's College Basketball",
+        "key": "team:liberty-flames",
+        "title": "Liberty Flames",
+        "subtitle": "Women's College Basketball",
         "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 3
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
         },
-        "size_score": 20.6
+        "size_score": 29.6
       }
     },
     {
-      "id": "sp-019",
-      "index": 19,
-      "kind": "market",
-      "a": {
-        "key": "market:233",
-        "title": "College Football SEC Championship Winner",
-        "subtitle": "Football",
-        "meta": {
-          "category": "Football",
-          "outcome_count": 16
-        },
-        "size_score": 63.2
-      },
-      "b": {
-        "key": "market:71652289",
-        "title": "Grammy Winner: Best Jazz Vocal Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 55.1
-      }
-    },
-    {
-      "id": "sp-020",
-      "index": 20,
+      "id": "sp-011",
+      "index": 11,
       "kind": "team",
       "a": {
-        "key": "team:charlotte-hornets",
-        "title": "Charlotte Hornets",
+        "key": "team:chicago-bulls",
+        "title": "Chicago Bulls",
         "subtitle": "NBA",
         "meta": {
           "sport_key": "basketball_nba",
-          "game_count": 6
+          "game_count": 8
         },
-        "size_score": 74.3
+        "size_score": 87.7
       },
       "b": {
-        "key": "team:houston-christian-huskies",
-        "title": "Houston Christian Huskies",
-        "subtitle": "Men's College Basketball",
+        "key": "team:malm\u00f6-redhawks",
+        "title": "Malm\u00f6 Redhawks",
+        "subtitle": "Swedish Hockey League",
         "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 2
+          "sport_key": "icehockey_sweden_hockey_league",
+          "game_count": 4
         },
-        "size_score": 13.9
+        "size_score": 10.2
       }
     },
     {
-      "id": "sp-021",
-      "index": 21,
-      "kind": "market",
-      "a": {
-        "key": "market:114444",
-        "title": "Next Prime Minister of Sweden",
-        "subtitle": "Politics",
-        "meta": {
-          "category": "Politics",
-          "outcome_count": 11
-        },
-        "size_score": 71.7
-      },
-      "b": {
-        "key": "market:71652286",
-        "title": "Grammy Winner: Best Instrumental Composition",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 56.0
-      }
-    },
-    {
-      "id": "sp-022",
-      "index": 22,
+      "id": "sp-012",
+      "index": 12,
       "kind": "game",
       "a": {
-        "key": "event:15354169",
-        "title": "Ontario Reign at Calgary Wranglers",
+        "key": "event:15354963",
+        "title": "Providence Bruins at Lehigh Valley Phantoms",
         "subtitle": "AHL Hockey",
         "meta": {
           "sport_key": "icehockey_ahl",
           "status": "suspended"
         },
-        "size_score": 10.6
+        "size_score": 10.2
       },
       "b": {
         "key": "event:15350753",
@@ -555,608 +305,233 @@
       }
     },
     {
-      "id": "sp-023",
-      "index": 23,
-      "kind": "game",
+      "id": "sp-013",
+      "index": 13,
+      "kind": "market",
       "a": {
-        "key": "event:15354094",
-        "title": "Los Angeles Clippers at Phoenix Suns",
-        "subtitle": "NBA",
+        "key": "market:108444",
+        "title": "2028 Republican presidential nominee",
+        "subtitle": "Politics",
         "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
+          "category": "Politics",
+          "outcome_count": 67
         },
-        "size_score": 69.0
+        "size_score": 80.0
       },
       "b": {
-        "key": "event:15355014",
-        "title": "Nashville Predators at Detroit Red Wings",
-        "subtitle": "NHL",
+        "key": "market:60629715",
+        "title": "Pro Basketball Coach of the Year Winner",
+        "subtitle": "Basketball",
         "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "completed"
+          "category": "Basketball",
+          "outcome_count": 30
         },
-        "size_score": 44.3
+        "size_score": 54.1
       }
     },
     {
-      "id": "sp-024",
-      "index": 24,
+      "id": "sp-014",
+      "index": 14,
       "kind": "team",
       "a": {
-        "key": "team:uic-flames",
-        "title": "UIC Flames",
+        "key": "team:texas-longhorns",
+        "title": "Texas Longhorns",
         "subtitle": "Men's College Basketball",
         "meta": {
           "sport_key": "basketball_ncaab",
           "game_count": 3
         },
-        "size_score": 17.6
+        "size_score": 46.5
       },
       "b": {
-        "key": "team:arkansas-little-rock-trojans",
-        "title": "Arkansas-Little Rock Trojans",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 1
-        },
-        "size_score": 14.6
-      }
-    },
-    {
-      "id": "sp-025",
-      "index": 25,
-      "kind": "market",
-      "a": {
-        "key": "market:113364",
-        "title": "Next French Presidential Election",
-        "subtitle": "Politics",
-        "meta": {
-          "category": "Politics",
-          "outcome_count": 48
-        },
-        "size_score": 80.0
-      },
-      "b": {
-        "key": "market:2162377",
-        "title": "Iran leader end of 2026?",
-        "subtitle": "Geopolitics",
-        "meta": {
-          "category": "Geopolitics",
-          "outcome_count": 123
-        },
-        "size_score": 76.2
-      }
-    },
-    {
-      "id": "sp-026",
-      "index": 26,
-      "kind": "team",
-      "a": {
-        "key": "team:uab-blazers",
-        "title": "UAB Blazers",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 2
-        },
-        "size_score": 36.0
-      },
-      "b": {
-        "key": "team:iowa-wild",
-        "title": "Iowa Wild",
-        "subtitle": "AHL Hockey",
-        "meta": {
-          "sport_key": "icehockey_ahl",
-          "game_count": 4
-        },
-        "size_score": 10.6
-      }
-    },
-    {
-      "id": "sp-027",
-      "index": 27,
-      "kind": "game",
-      "a": {
-        "key": "event:15344946",
-        "title": "Aston Villa at Ipswich Town",
-        "subtitle": "English Premier League",
-        "meta": {
-          "sport_key": "soccer_epl",
-          "status": "completed"
-        },
-        "size_score": 40.3
-      },
-      "b": {
-        "key": "event:15355806",
-        "title": "Columbus Crew at Inter Miami CF",
-        "subtitle": "MLS",
-        "meta": {
-          "sport_key": "soccer_usa_mls",
-          "status": "scheduled"
-        },
-        "size_score": 27.0
-      }
-    },
-    {
-      "id": "sp-028",
-      "index": 28,
-      "kind": "game",
-      "a": {
-        "key": "event:15354853",
-        "title": "Toronto Raptors at San Antonio Spurs",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
-        },
-        "size_score": 69.0
-      },
-      "b": {
-        "key": "event:15356528",
-        "title": "ToBe Gaming at For You",
-        "subtitle": "Esports",
-        "meta": {
-          "sport_key": "esports_other",
-          "status": "scheduled"
-        },
-        "size_score": 8.0
-      }
-    },
-    {
-      "id": "sp-029",
-      "index": 29,
-      "kind": "team",
-      "a": {
-        "key": "team:florida-state-seminoles",
-        "title": "Florida State Seminoles",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 1
-        },
-        "size_score": 14.0
-      },
-      "b": {
-        "key": "team:georgia-state-panthers",
-        "title": "Georgia State Panthers",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "game_count": 1
-        },
-        "size_score": 8.0
-      }
-    },
-    {
-      "id": "sp-030",
-      "index": 30,
-      "kind": "game",
-      "a": {
-        "key": "event:14780584",
-        "title": "New England Patriots at Los Angeles Chargers",
-        "subtitle": "NFL",
-        "meta": {
-          "sport_key": "americanfootball_nfl",
-          "status": "completed"
-        },
-        "size_score": 78.6
-      },
-      "b": {
-        "key": "event:15354445",
-        "title": "Denver Nuggets at Philadelphia 76ers",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
-        },
-        "size_score": 69.0
-      }
-    },
-    {
-      "id": "sp-031",
-      "index": 31,
-      "kind": "game",
-      "a": {
-        "key": "event:15356550",
-        "title": "Vegas Golden Knights at Los Angeles Kings",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      },
-      "b": {
-        "key": "event:15355130",
-        "title": "Sweden at France",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "status": "scheduled"
-        },
-        "size_score": 8.0
-      }
-    },
-    {
-      "id": "sp-032",
-      "index": 32,
-      "kind": "team",
-      "a": {
         "key": "team:memphis-tigers",
         "title": "Memphis Tigers",
-        "subtitle": "College Football (FBS)",
+        "subtitle": "Men's College Basketball",
         "meta": {
-          "sport_key": "americanfootball_ncaaf",
+          "sport_key": "basketball_ncaab",
           "game_count": 2
         },
-        "size_score": 35.6
-      },
-      "b": {
-        "key": "team:utah-utes",
-        "title": "Utah Utes",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 2
-        },
-        "size_score": 22.6
+        "size_score": 37.3
       }
     },
     {
-      "id": "sp-033",
-      "index": 33,
+      "id": "sp-015",
+      "index": 15,
       "kind": "game",
       "a": {
-        "key": "event:15356409",
-        "title": "Denver Nuggets at Detroit Pistons",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
-        },
-        "size_score": 70.3
-      },
-      "b": {
-        "key": "event:15355992",
-        "title": "Carolina Hurricanes at New York Rangers",
+        "key": "event:15355016",
+        "title": "Toronto Maple Leafs at Pittsburgh Penguins",
         "subtitle": "NHL",
         "meta": {
           "sport_key": "icehockey_nhl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      }
-    },
-    {
-      "id": "sp-034",
-      "index": 34,
-      "kind": "game",
-      "a": {
-        "key": "event:15352910",
-        "title": "Southern Mississippi Golden Eagles at Old Dominion Monarchs",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
           "status": "completed"
         },
-        "size_score": 35.6
+        "size_score": 62.0
       },
       "b": {
-        "key": "event:15344985",
-        "title": "Getafe at Espanyol",
-        "subtitle": "La Liga",
+        "key": "event:15355010",
+        "title": "Montreal Canadiens at Vegas Golden Knights",
+        "subtitle": "NHL",
         "meta": {
-          "sport_key": "soccer_spain_la_liga",
-          "status": "scheduled"
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
         },
-        "size_score": 32.3
+        "size_score": 58.4
       }
     },
     {
-      "id": "sp-035",
-      "index": 35,
+      "id": "sp-016",
+      "index": 16,
       "kind": "team",
       "a": {
-        "key": "team:tennessee-volunteers",
-        "title": "Tennessee Volunteers",
+        "key": "team:philadelphia-76ers",
+        "title": "Philadelphia 76ers",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "game_count": 8
+        },
+        "size_score": 86.8
+      },
+      "b": {
+        "key": "team:rice-owls",
+        "title": "Rice Owls",
         "subtitle": "Men's College Basketball",
         "meta": {
           "sport_key": "basketball_ncaab",
           "game_count": 4
         },
-        "size_score": 40.6
-      },
-      "b": {
-        "key": "team:finland",
-        "title": "Finland",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "game_count": 1
-        },
-        "size_score": 16.0
+        "size_score": 28.2
       }
     },
     {
-      "id": "sp-036",
-      "index": 36,
+      "id": "sp-017",
+      "index": 17,
       "kind": "market",
       "a": {
-        "key": "market:233",
-        "title": "College Football SEC Championship Winner",
-        "subtitle": "Football",
-        "meta": {
-          "category": "Football",
-          "outcome_count": 16
-        },
-        "size_score": 63.2
-      },
-      "b": {
-        "key": "market:1662101",
-        "title": "Trump declares election interference national emergency by...?",
-        "subtitle": "Politics",
-        "meta": {
-          "category": "Politics",
-          "outcome_count": 1
-        },
-        "size_score": 59.0
-      }
-    },
-    {
-      "id": "sp-037",
-      "index": 37,
-      "kind": "market",
-      "a": {
-        "key": "market:70732920",
-        "title": "EPL: 2027 Champion",
-        "subtitle": "Soccer",
-        "meta": {
-          "category": "Soccer",
-          "outcome_count": 20
-        },
-        "size_score": 74.3
-      },
-      "b": {
-        "key": "market:61056094",
-        "title": "2027 The Masters Champion",
-        "subtitle": "Golf",
-        "meta": {
-          "category": "Golf",
-          "outcome_count": 52
-        },
-        "size_score": 64.9
-      }
-    },
-    {
-      "id": "sp-038",
-      "index": 38,
-      "kind": "team",
-      "a": {
-        "key": "team:wofford-terriers",
-        "title": "Wofford Terriers",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 1
-        },
-        "size_score": 45.0
-      },
-      "b": {
-        "key": "team:fancy-united",
-        "title": "Fancy United",
-        "subtitle": "Esports",
-        "meta": {
-          "sport_key": "esports_other",
-          "game_count": 1
-        },
-        "size_score": 8.0
-      }
-    },
-    {
-      "id": "sp-039",
-      "index": 39,
-      "kind": "market",
-      "a": {
-        "key": "market:197",
-        "title": "Lightweight Title Holder on Dec 31, 2026?",
+        "key": "market:199",
+        "title": "Heavyweight Title on Dec 31, 2026?",
         "subtitle": "Mma",
         "meta": {
           "category": "Mma",
           "outcome_count": 12
         },
-        "size_score": 63.0
+        "size_score": 60.7
       },
       "b": {
-        "key": "market:71652292",
-        "title": "Grammy Winner: Best Music Film",
-        "subtitle": "Entertainment",
+        "key": "market:201",
+        "title": "Featherweight Title Holder on Dec 31, 2026?",
+        "subtitle": "Mma",
         "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
+          "category": "Mma",
+          "outcome_count": 11
         },
-        "size_score": 56.5
+        "size_score": 54.8
       }
     },
     {
-      "id": "sp-040",
-      "index": 40,
+      "id": "sp-018",
+      "index": 18,
       "kind": "game",
       "a": {
-        "key": "event:15355993",
-        "title": "Columbus Blue Jackets at Pittsburgh Penguins",
-        "subtitle": "NHL",
+        "key": "event:15354052",
+        "title": "Atlanta Hawks at Miami Heat",
+        "subtitle": "NBA",
         "meta": {
-          "sport_key": "icehockey_nhl",
+          "sport_key": "basketball_nba",
           "status": "scheduled"
         },
-        "size_score": 52.3
+        "size_score": 87.0
       },
       "b": {
-        "key": "event:15352394",
-        "title": "Chicago Fire at Charlotte FC",
+        "key": "event:15350827",
+        "title": "San Francisco Dons at UNLV Runnin' Rebels",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-019",
+      "index": 19,
+      "kind": "market",
+      "a": {
+        "key": "market:70733205",
+        "title": "Israel x Iran ceasefire continues through...?",
+        "subtitle": "Geopolitics",
+        "meta": {
+          "category": "Geopolitics",
+          "outcome_count": 46
+        },
+        "size_score": 78.1
+      },
+      "b": {
+        "key": "market:2163041",
+        "title": "Will Reza Pahlavi lead Iran in 2026?",
+        "subtitle": "Geopolitics",
+        "meta": {
+          "category": "Geopolitics",
+          "outcome_count": 1
+        },
+        "size_score": 70.8
+      }
+    },
+    {
+      "id": "sp-020",
+      "index": 20,
+      "kind": "team",
+      "a": {
+        "key": "team:vancouver-whitecaps-fc",
+        "title": "Vancouver Whitecaps FC",
         "subtitle": "MLS",
         "meta": {
           "sport_key": "soccer_usa_mls",
-          "status": "completed"
-        },
-        "size_score": 28.3
-      }
-    },
-    {
-      "id": "sp-041",
-      "index": 41,
-      "kind": "team",
-      "a": {
-        "key": "team:virginia-cavaliers",
-        "title": "Virginia Cavaliers",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
           "game_count": 2
         },
-        "size_score": 41.6
+        "size_score": 40.5
       },
       "b": {
-        "key": "team:colorado-state-rams",
-        "title": "Colorado State Rams",
-        "subtitle": "Women's College Basketball",
+        "key": "team:racing-club-de-avellaneda",
+        "title": "Racing Club de Avellaneda",
+        "subtitle": "International Basketball",
         "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 2
+          "sport_key": "basketball_other",
+          "game_count": 1
         },
-        "size_score": 10.0
+        "size_score": 6.0
       }
     },
     {
-      "id": "sp-042",
-      "index": 42,
-      "kind": "game",
-      "a": {
-        "key": "event:15355718",
-        "title": "Denver Nuggets at Toronto Raptors",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "completed"
-        },
-        "size_score": 77.6
-      },
-      "b": {
-        "key": "event:15354120",
-        "title": "Minnesota Timberwolves at Portland Trail Blazers",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
-        },
-        "size_score": 69.0
-      }
-    },
-    {
-      "id": "sp-043",
-      "index": 43,
-      "kind": "team",
-      "a": {
-        "key": "team:virginia-cavaliers",
-        "title": "Virginia Cavaliers",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 3
-        },
-        "size_score": 40.6
-      },
-      "b": {
-        "key": "team:charlotte-49ers",
-        "title": "Charlotte 49ers",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 2
-        },
-        "size_score": 36.0
-      }
-    },
-    {
-      "id": "sp-044",
-      "index": 44,
-      "kind": "team",
-      "a": {
-        "key": "team:los-angeles-kings",
-        "title": "Los Angeles Kings",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "game_count": 7
-        },
-        "size_score": 43.6
-      },
-      "b": {
-        "key": "team:fairfield-stags",
-        "title": "Fairfield Stags",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 4
-        },
-        "size_score": 16.3
-      }
-    },
-    {
-      "id": "sp-045",
-      "index": 45,
+      "id": "sp-021",
+      "index": 21,
       "kind": "market",
       "a": {
-        "key": "market:25923847",
-        "title": "How many Senate seats will Republicans hold after the Midterms?",
+        "key": "market:113994",
+        "title": "Will Trump acquire Greenland before 2027?",
         "subtitle": "Politics",
         "meta": {
           "category": "Politics",
-          "outcome_count": 15
+          "outcome_count": 1
         },
-        "size_score": 72.3
+        "size_score": 75.6
       },
       "b": {
-        "key": "market:31834301",
-        "title": "English Premier League Champion",
-        "subtitle": "Soccer",
+        "key": "market:61470",
+        "title": "Bear Bryant Coach of the Year Winner",
+        "subtitle": "Football",
         "meta": {
-          "category": "Soccer",
-          "outcome_count": 20
+          "category": "Football",
+          "outcome_count": 33
         },
-        "size_score": 68.1
+        "size_score": 55.5
       }
     },
     {
-      "id": "sp-046",
-      "index": 46,
-      "kind": "game",
-      "a": {
-        "key": "event:15344988",
-        "title": "Newcastle United at Brighton and Hove Albion",
-        "subtitle": "English Premier League",
-        "meta": {
-          "sport_key": "soccer_epl",
-          "status": "completed"
-        },
-        "size_score": 40.3
-      },
-      "b": {
-        "key": "event:15356500",
-        "title": "Oasis Gaming at Jade Lions",
-        "subtitle": "Esports",
-        "meta": {
-          "sport_key": "esports_other",
-          "status": "suspended"
-        },
-        "size_score": 4.0
-      }
-    },
-    {
-      "id": "sp-047",
-      "index": 47,
+      "id": "sp-022",
+      "index": 22,
       "kind": "market",
       "a": {
         "key": "market:6173044",
@@ -1169,729 +544,54 @@
         "size_score": 71.5
       },
       "b": {
-        "key": "market:71652290",
-        "title": "Grammy Winner: Best Latin Jazz Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 51.8
-      }
-    },
-    {
-      "id": "sp-048",
-      "index": 48,
-      "kind": "game",
-      "a": {
-        "key": "event:15355011",
-        "title": "Tampa Bay Lightning at Florida Panthers",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "completed"
-        },
-        "size_score": 39.6
-      },
-      "b": {
-        "key": "event:15349776",
-        "title": "Kansas City Roos at Peru State College Bobcats",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "status": "scheduled"
-        },
-        "size_score": 4.0
-      }
-    },
-    {
-      "id": "sp-049",
-      "index": 49,
-      "kind": "team",
-      "a": {
-        "key": "team:penn-state-nittany-lions",
-        "title": "Penn State Nittany Lions",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 2
-        },
-        "size_score": 44.3
-      },
-      "b": {
-        "key": "team:texas-longhorns",
-        "title": "Texas Longhorns",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 3
-        },
-        "size_score": 30.6
-      }
-    },
-    {
-      "id": "sp-050",
-      "index": 50,
-      "kind": "game",
-      "a": {
-        "key": "event:15350819",
-        "title": "Louisiana-Lafayette Ragin' Cajuns at Houston Christian Huskies",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "status": "scheduled"
-        },
-        "size_score": 8.0
-      },
-      "b": {
-        "key": "event:15349777",
-        "title": "Loyola Maryland Greyhounds at Hartwick Hawks",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "status": "scheduled"
-        },
-        "size_score": 4.0
-      }
-    },
-    {
-      "id": "sp-051",
-      "index": 51,
-      "kind": "game",
-      "a": {
-        "key": "event:15355274",
-        "title": "Texas Stars at Chicago Wolves",
-        "subtitle": "AHL Hockey",
-        "meta": {
-          "sport_key": "icehockey_ahl",
-          "status": "suspended"
-        },
-        "size_score": 10.6
-      },
-      "b": {
-        "key": "event:15350253",
-        "title": "Bradley Braves at Loras Duhawks",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "status": "scheduled"
-        },
-        "size_score": 4.0
-      }
-    },
-    {
-      "id": "sp-052",
-      "index": 52,
-      "kind": "game",
-      "a": {
-        "key": "event:15356535",
-        "title": "Calgary Flames at Detroit Red Wings",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      },
-      "b": {
-        "key": "event:15344970",
-        "title": "Fiorentina at Udinese",
-        "subtitle": "Serie A",
-        "meta": {
-          "sport_key": "soccer_italy_serie_a",
-          "status": "completed"
-        },
-        "size_score": 28.3
-      }
-    },
-    {
-      "id": "sp-053",
-      "index": 53,
-      "kind": "market",
-      "a": {
-        "key": "market:31615",
-        "title": "NFC Championship Winner",
-        "subtitle": "Football",
-        "meta": {
-          "category": "Football",
-          "outcome_count": 16
-        },
-        "size_score": 73.4
-      },
-      "b": {
-        "key": "market:71652296",
-        "title": "Grammy Winner: Best New Age, Ambient, Or Chant Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 24.8
-      }
-    },
-    {
-      "id": "sp-054",
-      "index": 54,
-      "kind": "game",
-      "a": {
-        "key": "event:15352932",
-        "title": "Sam Houston State Bearkats at Florida International Panthers",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "status": "completed"
-        },
-        "size_score": 39.6
-      },
-      "b": {
-        "key": "event:15344985",
-        "title": "Getafe at Espanyol",
-        "subtitle": "La Liga",
-        "meta": {
-          "sport_key": "soccer_spain_la_liga",
-          "status": "scheduled"
-        },
-        "size_score": 32.3
-      }
-    },
-    {
-      "id": "sp-055",
-      "index": 55,
-      "kind": "market",
-      "a": {
-        "key": "market:114444",
-        "title": "Next Prime Minister of Sweden",
+        "key": "market:73189978",
+        "title": "How many votes will Schumer get on the first Senate leader ballot?",
         "subtitle": "Politics",
         "meta": {
           "category": "Politics",
-          "outcome_count": 11
+          "outcome_count": 8
         },
-        "size_score": 71.7
-      },
-      "b": {
-        "key": "market:71652282",
-        "title": "Grammy Winner: Best Gospel Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 41.6
+        "size_score": 59.7
       }
     },
     {
-      "id": "sp-056",
-      "index": 56,
-      "kind": "team",
-      "a": {
-        "key": "team:columbus-crew-sc",
-        "title": "Columbus Crew SC",
-        "subtitle": "MLS",
-        "meta": {
-          "sport_key": "soccer_usa_mls",
-          "game_count": 2
-        },
-        "size_score": 30.0
-      },
-      "b": {
-        "key": "team:loyola-(md)-greyhounds",
-        "title": "Loyola (MD) Greyhounds",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 2
-        },
-        "size_score": 25.1
-      }
-    },
-    {
-      "id": "sp-057",
-      "index": 57,
-      "kind": "game",
-      "a": {
-        "key": "event:15355655",
-        "title": "Boston Celtics at San Antonio Spurs",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "completed"
-        },
-        "size_score": 77.6
-      },
-      "b": {
-        "key": "event:15352766",
-        "title": "Cincinnati Bearcats at BYU Cougars",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "status": "completed"
-        },
-        "size_score": 45.6
-      }
-    },
-    {
-      "id": "sp-058",
-      "index": 58,
+      "id": "sp-023",
+      "index": 23,
       "kind": "market",
       "a": {
-        "key": "market:129037",
-        "title": "Pro Football: 2027 Champion",
-        "subtitle": "Football",
-        "meta": {
-          "category": "Football",
-          "outcome_count": 33
-        },
-        "size_score": 78.8
-      },
-      "b": {
-        "key": "market:70202959",
-        "title": "Jensen Huang publicly testifies before Congress by...?",
-        "subtitle": "Politics",
-        "meta": {
-          "category": "Politics",
-          "outcome_count": 5
-        },
-        "size_score": 56.8
-      }
-    },
-    {
-      "id": "sp-059",
-      "index": 59,
-      "kind": "game",
-      "a": {
-        "key": "event:15354853",
-        "title": "Toronto Raptors at San Antonio Spurs",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
-        },
-        "size_score": 69.0
-      },
-      "b": {
-        "key": "event:15356001",
-        "title": "Philadelphia Flyers at Toronto Maple Leafs",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      }
-    },
-    {
-      "id": "sp-060",
-      "index": 60,
-      "kind": "team",
-      "a": {
-        "key": "team:milwaukee-panthers",
-        "title": "Milwaukee Panthers",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 2
-        },
-        "size_score": 27.1
-      },
-      "b": {
-        "key": "team:coppin-state-eagles",
-        "title": "Coppin State Eagles",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 1
-        },
-        "size_score": 10.0
-      }
-    },
-    {
-      "id": "sp-061",
-      "index": 61,
-      "kind": "market",
-      "a": {
-        "key": "market:1662101",
-        "title": "Trump declares election interference national emergency by...?",
+        "key": "market:113994",
+        "title": "Will Trump acquire Greenland before 2027?",
         "subtitle": "Politics",
         "meta": {
           "category": "Politics",
           "outcome_count": 1
         },
-        "size_score": 59.0
+        "size_score": 75.6
       },
       "b": {
-        "key": "market:56775592",
-        "title": "New York J: Team Specials",
-        "subtitle": "Football",
-        "meta": {
-          "category": "Football",
-          "outcome_count": 21
-        },
-        "size_score": 53.7
-      }
-    },
-    {
-      "id": "sp-062",
-      "index": 62,
-      "kind": "game",
-      "a": {
-        "key": "event:15352410",
-        "title": "Arsenal at Brentford",
-        "subtitle": "English Premier League",
-        "meta": {
-          "sport_key": "soccer_epl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      },
-      "b": {
-        "key": "event:15344986",
-        "title": "Liverpool at Everton",
-        "subtitle": "English Premier League",
-        "meta": {
-          "sport_key": "soccer_epl",
-          "status": "completed"
-        },
-        "size_score": 40.3
-      }
-    },
-    {
-      "id": "sp-063",
-      "index": 63,
-      "kind": "team",
-      "a": {
-        "key": "team:bakersfield-roadrunners",
-        "title": "Bakersfield Roadrunners",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 1
-        },
-        "size_score": 26.0
-      },
-      "b": {
-        "key": "team:fairleigh-dickinson-knights",
-        "title": "Fairleigh Dickinson Knights",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 2
-        },
-        "size_score": 17.6
-      }
-    },
-    {
-      "id": "sp-064",
-      "index": 64,
-      "kind": "team",
-      "a": {
-        "key": "team:new-york-giants",
-        "title": "New York Giants",
-        "subtitle": "NFL",
-        "meta": {
-          "sport_key": "americanfootball_nfl",
-          "game_count": 2
-        },
-        "size_score": 76.9
-      },
-      "b": {
-        "key": "team:wichita-st-shockers",
-        "title": "Wichita St Shockers",
-        "subtitle": "Men's College Basketball",
-        "meta": {
-          "sport_key": "basketball_ncaab",
-          "game_count": 3
-        },
-        "size_score": 17.6
-      }
-    },
-    {
-      "id": "sp-065",
-      "index": 65,
-      "kind": "market",
-      "a": {
-        "key": "market:70732924",
-        "title": "UEFA Champions League: 2027 Champion",
-        "subtitle": "Soccer",
-        "meta": {
-          "category": "Soccer",
-          "outcome_count": 36
-        },
-        "size_score": 79.2
-      },
-      "b": {
-        "key": "market:71652286",
-        "title": "Grammy Winner: Best Instrumental Composition",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 56.0
-      }
-    },
-    {
-      "id": "sp-066",
-      "index": 66,
-      "kind": "market",
-      "a": {
-        "key": "market:112895",
-        "title": "Democratic Presidential Nominee 2028",
-        "subtitle": "Politics",
-        "meta": {
-          "category": "Politics",
-          "outcome_count": 59
-        },
-        "size_score": 80.0
-      },
-      "b": {
-        "key": "market:71652281",
-        "title": "Grammy Winner: Best Engineered Album, Non-Classical",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 53.6
-      }
-    },
-    {
-      "id": "sp-067",
-      "index": 67,
-      "kind": "market",
-      "a": {
-        "key": "market:57574250",
-        "title": "Fed Decision in December?",
-        "subtitle": "Economics",
-        "meta": {
-          "category": "Economics",
-          "outcome_count": 5
-        },
-        "size_score": 78.8
-      },
-      "b": {
-        "key": "market:71652287",
-        "title": "Grammy Winner: Best Jazz Instrumental Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 49.1
-      }
-    },
-    {
-      "id": "sp-068",
-      "index": 68,
-      "kind": "team",
-      "a": {
-        "key": "team:ball-state-cardinals",
-        "title": "Ball State Cardinals",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "game_count": 2
-        },
-        "size_score": 38.0
-      },
-      "b": {
-        "key": "team:champion-christian-college-tigers",
-        "title": "Champion Christian College Tigers",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
-          "game_count": 2
-        },
-        "size_score": 6.0
-      }
-    },
-    {
-      "id": "sp-069",
-      "index": 69,
-      "kind": "game",
-      "a": {
-        "key": "event:15352408",
-        "title": "Crystal Palace at Chelsea",
-        "subtitle": "English Premier League",
-        "meta": {
-          "sport_key": "soccer_epl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      },
-      "b": {
-        "key": "event:15355012",
-        "title": "Calgary Flames at New York Rangers",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "completed"
-        },
-        "size_score": 43.6
-      }
-    },
-    {
-      "id": "sp-070",
-      "index": 70,
-      "kind": "game",
-      "a": {
-        "key": "event:15355020",
-        "title": "Anaheim Ducks at Los Angeles Kings",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "completed"
-        },
-        "size_score": 44.3
-      },
-      "b": {
-        "key": "event:15344965",
-        "title": "Bayer Leverkusen at Borussia Dortmund",
-        "subtitle": "Bundesliga",
-        "meta": {
-          "sport_key": "soccer_germany_bundesliga",
-          "status": "completed"
-        },
-        "size_score": 32.3
-      }
-    },
-    {
-      "id": "sp-071",
-      "index": 71,
-      "kind": "game",
-      "a": {
-        "key": "event:15354445",
-        "title": "Denver Nuggets at Philadelphia 76ers",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
-        },
-        "size_score": 69.0
-      },
-      "b": {
-        "key": "event:15354464",
-        "title": "Pittsburgh Penguins at St. Louis Blues",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "scheduled"
-        },
-        "size_score": 51.0
-      }
-    },
-    {
-      "id": "sp-072",
-      "index": 72,
-      "kind": "market",
-      "a": {
-        "key": "market:197",
-        "title": "Lightweight Title Holder on Dec 31, 2026?",
-        "subtitle": "Mma",
-        "meta": {
-          "category": "Mma",
-          "outcome_count": 12
-        },
-        "size_score": 63.0
-      },
-      "b": {
-        "key": "market:71652295",
-        "title": "Grammy Winner: Best Music Video",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 52.9
-      }
-    },
-    {
-      "id": "sp-073",
-      "index": 73,
-      "kind": "game",
-      "a": {
-        "key": "event:15356007",
-        "title": "Montreal Canadiens at Utah Mammoth",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "scheduled"
-        },
-        "size_score": 52.3
-      },
-      "b": {
-        "key": "event:15355016",
-        "title": "Toronto Maple Leafs at Pittsburgh Penguins",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "completed"
-        },
-        "size_score": 44.3
-      }
-    },
-    {
-      "id": "sp-074",
-      "index": 74,
-      "kind": "team",
-      "a": {
-        "key": "team:atlanta-hawks",
-        "title": "Atlanta Hawks",
-        "subtitle": "NBA",
-        "meta": {
-          "sport_key": "basketball_nba",
-          "game_count": 7
-        },
-        "size_score": 77.6
-      },
-      "b": {
-        "key": "team:ole-miss-rebels",
-        "title": "Ole Miss Rebels",
-        "subtitle": "Women's College Basketball",
-        "meta": {
-          "sport_key": "basketball_wncaab",
-          "game_count": 2
-        },
-        "size_score": 30.3
-      }
-    },
-    {
-      "id": "sp-075",
-      "index": 75,
-      "kind": "market",
-      "a": {
-        "key": "market:52755651",
-        "title": "2027 Pro Basketball Champion",
+        "key": "market:60629715",
+        "title": "Pro Basketball Coach of the Year Winner",
         "subtitle": "Basketball",
         "meta": {
           "category": "Basketball",
           "outcome_count": 30
         },
-        "size_score": 78.7
-      },
-      "b": {
-        "key": "market:71652296",
-        "title": "Grammy Winner: Best New Age, Ambient, Or Chant Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 24.8
+        "size_score": 54.1
       }
     },
     {
-      "id": "sp-076",
-      "index": 76,
+      "id": "sp-024",
+      "index": 24,
       "kind": "game",
       "a": {
-        "key": "event:15344970",
-        "title": "Fiorentina at Udinese",
-        "subtitle": "Serie A",
+        "key": "event:15344990",
+        "title": "Tottenham Hotspur at Sunderland",
+        "subtitle": "English Premier League",
         "meta": {
-          "sport_key": "soccer_italy_serie_a",
+          "sport_key": "soccer_epl",
           "status": "completed"
         },
-        "size_score": 28.3
+        "size_score": 61.6
       },
       "b": {
         "key": "event:15350833",
@@ -1901,297 +601,222 @@
           "sport_key": "basketball_other",
           "status": "scheduled"
         },
-        "size_score": 8.0
+        "size_score": 6.0
       }
     },
     {
-      "id": "sp-077",
-      "index": 77,
+      "id": "sp-025",
+      "index": 25,
       "kind": "game",
       "a": {
-        "key": "event:14969896",
-        "title": "New York Jets at Miami Dolphins",
-        "subtitle": "NFL",
-        "meta": {
-          "sport_key": "americanfootball_nfl",
-          "status": "completed"
-        },
-        "size_score": 74.6
-      },
-      "b": {
-        "key": "event:15354813",
-        "title": "Indiana Pacers at Atlanta Hawks",
+        "key": "event:15354853",
+        "title": "Toronto Raptors at San Antonio Spurs",
         "subtitle": "NBA",
         "meta": {
           "sport_key": "basketball_nba",
           "status": "scheduled"
         },
-        "size_score": 69.0
-      }
-    },
-    {
-      "id": "sp-078",
-      "index": 78,
-      "kind": "market",
-      "a": {
-        "key": "market:20569230",
-        "title": "NBA: 2027 Champion",
-        "subtitle": "Basketball",
-        "meta": {
-          "category": "Basketball",
-          "outcome_count": 30
-        },
-        "size_score": 76.5
+        "size_score": 87.0
       },
       "b": {
-        "key": "market:71652287",
-        "title": "Grammy Winner: Best Jazz Instrumental Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 49.1
-      }
-    },
-    {
-      "id": "sp-079",
-      "index": 79,
-      "kind": "team",
-      "a": {
-        "key": "team:manchester-united",
-        "title": "Manchester United",
+        "key": "event:15352412",
+        "title": "Manchester United at Newcastle United",
         "subtitle": "English Premier League",
         "meta": {
           "sport_key": "soccer_epl",
-          "game_count": 2
-        },
-        "size_score": 44.0
-      },
-      "b": {
-        "key": "team:atalanta-bc",
-        "title": "Atalanta BC",
-        "subtitle": "Serie A",
-        "meta": {
-          "sport_key": "soccer_italy_serie_a",
-          "game_count": 2
-        },
-        "size_score": 34.0
-      }
-    },
-    {
-      "id": "sp-080",
-      "index": 80,
-      "kind": "game",
-      "a": {
-        "key": "event:15352939",
-        "title": "Nevada Wolf Pack at UNLV Rebels",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "status": "completed"
-        },
-        "size_score": 35.6
-      },
-      "b": {
-        "key": "event:15355813",
-        "title": "San Diego Gulls at Henderson Silver Knights",
-        "subtitle": "AHL Hockey",
-        "meta": {
-          "sport_key": "icehockey_ahl",
           "status": "scheduled"
         },
-        "size_score": 10.0
+        "size_score": 66.8
       }
     },
     {
-      "id": "sp-081",
-      "index": 81,
-      "kind": "game",
-      "a": {
-        "key": "event:15355476",
-        "title": "Vancouver Canucks at Boston Bruins",
-        "subtitle": "NHL",
-        "meta": {
-          "sport_key": "icehockey_nhl",
-          "status": "completed"
-        },
-        "size_score": 44.3
-      },
-      "b": {
-        "key": "event:15356345",
-        "title": "Manitoba Moose at Grand Rapids Griffins",
-        "subtitle": "AHL Hockey",
-        "meta": {
-          "sport_key": "icehockey_ahl",
-          "status": "scheduled"
-        },
-        "size_score": 10.0
-      }
-    },
-    {
-      "id": "sp-082",
-      "index": 82,
-      "kind": "game",
-      "a": {
-        "key": "event:14969896",
-        "title": "New York Jets at Miami Dolphins",
-        "subtitle": "NFL",
-        "meta": {
-          "sport_key": "americanfootball_nfl",
-          "status": "completed"
-        },
-        "size_score": 74.6
-      },
-      "b": {
-        "key": "event:15344972",
-        "title": "Monza at AS Roma",
-        "subtitle": "Serie A",
-        "meta": {
-          "sport_key": "soccer_italy_serie_a",
-          "status": "completed"
-        },
-        "size_score": 31.6
-      }
-    },
-    {
-      "id": "sp-083",
-      "index": 83,
+      "id": "sp-026",
+      "index": 26,
       "kind": "market",
       "a": {
-        "key": "market:108326",
-        "title": "2028 U.S. Presidential Election winner?",
-        "subtitle": "Politics",
+        "key": "market:113318",
+        "title": "Largest Company end of December 2026?",
+        "subtitle": "Economics",
         "meta": {
-          "category": "Politics",
-          "outcome_count": 53
+          "category": "Economics",
+          "outcome_count": 28
         },
-        "size_score": 80.0
+        "size_score": 70.9
       },
       "b": {
-        "key": "market:108481",
-        "title": "Next Senate Democratic Leader?",
-        "subtitle": "Politics",
+        "key": "market:234",
+        "title": "College Football Big 12 Championship Winner",
+        "subtitle": "Football",
         "meta": {
-          "category": "Politics",
-          "outcome_count": 15
+          "category": "Football",
+          "outcome_count": 16
         },
-        "size_score": 72.1
+        "size_score": 66.3
       }
     },
     {
-      "id": "sp-084",
-      "index": 84,
-      "kind": "market",
-      "a": {
-        "key": "market:1662101",
-        "title": "Trump declares election interference national emergency by...?",
-        "subtitle": "Politics",
-        "meta": {
-          "category": "Politics",
-          "outcome_count": 1
-        },
-        "size_score": 59.0
-      },
-      "b": {
-        "key": "market:71652296",
-        "title": "Grammy Winner: Best New Age, Ambient, Or Chant Album",
-        "subtitle": "Entertainment",
-        "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
-        },
-        "size_score": 24.8
-      }
-    },
-    {
-      "id": "sp-085",
-      "index": 85,
+      "id": "sp-027",
+      "index": 27,
       "kind": "team",
       "a": {
-        "key": "team:northern-illinois-huskies",
-        "title": "Northern Illinois Huskies",
-        "subtitle": "Men's College Basketball",
+        "key": "team:penn-quakers",
+        "title": "Penn Quakers",
+        "subtitle": "Women's College Basketball",
         "meta": {
-          "sport_key": "basketball_ncaab",
+          "sport_key": "basketball_wncaab",
           "game_count": 3
         },
-        "size_score": 17.6
+        "size_score": 25.0
       },
       "b": {
-        "key": "team:washington-adventist-shock",
-        "title": "Washington Adventist Shock",
+        "key": "team:south-carolina-gamecocks",
+        "title": "South Carolina Gamecocks",
         "subtitle": "International Basketball",
         "meta": {
           "sport_key": "basketball_other",
           "game_count": 1
         },
-        "size_score": 4.0
+        "size_score": 6.0
       }
     },
     {
-      "id": "sp-086",
-      "index": 86,
+      "id": "sp-028",
+      "index": 28,
       "kind": "game",
       "a": {
-        "key": "event:15355178",
-        "title": "Orlando Magic at Washington Wizards",
-        "subtitle": "NBA",
+        "key": "event:15352418",
+        "title": "Sunderland at Liverpool",
+        "subtitle": "English Premier League",
         "meta": {
-          "sport_key": "basketball_nba",
-          "status": "completed"
-        },
-        "size_score": 73.6
-      },
-      "b": {
-        "key": "event:15344963",
-        "title": "RB Leipzig at SC Freiburg",
-        "subtitle": "Bundesliga",
-        "meta": {
-          "sport_key": "soccer_germany_bundesliga",
-          "status": "completed"
-        },
-        "size_score": 32.3
-      }
-    },
-    {
-      "id": "sp-087",
-      "index": 87,
-      "kind": "game",
-      "a": {
-        "key": "event:15355110",
-        "title": "Latvia at Israel",
-        "subtitle": "International Basketball",
-        "meta": {
-          "sport_key": "basketball_other",
+          "sport_key": "soccer_epl",
           "status": "scheduled"
         },
-        "size_score": 16.0
+        "size_score": 66.8
       },
       "b": {
-        "key": "event:15350255",
-        "title": "Jacksonville State Gamecocks at Little Rock Trojans",
-        "subtitle": "International Basketball",
+        "key": "event:15344985",
+        "title": "Getafe at Espanyol",
+        "subtitle": "La Liga",
         "meta": {
-          "sport_key": "basketball_other",
+          "sport_key": "soccer_spain_la_liga",
           "status": "scheduled"
         },
-        "size_score": 8.0
+        "size_score": 42.9
       }
     },
     {
-      "id": "sp-088",
-      "index": 88,
+      "id": "sp-029",
+      "index": 29,
+      "kind": "team",
+      "a": {
+        "key": "team:los-angeles-rams",
+        "title": "Los Angeles Rams",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "game_count": 1
+        },
+        "size_score": 90.3
+      },
+      "b": {
+        "key": "team:georgia-st-panthers",
+        "title": "Georgia St Panthers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-030",
+      "index": 30,
+      "kind": "team",
+      "a": {
+        "key": "team:stanford-cardinal",
+        "title": "Stanford Cardinal",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "size_score": 42.6
+      },
+      "b": {
+        "key": "team:bowling-green-falcons",
+        "title": "Bowling Green Falcons",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 28.1
+      }
+    },
+    {
+      "id": "sp-031",
+      "index": 31,
       "kind": "game",
       "a": {
-        "key": "event:15355199",
-        "title": "Indiana Pacers at Chicago Bulls",
-        "subtitle": "NBA",
+        "key": "event:15344971",
+        "title": "Napoli at Sassuolo",
+        "subtitle": "Serie A",
         "meta": {
-          "sport_key": "basketball_nba",
+          "sport_key": "soccer_italy_serie_a",
           "status": "completed"
         },
-        "size_score": 78.3
+        "size_score": 42.9
+      },
+      "b": {
+        "key": "event:15356346",
+        "title": "Hamilton Hammers at Utica Comets",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "size_score": 10.0
+      }
+    },
+    {
+      "id": "sp-032",
+      "index": 32,
+      "kind": "team",
+      "a": {
+        "key": "team:bryant-bulldogs",
+        "title": "Bryant Bulldogs",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 2
+        },
+        "size_score": 28.2
+      },
+      "b": {
+        "key": "team:binghamton-bearcats",
+        "title": "Binghamton Bearcats",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-033",
+      "index": 33,
+      "kind": "game",
+      "a": {
+        "key": "event:15300208",
+        "title": "Arizona State Sun Devils at Arizona Wildcats",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "size_score": 48.5
       },
       "b": {
         "key": "event:15356341",
@@ -2205,108 +830,158 @@
       }
     },
     {
-      "id": "sp-089",
-      "index": 89,
+      "id": "sp-034",
+      "index": 34,
       "kind": "market",
       "a": {
-        "key": "market:31615",
-        "title": "NFC Championship Winner",
+        "key": "market:2162377",
+        "title": "Iran leader end of 2026?",
+        "subtitle": "Geopolitics",
+        "meta": {
+          "category": "Geopolitics",
+          "outcome_count": 123
+        },
+        "size_score": 76.2
+      },
+      "b": {
+        "key": "market:234",
+        "title": "College Football Big 12 Championship Winner",
         "subtitle": "Football",
         "meta": {
           "category": "Football",
           "outcome_count": 16
         },
-        "size_score": 73.4
-      },
-      "b": {
-        "key": "market:197",
-        "title": "Lightweight Title Holder on Dec 31, 2026?",
-        "subtitle": "Mma",
-        "meta": {
-          "category": "Mma",
-          "outcome_count": 12
-        },
-        "size_score": 63.0
+        "size_score": 66.3
       }
     },
     {
-      "id": "sp-090",
-      "index": 90,
+      "id": "sp-035",
+      "index": 35,
       "kind": "team",
       "a": {
-        "key": "team:sc-freiburg",
-        "title": "SC Freiburg",
-        "subtitle": "Bundesliga",
+        "key": "team:los-angeles-kings",
+        "title": "Los Angeles Kings",
+        "subtitle": "NHL",
         "meta": {
-          "sport_key": "soccer_germany_bundesliga",
-          "game_count": 2
+          "sport_key": "icehockey_nhl",
+          "game_count": 7
         },
-        "size_score": 30.3
+        "size_score": 61.6
       },
       "b": {
-        "key": "team:tulane-green-wave",
-        "title": "Tulane Green Wave",
+        "key": "team:maryland-eastern-shore-hawks",
+        "title": "Maryland-Eastern Shore Hawks",
         "subtitle": "Men's College Basketball",
         "meta": {
           "sport_key": "basketball_ncaab",
           "game_count": 3
         },
-        "size_score": 17.6
+        "size_score": 26.3
       }
     },
     {
-      "id": "sp-091",
-      "index": 91,
-      "kind": "market",
+      "id": "sp-036",
+      "index": 36,
+      "kind": "game",
       "a": {
-        "key": "market:31834308",
-        "title": "La Liga Champion",
-        "subtitle": "Soccer",
+        "key": "event:15355475",
+        "title": "Minnesota Wild at Chicago Blackhawks",
+        "subtitle": "NHL",
         "meta": {
-          "category": "Soccer",
-          "outcome_count": 20
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
         },
-        "size_score": 61.8
+        "size_score": 58.8
       },
       "b": {
-        "key": "market:71652284",
-        "title": "Grammy Winner: Best Historical Album",
-        "subtitle": "Entertainment",
+        "key": "event:15344971",
+        "title": "Napoli at Sassuolo",
+        "subtitle": "Serie A",
         "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
+          "sport_key": "soccer_italy_serie_a",
+          "status": "completed"
         },
-        "size_score": 26.9
+        "size_score": 42.9
       }
     },
     {
-      "id": "sp-092",
-      "index": 92,
+      "id": "sp-037",
+      "index": 37,
+      "kind": "game",
+      "a": {
+        "key": "event:15351041",
+        "title": "Purdue Boilermakers at Indiana Hoosiers",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "size_score": 46.8
+      },
+      "b": {
+        "key": "event:15354551",
+        "title": "San Jose Barracuda at Tucson Roadrunners",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "size_score": 10.2
+      }
+    },
+    {
+      "id": "sp-038",
+      "index": 38,
       "kind": "team",
       "a": {
-        "key": "team:brighton-and-hove-albion",
-        "title": "Brighton and Hove Albion",
-        "subtitle": "English Premier League",
+        "key": "team:byu-cougars",
+        "title": "BYU Cougars",
+        "subtitle": "Men's College Basketball",
         "meta": {
-          "sport_key": "soccer_epl",
-          "game_count": 2
+          "sport_key": "basketball_ncaab",
+          "game_count": 4
         },
-        "size_score": 40.3
+        "size_score": 46.5
       },
       "b": {
-        "key": "team:villanova-wildcats",
-        "title": "Villanova Wildcats",
+        "key": "team:vermont-catamounts",
+        "title": "Vermont Catamounts",
         "subtitle": "Women's College Basketball",
         "meta": {
           "sport_key": "basketball_wncaab",
           "game_count": 4
         },
-        "size_score": 28.3
+        "size_score": 25.0
       }
     },
     {
-      "id": "sp-093",
-      "index": 93,
+      "id": "sp-039",
+      "index": 39,
+      "kind": "market",
+      "a": {
+        "key": "market:55674269",
+        "title": "Liga MX Apertura Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 18
+        },
+        "size_score": 61.4
+      },
+      "b": {
+        "key": "market:56775565",
+        "title": "Pro Football Championship Halftime Show: Performers",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 147
+        },
+        "size_score": 55.7
+      }
+    },
+    {
+      "id": "sp-040",
+      "index": 40,
       "kind": "market",
       "a": {
         "key": "market:181",
@@ -2319,6 +994,456 @@
         "size_score": 80.0
       },
       "b": {
+        "key": "market:180",
+        "title": "Conference to Win the National Championship",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 5
+        },
+        "size_score": 54.4
+      }
+    },
+    {
+      "id": "sp-041",
+      "index": 41,
+      "kind": "team",
+      "a": {
+        "key": "team:temple-owls",
+        "title": "Temple Owls",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "size_score": 37.3
+      },
+      "b": {
+        "key": "team:loyola-(chi)-ramblers",
+        "title": "Loyola (Chi) Ramblers",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 26.3
+      }
+    },
+    {
+      "id": "sp-042",
+      "index": 42,
+      "kind": "game",
+      "a": {
+        "key": "event:15356550",
+        "title": "Vegas Golden Knights at Los Angeles Kings",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15350816",
+        "title": "Indiana State Sycamores at SIUE Cougars",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-043",
+      "index": 43,
+      "kind": "market",
+      "a": {
+        "key": "market:31834253",
+        "title": "Champions League Winner",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 36
+        },
+        "size_score": 68.5
+      },
+      "b": {
+        "key": "market:180",
+        "title": "Conference to Win the National Championship",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 5
+        },
+        "size_score": 54.4
+      }
+    },
+    {
+      "id": "sp-044",
+      "index": 44,
+      "kind": "team",
+      "a": {
+        "key": "team:tennessee-st-tigers",
+        "title": "Tennessee St Tigers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "size_score": 43.8
+      },
+      "b": {
+        "key": "team:champion-christian-college-tigers",
+        "title": "Champion Christian College Tigers",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 2
+        },
+        "size_score": 5.0
+      }
+    },
+    {
+      "id": "sp-045",
+      "index": 45,
+      "kind": "game",
+      "a": {
+        "key": "event:15356550",
+        "title": "Vegas Golden Knights at Los Angeles Kings",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15349772",
+        "title": "McNeese State Cowboys at Champion Christian College Tigers",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-046",
+      "index": 46,
+      "kind": "game",
+      "a": {
+        "key": "event:15355878",
+        "title": "Lule\u00e5 HF at \u00d6rebro HK",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "status": "scheduled"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15350249",
+        "title": "Appalachian State Mountaineers at Carolina Bruins",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-047",
+      "index": 47,
+      "kind": "game",
+      "a": {
+        "key": "event:15355878",
+        "title": "Lule\u00e5 HF at \u00d6rebro HK",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "status": "scheduled"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15349772",
+        "title": "McNeese State Cowboys at Champion Christian College Tigers",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-048",
+      "index": 48,
+      "kind": "market",
+      "a": {
+        "key": "market:70733205",
+        "title": "Israel x Iran ceasefire continues through...?",
+        "subtitle": "Geopolitics",
+        "meta": {
+          "category": "Geopolitics",
+          "outcome_count": 46
+        },
+        "size_score": 78.1
+      },
+      "b": {
+        "key": "market:55674196",
+        "title": "Bundesliga Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 18
+        },
+        "size_score": 52.8
+      }
+    },
+    {
+      "id": "sp-049",
+      "index": 49,
+      "kind": "game",
+      "a": {
+        "key": "event:15355655",
+        "title": "Boston Celtics at San Antonio Spurs",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "completed"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15354144",
+        "title": "San Diego Gulls at Colorado Eagles",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "size_score": 10.2
+      }
+    },
+    {
+      "id": "sp-050",
+      "index": 50,
+      "kind": "game",
+      "a": {
+        "key": "event:15356348",
+        "title": "Hershey Bears at Lehigh Valley Phantoms",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15349776",
+        "title": "Kansas City Roos at Peru State College Bobcats",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-051",
+      "index": 51,
+      "kind": "market",
+      "a": {
+        "key": "market:197",
+        "title": "Lightweight Title Holder on Dec 31, 2026?",
+        "subtitle": "Mma",
+        "meta": {
+          "category": "Mma",
+          "outcome_count": 12
+        },
+        "size_score": 63.0
+      },
+      "b": {
+        "key": "market:60629715",
+        "title": "Pro Basketball Coach of the Year Winner",
+        "subtitle": "Basketball",
+        "meta": {
+          "category": "Basketball",
+          "outcome_count": 30
+        },
+        "size_score": 54.1
+      }
+    },
+    {
+      "id": "sp-052",
+      "index": 52,
+      "kind": "team",
+      "a": {
+        "key": "team:florida-int'l-golden-panthers",
+        "title": "Florida Int'l Golden Panthers",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 4
+        },
+        "size_score": 41.2
+      },
+      "b": {
+        "key": "team:portland-pilots",
+        "title": "Portland Pilots",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "size_score": 32.5
+      }
+    },
+    {
+      "id": "sp-053",
+      "index": 53,
+      "kind": "game",
+      "a": {
+        "key": "event:15355718",
+        "title": "Denver Nuggets at Toronto Raptors",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "completed"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15350218",
+        "title": "VMI Keydets at UNCG Spartans",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-054",
+      "index": 54,
+      "kind": "market",
+      "a": {
+        "key": "market:10228658",
+        "title": "Prime Minister of Israel after the 2026 election?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 21
+        },
+        "size_score": 71.1
+      },
+      "b": {
+        "key": "market:180",
+        "title": "Conference to Win the National Championship",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 5
+        },
+        "size_score": 54.4
+      }
+    },
+    {
+      "id": "sp-055",
+      "index": 55,
+      "kind": "team",
+      "a": {
+        "key": "team:wisconsin-badgers",
+        "title": "Wisconsin Badgers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 5
+        },
+        "size_score": 40.2
+      },
+      "b": {
+        "key": "team:boston-univ.-terriers",
+        "title": "Boston Univ. Terriers",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 26.3
+      }
+    },
+    {
+      "id": "sp-056",
+      "index": 56,
+      "kind": "team",
+      "a": {
+        "key": "team:vanderbilt-commodores",
+        "title": "Vanderbilt Commodores",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "size_score": 46.8
+      },
+      "b": {
+        "key": "team:xavier-musketeers",
+        "title": "Xavier Musketeers",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 41.2
+      }
+    },
+    {
+      "id": "sp-057",
+      "index": 57,
+      "kind": "team",
+      "a": {
+        "key": "team:south-alabama-jaguars",
+        "title": "South Alabama Jaguars",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 43.0
+      },
+      "b": {
+        "key": "team:hsg-wetzlar",
+        "title": "HSG Wetzlar",
+        "subtitle": "German Handball Bundesliga",
+        "meta": {
+          "sport_key": "handball_germany_bundesliga",
+          "game_count": 2
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-058",
+      "index": 58,
+      "kind": "market",
+      "a": {
+        "key": "market:2162377",
+        "title": "Iran leader end of 2026?",
+        "subtitle": "Geopolitics",
+        "meta": {
+          "category": "Geopolitics",
+          "outcome_count": 123
+        },
+        "size_score": 76.2
+      },
+      "b": {
         "key": "market:31834308",
         "title": "La Liga Champion",
         "subtitle": "Soccer",
@@ -2330,47 +1455,397 @@
       }
     },
     {
-      "id": "sp-094",
-      "index": 94,
-      "kind": "market",
+      "id": "sp-059",
+      "index": 59,
+      "kind": "game",
       "a": {
-        "key": "market:108481",
-        "title": "Next Senate Democratic Leader?",
-        "subtitle": "Politics",
+        "key": "event:15344986",
+        "title": "Liverpool at Everton",
+        "subtitle": "English Premier League",
         "meta": {
-          "category": "Politics",
-          "outcome_count": 15
+          "sport_key": "soccer_epl",
+          "status": "completed"
         },
-        "size_score": 72.1
+        "size_score": 58.8
       },
       "b": {
-        "key": "market:71652290",
-        "title": "Grammy Winner: Best Latin Jazz Album",
-        "subtitle": "Entertainment",
+        "key": "event:15300208",
+        "title": "Arizona State Sun Devils at Arizona Wildcats",
+        "subtitle": "College Football (FBS)",
         "meta": {
-          "category": "Entertainment",
-          "outcome_count": 6
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
         },
-        "size_score": 51.8
+        "size_score": 48.5
       }
     },
     {
-      "id": "sp-095",
-      "index": 95,
+      "id": "sp-060",
+      "index": 60,
       "kind": "team",
       "a": {
-        "key": "team:ucf-knights",
-        "title": "UCF Knights",
+        "key": "team:pcific-esports",
+        "title": "Pcific Esports",
+        "subtitle": "Esports",
+        "meta": {
+          "sport_key": "esports_other",
+          "game_count": 1
+        },
+        "size_score": 9.0
+      },
+      "b": {
+        "key": "team:sg-flensburg-handewitt",
+        "title": "SG Flensburg-Handewitt",
+        "subtitle": "German Handball Bundesliga",
+        "meta": {
+          "sport_key": "handball_germany_bundesliga",
+          "game_count": 2
+        },
+        "size_score": 5.0
+      }
+    },
+    {
+      "id": "sp-061",
+      "index": 61,
+      "kind": "market",
+      "a": {
+        "key": "market:113364",
+        "title": "Next French Presidential Election",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 48
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:60516806",
+        "title": "Gambia Presidential Election Winner",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 7
+        },
+        "size_score": 46.9
+      }
+    },
+    {
+      "id": "sp-062",
+      "index": 62,
+      "kind": "team",
+      "a": {
+        "key": "team:oklahoma-sooners",
+        "title": "Oklahoma Sooners",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 43.0
+      },
+      "b": {
+        "key": "team:milwaukee-panthers",
+        "title": "Milwaukee Panthers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-063",
+      "index": 63,
+      "kind": "team",
+      "a": {
+        "key": "team:edmonton-oilers",
+        "title": "Edmonton Oilers",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "game_count": 9
+        },
+        "size_score": 61.6
+      },
+      "b": {
+        "key": "team:james-madison-dukes",
+        "title": "James Madison Dukes",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 6
+        },
+        "size_score": 32.6
+      }
+    },
+    {
+      "id": "sp-064",
+      "index": 64,
+      "kind": "team",
+      "a": {
+        "key": "team:byu-cougars",
+        "title": "BYU Cougars",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "size_score": 47.8
+      },
+      "b": {
+        "key": "team:florida-gulf-coast-eagles",
+        "title": "Florida Gulf Coast Eagles",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "size_score": 43.8
+      }
+    },
+    {
+      "id": "sp-065",
+      "index": 65,
+      "kind": "game",
+      "a": {
+        "key": "event:15356342",
+        "title": "Texas Stars at Milwaukee Admirals",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15350832",
+        "title": "Georgetown Hoyas at Massachusetts-Lowell River Hawks",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-066",
+      "index": 66,
+      "kind": "market",
+      "a": {
+        "key": "market:57574250",
+        "title": "Fed Decision in December?",
+        "subtitle": "Economics",
+        "meta": {
+          "category": "Economics",
+          "outcome_count": 5
+        },
+        "size_score": 78.8
+      },
+      "b": {
+        "key": "market:55674196",
+        "title": "Bundesliga Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 18
+        },
+        "size_score": 52.8
+      }
+    },
+    {
+      "id": "sp-067",
+      "index": 67,
+      "kind": "market",
+      "a": {
+        "key": "market:112897",
+        "title": "Presidential Election Winner 2028",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 59
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:10228658",
+        "title": "Prime Minister of Israel after the 2026 election?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 21
+        },
+        "size_score": 71.1
+      }
+    },
+    {
+      "id": "sp-068",
+      "index": 68,
+      "kind": "team",
+      "a": {
+        "key": "team:jacksonville-state-gamecocks",
+        "title": "Jacksonville State Gamecocks",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "size_score": 37.5
+      },
+      "b": {
+        "key": "team:ut-arlington-mavericks",
+        "title": "UT-Arlington Mavericks",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 26.3
+      }
+    },
+    {
+      "id": "sp-069",
+      "index": 69,
+      "kind": "game",
+      "a": {
+        "key": "event:15354052",
+        "title": "Atlanta Hawks at Miami Heat",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "size_score": 87.0
+      },
+      "b": {
+        "key": "event:15355011",
+        "title": "Tampa Bay Lightning at Florida Panthers",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
+        },
+        "size_score": 58.4
+      }
+    },
+    {
+      "id": "sp-070",
+      "index": 70,
+      "kind": "market",
+      "a": {
+        "key": "market:108444",
+        "title": "2028 Republican presidential nominee",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 67
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:60516806",
+        "title": "Gambia Presidential Election Winner",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 7
+        },
+        "size_score": 46.9
+      }
+    },
+    {
+      "id": "sp-071",
+      "index": 71,
+      "kind": "market",
+      "a": {
+        "key": "market:40533",
+        "title": "2027 Pro Football Champion",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 32
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:180",
+        "title": "Conference to Win the National Championship",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 5
+        },
+        "size_score": 54.4
+      }
+    },
+    {
+      "id": "sp-072",
+      "index": 72,
+      "kind": "game",
+      "a": {
+        "key": "event:15355769",
+        "title": "Minnesota Timberwolves at Sacramento Kings",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "completed"
+        },
+        "size_score": 86.3
+      },
+      "b": {
+        "key": "event:15352935",
+        "title": "Troy Trojans at Arkansas State Red Wolves",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "size_score": 39.1
+      }
+    },
+    {
+      "id": "sp-073",
+      "index": 73,
+      "kind": "game",
+      "a": {
+        "key": "event:15355266",
+        "title": "Iowa Wild at Grand Rapids Griffins",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "size_score": 10.2
+      },
+      "b": {
+        "key": "event:15350835",
+        "title": "Cleveland State Vikings at Youngstown State Penguins",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-074",
+      "index": 74,
+      "kind": "team",
+      "a": {
+        "key": "team:texas-southern-tigers",
+        "title": "Texas Southern Tigers",
         "subtitle": "Women's College Basketball",
         "meta": {
           "sport_key": "basketball_wncaab",
           "game_count": 5
         },
-        "size_score": 14.6
+        "size_score": 25.0
       },
       "b": {
-        "key": "team:northwestern-state-demons",
-        "title": "Northwestern State Demons",
+        "key": "team:mcneese-state-cowboys",
+        "title": "McNeese State Cowboys",
         "subtitle": "International Basketball",
         "meta": {
           "sport_key": "basketball_other",
@@ -2380,28 +1855,553 @@
       }
     },
     {
-      "id": "sp-096",
-      "index": 96,
+      "id": "sp-075",
+      "index": 75,
+      "kind": "market",
+      "a": {
+        "key": "market:113289",
+        "title": "Trump out as President before 2027?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 1
+        },
+        "size_score": 72.0
+      },
+      "b": {
+        "key": "market:73189978",
+        "title": "How many votes will Schumer get on the first Senate leader ballot?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 8
+        },
+        "size_score": 59.7
+      }
+    },
+    {
+      "id": "sp-076",
+      "index": 76,
       "kind": "game",
       "a": {
-        "key": "event:15195960",
-        "title": "Illinois Fighting Illini at Northwestern Wildcats",
+        "key": "event:15344987",
+        "title": "Bournemouth at Fulham",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "completed"
+        },
+        "size_score": 62.0
+      },
+      "b": {
+        "key": "event:15352912",
+        "title": "Coastal Carolina Chanticleers at James Madison Dukes",
         "subtitle": "College Football (FBS)",
         "meta": {
           "sport_key": "americanfootball_ncaaf",
           "status": "completed"
         },
-        "size_score": 45.6
+        "size_score": 37.3
+      }
+    },
+    {
+      "id": "sp-077",
+      "index": 77,
+      "kind": "game",
+      "a": {
+        "key": "event:15356001",
+        "title": "Philadelphia Flyers at Toronto Maple Leafs",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "size_score": 66.8
       },
       "b": {
-        "key": "event:15356484",
-        "title": "Seoul Knights at Goyang",
+        "key": "event:15352739",
+        "title": "Georgia Tech Yellow Jackets at Georgia Bulldogs",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "size_score": 46.8
+      }
+    },
+    {
+      "id": "sp-078",
+      "index": 78,
+      "kind": "game",
+      "a": {
+        "key": "event:15356548",
+        "title": "Dallas Stars at Seattle Kraken",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15353315",
+        "title": "Real Madrid at Real Sociedad",
+        "subtitle": "La Liga",
+        "meta": {
+          "sport_key": "soccer_spain_la_liga",
+          "status": "scheduled"
+        },
+        "size_score": 46.5
+      }
+    },
+    {
+      "id": "sp-079",
+      "index": 79,
+      "kind": "team",
+      "a": {
+        "key": "team:bologna",
+        "title": "Bologna",
+        "subtitle": "Serie A",
+        "meta": {
+          "sport_key": "soccer_italy_serie_a",
+          "game_count": 2
+        },
+        "size_score": 41.7
+      },
+      "b": {
+        "key": "team:eastern-kentucky-colonels",
+        "title": "Eastern Kentucky Colonels",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "size_score": 25.3
+      }
+    },
+    {
+      "id": "sp-080",
+      "index": 80,
+      "kind": "team",
+      "a": {
+        "key": "team:umbc-retrievers",
+        "title": "UMBC Retrievers",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 43.0
+      },
+      "b": {
+        "key": "team:belleville-senators",
+        "title": "Belleville Senators",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "game_count": 5
+        },
+        "size_score": 10.2
+      }
+    },
+    {
+      "id": "sp-081",
+      "index": 81,
+      "kind": "game",
+      "a": {
+        "key": "event:15184633",
+        "title": "Tennessee Titans at Jacksonville Jaguars",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "status": "completed"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15355130",
+        "title": "Sweden at France",
         "subtitle": "International Basketball",
         "meta": {
           "sport_key": "basketball_other",
           "status": "scheduled"
         },
-        "size_score": 8.0
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-082",
+      "index": 82,
+      "kind": "team",
+      "a": {
+        "key": "team:roosevelt-lakers",
+        "title": "Roosevelt Lakers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "size_score": 34.0
+      },
+      "b": {
+        "key": "team:bradley-braves",
+        "title": "Bradley Braves",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 2
+        },
+        "size_score": 27.2
+      }
+    },
+    {
+      "id": "sp-083",
+      "index": 83,
+      "kind": "market",
+      "a": {
+        "key": "market:31834301",
+        "title": "English Premier League Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 20
+        },
+        "size_score": 68.1
+      },
+      "b": {
+        "key": "market:199",
+        "title": "Heavyweight Title on Dec 31, 2026?",
+        "subtitle": "Mma",
+        "meta": {
+          "category": "Mma",
+          "outcome_count": 12
+        },
+        "size_score": 60.7
+      }
+    },
+    {
+      "id": "sp-084",
+      "index": 84,
+      "kind": "team",
+      "a": {
+        "key": "team:venezia",
+        "title": "Venezia",
+        "subtitle": "Serie A",
+        "meta": {
+          "sport_key": "soccer_italy_serie_a",
+          "game_count": 2
+        },
+        "size_score": 41.6
+      },
+      "b": {
+        "key": "team:delaware-blue-hens",
+        "title": "Delaware Blue Hens",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 2
+        },
+        "size_score": 35.7
+      }
+    },
+    {
+      "id": "sp-085",
+      "index": 85,
+      "kind": "game",
+      "a": {
+        "key": "event:15344963",
+        "title": "RB Leipzig at SC Freiburg",
+        "subtitle": "Bundesliga",
+        "meta": {
+          "sport_key": "soccer_germany_bundesliga",
+          "status": "completed"
+        },
+        "size_score": 42.9
+      },
+      "b": {
+        "key": "event:15355209",
+        "title": "Mexico at Brazil",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-086",
+      "index": 86,
+      "kind": "market",
+      "a": {
+        "key": "market:70732924",
+        "title": "UEFA Champions League: 2027 Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 36
+        },
+        "size_score": 79.2
+      },
+      "b": {
+        "key": "market:55674196",
+        "title": "Bundesliga Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 18
+        },
+        "size_score": 52.8
+      }
+    },
+    {
+      "id": "sp-087",
+      "index": 87,
+      "kind": "game",
+      "a": {
+        "key": "event:15354445",
+        "title": "Denver Nuggets at Philadelphia 76ers",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "size_score": 87.0
+      },
+      "b": {
+        "key": "event:15355993",
+        "title": "Columbus Blue Jackets at Pittsburgh Penguins",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-088",
+      "index": 88,
+      "kind": "game",
+      "a": {
+        "key": "event:15195959",
+        "title": "South Carolina Gamecocks at Clemson Tigers",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "size_score": 47.0
+      },
+      "b": {
+        "key": "event:15343928",
+        "title": "Northern Illinois Huskies at San Jose State Spartans",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "scheduled"
+        },
+        "size_score": 28.3
+      }
+    },
+    {
+      "id": "sp-089",
+      "index": 89,
+      "kind": "game",
+      "a": {
+        "key": "event:15356001",
+        "title": "Philadelphia Flyers at Toronto Maple Leafs",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15355010",
+        "title": "Montreal Canadiens at Vegas Golden Knights",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
+        },
+        "size_score": 58.4
+      }
+    },
+    {
+      "id": "sp-090",
+      "index": 90,
+      "kind": "market",
+      "a": {
+        "key": "market:20569230",
+        "title": "NBA: 2027 Champion",
+        "subtitle": "Basketball",
+        "meta": {
+          "category": "Basketball",
+          "outcome_count": 30
+        },
+        "size_score": 76.5
+      },
+      "b": {
+        "key": "market:5869749",
+        "title": "Oscar Winner: Best Actor",
+        "subtitle": "Entertainment",
+        "meta": {
+          "category": "Entertainment",
+          "outcome_count": 25
+        },
+        "size_score": 63.5
+      }
+    },
+    {
+      "id": "sp-091",
+      "index": 91,
+      "kind": "market",
+      "a": {
+        "key": "market:113504",
+        "title": "Will Jesus Christ return before 2027?",
+        "subtitle": "Entertainment",
+        "meta": {
+          "category": "Entertainment",
+          "outcome_count": 1
+        },
+        "size_score": 78.5
+      },
+      "b": {
+        "key": "market:10228658",
+        "title": "Prime Minister of Israel after the 2026 election?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 21
+        },
+        "size_score": 71.1
+      }
+    },
+    {
+      "id": "sp-092",
+      "index": 92,
+      "kind": "game",
+      "a": {
+        "key": "event:15356407",
+        "title": "Calgary Wranglers at Ontario Reign",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15349776",
+        "title": "Kansas City Roos at Peru State College Bobcats",
+        "subtitle": "International Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-093",
+      "index": 93,
+      "kind": "team",
+      "a": {
+        "key": "team:south-florida-bulls",
+        "title": "South Florida Bulls",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "size_score": 28.1
+      },
+      "b": {
+        "key": "team:long-beach-state-beach",
+        "title": "Long Beach State Beach",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-094",
+      "index": 94,
+      "kind": "game",
+      "a": {
+        "key": "event:15176003",
+        "title": "Atlanta Falcons at Minnesota Vikings",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "status": "completed"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15356001",
+        "title": "Philadelphia Flyers at Toronto Maple Leafs",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-095",
+      "index": 95,
+      "kind": "market",
+      "a": {
+        "key": "market:30684132",
+        "title": "Next French Presidential Election: who will advance to the 2nd round?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 38
+        },
+        "size_score": 58.4
+      },
+      "b": {
+        "key": "market:55674196",
+        "title": "Bundesliga Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 18
+        },
+        "size_score": 52.8
+      }
+    },
+    {
+      "id": "sp-096",
+      "index": 96,
+      "kind": "team",
+      "a": {
+        "key": "team:oklahoma-state-cowboys",
+        "title": "Oklahoma State Cowboys",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "size_score": 46.9
+      },
+      "b": {
+        "key": "team:utah-state-aggies",
+        "title": "Utah State Aggies",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "size_score": 43.6
       }
     },
     {
@@ -2409,49 +2409,49 @@
       "index": 97,
       "kind": "game",
       "a": {
-        "key": "event:15352404",
-        "title": "Brighton and Hove Albion at Bournemouth",
-        "subtitle": "English Premier League",
+        "key": "event:15355021",
+        "title": "San Jose Sharks at Colorado Avalanche",
+        "subtitle": "NHL",
         "meta": {
-          "sport_key": "soccer_epl",
-          "status": "scheduled"
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
         },
-        "size_score": 52.3
+        "size_score": 61.6
       },
       "b": {
-        "key": "event:15350253",
-        "title": "Bradley Braves at Loras Duhawks",
-        "subtitle": "International Basketball",
+        "key": "event:15352767",
+        "title": "Kansas Jayhawks at Oklahoma State Cowboys",
+        "subtitle": "College Football (FBS)",
         "meta": {
-          "sport_key": "basketball_other",
-          "status": "scheduled"
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
         },
-        "size_score": 4.0
+        "size_score": 46.8
       }
     },
     {
       "id": "sp-098",
       "index": 98,
-      "kind": "game",
+      "kind": "market",
       "a": {
-        "key": "event:15354120",
-        "title": "Minnesota Timberwolves at Portland Trail Blazers",
-        "subtitle": "NBA",
+        "key": "market:113504",
+        "title": "Will Jesus Christ return before 2027?",
+        "subtitle": "Entertainment",
         "meta": {
-          "sport_key": "basketball_nba",
-          "status": "scheduled"
+          "category": "Entertainment",
+          "outcome_count": 1
         },
-        "size_score": 69.0
+        "size_score": 78.5
       },
       "b": {
-        "key": "event:15344970",
-        "title": "Fiorentina at Udinese",
-        "subtitle": "Serie A",
+        "key": "market:60516806",
+        "title": "Gambia Presidential Election Winner",
+        "subtitle": "Politics",
         "meta": {
-          "sport_key": "soccer_italy_serie_a",
-          "status": "completed"
+          "category": "Politics",
+          "outcome_count": 7
         },
-        "size_score": 28.3
+        "size_score": 46.9
       }
     },
     {
@@ -2459,49 +2459,49 @@
       "index": 99,
       "kind": "game",
       "a": {
-        "key": "event:15352408",
-        "title": "Crystal Palace at Chelsea",
-        "subtitle": "English Premier League",
+        "key": "event:15355879",
+        "title": "V\u00e4xj\u00f6 Lakers at R\u00f6gle BK",
+        "subtitle": "Swedish Hockey League",
         "meta": {
-          "sport_key": "soccer_epl",
+          "sport_key": "icehockey_sweden_hockey_league",
           "status": "scheduled"
         },
-        "size_score": 52.3
+        "size_score": 10.0
       },
       "b": {
-        "key": "event:15352936",
-        "title": "Jacksonville State Gamecocks at Delaware Blue Hens",
-        "subtitle": "College Football (FBS)",
-        "meta": {
-          "sport_key": "americanfootball_ncaaf",
-          "status": "completed"
-        },
-        "size_score": 35.6
-      }
-    },
-    {
-      "id": "sp-100",
-      "index": 100,
-      "kind": "game",
-      "a": {
-        "key": "event:15349778",
-        "title": "Wichita State Shockers at Southeast Missouri State Redhawks",
+        "key": "event:15350828",
+        "title": "Dayton Flyers at Loyola Maryland Greyhounds",
         "subtitle": "International Basketball",
         "meta": {
           "sport_key": "basketball_other",
           "status": "scheduled"
         },
-        "size_score": 8.0
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-100",
+      "index": 100,
+      "kind": "market",
+      "a": {
+        "key": "market:181",
+        "title": "College Football National Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 53
+        },
+        "size_score": 80.0
       },
       "b": {
-        "key": "event:15346898",
-        "title": "Motor City Golf Club (W) at New York Golf Club (W)",
+        "key": "market:61056094",
+        "title": "2027 The Masters Champion",
         "subtitle": "Golf",
         "meta": {
-          "sport_key": "golf_other",
-          "status": "scheduled"
+          "category": "Golf",
+          "outcome_count": 52
         },
-        "size_score": 4.0
+        "size_score": 64.9
       }
     }
   ]
