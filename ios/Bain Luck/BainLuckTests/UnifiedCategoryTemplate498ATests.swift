@@ -204,7 +204,7 @@ final class UnifiedCategoryTemplate498ATests: XCTestCase {
         .environment(\.colorScheme, .light)
 
         let frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let host = UIHostingController(rootView: root)
+        let host = hostForMeasurement(root, at: dynamicType)
         host.view.frame = frame
 
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
