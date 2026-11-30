@@ -952,7 +952,7 @@ struct PlayerPropsCardView: View {
                 .fixedSize()
                 .frame(minWidth: figureColumn, alignment: .trailing)
 
-            Image(systemName: isHit ? "checkmark" : "minus")
+            Image(systemName: Self.rungVerdictSystemName(isHit: isHit))
                 .font(.caption.weight(.bold))
                 .foregroundStyle(isHit ? .green : .secondary)
                 .accessibilityLabel(isHit ? "happened" : "did not happen")
@@ -1010,7 +1010,7 @@ struct PlayerPropsCardView: View {
             .frame(minWidth: figureColumn, alignment: .trailing)
         let mark = Group {
             if isDone, verdict.hit != nil {
-                Image(systemName: isHit ? "checkmark" : "minus")
+                Image(systemName: Self.rungVerdictSystemName(isHit: isHit))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(isHit ? .green : .secondary)
                     .accessibilityLabel(isHit ? "happened" : "did not happen")
@@ -1117,6 +1117,12 @@ struct PlayerPropsCardView: View {
     ///
     /// Live and scheduled payloads carry neither key, so the box-score path is
     /// untouched for in-progress games.
+    /// Rulings 488 & 489: A — a finished player-prop rung draws a check when it
+    /// happened and a cross when it did not, never a minus.
+    static func rungVerdictSystemName(isHit: Bool) -> String {
+        isHit ? "checkmark" : "xmark"
+    }
+
     static func rungVerdict(
         servedActual: Double?,
         servedHit: Bool?,
