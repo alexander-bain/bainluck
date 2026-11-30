@@ -114,6 +114,7 @@ struct FuturesDetailView: View {
     private let marketId: Int
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var pageVisible = false
     @StateObject private var viewModel: FuturesDetailViewModel
     @State private var sortField: FuturesSortField = .probability
@@ -781,7 +782,7 @@ struct FuturesDetailView: View {
                 Spacer()
                 if hasMore {
                     Button(showAllOutcomes ? "Show less" : "Show all \(listed.count)") {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                             showAllOutcomes.toggle()
                         }
                     }
@@ -818,7 +819,7 @@ struct FuturesDetailView: View {
 
             if hasMore && !showAllOutcomes {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         showAllOutcomes = true
                     }
                 } label: {

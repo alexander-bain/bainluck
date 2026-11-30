@@ -311,6 +311,7 @@ struct DiscoverPairedMetricCardView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     @ScaledMetric(relativeTo: .caption2) private var badgeSize: CGFloat = 10
     @ScaledMetric(relativeTo: .caption2) private var kickerSize: CGFloat = 11
@@ -740,7 +741,7 @@ struct DiscoverPairedMetricCardView: View {
                 collapsedCount: collapsedCount
             ) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         expanded.toggle()
                     }
                 } label: {

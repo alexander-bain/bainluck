@@ -17,6 +17,7 @@ private struct SourceRowWidthKey: PreferenceKey {
 struct EventDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var marketPageVisible = false
     // Only presentation/event identity is retained, never a withdrawn quote.
     @State private var duringDetailEventID: Int?
@@ -3191,7 +3192,7 @@ struct EventDetailView: View {
                 Divider()
                 Button {
                     let willExpand = !showSources
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         showSources = willExpand
                     }
                     AnalyticsService.trackGamePageAction(
@@ -3738,7 +3739,7 @@ struct EventDetailView: View {
             }
             if allRows.count > Self.collapsedBookmakerRowLimit {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         showAllBookmakers.toggle()
                     }
                 } label: {

@@ -149,7 +149,7 @@ struct CompactEventPriceStatusView: View {
                 do { try await Task.sleep(for: .milliseconds(1200)) }
                 catch { return }
                 guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { acknowledged = false }
+                ReduceMotionSupport.withMotion(.easeOut(duration: 0.2), reduceMotion: reduceMotion) { acknowledged = false }
             }
         }
     }

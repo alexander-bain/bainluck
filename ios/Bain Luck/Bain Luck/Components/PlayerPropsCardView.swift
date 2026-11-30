@@ -35,6 +35,7 @@ struct PlayerPropsCardView: View {
     /// draw in the reader's text style, so their figure columns grow with it,
     /// and accessibility sizes put each row's track under its words.
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var figureColumn: CGFloat = 40
     /// #12581 — the type sizes of the two numbers a source mark follows, so the
     /// ring stays 0.7 of its number at every text size.
@@ -394,7 +395,7 @@ struct PlayerPropsCardView: View {
     private func filterButton(_ label: String, value: String) -> some View {
         let isActive = teamFilter == value
         return Button {
-            withAnimation(.easeInOut(duration: 0.15)) { teamFilter = value }
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) { teamFilter = value }
             AnalyticsService.trackGamePageAction(actionKind: "filter", section: "props", sport: sportKey)
         } label: {
             Text(label)
@@ -790,7 +791,7 @@ struct PlayerPropsCardView: View {
             if hiddenCount > 0 {
                 Button {
                     let willExpand = !isOpen
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                         if isOpen {
                             expandedFields.remove(field.id)
                         } else {
