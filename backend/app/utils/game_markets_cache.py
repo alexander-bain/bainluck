@@ -460,7 +460,7 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
 #: prop-ladder event cannot displace 10+ MB of smaller live keys from LRU Redis.
 MAX_MIRROR_BYTES = 1_000_000
 
-from app.utils.game_markets_json import encode_json_bytes, encode_json_str  # noqa: E402,F401
+from app.utils.game_markets_json import encode_json_str  # noqa: E402
 
 
 def write(

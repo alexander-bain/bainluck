@@ -8428,8 +8428,6 @@ def _serve_stale_and_refresh(name: str, rebuild) -> bool:
 # `_read_game_markets_memo`.
 _game_markets_cache: dict[int, tuple[float, str, str, dict]] = {}
 # event_id → (timestamp, source_status, build_id, response)
-_game_markets_encoded_cache: dict[int, tuple[int, bytes]] = {}
-# event_id → (id(response), utf8_json_bytes)
 _GAME_MARKETS_LIVE_TTL = 30
 _GAME_MARKETS_MAX_SIZE = 10
 
@@ -27651,29 +27649,12 @@ def _estimate_game_pace(
 _GAME_MARKETS_FRESH_BUILDS: dict[int, tuple[float, object]] = {}
 
 
-def _game_markets_http_or_dict(
-    request: Request | None,
-    response: Response | None,
-    body_dict: dict,
-    encoded_bytes: bytes | None = None,
-):
-    """Return pre-encoded JSON ``Response`` on HTTP calls or ``dict`` on direct Python calls."""
-    if request is None:
-        return body_dict
-    from app.utils.game_markets_json import encode_json_bytes
-
-    raw = encoded_bytes if encoded_bytes is not None else encode_json_bytes(body_dict)
-    headers = dict(response.headers) if response is not None else None
-    return Response(content=raw, media_type="application/json", headers=headers)
-
-
 @router.get("/{event_id}/game-markets")
 async def get_game_markets(
     event_id: int,
     db: AsyncSession = Depends(get_db),
     fresh: bool = False,
-    response: Response = None,
-    request: Request = None,
+    response: Response = None, request: Request = None,
 ):
     """Game-level markets for an event (totals spectrum, player props, spreads).
 
@@ -27866,32 +27847,6 @@ def _memo_stamp(response) -> float:
     return now - age
 
 
-def _read_game_markets_encoded(event_id: int, cached_response: dict) -> bytes:
-    """Return pre-encoded UTF-8 JSON bytes for ``cached_response``, computing once."""
-    from app.utils.game_markets_json import encode_json_bytes
-
-    entry = _game_markets_encoded_cache.get(event_id)
-    target_id = id(cached_response)
-    if entry is not None and entry[0] == target_id:
-        return entry[1]
-    raw = encode_json_bytes(cached_response)
-    if event_id in _game_markets_cache:
-        _game_markets_encoded_cache[event_id] = (target_id, raw)
-    return raw
-
-
-def _write_game_markets_encoded(
-    event_id: int, cached_response: dict, encoded_bytes: bytes | None
-) -> None:
-    """Sync pre-encoded L1 bytes alongside ``_game_markets_cache``."""
-    for stale_id in [k for k in _game_markets_encoded_cache if k not in _game_markets_cache]:
-        _game_markets_encoded_cache.pop(stale_id, None)
-    if encoded_bytes is not None and event_id in _game_markets_cache:
-        _game_markets_encoded_cache[event_id] = (id(cached_response), encoded_bytes)
-    else:
-        _game_markets_encoded_cache.pop(event_id, None)
-
-
 def _write_game_markets_memo(event_id: int, source_status, response) -> None:
     """The L1 write, with its size bound. Now stamped with the build (#6355).
 
@@ -27942,6 +27897,52 @@ async def _publish_game_markets(
         _write_game_markets_memo(cache_id, source_status, served)
         _write_game_markets_encoded(cache_id, served, served_bytes)
     return served
+
+
+_game_markets_encoded_cache: dict[int, tuple[int, bytes]] = {}
+# event_id → (id(response), utf8_json_bytes)
+
+
+def _game_markets_http_or_dict(
+    request: Request | None,
+    response: Response | None,
+    body_dict: dict,
+    encoded_bytes: bytes | None = None,
+):
+    """Return pre-encoded JSON ``Response`` on HTTP calls or ``dict`` on direct Python calls."""
+    if request is None:
+        return body_dict
+    from app.utils.game_markets_json import encode_json_bytes
+
+    raw = encoded_bytes if encoded_bytes is not None else encode_json_bytes(body_dict)
+    headers = dict(response.headers) if response is not None else None
+    return Response(content=raw, media_type="application/json", headers=headers)
+
+
+def _read_game_markets_encoded(event_id: int, cached_response: dict) -> bytes:
+    """Return pre-encoded UTF-8 JSON bytes for ``cached_response``, computing once."""
+    from app.utils.game_markets_json import encode_json_bytes
+
+    entry = _game_markets_encoded_cache.get(event_id)
+    target_id = id(cached_response)
+    if entry is not None and entry[0] == target_id:
+        return entry[1]
+    raw = encode_json_bytes(cached_response)
+    if event_id in _game_markets_cache:
+        _game_markets_encoded_cache[event_id] = (target_id, raw)
+    return raw
+
+
+def _write_game_markets_encoded(
+    event_id: int, cached_response: dict, encoded_bytes: bytes | None
+) -> None:
+    """Sync pre-encoded L1 bytes alongside ``_game_markets_cache``."""
+    for stale_id in [k for k in _game_markets_encoded_cache if k not in _game_markets_cache]:
+        _game_markets_encoded_cache.pop(stale_id, None)
+    if encoded_bytes is not None and event_id in _game_markets_cache:
+        _game_markets_encoded_cache[event_id] = (id(cached_response), encoded_bytes)
+    else:
+        _game_markets_encoded_cache.pop(event_id, None)
 
 
 def _game_markets_cache_ids(requested_id: int, response) -> tuple[int, ...]:

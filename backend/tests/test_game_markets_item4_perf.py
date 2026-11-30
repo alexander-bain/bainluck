@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from app.models import Event
 from app.routes import events as events_route
 from app.utils import game_markets_cache as gmc
+from app.utils import game_markets_json as gmj
 
 
 class _FakeRedis:
@@ -49,7 +50,7 @@ def test_encode_json_bytes_matches_fastapi_jsonable_encoder():
         "nested": [{"score": Decimal("19"), "tags": ("nfl",)}],
     }
     expected = json.loads(json.dumps(jsonable_encoder(payload)))
-    actual = json.loads(gmc.encode_json_bytes(payload))
+    actual = json.loads(gmj.encode_json_bytes(payload))
     assert actual == expected
 
 
@@ -65,7 +66,7 @@ def test_oversized_payload_skips_redis_stale_mirror_while_normal_keeps_both():
         {"event_id": 11, "player_props": [{"label": "x" * 200} for _ in range(6000)]},
         source_status="completed",
     )
-    assert len(gmc.encode_json_bytes(big)) > gmc.MAX_MIRROR_BYTES
+    assert len(gmj.encode_json_bytes(big)) > gmc.MAX_MIRROR_BYTES
     gmc.write(11, big, rc=rc)
     big_keys = gmc.keys_for(11)
     assert big_keys.primary in rc.store
@@ -124,7 +125,7 @@ async def test_l1_http_hit_uses_preencoded_bytes_while_direct_python_call_return
                 assert body1["event_id"] == 15176004
 
                 with patch.object(
-                    gmc,
+                    gmj,
                     "encode_json_bytes",
                     side_effect=AssertionError("L1 HTTP hit should reuse pre-encoded bytes"),
                 ):
