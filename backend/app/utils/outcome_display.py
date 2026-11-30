@@ -20,6 +20,7 @@ from decimal import Decimal
 from math import nextafter
 from typing import Any, Callable, Collection, Mapping, Sequence, TypeVar
 
+from app.utils.futures_unsupported_price import row_carries_a_verdict
 from app.utils.graded_card import rendered_percent
 from app.utils.ladder_monotonicity import DEC, cumulative_outcome_ladder
 
@@ -87,7 +88,7 @@ def open_kalshi_yes_bid(market: Any, outcome: Any) -> Decimal | float | None:
     if (
         getattr(market, "source", None) != "kalshi"
         or getattr(market, "status", None) not in {"open", "active"}
-        or getattr(outcome, "resolution_source", None)
+        or row_carries_a_verdict(getattr(outcome, "resolution_source", None))
         or getattr(outcome, "is_winner", None) is True
     ):
         return None
@@ -183,7 +184,7 @@ def encode_one_cent_kalshi_bounds(
                 getattr(source, "current_probability", None) is None
                 or is_venue_floor_price(getattr(source, "current_probability", None))
             )
-            and not getattr(source, "resolution_source", None)
+            and not row_carries_a_verdict(getattr(source, "resolution_source", None))
         ):
             # Native reads the probability boundary. The web uses the whole
             # allocation to distinguish a bound from a genuine 1% quote.

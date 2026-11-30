@@ -1,0 +1,540 @@
+{
+  "source": "Nov 30 11:07 AM PT published floor, 18 distinct live changes and the relevant public description fields. LIVE 60 precedes the Result line convention.",
+  "generated_at": "2026-11-30T19:07:56.168466Z",
+  "observed_since": "2026-11-18T01:14:08.727220Z",
+  "changes": [
+    {
+      "number": 14004,
+      "title": "fix(golf): align finished chart end window to finished-winner window (#13426)",
+      "builder": "C",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T09:43:17Z",
+      "merged_at": "2026-11-30T09:43:17Z",
+      "live_at": "2026-11-30T09:53:00.386661Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14000,
+      "title": "ios(formatting): support Largest Text (.accessibility5) across Discover, Game Page, and My Stuff",
+      "builder": "F",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T09:45:46Z",
+      "merged_at": "2026-11-30T09:45:46Z",
+      "live_at": "2026-11-30T09:56:58.804500Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14005,
+      "title": "search(#13992): promote 48h major-league city slate under ruling 479: B",
+      "builder": "S",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T10:43:47Z",
+      "merged_at": "2026-11-30T10:43:47Z",
+      "live_at": "2026-11-30T11:06:47.307615Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14014,
+      "title": "perf(#14011): fix /api/me/team-futures statement timeout 500s and pre-limit q1",
+      "builder": "S",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T11:47:51Z",
+      "merged_at": "2026-11-30T11:15:22Z",
+      "live_at": "2026-11-30T11:32:23.323202Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14019,
+      "title": "perf(search): rank collections before counting markets and scope headline contenders (#13573)",
+      "builder": "S",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T11:43:40Z",
+      "merged_at": "2026-11-30T11:43:40Z",
+      "live_at": "2026-11-30T11:53:38.127822Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14020,
+      "title": "perf(golf): chunk timeline range_play and short pre-tee scans (#13426)",
+      "builder": "C",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T12:07:57Z",
+      "merged_at": "2026-11-30T12:07:57Z",
+      "live_at": "2026-11-30T12:26:21.704817Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14013,
+      "title": "Ruling 480: A — Browse by category opens on biggest markets with Ending soon switch",
+      "builder": "D",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T13:03:20Z",
+      "merged_at": "2026-11-30T12:37:24Z",
+      "live_at": "2026-11-30T12:49:43.815160Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14018,
+      "title": "web(formatting): fetch single-contender season chart once without retries (#14002)",
+      "builder": "D",
+      "line": "Website",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T12:37:29Z",
+      "merged_at": "2026-11-30T12:37:29Z",
+      "live_at": "2026-11-30T12:40:18Z",
+      "timing": "reported"
+    },
+    {
+      "number": 14024,
+      "title": "obs(#14011): log per-stage timings on team-futures slow and timeout lines",
+      "builder": "S",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T13:03:34Z",
+      "merged_at": "2026-11-30T13:03:34Z",
+      "live_at": "2026-11-30T13:11:16.738893Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14015,
+      "title": "cu-labeling: iPad helper UX, 485: A date picker, 10-card practice (8/10), 429 retry, and 486: B agreement (#13900, #14009)",
+      "builder": "E",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T13:23:07Z",
+      "merged_at": "2026-11-30T13:23:07Z",
+      "live_at": "2026-11-30T13:42:55.087260Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14016,
+      "title": "test(#13973): cover four surviving planted team/D/ST fault guards",
+      "builder": "D",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T13:44:12Z",
+      "merged_at": "2026-11-30T13:44:10Z",
+      "live_at": "2026-11-30T14:04:12.418838Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14006,
+      "title": "ranking(481: A): order live Sports games by size first, closeness second",
+      "builder": "E",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T14:24:04Z",
+      "merged_at": "2026-11-30T14:03:58Z",
+      "live_at": "2026-11-30T14:22:20.678860Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14023,
+      "title": "perf(game-markets): Item 4 Options 2 & 3 — pre-encoded response bytes, 1 MB mirror cap, and finished cold-read cleanup (#14022)",
+      "builder": "D",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T14:36:59Z",
+      "merged_at": "2026-11-30T14:36:58Z",
+      "live_at": "2026-11-30T14:56:08.922660Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14008,
+      "title": "#14002: scope single-outcome futures history & dedup TeamSeasonJourney fetch",
+      "builder": "D",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T16:04:52Z",
+      "merged_at": "2026-11-30T15:00:12Z",
+      "live_at": "2026-11-30T15:53:00.607601Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14027,
+      "title": "perf(#14011): shared open_fk_index for team-futures + award_mids and startup warm",
+      "builder": "S",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T16:58:49Z",
+      "merged_at": "2026-11-30T16:58:49Z",
+      "live_at": "2026-11-30T17:25:27.436806Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14026,
+      "title": "fix(golf): stop pre-tournament backward steps and post-last-day rewrites (#13426)",
+      "builder": "C",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T17:31:21Z",
+      "merged_at": "2026-11-30T17:31:20Z",
+      "live_at": "2026-11-30T17:56:39.675587Z",
+      "timing": "observed"
+    },
+    {
+      "number": 14037,
+      "title": "Factory: show stuck only for overdue releases",
+      "builder": "Factory",
+      "line": "Website",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T18:03:08Z",
+      "merged_at": "2026-11-30T18:03:08Z",
+      "live_at": "2026-11-30T18:06:27Z",
+      "timing": "reported"
+    },
+    {
+      "number": 14029,
+      "title": "fix(#14017): align futures page and chart on withheld zero-bid completeness rule",
+      "builder": "D",
+      "line": "Server",
+      "station": "Live",
+      "unsure": false,
+      "reasons": [],
+      "side_track": false,
+      "last_activity": "2026-11-30T18:28:14Z",
+      "merged_at": "2026-11-30T18:28:14Z",
+      "live_at": "2026-11-30T18:42:20.283770Z",
+      "timing": "observed"
+    }
+  ],
+  "pulls": [
+    {
+      "number": 14000,
+      "title": "ios(formatting): support Largest Text (.accessibility5) across Discover, Game Page, and My Stuff",
+      "body": "**SHIP:** at the largest text sizes (`>= .xxxLarge` and `.accessibility5`), Discover, Game Page, and My Stuff on iPhone do not cut off or overlap text, while preserving `.large` pixel parity\nRefs #12312",
+      "files": [
+        "backend/tests/test_ios_missing_probability_render.py",
+        "ios/Bain Luck/Bain Luck/Components/DiscoverConceptCard.swift",
+        "ios/Bain Luck/Bain Luck/Components/DiscoverPairedMetricCardView.swift",
+        "ios/Bain Luck/Bain Luck/Components/DiscoverTournamentCard.swift",
+        "ios/Bain Luck/Bain Luck/Components/DistributionCardView.swift",
+        "ios/Bain Luck/Bain Luck/Components/EventAtlasChartMarks11666.swift",
+        "ios/Bain Luck/Bain Luck/Components/FuturesCardView.swift",
+        "ios/Bain Luck/Bain Luck/Components/LiquidityMarkView.swift",
+        "ios/Bain Luck/Bain Luck/Components/OddsChartView.swift",
+        "ios/Bain Luck/Bain Luck/Components/PinButton.swift",
+        "ios/Bain Luck/Bain Luck/Components/PlayerPropsCardView.swift",
+        "ios/Bain Luck/Bain Luck/Components/PriceAgeMarkView.swift",
+        "ios/Bain Luck/Bain Luck/Components/PropsStatGroupHeader.swift",
+        "ios/Bain Luck/Bain Luck/Components/RelatedFuturesView.swift",
+        "ios/Bain Luck/Bain Luck/Components/RelatedMarketsCatalogView.swift",
+        "ios/Bain Luck/Bain Luck/Components/SportFilterChips.swift",
+        "ios/Bain Luck/Bain Luck/Components/StatusBadge.swift",
+        "ios/Bain Luck/Bain Luck/Views/DiscoverView.swift",
+        "ios/Bain Luck/Bain Luck/Views/EventDetailView.swift",
+        "ios/Bain Luck/Bain Luck/Views/MyStuffLandingView295A.swift",
+        "ios/Bain Luck/Bain Luck/Views/MyStuffView.swift",
+        "ios/Bain Luck/BainLuckTests/LargerTextMainScreens12312Tests.swift"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14004,
+      "title": "fix(golf): align finished chart end window to finished-winner window (#13426)",
+      "body": "**SHIP (#13426, Item 2 of 6):** Finished golf charts use the same end-of-tournament window (`resolve_finished_winner_window`: `+77h` date-only / `+53h` timestamp, `<=21d` cross-season schedule guard) as the finished-winner fix (`#13980`), so `the-masters` is no longer cut off at Saturday night (`Apr 11 7:45 PM PT`) and runs through Sunday into its `Apr 14` settlement reading while still blocking `Apr 16–19` RBC Heritage.",
+      "files": [
+        "backend/app/routes/golf.py",
+        "backend/app/utils/golf_blended_timeline.py",
+        "backend/app/utils/golf_finished_winner.py",
+        "backend/tests/integration/test_golf_blended_timeline_13426_pg.py",
+        "backend/tests/test_golf_blended_timeline_13426.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14005,
+      "title": "search(#13992): promote 48h major-league city slate under ruling 479: B",
+      "body": "Refs #13992\n**SHIP:** On a bare city search resolving major-league lead sports (`boston`, `chicago`, `new york`, `los angeles`), live lead-tier games and lead-tier games starting within 48 hours rank ahead of live small-college/minor-league games, while explicit school queries and `\"texas\"` (`#9897`) keep today's status-first order.",
+      "files": [
+        "backend/app/routes/events.py",
+        "backend/tests/integration/test_search_city_lead_tier_pg_9897.py",
+        "backend/tests/integration/test_search_city_rank_ties_pg_9940.py",
+        "backend/tests/test_search_city_lead_tier_9897.py",
+        "backend/tests/test_search_games_follow_team_card_8738.py",
+        "docs/search-scoring-spec.md"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14006,
+      "title": "ranking(481: A): order live Sports games by size first, closeness second",
+      "body": "",
+      "files": [
+        "backend/app/utils/league_classification.py",
+        "backend/app/utils/sports_all_order.py",
+        "backend/tests/test_league_classification.py",
+        "backend/tests/test_sports_all_order_13013.py",
+        "backend/tests/test_sports_all_order_481a.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14008,
+      "title": "#14002: scope single-outcome futures history & dedup TeamSeasonJourney fetch",
+      "body": "",
+      "files": [
+        ".github/ci-postgres-groups.json",
+        ".github/workflows/ci.yml",
+        ".github/workflows/live-path-watchdog.yml",
+        "backend/app/routes/futures.py",
+        "backend/app/utils/futures_single_outcome_history.py",
+        "backend/tests/integration/test_route_futures_history_single_outcome_14002_pg.py",
+        "backend/tests/test_futures_history_single_outcome_14002.py",
+        "backend/tests/test_pg_gate_seed_completeness.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14013,
+      "title": "Ruling 480: A — Browse by category opens on biggest markets with Ending soon switch",
+      "body": "**SHIP:** Each category opens on its biggest markets first (`Biggest`), demoting intraday 15-minute up-or-down contracts and capping any template to at most two in the first ten, while the **Ending soon** switch restores today's soonest-ending-first order.",
+      "files": [
+        "backend/app/routes/futures.py",
+        "backend/app/utils/browse_ranking.py",
+        "backend/tests/integration/test_futures_paging_total_order_6884.py",
+        "backend/tests/integration/test_route_futures_browse.py",
+        "backend/tests/test_browse_biggest_480a.py",
+        "frontend/__tests__/components/categoryBrowserSortSwitch480a.test.tsx",
+        "frontend/components/CategoryBrowser.tsx",
+        "frontend/lib/api.ts"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14014,
+      "title": "perf(#14011): fix /api/me/team-futures statement timeout 500s and pre-limit q1",
+      "body": "Refs #14011\n**SHIP:** A signed-in person who follows teams sees their teams' futures on My Stuff in under 2 seconds (repeat in under 1 second), and any database timeout answers HTTP `503` with a JSON body the app can display rather than a bare `500`.",
+      "files": [
+        "backend/app/routes/user.py",
+        "backend/app/utils/team_futures_shared_cache.py",
+        "backend/tests/integration/test_team_futures_q1_pg_13573.py",
+        "backend/tests/test_team_futures_timeout_14011.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14015,
+      "title": "cu-labeling: iPad helper UX, 485: A date picker, 10-card practice (8/10), 429 retry, and 486: B agreement (#13900, #14009)",
+      "body": "**PILLAR:** TRUTH · **SHIP:** a first-time helper finishes a card in well under a minute on an iPad without reading instructions, cannot lose or mis-enter an answer, passes the 10-card trap practice before the Shared 100 opens, and both helpers' facts are scored independently while the founder's 100 stands as the taste key.\nRefs #13900",
+      "files": [
+        "backend/app/routes/admin_cu_labeling.py",
+        "backend/app/utils/cu_fact_labeling.py",
+        "backend/app/utils/rate_limit.py",
+        "backend/tests/test_cu_fact_labeling_13900.py",
+        "docs/cu-fact-labeling-guidelines.md",
+        "frontend/app/admin/cu-labeling/page.tsx",
+        "frontend/components/admin/AdminSidebar.tsx",
+        "frontend/lib/__tests__/cuLabeling.test.ts",
+        "frontend/lib/__tests__/cuLabelingOffline.test.ts",
+        "frontend/lib/cuLabeling.ts",
+        "frontend/lib/cuLabelingOffline.ts"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14016,
+      "title": "test(#13973): cover four surviving planted team/D/ST fault guards",
+      "body": "",
+      "files": [
+        "backend/tests/test_team_lines_not_player_props_item8.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14018,
+      "title": "web(formatting): fetch single-contender season chart once without retries (#14002)",
+      "body": "",
+      "files": [
+        "frontend/__tests__/components/teamSeasonJourneySingleFetch14002.test.tsx",
+        "frontend/components/TeamSeasonJourney.tsx",
+        "frontend/lib/api.ts"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14019,
+      "title": "perf(search): rank collections before counting markets and scope headline contenders (#13573)",
+      "body": "- **SHIP:** Every first search answers in under 2 seconds with its `collections` row (`degraded` absent).",
+      "files": [
+        "backend/app/routes/events.py",
+        "backend/app/services/container_discovery.py",
+        "backend/app/utils/open_futures_outcomes.py",
+        "backend/tests/test_search_speed_13573_follow_up.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14020,
+      "title": "perf(golf): chunk timeline range_play and short pre-tee scans (#13426)",
+      "body": "## SHIP\nThe first cold production read of `the-rsm-classic` (`GET /api/golf/tournaments/the-rsm-classic/probability-timeline?top=20&hours=168&range=full`) completes inside the 10-second route budget (`200`) and runs through Monday's finish (`Marco Penge = 1.0`).",
+      "files": [
+        "backend/app/routes/golf.py",
+        "backend/app/utils/golf_blended_timeline.py",
+        "backend/tests/integration/test_golf_blended_timeline_13426_pg.py",
+        "backend/tests/test_golf_blended_timeline_13426.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14023,
+      "title": "perf(game-markets): Item 4 Options 2 & 3 — pre-encoded response bytes, 1 MB mirror cap, and finished cold-read cleanup (#14022)",
+      "body": "",
+      "files": [
+        "backend/app/routes/events.py",
+        "backend/app/utils/cache_envelope_store.py",
+        "backend/app/utils/event_concept_cache.py",
+        "backend/app/utils/game_markets_cache.py",
+        "backend/app/utils/game_markets_json.py",
+        "backend/scripts/evals/game_markets_shared_cache_mutations.py",
+        "backend/scripts/evals/prop_families_partial_mutations.py",
+        "backend/tests/test_game_markets_cache_version_13573.py",
+        "backend/tests/test_game_markets_item4_perf.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14024,
+      "title": "obs(#14011): log per-stage timings on team-futures slow and timeout lines",
+      "body": "- **SHIP:** Timeout and slow (`>= 1500ms`) warning logs on `/api/me/team-futures` and `/api/shared/team-futures` report `active_stage`, `active_stage_ms`, and per-stage integer durations/counts so the 8s production bottleneck is attributed cleanly before building the optimization follow-up.",
+      "files": [
+        "backend/app/routes/user.py",
+        "backend/tests/test_team_futures_timeout_14011.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14026,
+      "title": "fix(golf): stop pre-tournament backward steps and post-last-day rewrites (#13426)",
+      "body": "Refs #13426",
+      "files": [
+        "backend/app/routes/golf.py",
+        "backend/app/tasks/datagolf.py",
+        "backend/app/utils/golf_blended_timeline.py",
+        "backend/tests/integration/test_golf_blended_timeline_13426_pg.py",
+        "backend/tests/test_datagolf_next_week_write_guard.py",
+        "backend/tests/test_golf_blended_timeline_13426.py",
+        "backend/tests/test_golf_finished_winner_from_readings.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14027,
+      "title": "perf(#14011): shared open_fk_index for team-futures + award_mids and startup warm",
+      "body": "",
+      "files": [
+        "backend/app/main.py",
+        "backend/app/routes/user.py",
+        "backend/app/tasks/open_futures_outcomes.py",
+        "backend/app/utils/team_futures_shared_cache.py",
+        "backend/tests/integration/test_team_futures_q1_pg_13573.py",
+        "backend/tests/test_startup.py",
+        "backend/tests/test_team_futures_timeout_14011.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14029,
+      "title": "fix(#14017): align futures page and chart on withheld zero-bid completeness rule",
+      "body": "Refs #14017",
+      "files": [
+        "backend/app/routes/futures.py",
+        "backend/app/utils/futures_history_basis.py",
+        "backend/app/utils/outcome_display.py",
+        "backend/tests/test_futures_history_field_complete_7747.py",
+        "backend/tests/test_futures_page_and_chart_withheld_parity_14017.py"
+      ],
+      "files_complete": true
+    },
+    {
+      "number": 14037,
+      "title": "Factory: show stuck only for overdue releases",
+      "body": "",
+      "files": [
+        "frontend/__tests__/lib/factoryReleaseWait.test.ts",
+        "frontend/__tests__/lib/fixtures/factory-release-14010.json",
+        "frontend/app/factory/FactoryFloor.tsx",
+        "frontend/app/factory/verdict.ts"
+      ],
+      "files_complete": true
+    }
+  ],
+  "issue_titles": {
+    "i12312": "Apple: text grows to 200% on every main screen (Larger Text)",
+    "i13426": "Golf tournament chart: draw the history in the same measure as the current number",
+    "i13992": "[Bug Report] Not sure how we’re deciding our ranking for the word Boston, but this is not ...",
+    "i14002": "One contender's season chart takes 14 to 30+ seconds: /api/futures/{id}/history?hours=4320&outcome_id= is cut off at 30 seconds (106 times in 48 hours)",
+    "i14011": "Failed read again: My Stuff's team futures fails or is given up on for signed-in people (18 of 22 calls in 48 hours; 7 server errors)",
+    "i13900": "CU: two people label the facts, and we measure how often they agree",
+    "i14009": "Labeling page: a 429 \"Rate limit exceeded: 60/minute\" drops the answer; labeling has no allowance of its own",
+    "i13573": "Slow read: team pages, feeds and histories took 5 to 20 seconds on the first public evening (Mon Nov 23)",
+    "i14022": "Website: a finished NFL game's props take over a minute to appear, and until then \"Game props — results\" shows three open season markets",
+    "i14017": "College Football title market: the chart ends at Georgia 38.5% while the headline says 27.9% (the page scales the field to 100 with a price withheld, the chart does not)"
+  },
+  "now_comments": [
+    {
+      "id": 7288391197,
+      "created_at": "2026-11-30T18:48:24Z",
+      "author_association": "OWNER",
+      "body": "**LIVE 60** · 10:48 AM PT · #14029 is live and did **not** fix the page-and-chart gap · app-only slot, then **TURN 61: Speed merges #14028**\n\n— Fable (coordinator)"
+    }
+  ]
+}
