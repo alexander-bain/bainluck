@@ -3762,6 +3762,78 @@ def _settled_day_order_key(lead_keys: frozenset | None):
     ).desc().nulls_last()
 
 
+_CITY_LEAD_UPCOMING_WINDOW = timedelta(hours=48)
+
+
+def _city_lead_tier_order_key(
+    team_rows,
+    query: str,
+    status_order,
+    now: datetime,
+):
+    """#13992 (ruling 483: A, updating 479: B): on a bare city search, major-league
+    games inside 48 hours outrank live games outside marquee pro / top college
+    classes.
+
+    Armed only when the card's lead tier resolves two or more franchises whose
+    names each open with the typed words (`_alias_restates_name_prefix`) and
+    whose leagues are all marquee pro (`_is_marquee_team_sport_key`), without
+    requiring a non-lead Team row in `team_rows`. That keeps single-club queries
+    (`bulls`), explicit school queries (`boston college`, `boston university`,
+    `chicago state`), shared nicknames (`giants`), two-school towns without
+    major-league clubs, and `texas` (#9897) on today's `status_order` order; no
+    game is dropped.
+
+    Returns four buckets:
+      0 = live major-league lead-tier or live college football / men's basketball
+      1 = major-league lead-tier game starting within 48 hours
+      2 = every other live game
+      3 = everything else in today's order
+    """
+    keyed = _team_card_keyed(team_rows, query, cap=None)
+    if not keyed:
+        return None
+    leader_id = keyed[0][1]["id"]
+    tier = _team_card_keyed(team_rows, query, cap=None, restated_aliases=False)
+    if not tier:
+        return None
+    lead_key = next((key for key, card in tier if card["id"] == leader_id), None)
+    if lead_key is None:
+        return None
+    lead_names = {
+        (card.get("name") or "").strip()
+        for key, card in tier
+        if key == lead_key and (card.get("name") or "").strip()
+    }
+    if len(lead_names) < 2 or not all(
+        _alias_restates_name_prefix(query, name) for name in lead_names
+    ):
+        return None
+    lead_names_lower = {name.lower() for name in lead_names}
+    rows = _dedupe_prefix_duplicate_team_rows([
+        row for row in (team_rows or ()) if not _is_individual_sport(row.sport_key)
+    ])
+    city_lead_keys = frozenset(
+        r.sport_key
+        for r in rows
+        if r.sport_key and (getattr(r, "name", "") or "").strip().lower() in lead_names_lower
+    )
+    if not city_lead_keys or not all(
+        _is_marquee_team_sport_key(k) for k in city_lead_keys
+    ):
+        return None
+
+    is_lead = Sport.key.in_(sorted(city_lead_keys))
+    is_major_college = Sport.key.in_(sorted(_COLLEGE_SPORT_AUDIENCE_RANK))
+    cutoff = now + _CITY_LEAD_UPCOMING_WINDOW
+    return case(
+        (and_(status_order == 0, or_(is_lead, is_major_college)), 0),
+        (and_(status_order == 1, is_lead, Event.commence_time <= cutoff), 1),
+        (status_order == 0, 2),
+        else_=3,
+    )
+
+
 #: #9632: how many finals page one keeps when a club has nothing left to play
 #: in the window but still has live futures. Three is "how did the last week
 #: go" at phone width; everything past it moves to page two, not away.
@@ -12174,6 +12246,9 @@ async def search_events(
     # is live before its own kickoff ranks with the upcoming games search prints
     # it as, rather than at the head of the results.
     status_order = live_scheduled_settled_order(now)
+    _city_lead_48h_key = _city_lead_tier_order_key(
+        _early_team_rows, _q_identity, status_order, now
+    )
 
     # Tag-based relevance boost within the live and upcoming groups (#8505:
     # settled games order by recency, see `_search_tag_boost`; #8942: a club's
@@ -12257,6 +12332,8 @@ async def search_events(
         # #9044: above the status tier, for #8697's reason — a game the query's
         # words reach only split across its two sides names no club typed.
         *( (_split_terms_key,) if _split_terms_key is not None else () ),
+        # #13992 (479: B): bare city queries promote <=48h lead-tier above non-lead live.
+        *( (_city_lead_48h_key,) if _city_lead_48h_key is not None else () ),
         # #9211: live and the next game, then today's finals, then the rest.
         *( (_todays_final_key,) if _todays_final_key is not None else () ),
         status_order,

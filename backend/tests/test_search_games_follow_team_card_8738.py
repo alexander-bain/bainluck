@@ -202,9 +202,25 @@ class TestTheHandlerWiring:
         assert read < key < order
 
     def test_the_key_sits_under_status_and_over_the_tag_tier(self):
+        # Ruling 479: B (#13992) inserted `_city_lead_48h_key` above
+        # `_todays_final_key`/`status_order`, so the slice from `_day_boost`
+        # widens from 1400 to 1700 chars while keeping `_team_card_lead_key`
+        # below `status_order` and above `*tag_boost_keys`.
         start = self.SRC.index("_day_boost = _intent_day_order_key(_intent, now)")
-        block = self.SRC[start:start + 1400]
+        block = self.SRC[start:start + 1700]
         status = block.index("status_order,")
         key = block.index("(_team_card_lead_key,)")
         tag = block.index("*tag_boost_keys,")
         assert status < key < tag
+
+    def test_city_lead_48h_key_sits_above_todays_final_and_status_order(self):
+        # Why: ruling 479: B (#13992) promotes major-league games within 48h
+        # above live small-college games and today's finished games only on
+        # armed bare-city queries, below split-terms and above status_order.
+        start = self.SRC.index("query = query.order_by(")
+        block = self.SRC[start:start + 2400]
+        split = block.index("*(_split_terms_key,)") if "*(_split_terms_key,)" in block else block.index("_split_terms_key,")
+        city = block.index("(_city_lead_48h_key,)")
+        final = block.index("(_todays_final_key,)")
+        status = block.index("status_order,")
+        assert split < city < final < status
