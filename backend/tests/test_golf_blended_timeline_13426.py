@@ -3482,13 +3482,18 @@ def test_plan_range_play_chunks_contiguity_alignment_and_outcome_scaling():
 
 
 def test_is_range_play_cleanly_settled_guards_partial_multi_market_and_wrong_winner():
-    """Early-stop requires every drawn market group to show settled winner >=0.99 and losers <=0.01."""
+    """Early-stop fires ONLY on settled result (1.0/0.0), never on 99c/1c live Kalshi prices or partial markets."""
     end_day = datetime(2026, 11, 22, 0, 0, tzinfo=timezone.utc)
     mon_ts = datetime(2026, 11, 23, 20, 0, tzinfo=timezone.utc)
     sun_ts = datetime(2026, 11, 21, 23, 45, tzinfo=timezone.utc)
 
-    clean = {1: (mon_ts, 1.0), 2: (mon_ts, 0.0), 3: (mon_ts, 0.005)}
+    clean = {1: (mon_ts, 1.0), 2: (mon_ts, 0.0), 3: (mon_ts, 0.0)}
     assert golf_route._is_range_play_cleanly_settled(clean, [[1, 2, 3]], end_day, {1}) is True
+
+    # Live Kalshi 99c/1c readings while tournament is open MUST NOT stop early
+    assert golf_route._is_range_play_cleanly_settled({1: (mon_ts, 0.99), 2: (mon_ts, 0.01)}, [[1, 2]], end_day, {1}) is False
+    assert golf_route._is_range_play_cleanly_settled({1: (mon_ts, 0.995), 2: (mon_ts, 0.005)}, [[1, 2]], end_day, {1}) is False
+    assert golf_route._is_range_play_cleanly_settled({1: (mon_ts, 1.0), 2: (mon_ts, 0.005)}, [[1, 2]], end_day, {1}) is False
 
     # Before end_day cannot stop early
     assert golf_route._is_range_play_cleanly_settled({1: (sun_ts, 1.0), 2: (sun_ts, 0.0)}, [[1, 2]], end_day, {1}) is False
@@ -3500,8 +3505,8 @@ def test_is_range_play_cleanly_settled_guards_partial_multi_market_and_wrong_win
     # Conflicting reconciled winner_id must not stop early
     assert golf_route._is_range_play_cleanly_settled(clean, [[1, 2, 3]], end_day, {2}) is False
 
-    # Two drawn markets: both must be settled
-    two_mkts = {1: (mon_ts, 1.0), 2: (mon_ts, 0.0), 11: (mon_ts, 0.65), 12: (mon_ts, 0.35)}
+    # Two drawn markets: both must be settled at result
+    two_mkts = {1: (mon_ts, 1.0), 2: (mon_ts, 0.0), 11: (mon_ts, 0.99), 12: (mon_ts, 0.0)}
     assert golf_route._is_range_play_cleanly_settled(two_mkts, [[1, 2], [11, 12]], end_day, {1, 11}) is False
 
 

@@ -7757,7 +7757,11 @@ def _is_range_play_cleanly_settled(
     end_day_utc: datetime,
     settled_winner_ids: set[int],
 ) -> bool:
-    """Return True when every drawn market group is cleanly settled on/after ``end_day_utc``."""
+    """Return True only when every drawn market group holds the actual result (1.0/0.0) on/after ``end_day_utc``.
+
+    Never fire on live 99c/1c Kalshi readings (``0.99``/``0.01``) because an open market can sit
+    at 99 cents for hours and still swing before final settlement.
+    """
     non_empty_groups = [grp for grp in groups if grp]
     if not non_empty_groups:
         return False
@@ -7767,7 +7771,7 @@ def _is_range_play_cleanly_settled(
             for oid in grp
             if oid in latest_by_oid
             and latest_by_oid[oid][0] >= end_day_utc
-            and latest_by_oid[oid][1] >= 0.99
+            and latest_by_oid[oid][1] >= 0.9999
         ]
         if not w_candidates:
             return False
@@ -7782,7 +7786,7 @@ def _is_range_play_cleanly_settled(
             if oid == winner_oid:
                 continue
             entry = latest_by_oid.get(oid)
-            if entry is not None and entry[1] > 0.01:
+            if entry is not None and entry[1] > 0.0001:
                 return False
     return True
 

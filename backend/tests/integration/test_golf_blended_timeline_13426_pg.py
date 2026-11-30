@@ -3030,4 +3030,285 @@ async def test_pg_rsm_155_outcomes_15m_monday_finish_chunks_range_play(monkeypat
             app.dependency_overrides.pop(get_db, None)
 
 
+@pytest.mark.asyncio
+async def test_pg_s4_99c_for_a_day_then_swing_then_win_matches_early_stop_off(monkeypatch):
+    """Guard for Fable S4 on #14020: 99c on Sunday for 26h, late swing down to 55%/40%,
+    then 100% win Monday 05:00Z + repeated flatlines. Must preserve the swing and win and
+    equal the same build with early stop disabled."""
+    from app.utils.golf_blended_timeline import (
+        GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
+        plan_range_play_chunks,
+    )
+
+    U = timezone.utc
+    names = [
+        "Scottie Scheffler",
+        "Jon Rahm",
+        "Rory McIlroy",
+        *[f"Tour Entrant {i:02d}" for i in range(1, 48)],
+    ]
+    assert len(names) == 50
+
+    sched = [
+        {
+            "key": "rsm_classic",
+            "name": "The RSM Classic",
+            "start_date": "2026-11-19",
+            "end_date": "2026-11-22",
+            "status": "completed",
+            "venue": "Sea Island",
+        }
+    ]
+
+    async def _sched():
+        return sched
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", _sched)
+    monkeypatch.setattr(golf_route, "_get_datagolf_schedule", _sched)
+
+    async with _isolated_pg_schema(prob_not_null=True, include_market_tables=True) as session_factory:
+        oid_by_name = {n: 99_500 + i for i, n in enumerate(names)}
+        m_s4 = FuturesMarket(
+            id=9951,
+            source="kalshi",
+            external_id="KXPGARSM-S4-26",
+            name="The RSM Classic Winner",
+            llm_sport_category="golf",
+            status="resolved",
+            mutually_exclusive=True,
+            market_type="field",
+            commence_time=datetime(2026, 11, 19, 0, 0, tzinfo=U),
+            resolution_date=datetime(2026, 12, 6, 0, 0, tzinfo=U),
+            outcomes=[
+                FuturesOutcome(
+                    id=oid_by_name[n],
+                    external_id=f"KXPGARSM-S4-26:{i}",
+                    name=n,
+                    current_probability=1.0 if n == "Scottie Scheffler" else 0.0,
+                    opening_probability=0.10 if i < 5 else 0.005,
+                    is_winner=(n == "Scottie Scheffler"),
+                    resolution_source="leaderboard",
+                )
+                for i, n in enumerate(names)
+            ],
+        )
+
+        # Thu Nov 19 00:00Z .. Sat Nov 21 23:45Z (72h * 4 = 288 ticks)
+        # Sun Nov 22 00:00Z .. Mon Nov 23 01:45Z (26h * 4 = 104 ticks): 99c/1c live
+        # Mon Nov 23 02:00Z .. Mon Nov 23 04:45Z (3h * 4 = 12 ticks): late swing 55%/40%
+        # Mon Nov 23 05:00Z: result (Scottie Scheffler 1.0, all others 0.0)
+        # Tue/Wed repeated 1.0/0.0 flatline ticks
+        play_start = datetime(2026, 11, 19, 0, 0, tzinfo=U)
+        sun_start = datetime(2026, 11, 22, 0, 0, tzinfo=U)
+        swing_start = datetime(2026, 11, 23, 2, 0, tzinfo=U)
+        win_ts = datetime(2026, 11, 23, 5, 0, tzinfo=U)
+        rows: list[dict] = []
+
+        def _append_tick(ts: datetime, dist: dict[str, float], *, bid_ask_live: bool = True) -> None:
+            rem = max(0.0, 1.0 - sum(dist.values()))
+            rem_n = len(names) - len(dist)
+            per = rem / max(1, rem_n)
+            for n in names:
+                p = dist.get(n, per)
+                rows.append(
+                    {
+                        "outcome_id": oid_by_name[n],
+                        "bookmaker": "kalshi",
+                        "probability": p,
+                        "yes_bid": (
+                            max(0.001, round(p - 0.005, 4))
+                            if bid_ask_live and p > 0
+                            else (1.0 if p == 1.0 else 0.0)
+                        ),
+                        "yes_ask": (min(0.999, round(p + 0.005, 4)) if bid_ask_live and p < 1.0 else (1.0 if p == 1.0 else 0.01)),
+                        "captured_at": ts,
+                        "valid_until": ts + timedelta(hours=48),
+                    }
+                )
+
+        # Hourly during Thu-Sat (keeps fixture fast while still exercising 24h Thu/Fri/Sat chunks at full density around Sun/Mon)
+        # Wait: seed 15m everywhere to match S4's exact 405-point shape! 50 outcomes * 405 ticks = 20,250 rows (~0.8s).
+        for step_idx in range(288):
+            _append_tick(
+                play_start + timedelta(minutes=15 * step_idx),
+                {"Scottie Scheffler": 0.42, "Jon Rahm": 0.25, "Rory McIlroy": 0.12},
+            )
+        for step_idx in range(104):
+            _append_tick(
+                sun_start + timedelta(minutes=15 * step_idx),
+                {"Scottie Scheffler": 0.99, "Jon Rahm": 0.005, "Rory McIlroy": 0.002},
+            )
+        for step_idx in range(12):
+            _append_tick(
+                swing_start + timedelta(minutes=15 * step_idx),
+                {"Scottie Scheffler": 0.55, "Jon Rahm": 0.40, "Rory McIlroy": 0.02},
+            )
+        _append_tick(win_ts, {"Scottie Scheffler": 1.0, **{n: 0.0 for n in names[1:]}}, bid_ask_live=False)
+        for extra_h in (6, 12, 24, 36, 48):
+            _append_tick(
+                win_ts + timedelta(hours=extra_h),
+                {"Scottie Scheffler": 1.0, **{n: 0.0 for n in names[1:]}},
+                bid_ask_live=False,
+            )
+
+        async with session_factory() as db:
+            db.add(m_s4)
+            await db.flush()
+            for off in range(0, len(rows), 5000):
+                await db.execute(FuturesOddsSnapshot.__table__.insert(), rows[off : off + 5000])
+            await db.commit()
+
+            async def _never_disconnected() -> bool:
+                return False
+
+            tourn, _, _ = await golf_route._resolve_timeline_tournament_fast(
+                "the-rsm-classic",
+                db,
+                now=datetime(2026, 11, 30, 0, 0, tzinfo=U),
+                deadline_mono=time.monotonic() + 20.0,
+                is_disconnected=_never_disconnected,
+                stmt_log=[],
+                active_stmt={},
+            )
+            assert tourn is not None
+            detached = [golf_route.detach_winner_market(m_s4)]
+            commence_dt = golf_route._resolve_golf_timeline_commence_dt(
+                tourn, now=datetime(2026, 11, 30, 0, 0, tzinfo=U), is_completed=True
+            )
+            end_cap_dt, end_day_start = golf_route._resolve_golf_timeline_end_cap(
+                tourn, detached, commence_dt=commence_dt, is_completed=True
+            )
+            assert end_day_start == datetime(2026, 11, 22, 0, 0, tzinfo=U)
+
+            def _build_from_loader(*, with_early_stop: bool):
+                stmt_log: list[tuple[str, int | str, float]] = []
+                anchor_eval_ats: list[datetime] = []
+                anchor_readings: list[SnapshotReading] = []
+                selected_drawn: list[int] = []
+                precomputed_anchors: list = []
+                golfers_list = list(tourn["_all_golfers"])
+
+                def _select_drawn(a_ats, a_rds):
+                    peak_probs: dict[str, float] = {}
+                    golf_route.compute_golf_anchor_summaries(
+                        "rsm_classic",
+                        detached,
+                        a_ats,
+                        [],
+                        a_rds,
+                        [],
+                        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                        peak_probs_out=peak_probs,
+                        peak_floor=commence_dt - timedelta(hours=24),
+                    )
+                    ranked = golf_route._rank_golfers_by_peak(golfers_list, peak_probs)
+                    sel_d, sel_r = golf_route.select_drawn_outcome_ids(
+                        detached,
+                        ranked,
+                        top=20,
+                        match_key_fn=golf_route._match_key,
+                        is_team_side_fn=golf_route.is_team_side_name,
+                        canonical_team_fn=golf_route.canonical_team_side_name,
+                        is_prop_outcome_fn=golf_route.is_prop_outcome,
+                    )
+                    selected_drawn[:] = sel_d
+                    drawn_set = set(sel_d)
+                    precomputed_anchors[:] = golf_route.compute_golf_anchor_summaries(
+                        "rsm_classic",
+                        detached,
+                        a_ats,
+                        [r for r in a_rds if r.outcome_id in drawn_set],
+                        [r for r in a_rds if r.outcome_id not in drawn_set],
+                        sel_d,
+                        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                    )
+                    return sel_d, sel_r
+
+                async def _run():
+                    rds, _ = await golf_route._load_golf_timeline_snapshots_pg(
+                        db,
+                        outcome_ids=[o.id for o in m_s4.outcomes],
+                        now=datetime(2026, 11, 30, 0, 0, tzinfo=U),
+                        is_completed=True,
+                        hours=168,
+                        full_range=True,
+                        commence_dt=commence_dt,
+                        is_live=False,
+                        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                        deadline_mono=time.monotonic() + 20.0,
+                        is_disconnected=_never_disconnected,
+                        stmt_log=stmt_log,
+                        anchor_eval_ats_out=anchor_eval_ats,
+                        anchor_readings_out=anchor_readings,
+                        end_cap_dt=end_cap_dt,
+                        finished_select_drawn_fn=_select_drawn,
+                        anchor_count=GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
+                        end_day_start=end_day_start if with_early_stop else None,
+                        outcome_market_id_map={o.id: m_s4.id for o in m_s4.outcomes},
+                        settled_winner_ids=[oid_by_name["Scottie Scheffler"]],
+                    )
+                    plain_entry = {
+                        "key": "rsm_classic",
+                        "name": "The RSM Classic",
+                        "market_ids": [m_s4.id],
+                        "market_sources": ["kalshi"],
+                        "golfers": list(tourn["golfers"]),
+                        "_all_golfers": list(tourn["_all_golfers"]),
+                    }
+                    ev = golf_route.prepare_golf_timeline_evaluator(
+                        "rsm_classic",
+                        detached,
+                        anchor_summaries=precomputed_anchors,
+                        drawn_outcome_ids=selected_drawn,
+                    )
+                    tl_payload = golf_route.build_golf_blended_timeline(
+                        "rsm_classic",
+                        detached,
+                        plain_entry,
+                        rds,
+                        evaluate_bucket=ev,
+                        match_key_fn=golf_route._match_key,
+                        top=20,
+                        hours=168,
+                        full_range=True,
+                        commence_time=commence_dt,
+                        is_live=False,
+                        max_reading_age=golf_route.PREGAME_READING_MAX_AGE,
+                        now=datetime(2026, 11, 30, 0, 0, tzinfo=U),
+                        pass_eval_at=True,
+                        series_end_cap=end_cap_dt,
+                        rank_by_peak=True,
+                        trim_settled_after=end_day_start,
+                    )
+                    return stmt_log, tl_payload
+
+                return _run()
+
+            stmts_early, res_early = await _build_from_loader(with_early_stop=True)
+            stmts_off, res_off = await _build_from_loader(with_early_stop=False)
+
+        assert res_early["timeline"] == res_off["timeline"]
+        tl = res_early["timeline"]
+        assert len(tl) == 405
+        assert tl[-1]["timestamp"] == "2026-11-23T05:00:00+00:00"
+        assert tl[-1]["outcomes"]["Scottie Scheffler"] == pytest.approx(1.0, abs=1e-4)
+        assert tl[-1]["outcomes"]["Jon Rahm"] == pytest.approx(0.0, abs=1e-4)
+
+        swing_pts = [
+            pt
+            for pt in tl
+            if "2026-11-23T02:00:00" <= pt["timestamp"][:19] <= "2026-11-23T04:45:00"
+        ]
+        assert len(swing_pts) == 12
+        assert min(pt["outcomes"]["Scottie Scheffler"] for pt in swing_pts) < 0.60
+        assert max(pt["outcomes"]["Jon Rahm"] for pt in swing_pts) > 0.35
+
+        # Early-stop still skips Tue/Wed post-settlement flatlines (chunks after Mon 05:00Z win)
+        early_play_chunks = [s for s in stmts_early if s[0].startswith("range_play_")]
+        off_play_chunks = [s for s in stmts_off if s[0].startswith("range_play_")]
+        planned_total = len(plan_range_play_chunks(play_start, win_ts + timedelta(hours=48), outcome_count=20))
+        assert len(early_play_chunks) < len(off_play_chunks) == planned_total
+
+
+
 
