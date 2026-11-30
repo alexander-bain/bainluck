@@ -717,3 +717,92 @@ class TestFableReviewBlockers11937:
             "sports_live_size_lookup" in r.message and "path=fallback" in r.message and "elapsed_ms=" in r.message
             for r in caplog.records
         )
+
+    def test_signalless_major_league_band_floors_hold_exact_481a_bands(self):
+        nfl = how_big_is_this(
+            GameSizeSignals(
+                sport_key="americanfootball_nfl",
+                pregame_bookmaker_count=0,
+                has_kalshi=False,
+                has_polymarket=False,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        nba = how_big_is_this(
+            GameSizeSignals(
+                sport_key="basketball_nba",
+                pregame_bookmaker_count=0,
+                has_kalshi=False,
+                has_polymarket=False,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        assert size_band_from_score(nfl) == 5, f"signal-less NFL dropped below Band 5: {nfl}"
+        assert size_band_from_score(nba) == 5, f"signal-less NBA dropped below Band 5: {nba}"
+
+        for sk in ("icehockey_nhl", "baseball_mlb", "soccer_epl"):
+            s = how_big_is_this(
+                GameSizeSignals(
+                    sport_key=sk,
+                    pregame_bookmaker_count=0,
+                    has_kalshi=False,
+                    has_polymarket=False,
+                    has_espn=False,
+                ),
+                kind="game",
+            )
+            assert size_band_from_score(s) == 4, f"signal-less {sk} dropped below Band 4: {s}"
+
+    async def test_live_sports_size_lookup_defaults_to_250ms_and_route_uses_default(self):
+        import ast
+        import inspect
+        import textwrap
+        from types import SimpleNamespace
+        import app.routes.feed as feed_mod
+
+        assert feed_mod.LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS == 250
+        sig = inspect.signature(feed_mod._load_live_sports_size_scores)
+        assert sig.parameters["timeout_ms"].default == 250
+
+        tree = ast.parse(textwrap.dedent(inspect.getsource(feed_mod.get_feed)))
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_load_live_sports_size_scores"
+        ]
+        assert len(calls) >= 1
+        for call in calls:
+            assert len(call.args) == 2
+            assert all(kw.arg != "timeout_ms" for kw in call.keywords)
+
+        executed: list[tuple[str, object]] = []
+
+        class _Savepoint:
+            async def rollback(self):
+                pass
+
+        class _CaptureTimeoutDB:
+            bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+            async def begin_nested(self):
+                return _Savepoint()
+
+            async def execute(self, stmt, params=None, *_a, **_k):
+                sql = str(stmt)
+                executed.append((sql, params))
+                if "statement_timeout" in sql:
+                    return None
+                raise RuntimeError("stop after capturing timeout")
+
+        await feed_mod._load_live_sports_size_scores(
+            _CaptureTimeoutDB(),
+            [{"type": "event", "data": {"id": 999, "status": "live"}}],
+        )
+        assert any(
+            "statement_timeout" in sql and params == {"ms": "250ms"}
+            for sql, params in executed
+        )
