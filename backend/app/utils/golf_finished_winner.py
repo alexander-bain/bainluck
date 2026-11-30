@@ -98,13 +98,13 @@ def snapshot_bookmaker_for_market(source: str | None) -> str | None:
     return _BOOKMAKER_BY_SOURCE.get(source.strip().lower())
 
 
-def resolve_finished_winner_window(
+def _resolve_finished_winner_window_parts(
     market: Any,
     *,
     start_date: Any = None,
     end_date: Any = None,
-) -> tuple[datetime | None, datetime | None]:
-    """Return ``(start_floor, end_window)`` bounding one finished edition in UTC."""
+) -> tuple[datetime | None, datetime | None, datetime | None]:
+    """Return ``(start_floor, end_dt, end_window)`` bounding one finished edition in UTC."""
     mkt_start, _ = parse_golf_window_dt(getattr(market, "commence_time", None))
     sched_start, _ = parse_golf_window_dt(start_date)
     mkt_end, mkt_end_date_only = parse_golf_window_dt(
@@ -135,9 +135,10 @@ def resolve_finished_winner_window(
     ):
         end_dt, end_is_date_only = sched_end, sched_end_date_only
     elif start_floor is not None:
-        return start_floor, start_floor + timedelta(days=3) + GOLF_FINISHED_WINNER_DATE_GRACE
+        end_dt = start_floor + timedelta(days=3)
+        return start_floor, end_dt, end_dt + GOLF_FINISHED_WINNER_DATE_GRACE
     else:
-        return None, None
+        return None, None, None
 
     grace = (
         GOLF_FINISHED_WINNER_DATE_GRACE
@@ -147,8 +148,36 @@ def resolve_finished_winner_window(
     end_window = end_dt + grace
 
     if start_floor is not None and end_window < start_floor:
-        return None, None
+        return None, None, None
+    return start_floor, end_dt, end_window
+
+
+def resolve_finished_winner_window(
+    market: Any,
+    *,
+    start_date: Any = None,
+    end_date: Any = None,
+) -> tuple[datetime | None, datetime | None]:
+    """Return ``(start_floor, end_window)`` bounding one finished edition in UTC."""
+    start_floor, _end_dt, end_window = _resolve_finished_winner_window_parts(
+        market, start_date=start_date, end_date=end_date
+    )
     return start_floor, end_window
+
+
+def resolve_finished_winner_end_cap(
+    market: Any,
+    *,
+    start_date: Any = None,
+    end_date: Any = None,
+) -> tuple[datetime | None, datetime | None]:
+    """Return ``(end_window, end_day_start)`` matching ``resolve_finished_winner_window``."""
+    _start_floor, end_dt, end_window = _resolve_finished_winner_window_parts(
+        market, start_date=start_date, end_date=end_date
+    )
+    if end_dt is None or end_window is None:
+        return None, None
+    return end_window, end_dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def leaderboard_updated_at(market: Any) -> datetime | None:

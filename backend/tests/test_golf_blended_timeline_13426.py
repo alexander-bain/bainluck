@@ -2195,7 +2195,7 @@ def test_golf_timeline_budget_and_threshold_constants_pinned():
     assert golf_route.GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT == 6
     assert GOLF_TIMELINE_FINISHED_ANCHOR_COUNT == 10
     assert GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS == 36
-    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v5:")
+    assert GOLF_TIMELINE_CACHE_PREFIX.endswith(":v6:")
 
 
 @pytest.mark.asyncio
@@ -2638,6 +2638,7 @@ async def test_route_finished_end_date_caps_post_tournament_datagolf_contaminati
     m_dg.resolution_date = datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
 
     commence = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+    m_dg.commence_time = commence
     tourn_entry = {
         "key": "masters",
         "name": "The Masters",
@@ -2661,7 +2662,7 @@ async def test_route_finished_end_date_caps_post_tournament_datagolf_contaminati
     end_cap, end_day_start = golf_route._resolve_golf_timeline_end_cap(
         tourn_entry, [m_dg], commence_dt=commence, is_completed=True
     )
-    assert end_cap == datetime(2026, 4, 13, 5, 0, tzinfo=timezone.utc)
+    assert end_cap == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
     assert end_day_start == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
 
     async def fake_get_golf(db=None):
@@ -2670,10 +2671,14 @@ async def test_route_finished_end_date_caps_post_tournament_datagolf_contaminati
     valid_snaps = [
         _snap(outs[0].id, datetime(2026, 4, 10, 14, 0, tzinfo=timezone.utc), 0.45),
         _snap(outs[1].id, datetime(2026, 4, 10, 14, 0, tzinfo=timezone.utc), 0.55),
-        _snap(outs[0].id, datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc), 0.85),
-        _snap(outs[1].id, datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc), 0.15),
+        _snap(outs[0].id, datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc), 0.30),
+        _snap(outs[1].id, datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc), 0.70),
+        _snap(outs[0].id, datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc), 0.0),
+        _snap(outs[1].id, datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc), 1.0),
     ]
     contam_snaps = [
+        _snap(outs[0].id, datetime(2026, 4, 16, 14, 0, tzinfo=timezone.utc), 0.25),
+        _snap(outs[1].id, datetime(2026, 4, 16, 14, 0, tzinfo=timezone.utc), 0.75),
         _snap(outs[0].id, datetime(2026, 4, 17, 16, 0, tzinfo=timezone.utc), 0.25),
         _snap(outs[1].id, datetime(2026, 4, 17, 16, 0, tzinfo=timezone.utc), 0.75),
     ]
@@ -2705,7 +2710,9 @@ async def test_route_finished_end_date_caps_post_tournament_datagolf_contaminati
             stamps = [datetime.fromisoformat(pt["timestamp"]) for pt in body["timeline"]]
             assert stamps
             assert all(ts <= end_cap for ts in stamps)
-            assert not any(ts >= datetime(2026, 4, 14, 0, 0, tzinfo=timezone.utc) for ts in stamps)
+            assert any(ts >= datetime(2026, 4, 12, 12, 0, tzinfo=timezone.utc) for ts in stamps)
+            assert any(ts >= datetime(2026, 4, 14, 17, 0, tzinfo=timezone.utc) for ts in stamps)
+            assert not any(ts >= datetime(2026, 4, 16, 0, 0, tzinfo=timezone.utc) for ts in stamps)
     finally:
         app.dependency_overrides.pop(get_db, None)
 
@@ -3261,6 +3268,190 @@ async def test_fast_resolver_reconciles_finished_winner_in_both_completed_and_re
     assert by_name_a["Rory McIlroy"]["probability"] == 1.0
     assert by_name_a["Matt Fitzpatrick"]["probability"] == 0.0
     assert o_matt.is_winner is True
+
+
+def test_resolve_golf_timeline_end_cap_matches_finished_winner_window_and_guards():
+    commence = datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc)
+
+    # 1. Date-only market resolution (+77h) vs timestamped resolution (+53h)
+    m_date = SimpleNamespace(
+        commence_time=commence,
+        resolution_date=datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    cap_d, day_d = golf_route._resolve_golf_timeline_end_cap(
+        {"start_date": "2026-04-09", "end_date": "2026-04-12"},
+        [m_date],
+        commence_dt=commence,
+        is_completed=True,
+    )
+    assert cap_d == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    assert day_d == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    m_ts = SimpleNamespace(
+        commence_time=commence,
+        resolution_date=datetime(2026, 4, 12, 22, 0, tzinfo=timezone.utc),
+    )
+    cap_ts, day_ts = golf_route._resolve_golf_timeline_end_cap(
+        {"commence_time": commence.isoformat(), "resolution_date": "2026-04-12T22:00:00+00:00"},
+        [m_ts],
+        commence_dt=commence,
+        is_completed=True,
+    )
+    assert cap_ts == datetime(2026, 4, 15, 3, 0, tzinfo=timezone.utc)
+    assert day_ts == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    # 2. Cross-season schedule >21d away must be ignored in favor of market resolution_date +77h
+    cap_cross, day_cross = golf_route._resolve_golf_timeline_end_cap(
+        {"start_date": "2027-04-08", "end_date": "2027-04-11"},
+        [m_date],
+        commence_dt=commence,
+        is_completed=True,
+    )
+    assert cap_cross == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    assert day_cross == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    # 3. Far-future close-time artifact on a secondary market cannot override earliest window
+    m_kal_late = SimpleNamespace(
+        commence_time=commence,
+        resolution_date=datetime(2026, 4, 26, 0, 0, tzinfo=timezone.utc),
+    )
+    cap_multi, day_multi = golf_route._resolve_golf_timeline_end_cap(
+        {"commence_time": commence.isoformat()},
+        [m_kal_late, m_date],
+        commence_dt=commence,
+        is_completed=True,
+    )
+    assert cap_multi == datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)
+    assert day_multi == datetime(2026, 4, 12, 0, 0, tzinfo=timezone.utc)
+
+    # 4. In-progress / upcoming tournament returns (None, None)
+    assert golf_route._resolve_golf_timeline_end_cap(
+        {"start_date": "2026-04-09", "end_date": "2026-04-12"},
+        [m_date],
+        commence_dt=commence,
+        is_completed=False,
+    ) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_fast_resolver_completed_path_forwards_schedule_dates_into_reconciliation(monkeypatch):
+    """Pin #13995 follow-up: completed path forwards schedule start_date/end_date into winner recovery when market resolution_date shifted +7d."""
+    rory_id, matt_id = 9201, 9202
+    o_rory = SimpleNamespace(
+        id=rory_id,
+        market_id=9200,
+        external_id="dg:rory2",
+        name="Rory McIlroy",
+        current_probability=0.0,
+        opening_probability=0.065,
+        calibration_probability=0.0,
+        current_american_odds=None,
+        is_winner=False,
+        resolution_source="leaderboard",
+        probability_change_24h=None,
+    )
+    o_matt = SimpleNamespace(
+        id=matt_id,
+        market_id=9200,
+        external_id="dg:matt2",
+        name="Matt Fitzpatrick",
+        current_probability=1.0,
+        opening_probability=0.043,
+        calibration_probability=1.0,
+        current_american_odds=None,
+        is_winner=True,
+        resolution_source="leaderboard",
+        probability_change_24h=None,
+    )
+    # Suppose market.resolution_date drifted +7d into RBC Heritage week while schedule still carries true Apr 9-12 dates.
+    m_drifted = SimpleNamespace(
+        id=9200,
+        name="Masters Tournament - Winner",
+        source="datagolf",
+        external_id="datagolf:pga:14:win",
+        status="resolved",
+        mutually_exclusive=True,
+        market_type="field",
+        commence_time=datetime(2026, 4, 9, 12, 0, tzinfo=timezone.utc),
+        resolution_date=datetime(2026, 4, 19, 0, 0, tzinfo=timezone.utc),
+        settled_at=datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc),
+        market_metadata={"leaderboard_updated_at": "2026-04-19T22:22:00+00:00"},
+        outcomes=[o_matt, o_rory],
+    )
+
+    async def fake_schedule():
+        return [
+            {
+                "key": "masters",
+                "name": "Masters Tournament",
+                "start_date": "2026-04-09",
+                "end_date": "2026-04-12",
+                "status": "completed",
+                "venue": "Augusta National",
+            }
+        ]
+
+    monkeypatch.setattr(golf_route, "_get_golf_schedule", fake_schedule)
+
+    in_win_ts = datetime(2026, 4, 14, 17, 26, tzinfo=timezone.utc)
+    post_end_ts = datetime(2026, 4, 19, 22, 22, tzinfo=timezone.utc)
+    seen_end_windows: list[datetime] = []
+
+    async def fake_winner_probes(db, outcome_ids, bookmaker, end_window):
+        seen_end_windows.append(end_window)
+        # Only if schedule end_date="2026-04-12" was forwarded is end_window Apr 15 05:00Z (< post_end_ts Apr 19)!
+        if post_end_ts <= end_window:
+            return {matt_id: (post_end_ts, 1.0, post_end_ts, 1.0)}
+        return {matt_id: (in_win_ts, 0.0, post_end_ts, 1.0)}
+
+    async def fake_pre_end_readings(db, outcome_ids, bookmaker, end_window):
+        return {
+            rory_id: (in_win_ts, 1.0),
+            matt_id: (in_win_ts, 0.0),
+        }
+
+    monkeypatch.setattr(golf_route, "_fetch_winner_snapshot_probes", fake_winner_probes)
+    monkeypatch.setattr(golf_route, "_fetch_pre_end_readings", fake_pre_end_readings)
+
+    class _Res:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return self._items
+
+        def scalars(self):
+            return self
+
+        def unique(self):
+            return self
+
+    class _DB:
+        async def execute(self, stmt, *args, **kwargs):
+            if "SET LOCAL statement_timeout" in str(stmt):
+                return _Res([])
+            return _Res([m_drifted])
+
+    async def _never_disc():
+        return False
+
+    tourn, _, from_comp = await golf_route._resolve_timeline_tournament_fast(
+        "the-masters",
+        _DB(),
+        now=datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc),
+        deadline_mono=time.monotonic() + 10.0,
+        is_disconnected=_never_disc,
+        stmt_log=[],
+        active_stmt={},
+    )
+    assert from_comp is True
+    assert tourn is not None
+    assert seen_end_windows == [datetime(2026, 4, 15, 5, 0, tzinfo=timezone.utc)]
+    assert tourn["champion"] == "Rory McIlroy"
+    by_name = {g["name"]: g for g in tourn["_all_golfers"]}
+    assert by_name["Rory McIlroy"]["probability"] == 1.0
+    assert by_name["Matt Fitzpatrick"]["probability"] == 0.0
+
 
 
 
