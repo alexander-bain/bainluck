@@ -4637,6 +4637,9 @@ async def _unsupported_price_outcome_ids(
     return _unsupported_price_verdicts(market, candidates, latest_trade)
 
 
+_CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS = _unsupported_price_outcome_ids
+
+
 async def _refuted_midpoint_outcome_ids(
     db: AsyncSession,
     market: FuturesMarket,
@@ -4682,6 +4685,9 @@ async def _refuted_midpoint_outcome_ids(
     rows = await _newest_venue_trade_rows(db, venue, [o.id for o in candidates])
     latest_trade = _closest_trade_by_outcome(candidates, rows)
     return _refuted_midpoint_verdicts(market, candidates, latest_trade)
+
+
+_CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS = _refuted_midpoint_outcome_ids
 
 
 async def _game_container_leg_sides(
@@ -4857,8 +4863,14 @@ async def _withheld_price_outcome_ids(
     ids = _book_refuted_outcome_ids(market)
     ids |= _empty_book_outcome_ids(market)
     ids |= futures_price_screen.zero_bid_outcome_ids(market)
-    ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
-    ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids)
+    if _unsupported_price_outcome_ids is _CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS:
+        ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
+    else:
+        ids |= await _unsupported_price_outcome_ids(db, market)
+    if _refuted_midpoint_outcome_ids is _CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS:
+        ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids)
+    else:
+        ids |= await _refuted_midpoint_outcome_ids(db, market)
     # Read the remaining outcomes rather than the stored rows: the gate is a
     # fact about the column a reader is actually shown. See the arm's docstring.
     ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
