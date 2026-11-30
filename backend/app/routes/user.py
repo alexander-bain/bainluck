@@ -34,6 +34,7 @@ from sqlalchemy import (
     text,
     tuple_,
     union,
+    union_all,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,9 +92,11 @@ from app.utils.team_futures_shared_cache import (
     MARKET_CACHE_TTL_SEASON_SECONDS,
     read_award_outcomes_cache,
     read_market_stats_and_screen,
+    read_open_fk_markets_l1,
     team_futures_shared_cache_enabled,
     write_award_outcomes_cache,
     write_market_stats_and_screen,
+    write_open_fk_markets_l1,
 )
 from app.utils.team_linking import given_name_before_city
 from app.utils.team_page_cache import is_real_pg_engine
@@ -1922,6 +1925,7 @@ def _prefer_coherent_team_items(per_team_items: dict[int, list[dict]]) -> None:
 _TEAM_FUTURES_PG_QUERY_TIMEOUT_MS = 8000
 _TEAM_FUTURES_PG_SCREEN_TIMEOUT_MS = 5000
 _SCREEN_WAVE_SIZE = 60
+_FK_MARKET_ID_CHUNK_SIZE = 5000
 
 
 class _LiteScreenOutcome:
@@ -2254,6 +2258,69 @@ class TeamFuturesScreenUnavailableError(HTTPException):
         )
 
 
+class TeamFuturesTimeoutError(TeamFuturesScreenUnavailableError):
+    """Raised when a Postgres statement timeout cancels a team-futures route read."""
+
+    def __init__(
+        self,
+        detail: str = "Your teams' futures took too long to load. Please try again.",
+    ) -> None:
+        super().__init__(detail=detail)
+
+
+async def _load_open_fk_market_ids(
+    db: AsyncSession,
+    market_base_filters: list[Any],
+    foreign_sport_cats: list[str],
+) -> list[int]:
+    """Return open standalone futures market IDs eligible for FK team lookup.
+
+    Uses a process-local 60s L1 cache with singleflight keyed by SQLAlchemy engine
+    so concurrent bursts (e.g., 15 simultaneous team pages) share one market-ID scan
+    and store nothing externally. Filters excluded foreign sports in Python so
+    single-team and multi-team callers reuse the same snapshot.
+    """
+    foreign_set = set(foreign_sport_cats)
+    if team_futures_shared_cache_enabled():
+        eng_key = _cache_scope_key(db)
+        by_cat = read_open_fk_markets_l1(eng_key)
+        if by_cat is None:
+            async with _get_inflight_lock("open_fk_markets", (eng_key,)):
+                by_cat = read_open_fk_markets_l1(eng_key)
+                if by_cat is None:
+                    rows = (
+                        await db.execute(
+                            select(FuturesMarket.id, FuturesMarket.llm_sport_category)
+                            .where(*market_base_filters)
+                            .order_by(FuturesMarket.id.asc())
+                        )
+                    ).all()
+                    grouped: dict[str | None, list[int]] = {}
+                    for row in rows:
+                        if isinstance(row, int):
+                            grouped.setdefault(None, []).append(row)
+                        else:
+                            grouped.setdefault(row[1], []).append(int(row[0]))
+                    by_cat = {cat: tuple(mids) for cat, mids in grouped.items()}
+                    write_open_fk_markets_l1(eng_key, by_cat)
+        out: list[int] = []
+        for cat, mids in by_cat.items():
+            if cat is None or cat not in foreign_set:
+                out.extend(mids)
+        out.sort()
+        return out
+
+    stmt = select(FuturesMarket.id).where(*market_base_filters)
+    if foreign_sport_cats:
+        stmt = stmt.where(
+            or_(
+                FuturesMarket.llm_sport_category.is_(None),
+                ~FuturesMarket.llm_sport_category.in_(foreign_sport_cats),
+            )
+        )
+    return list((await db.execute(stmt.order_by(FuturesMarket.id.asc()))).scalars().all())
+
+
 async def _query_team_futures(
     team_ids: list[int],
     db: AsyncSession,
@@ -2557,38 +2624,75 @@ async def _query_team_futures(
                 stmt = stmt.options(_outcome_load_opts, _market_load_opts)
             return stmt
 
+        def _q1_from_hits(hits_cte):
+            # Rank/limit outcome IDs first so Postgres joins `futures_markets` and `sports`
+            # only for top candidate outcomes rather than every matched row across the DB.
+            top_fo = (
+                select(FuturesOutcome.id.label("outcome_id"))
+                .where(
+                    FuturesOutcome.id
+                    == any_(func.array(select(hits_cte.c.outcome_id).scalar_subquery()))
+                )
+                .order_by(*_order_by)
+                .limit(limit * 5 + 32)
+                .cte("top_fo")
+                .prefix_with("MATERIALIZED")
+            )
+            stmt = (
+                select(FuturesOutcome, FuturesMarket, Sport.key.label("market_sport_key"))
+                .join(top_fo, FuturesOutcome.id == top_fo.c.outcome_id)
+                .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
+                .where(and_(*market_base_filters))
+                .order_by(*_order_by)
+                .limit(limit * 5)
+            )
+            if isinstance(db, AsyncSession):
+                stmt = stmt.options(_outcome_load_opts, _market_load_opts)
+            return stmt
+
         _tq = time.perf_counter()
         if is_pg:
             if is_real_pg_engine(db):
-                open_fk_ids = list(
-                    (
-                        await db.execute(
-                            select(FuturesMarket.id).where(
-                                *market_base_filters,
-                                *fk_sport_filters,
-                            )
-                        )
-                    ).scalars().all()
+                open_fk_ids = await _load_open_fk_market_ids(
+                    db, market_base_filters, foreign_sport_cats
                 )
                 if not open_fk_ids:
                     rows1 = []
                 else:
-                    open_fk_param = bindparam(
-                        "open_fk_ids", value=open_fk_ids, type_=ARRAY(Integer)
-                    )
-                    fk_hits = (
-                        select(FuturesOutcome.id.label("outcome_id"))
-                        .where(
+                    # Keep each `market_id = ANY(...)` array bounded (<= 5,000 IDs) so
+                    # multi-team My Stuff reads never cross Postgres's BitmapAnd cost cliff
+                    # and fall back to scanning historical closed `futures_outcomes` rows
+                    # when `ix_fo_team_market_id` is absent or bypassed.
+                    fk_chunks = [
+                        open_fk_ids[i : i + _FK_MARKET_ID_CHUNK_SIZE]
+                        for i in range(0, len(open_fk_ids), _FK_MARKET_ID_CHUNK_SIZE)
+                    ]
+                    if len(fk_chunks) == 1:
+                        open_fk_param = bindparam(
+                            "open_fk_ids", value=fk_chunks[0], type_=ARRAY(Integer)
+                        )
+                        fk_hits_source = select(
+                            FuturesOutcome.id.label("outcome_id")
+                        ).where(
                             FuturesOutcome.team_id.in_(team_ids),
                             FuturesOutcome.market_id == any_(open_fk_param),
                         )
-                        .cte("fk_hits")
-                        .prefix_with("MATERIALIZED")
-                    )
-                    fk_stmt = _q1(
-                        FuturesOutcome.id
-                        == any_(func.array(select(fk_hits.c.outcome_id).scalar_subquery()))
-                    )
+                    else:
+                        fk_arms = []
+                        for idx, chunk in enumerate(fk_chunks):
+                            chunk_param = bindparam(
+                                f"open_fk_ids_{idx}", value=chunk, type_=ARRAY(Integer)
+                            )
+                            fk_arms.append(
+                                select(FuturesOutcome.id.label("outcome_id")).where(
+                                    FuturesOutcome.team_id.in_(team_ids),
+                                    FuturesOutcome.market_id == any_(chunk_param),
+                                )
+                            )
+                        fk_hits_source = union_all(*fk_arms)
+                    fk_hits = fk_hits_source.cte("fk_hits").prefix_with("MATERIALIZED")
+                    fk_stmt = _q1_from_hits(fk_hits)
                     rows1 = list((await db.execute(fk_stmt)).all())
             else:
                 fk_hits = (
@@ -2657,12 +2761,15 @@ async def _query_team_futures(
                         .cte("name_hits")
                         .prefix_with("MATERIALIZED")
                     )
-                    name_stmt = _q1(
-                        FuturesOutcome.id
-                        == any_(
-                            func.array(select(name_hits.c.outcome_id).scalar_subquery())
+                    if is_real_pg_engine(db):
+                        name_stmt = _q1_from_hits(name_hits)
+                    else:
+                        name_stmt = _q1(
+                            FuturesOutcome.id
+                            == any_(
+                                func.array(select(name_hits.c.outcome_id).scalar_subquery())
+                            )
                         )
-                    )
                 else:
                     pg_name_cond = FuturesOutcome.name.ilike(any_(pats_expr))
                     name_stmt = (
@@ -3571,23 +3678,33 @@ async def get_team_futures(
         if cached is not None:
             return cached
 
-        fav_result = await db.execute(
-            select(UserFavorite.team_id)
-            .where(
-                and_(
-                    UserFavorite.user_id == user.id,
-                    UserFavorite.relation_type != "rival",
+        try:
+            fav_result = await db.execute(
+                select(UserFavorite.team_id)
+                .where(
+                    and_(
+                        UserFavorite.user_id == user.id,
+                        UserFavorite.relation_type != "rival",
+                    )
                 )
+                .distinct()
             )
-            .distinct()
-        )
-        team_ids = [row[0] for row in fav_result.all()]
+            team_ids = [row[0] for row in fav_result.all()]
 
-        if not team_ids:
-            return {"items": [], "team_ids": [], "total_count": 0}
+            if not team_ids:
+                return {"items": [], "team_ids": [], "total_count": 0}
 
-        route_meta: dict[str, Any] = {}
-        data = await _query_team_futures(team_ids, db, limit=eff_limit, timings=route_meta)
+            route_meta: dict[str, Any] = {}
+            data = await _query_team_futures(team_ids, db, limit=eff_limit, timings=route_meta)
+        except Exception as exc:
+            if is_statement_timeout(exc):
+                logger.warning(
+                    "me/team-futures timed out (user_id=%s limit=%s)",
+                    user.id,
+                    eff_limit,
+                )
+                raise TeamFuturesTimeoutError() from exc
+            raise
         if not route_meta.get("screen_incomplete") and not data.get("partial"):
             _now = time.time()
             award_ts = route_meta.get("_award_cached_at")
@@ -3637,7 +3754,17 @@ async def get_shared_team_futures(
             return cached
 
         route_meta: dict[str, Any] = {}
-        data = await _query_team_futures(parsed_ids, db, limit=eff_limit, timings=route_meta)
+        try:
+            data = await _query_team_futures(parsed_ids, db, limit=eff_limit, timings=route_meta)
+        except Exception as exc:
+            if is_statement_timeout(exc):
+                logger.warning(
+                    "shared/team-futures timed out (team_count=%s limit=%s)",
+                    len(parsed_ids),
+                    eff_limit,
+                )
+                raise TeamFuturesTimeoutError() from exc
+            raise
         if not route_meta.get("screen_incomplete") and not data.get("partial"):
             _now = time.time()
             award_ts = route_meta.get("_award_cached_at")
