@@ -624,3 +624,15 @@ class TestRaiseIfFailedVerdict:
 
         verdict = raise_if_failed_verdict("kalshi_cliff_drain", {"terminal": terminal})
         assert verdict.verdict != FAILED
+
+    def test_raises_on_failed_verdict_even_when_errors_list_is_empty(self):
+        from app.utils.task_verdict import TaskFailedVerdictError, raise_if_failed_verdict
+
+        with pytest.raises(TaskFailedVerdictError, match="kalshi_cliff_drain"):
+            raise_if_failed_verdict("kalshi_cliff_drain", {"terminal": "failed", "errors": []})
+
+    def test_unenforced_task_returning_failed_does_not_raise(self):
+        from app.utils.task_verdict import raise_if_failed_verdict
+
+        verdict = raise_if_failed_verdict("espn_sync", {"terminal": "failed"})
+        assert verdict.verdict == UNKNOWN

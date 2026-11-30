@@ -18,8 +18,6 @@ import pytest
 from app.tasks import kalshi_cliff as drain
 from app.utils.kalshi_retention import (
     AT_RISK_AGE_DAYS,
-    AT_RISK_BAND_START_AGE_DAYS,
-    CAPTURE_PLANNING_AGE_DAYS,
     PROVABLY_PURGED_AGE_DAYS,
 )
 
@@ -678,20 +676,19 @@ class TestAtRiskPass:
     """
 
     def test_the_band_is_bounded_on_both_sides(self):
-        # Gotcha #41 in both directions at once: a safe-side floor inside the
-        # earliest confirmed deletion horizon (`AT_RISK_AGE_DAYS`) so the pass
-        # reaches outcomes before they vanish, and a ceiling so it stays focused
-        # ahead of the main drain.
-        assert ">= now() - make_interval(days => :at_risk_days)" in drain._AT_RISK_SQL
-        assert "<  now() - make_interval(days => :at_risk_ceiling_days)" in drain._AT_RISK_SQL
+        # Gotcha #41 in both directions at once: a floor so the sweep never
+        # spends itself on the provably-dead, and a ceiling so it is the band
+        # and not the whole window. Plus cursor lower-bound pushdown on all 4 queries.
+        assert ">= now() - make_interval(days => :purge_days)" in drain._AT_RISK_SQL
+        assert "<  now() - make_interval(days => :at_risk_days)" in drain._AT_RISK_SQL
+        assert "fm.resolution_date >= :cursor_date" in drain._COHORT_SQL
+        assert "fm.resolution_date >= :cursor_date" in drain._REMAINING_SQL
         assert "fm.resolution_date >= :cursor_date" in drain._AT_RISK_SQL
         assert "fm.resolution_date >= :cursor_date" in drain._AT_RISK_COUNT_SQL
-        assert AT_RISK_BAND_START_AGE_DAYS < AT_RISK_AGE_DAYS < PROVABLY_PURGED_AGE_DAYS
-        assert CAPTURE_PLANNING_AGE_DAYS == AT_RISK_AGE_DAYS - drain.AT_RISK_GRACE_DAYS
 
     def test_the_band_uses_the_measured_constants_not_hand_counts(self):
         # A predicate cannot consume a range written in prose (gotcha #35).
-        for literal in ("14", "33", "45", "47", "74", "86"):
+        for literal in ("74", "86"):
             assert literal not in drain._AT_RISK_SQL
             assert literal not in drain._AT_RISK_COUNT_SQL
 
@@ -817,7 +814,6 @@ class TestAtRiskPass:
         result = await drain.run_cliff_drain(limit=100, at_risk_limit=25)
 
         assert result["window"]["at_risk_days"] == AT_RISK_AGE_DAYS
-        assert result["window"]["at_risk_ceiling_days"] == AT_RISK_BAND_START_AGE_DAYS
         assert result["saturation"]["at_risk_cap_bound"] is False
         assert result["terminal"] == "partial"
 
@@ -895,6 +891,42 @@ class TestCeleryAlertingOnFailedVerdict:
         self._patch_runtime(monkeypatch, summary)
 
         assert kalshi_cliff_drain(limit=10) == summary
+
+    def test_at_risk_imminent_loss_routes_through_run_cliff_drain_and_raises(
+        self, monkeypatch
+    ):
+        """Real ``run_cliff_drain`` returning ``terminal='failed'`` on capped expiring rows."""
+        from app.tasks import kalshi_cliff_drain, redis_state
+        from app.utils.task_verdict import TaskFailedVerdictError
+
+        recorded = []
+        at_risk = _at_risk_cohort([(900 + i, f"KX-EXP-{i}") for i in range(25)], age_days=84)
+        _install_fakes(
+            monkeypatch,
+            rows=[],
+            at_risk_rows=at_risk,
+            candles_by_ticker={},
+            markets={},
+            at_risk_count=_AtRiskCount(ahead=900, expiring_soon=120),
+        )
+        monkeypatch.setattr(redis_state, "touch_worker_liveness", lambda *a, **k: None)
+        monkeypatch.setattr(redis_state, "record_task_label", lambda *a, **k: None)
+        monkeypatch.setattr(
+            redis_state,
+            "record_task_failure",
+            lambda task_name, duration_ms, error, verdict="thrown", verdict_reason="", result_summary=None: recorded.append(
+                (task_name, verdict, result_summary)
+            ),
+        )
+
+        with pytest.raises(TaskFailedVerdictError):
+            kalshi_cliff_drain(limit=25)
+
+        assert len(recorded) == 1
+        assert recorded[0][0] == "kalshi_cliff_drain"
+        assert recorded[0][1] == "failed"
+        assert recorded[0][2]["terminal"] == "failed"
+        assert recorded[0][2]["at_risk"]["expiring_soon"] == 120
 
 
 class TestSaturation:

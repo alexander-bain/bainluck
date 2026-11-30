@@ -171,14 +171,6 @@ RETENTION_IS_MONOTONIC = False
 #: only constant here permitted to STOP work.
 CAPTURE_PLANNING_AGE_DAYS = OBSERVED_PURGED_MIN_AGE_DAYS_ANY_SERIES - 2
 
-#: Default lead window ahead of :data:`AT_RISK_AGE_DAYS` for the pre-deletion
-#: at-risk sweep (matching :func:`is_at_risk`'s 14-day early-warning window).
-AT_RISK_LEAD_DAYS = 14
-
-#: Youngest age (days) in the pre-deletion at-risk pass band
-#: (:data:`AT_RISK_AGE_DAYS` oldest-first down to this ceiling).
-AT_RISK_BAND_START_AGE_DAYS = AT_RISK_AGE_DAYS - AT_RISK_LEAD_DAYS
-
 
 def capture_deadline_days(settled_at: datetime | None, now: datetime | None = None) -> float | None:
     """Days left to CAPTURE this settlement before planning says it is unsafe.
@@ -229,7 +221,7 @@ def days_until_purge(settled_at: datetime | None, now: datetime | None = None) -
 def is_at_risk(
     settled_at: datetime | None,
     now: datetime | None = None,
-    within_days: float = float(AT_RISK_LEAD_DAYS),
+    within_days: float = 14.0,
 ) -> bool:
     """True when a still-recoverable price is close enough to expiry to be urgent.
 

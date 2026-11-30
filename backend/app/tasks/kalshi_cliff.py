@@ -63,8 +63,8 @@ watermark inside the window, matching this rail's own
 ``empty_present + empty_unprobed`` (15,792) to within 80 rows — i.e. the
 residue is the entire population behind the cursor, and nothing revisits it.
 
-So there is a second, smaller pass over the 74–86 day band on its own
-watermark, taken FIRST. It gives every outcome exactly one more look in its
+So there is a second, smaller pass over the ``AT_RISK_AGE_DAYS``–``PROVABLY_PURGED_AGE_DAYS``
+band on its own watermark, taken FIRST. It gives every outcome exactly one more look in its
 final days. The band is a sliding window, so a cursor walking it in
 resolution_date ASC order takes the closest-to-death first and can never
 revisit — the rows only ever leave at the old end, behind the cursor.
@@ -112,10 +112,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.models import FuturesOddsSnapshot
 from app.tasks.base import get_task_session
-from app.utils import kalshi_retention
 from app.utils.kalshi_retention import (
     AT_RISK_AGE_DAYS,
-    AT_RISK_BAND_START_AGE_DAYS,
     PROVABLY_PURGED_AGE_DAYS,
 )
 
@@ -338,17 +336,14 @@ _REMAINING_CAP = 250_000
 # therefore never ran at all.
 #
 # It needs its own watermark, and the watermark is what makes it terminate. The
-# band is a 12-day window that SLIDES FORWARD, so a cursor advancing through it
-# in resolution_date ASC order:
+# band (``AT_RISK_AGE_DAYS``–``PROVABLY_PURGED_AGE_DAYS``) SLIDES FORWARD, so a
+# cursor advancing through it in resolution_date ASC order:
 #   * takes the closest-to-death first (oldest-first WITHIN the floor — gotcha
 #     #41 in both directions at once), and
 #   * can never revisit a row, because rows only ever leave the band at the old
 #     end, which is behind the cursor.
 # Caught up therefore means "no rows ahead of the at-risk cursor", not "the
 # cursor reached some position" — the position it must reach moves every day.
-# Ordered oldest-first inside the safe-side ``AT_RISK_AGE_DAYS`` floor down to
-# ``AT_RISK_BAND_START_AGE_DAYS`` so the pass reaches outcomes BEFORE they cross
-# Kalshi's confirmed deletion line instead of getting pinned behind it (#14012).
 _AT_RISK_SQL = """
     /* at_risk_pass */
     SELECT fo.id                AS outcome_id,
@@ -360,8 +355,8 @@ _AT_RISK_SQL = """
       AND fm.status = 'resolved'
       AND fo.external_id IS NOT NULL
       AND fm.resolution_date IS NOT NULL
-      AND fm.resolution_date >= now() - make_interval(days => :at_risk_days)
-      AND fm.resolution_date <  now() - make_interval(days => :at_risk_ceiling_days)
+      AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+      AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
       AND fm.resolution_date >= :cursor_date
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
@@ -372,10 +367,10 @@ _AT_RISK_SQL = """
     LIMIT :limit
 """
 
-#: What is still unexamined in the pre-deletion at-risk band, and how much of it
-#: is close to the floor. ``expiring_soon`` counts outcomes within
-#: ``AT_RISK_GRACE_DAYS`` of ``AT_RISK_AGE_DAYS`` (``CAPTURE_PLANNING_AGE_DAYS``)
-#: so the drain acts before crossing into Kalshi's confirmed deletion horizon.
+#: What is still unexamined in the band, and how much of it is out of time.
+#: ``expiring_soon`` is the only number here that describes a LOSS rather than
+#: a backlog: rows within ``AT_RISK_GRACE_DAYS`` of the floor that this pass
+#: has not reached. Nothing recovers them afterwards, by any rail.
 _AT_RISK_COUNT_SQL = """
     /* at_risk_pass_count */
     SELECT
@@ -390,8 +385,8 @@ _AT_RISK_COUNT_SQL = """
       AND fm.status = 'resolved'
       AND fo.external_id IS NOT NULL
       AND fm.resolution_date IS NOT NULL
-      AND fm.resolution_date >= now() - make_interval(days => :at_risk_days)
-      AND fm.resolution_date <  now() - make_interval(days => :at_risk_ceiling_days)
+      AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+      AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
       AND fm.resolution_date >= :cursor_date
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
@@ -637,14 +632,14 @@ async def run_cliff_drain(
             statement_timeout_ms=60_000, lock_timeout_ms=15_000
         ) as session:
 
-            # --- pass 1: the pre-deletion at-risk band, on its own watermark --
+            # --- pass 1: the at-risk band, on its own watermark -------------
             if at_risk_limit > 0:
                 at_risk_rows = (
                     await session.execute(
                         text(_AT_RISK_SQL),
                         {
+                            "purge_days": PROVABLY_PURGED_AGE_DAYS,
                             "at_risk_days": AT_RISK_AGE_DAYS,
-                            "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
                             "limit": at_risk_limit,
                             **_at_risk_cursor_params(state),
                         },
@@ -800,9 +795,9 @@ async def run_cliff_drain(
     if isinstance(expiring, int) and expiring > 0:
         notes.append(
             f"IMMINENT LOSS: {expiring} uncovered outcome(s) are within "
-            f"{AT_RISK_GRACE_DAYS}d of the {AT_RISK_AGE_DAYS}d earliest-purge edge "
-            "and are AHEAD of the at-risk watermark — reaching them before "
-            "they cross into Kalshi deletion."
+            f"{AT_RISK_GRACE_DAYS}d of the {PROVABLY_PURGED_AGE_DAYS}d floor "
+            "and are AHEAD of the at-risk watermark — they will expire "
+            "unexamined and nothing recovers them afterwards."
         )
 
     duration = round(time.monotonic() - started, 1)
@@ -848,7 +843,6 @@ async def run_cliff_drain(
         "window": {
             "floor_days": PROVABLY_PURGED_AGE_DAYS,
             "at_risk_days": AT_RISK_AGE_DAYS,
-            "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
             "grace_days": AT_RISK_GRACE_DAYS,
         },
         "duration_s": duration,
@@ -963,7 +957,7 @@ async def _count_remaining(
 async def _count_at_risk(
     state: dict[str, Any], timeout_s: int = TASK_PROBE_TIMEOUT_S
 ) -> dict[str, Any]:
-    """Unexamined rows in the 74-86d band, and how many are out of time.
+    """Unexamined rows in the ``AT_RISK_AGE_DAYS``-``PROVABLY_PURGED_AGE_DAYS`` band, and how many are out of time.
 
     ``ahead`` is a backlog — recoverable, just not yet reached.
     ``expiring_soon`` is a LOSS in progress: within ``AT_RISK_GRACE_DAYS`` of
@@ -988,9 +982,11 @@ async def _count_at_risk(
                 await session.execute(
                     text(_AT_RISK_COUNT_SQL),
                     {
+                        "purge_days": PROVABLY_PURGED_AGE_DAYS,
                         "at_risk_days": AT_RISK_AGE_DAYS,
-                        "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
-                        "expiry_edge_days": kalshi_retention.CAPTURE_PLANNING_AGE_DAYS,
+                        "expiry_edge_days": (
+                            PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS
+                        ),
                         **_at_risk_cursor_params(state),
                     },
                 )
@@ -1147,18 +1143,16 @@ async def cliff_drain_progress() -> dict[str, Any]:
         "window": {
             "floor_days": PROVABLY_PURGED_AGE_DAYS,
             "at_risk_days": AT_RISK_AGE_DAYS,
-            "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
             "grace_days": AT_RISK_GRACE_DAYS,
         },
         "note": (
             "`remaining` counts what is AHEAD of the watermark inside the "
             "retention window. Outcomes behind it were examined, whether or not "
             "they yielded history — that is what makes this a drain and not a "
-            "rescan. `at_risk` is the pre-deletion "
-            f"{AT_RISK_BAND_START_AGE_DAYS}-{AT_RISK_AGE_DAYS}d band that approaches "
-            "Kalshi's earliest confirmed purge edge next — read it from `window` "
-            "above and never from a fixed literal. Anything past floor_days is "
-            "unrecoverable by any rail."
+            "rescan. `at_risk` is the "
+            f"{AT_RISK_AGE_DAYS}-{PROVABLY_PURGED_AGE_DAYS}d band that expires "
+            "next — read it from `window` above and never from a fixed literal. "
+            "Anything past floor_days is unrecoverable by any rail."
         ),
     }
 
