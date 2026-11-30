@@ -74,6 +74,25 @@ final class UnifiedCategoryTemplate498ATests: XCTestCase {
         ] {
             XCTAssertTrue(source.contains(expected), "RouteDestination missing unified template route: \(expected)")
         }
+
+        let viewsDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Views")
+        for fileName in ["MainTabView.swift", "MacMainWindowView.swift"] {
+            let fileSrc = try String(contentsOf: viewsDir.appendingPathComponent(fileName), encoding: .utf8)
+            for oldView in ["WeatherView()", "EconomicsView()", "PoliticsView()", "EntertainmentView()"] {
+                XCTAssertFalse(fileSrc.contains(oldView), "\(fileName) must not build legacy \(oldView)")
+            }
+            for expected in [
+                "SportCategoryView(categoryKey: \"weather\", categoryName: \"Weather\")",
+                "SportCategoryView(categoryKey: \"economics\", categoryName: \"Economics\")",
+                "SportCategoryView(categoryKey: \"politics\", categoryName: \"Politics\")",
+                "SportCategoryView(categoryKey: \"entertainment\", categoryName: \"Entertainment\")",
+            ] {
+                XCTAssertTrue(fileSrc.contains(expected), "\(fileName) missing unified category route: \(expected)")
+            }
+        }
     }
 
     @MainActor
