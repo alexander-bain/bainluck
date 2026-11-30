@@ -79,10 +79,8 @@ WHAT IS NOT DONE HERE, NAMED SO IT IS A DECISION.
 
 from __future__ import annotations
 
-import json
 import logging
-from datetime import date, datetime, timezone
-from decimal import Decimal
+from datetime import datetime, timezone
 from typing import Any
 
 from app.utils.db_session_identity import (
@@ -462,35 +460,7 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
 #: prop-ladder event cannot displace 10+ MB of smaller live keys from LRU Redis.
 MAX_MIRROR_BYTES = 1_000_000
 
-
-def _json_default(obj: Any) -> Any:
-    """Serialize non-JSON primitives identically to FastAPI's ``jsonable_encoder``."""
-    if isinstance(obj, datetime):
-        return obj.isoformat()
-    if isinstance(obj, date):
-        return obj.isoformat()
-    if isinstance(obj, Decimal):
-        return float(obj)
-    if isinstance(obj, (set, frozenset)):
-        return list(obj)
-    from fastapi.encoders import jsonable_encoder
-
-    return jsonable_encoder(obj)
-
-
-def encode_json_str(payload: dict[str, Any]) -> str:
-    """Fast C-json serialization matching ``jsonable_encoder`` wire output."""
-    return json.dumps(
-        payload,
-        default=_json_default,
-        separators=(",", ":"),
-        allow_nan=False,
-    )
-
-
-def encode_json_bytes(payload: dict[str, Any]) -> bytes:
-    """UTF-8 encoded wire JSON bytes for direct ``Response`` delivery."""
-    return encode_json_str(payload).encode("utf-8")
+from app.utils.game_markets_json import encode_json_bytes, encode_json_str  # noqa: E402,F401
 
 
 def write(
