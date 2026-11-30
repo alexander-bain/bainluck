@@ -42,8 +42,8 @@ def _market(
 def test_is_browse_intraday_up_or_down_catches_economics_15m_contracts():
     assert is_browse_intraday_up_or_down("USD/MXN Up or Down – 15 minutes") is True
     assert is_browse_intraday_up_or_down("EUR/USD Up or Down – 15 minutes") is True
-    assert is_browse_intraday_up_or_down("Silver Up or Down - November 29, 7:15PM-7:30PM ET") is True
-    assert is_browse_intraday_up_or_down("Gold Up or Down - November 29, 7:15PM-7:30PM ET") is True
+    assert is_browse_intraday_up_or_down("Silver Up or Down - June 15, 7:15PM-7:30PM ET") is True
+    assert is_browse_intraday_up_or_down("Gold Up or Down - June 15, 7:15PM-7:30PM ET") is True
     assert is_browse_intraday_up_or_down("Fed decision in December?") is False
     assert is_browse_intraday_up_or_down("US recession in 2027?") is False
 
@@ -60,33 +60,33 @@ def test_browse_template_key_groups_recurring_families():
     assert k_rt_1 == k_rt_2 == "tpl:rotten_tomatoes"
 
     k_bb_1 = browse_template_key(
-        _market(6, "#1 on the Billboard Hot 100 chart for the Week of Dec 5, 2026?", category="entertainment")
+        _market(6, "#1 on the Billboard Hot 100 chart for the Week of June 15, 2027?", category="entertainment")
     )
     k_bb_2 = browse_template_key(
-        _market(7, "#2 on the Billboard 200 chart for the Week of Dec 5, 2026?", category="entertainment")
+        _market(7, "#2 on the Billboard 200 chart for the Week of June 15, 2027?", category="entertainment")
     )
     assert k_bb_1 == k_bb_2 == "tpl:billboard_chart"
 
 
 def test_apply_browse_first_ten_cap_demotes_intraday_and_caps_templates():
     pool = [
-        _market(1, "Silver Up or Down - November 29, 7:15PM-7:30PM ET"),
+        _market(1, "Silver Up or Down - June 15, 7:15PM-7:30PM ET"),
         _market(2, "USD/JPY Up or Down – 15 minutes"),
         _market(3, "Fed decision in December?"),
         _market(4, "Fed Decision in January?"),
         _market(5, "Fed decision in March?"),
         _market(6, "Fed decision in May?"),
         _market(7, "US recession in 2027?"),
-        _market(8, "How high will inflation get in 2026?"),
-        _market(9, "October 2026 CPI MoM?"),
-        _market(10, "Core CPI YoY in November 2026?"),
+        _market(8, "How high will inflation get in 2027?"),
+        _market(9, "June 2027 CPI MoM?"),
+        _market(10, "Core CPI YoY in July 2027?"),
         _market(11, "Q4 US GDP growth above 2.5%?"),
-        _market(12, "November Unemployment Rate?"),
-        _market(13, "December Nonfarm Payrolls above 150k?"),
-        _market(14, "Tariffs on EU autos in 2026?"),
+        _market(12, "June Unemployment Rate?"),
+        _market(13, "July Nonfarm Payrolls above 150k?"),
+        _market(14, "Tariffs on EU autos in 2027?"),
         _market(15, "Supreme Court tariff ruling?"),
         _market(16, "Debt ceiling raised before Q3?"),
-        _market(17, "S&P 500 end of 2026 above 6500?"),
+        _market(17, "S&P 500 end of 2027 above 7500?"),
     ]
     picked = apply_browse_first_ten_cap(pool, limit=17, cap=2, head_size=10)
     assert len(picked) == 17
