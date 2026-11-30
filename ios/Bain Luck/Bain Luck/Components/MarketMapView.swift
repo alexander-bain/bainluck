@@ -1649,6 +1649,10 @@ struct MarketMapView: View {
         }
     }
 
+    /// Settled ladder verdict mark (`✓`, `✗`, `PUSH`) font, matched to `.caption`
+    /// so the mark matches row labels and scales with Dynamic Type.
+    static let ladderVerdictFont = Font.caption.weight(.bold)
+
     private func ladderView(entries: [LadderRow]) -> some View {
         VStack(spacing: 5) {
             ForEach(entries.indices, id: \.self) { i in
@@ -1675,18 +1679,20 @@ struct MarketMapView: View {
                     // so it was never the thing making a false claim; the number
                     // beside it was, by stating a settlement price in a forecast's
                     // tense.
-                    Group {
-                        if let result = entry.result {
-                            Text(MarketMapRail.totalLadderResultLabel(result))
-                                .foregroundStyle(Self.ladderResultColor(result))
-                                .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
-                        } else {
-                            // #9392 — `>99%` like the hero, not `100%`.
-                            Text(MarketMapRail.rungPercentText(entry.prob))
-                        }
+                    if let result = entry.result {
+                        Text(MarketMapRail.totalLadderResultLabel(result))
+                            .font(Self.ladderVerdictFont)
+                            .foregroundStyle(Self.ladderResultColor(result))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: MarketMapLadderLayout.valueColumnWidth, alignment: .trailing)
+                            .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
+                    } else {
+                        // #9392 — `>99%` like the hero, not `100%`.
+                        Text(MarketMapRail.rungPercentText(entry.prob))
+                            .font(.system(size: 10, weight: .black, design: .monospaced))
+                            .frame(width: MarketMapLadderLayout.valueColumnWidth, alignment: .trailing)
                     }
-                    .font(.system(size: 10, weight: .black, design: .monospaced))
-                    .frame(width: MarketMapLadderLayout.valueColumnWidth, alignment: .trailing)
                 }
             }
         }
