@@ -20,10 +20,25 @@ from __future__ import annotations
 import math
 from bisect import bisect_right
 from collections import defaultdict
+from decimal import Decimal
 from typing import Any, Callable, Iterable, Mapping, Optional, Pattern, Sequence
 
 MIN_ONE_STEP_RUNGS = 15
 _MIN_ONE_STEP_RATIO = 0.8
+
+
+def _opt_str(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _opt_real_str(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) else None
+
+
+def _opt_num(value: Any) -> Any:
+    if value is None or isinstance(value, bool):
+        return None
+    return value if isinstance(value, (int, float, Decimal)) else None
 
 _NON_OTHER_MARKET_TYPES = frozenset(
     {
@@ -100,7 +115,7 @@ def _bracket_from_venue_settlement(
             won = getattr(o, "is_winner", None)
             if won is not True and won is not False:
                 continue
-            if authority_tier(getattr(o, "resolution_source", None)) < min_tier:
+            if authority_tier(_opt_real_str(getattr(o, "resolution_source", None))) < min_tier:
                 continue
             over_won = (not won) if side == "under" else won
             verdicts.add(over_won)
@@ -196,7 +211,7 @@ def thin_finished_one_step_prop_outcomes(
     has_venue_round_ladder: set[tuple[str, str, str]] = set()
 
     for market in markets:
-        m_name = getattr(market, "name", None) or ""
+        m_name = _opt_str(getattr(market, "name", None))
         if placeholder_team_re.search(m_name):
             continue
         raw_outs = result.get(market.id, [])
@@ -208,18 +223,18 @@ def thin_finished_one_step_prop_outcomes(
             o
             for o in raw_outs
             if not is_empty_book_midpoint(
-                getattr(o, "current_probability", None),
-                getattr(o, "current_yes_bid", None),
-                getattr(o, "current_yes_ask", None),
+                _opt_num(getattr(o, "current_probability", None)),
+                _opt_num(getattr(o, "current_yes_bid", None)),
+                _opt_num(getattr(o, "current_yes_ask", None)),
             )
             and not leg_price_refuted_by_its_book(market, o)
         ]
         if not priced_outs or has_no_real_price(
-            [getattr(o, "current_probability", None) for o in priced_outs]
+            [_opt_num(getattr(o, "current_probability", None)) for o in priced_outs]
         ):
             continue
 
-        m_ext = getattr(market, "external_id", None)
+        m_ext = _opt_real_str(getattr(market, "external_id", None))
         market_type = classify_market(m_name, external_id=m_ext)
         is_other_type = market_type not in _NON_OTHER_MARKET_TYPES
         if market_type not in ("player_prop", "team_total") and not is_other_type:
@@ -238,10 +253,10 @@ def thin_finished_one_step_prop_outcomes(
         )
 
         for o in priced_outs:
-            if getattr(o, "current_probability", None) is None:
+            if _opt_num(getattr(o, "current_probability", None)) is None:
                 continue
-            o_name = getattr(o, "name", None) or ""
-            if is_team_stat_line(m_name, o_name):
+            o_name = _opt_str(getattr(o, "name", None))
+            if not o_name or is_team_stat_line(m_name, o_name):
                 continue
 
             if market_type == "team_total":
@@ -310,7 +325,7 @@ def thin_finished_one_step_prop_outcomes(
                     won = getattr(o, "is_winner", None)
                     if (
                         (won is True or won is False)
-                        and authority_tier(getattr(o, "resolution_source", None)) >= 1
+                        and authority_tier(_opt_real_str(getattr(o, "resolution_source", None))) >= 1
                         and won is not expected_won
                     ):
                         contradicts = True

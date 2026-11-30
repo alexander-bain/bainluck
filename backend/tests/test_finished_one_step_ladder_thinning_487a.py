@@ -733,3 +733,37 @@ async def test_live_and_upcoming_games_remain_byte_for_byte_unchanged():
         assert baseline_thinner_called == 0
         assert _extract_thresholds(payload, "Chris Olave") == list(range(1, 61))
         assert len(payload["player_props"]) == 60
+
+
+def test_magicmock_markets_and_outcomes_are_safely_ignored():
+    """Unset MagicMock attributes on test fixtures must never raise TypeError during thinning."""
+    from unittest.mock import MagicMock
+
+    from app.utils.finished_ladder_thinning import thin_finished_one_step_prop_outcomes
+
+    mock_market = MagicMock(id=99901)
+    mock_outcome = MagicMock(id=99902, market_id=99901)
+    out = thin_finished_one_step_prop_outcomes(
+        [mock_market],
+        {99901: [mock_outcome]},
+        classify_market=events_route._classify_game_market,
+        is_team_stat_market=events_route._is_team_stat_market,
+        is_team_stat_line=events_route._is_team_stat_line,
+        player_prop_re=events_route._PLAYER_PROP_RE,
+        player_outcome_re=events_route._PLAYER_OUTCOME_RE,
+        is_scoring_race_market=events_route._is_scoring_race_market,
+        is_kalshi_game_winner_series=events_route._is_kalshi_game_winner_series,
+        is_extra_innings_market=events_route._is_extra_innings_market,
+        leg_names_its_own_subject=events_route._leg_names_its_own_subject,
+        placeholder_team_re=events_route._PLACEHOLDER_TEAM_RE,
+        extract_threshold=events_route._extract_threshold,
+        prop_player_and_stat=events_route._prop_player_and_stat,
+        prop_side=events_route._prop_side,
+        resolve_actual=lambda _m, _o: None,
+        authority_tier=events_route.authority_tier,
+        is_protected_market=lambda _m: False,
+        is_empty_book_midpoint=events_route.is_empty_book_midpoint,
+        leg_price_refuted_by_its_book=events_route._leg_price_refuted_by_its_book,
+        has_no_real_price=events_route.has_no_real_price,
+    )
+    assert out == {99901: [mock_outcome]}

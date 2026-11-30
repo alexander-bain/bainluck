@@ -28729,7 +28729,8 @@ async def _build_game_markets(
         from app.utils.game_prop_sources import _PROTECTED_SERIES
 
         def _is_protected_prop_market(mkt) -> bool:
-            ticker = getattr(mkt, "external_id", "") or ""
+            raw_ext = getattr(mkt, "external_id", None)
+            ticker = raw_ext if isinstance(raw_ext, str) else ""
             return (
                 getattr(mkt, "source", None) == "kalshi"
                 and ticker.split("-", 1)[0] in _PROTECTED_SERIES
