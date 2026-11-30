@@ -162,6 +162,7 @@ function notice(stop: Stop, now: string, names: FactoryNames) {
 function StackLight({
   verdict,
   releaseWarning,
+  appBuildWait,
   hold,
   names,
   now,
@@ -169,6 +170,7 @@ function StackLight({
 }: {
   verdict: FloorVerdict;
   releaseWarning?: string;
+  appBuildWait?: string;
   hold?: Stop;
   names: FactoryNames;
   now: string;
@@ -191,6 +193,7 @@ function StackLight({
         <strong data-release-stall={releaseWarning ? true : undefined}>{releaseWarning ?? verdict.text}</strong>
         {waited && <small className={styles.stopOrigin}>{waited}</small>}
         {hold && <HoldOrigin stop={hold} names={names} />}
+        {appBuildWait && <p className={styles.sectionNote} data-app-build-wait>{appBuildWait}</p>}
       </div>
       {children}
     </div>
@@ -691,7 +694,14 @@ export default function FactoryFloor(initial: {
       </header>
 
       <div className={styles.statusBand}>
-        <StackLight verdict={verdict} releaseWarning={headlineRelease} hold={holds[0]} names={names} now={now}>
+        <StackLight
+          verdict={verdict}
+          releaseWarning={headlineRelease}
+          appBuildWait={appBuildWait}
+          hold={holds[0]}
+          names={names}
+          now={now}
+        >
           {!mascotMove && (
             <FactoryMascot
               level={headlineRelease ? "amber" : verdict.level}
@@ -762,7 +772,6 @@ export default function FactoryFloor(initial: {
           <p>{releaseStall}</p>
         </div>
       )}
-      {appBuildWait && <p className={styles.sectionNote} data-app-build-wait>{appBuildWait}</p>}
       <section className={styles.floorCard} aria-labelledby="floor-heading">
         <div className={styles.sectionHeading}>
           <h2 id="floor-heading">The floor</h2>
