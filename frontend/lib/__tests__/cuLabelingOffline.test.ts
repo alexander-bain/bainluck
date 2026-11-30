@@ -11,7 +11,9 @@ import {
 } from "../cuLabeling";
 import {
   applyPendingOutboxToQueue,
+  clearPendingSubmissionRejection,
   createCuOutboxFlusher,
+  extractRetryAfterSeconds,
   formatPendingCountLabel,
   formatSyncCompleteMessage,
   getPendingSubmissionsForRater,
@@ -19,6 +21,7 @@ import {
   loadLastSelection,
   loadQueueWithOfflineFallback,
   removeMarketFromQueue,
+  removePendingSubmissionByKey,
   saveDeviceQueue,
   saveLastSelection,
   submitOrQueueLabel,
@@ -644,5 +647,166 @@ describe("cuLabelingOffline", () => {
     expect(authRes.stoppedReason).toBe("auth_required");
     expect(authRes.remainingCount).toBe(1);
     expect(getPendingSubmissionsForRater("Alex", storage)).toHaveLength(1);
+  });
+
+  it("refuses to report saved when device storage throws while offline", async () => {
+    class BrokenStorage extends MemoryStorage {
+      setItem(): void {
+        throw new Error("QuotaExceededError");
+      }
+    }
+    const res = await submitOrQueueLabel({
+      split: "sealed",
+      role: "helper",
+      rater: "Alex",
+      marketId: 601,
+      title: "Card 601",
+      payload: makePayload({ split: "sealed", rater: "Alex", marketId: 601 }),
+      storage: new BrokenStorage(),
+      isOnline: false,
+      sendLabel: async () => ({ saved: true, label: {} }),
+    });
+    expect(res.outcome).toBe("storage_refused");
+  });
+
+  it("queues 429 rate-limit responses with retry_after and also queues 502/503/504 without dropping", async () => {
+    const storage = new MemoryStorage();
+    const err429 = new AdminApiError(
+      429,
+      JSON.stringify({ detail: "Rate limit exceeded: 60/minute", retry_after: 4 })
+    );
+    expect(extractRetryAfterSeconds(err429)).toBe(4);
+
+    const res429 = await submitOrQueueLabel({
+      split: "sealed",
+      role: "helper",
+      rater: "Helper One",
+      marketId: 700,
+      title: "Card 700",
+      payload: makePayload({ split: "sealed", rater: "Helper One", marketId: 700, role: "helper" }),
+      storage,
+      isOnline: true,
+      sendLabel: async () => {
+        throw err429;
+      },
+    });
+    expect(res429.outcome).toBe("queued_offline");
+    if (res429.outcome === "queued_offline") {
+      expect(res429.rateLimited).toBe(true);
+      expect(res429.retryAfterSeconds).toBe(4);
+    }
+
+    for (const status of [502, 503, 504]) {
+      const marketId = 700 + status;
+      const transientRes = await submitOrQueueLabel({
+        split: "sealed",
+        role: "helper",
+        rater: "Helper One",
+        marketId,
+        title: `Card ${marketId}`,
+        payload: makePayload({ split: "sealed", rater: "Helper One", marketId, role: "helper" }),
+        storage,
+        isOnline: true,
+        sendLabel: async () => {
+          throw new AdminApiError(status, `HTTP ${status}`);
+        },
+      });
+      expect(transientRes.outcome).toBe("queued_offline");
+    }
+
+    // Flush hits 429 once -> pauses as rate_limited without rejecting card 700, then succeeds on retry!
+    let calls = 0;
+    const sentIds: number[] = [];
+    const flusher = createCuOutboxFlusher({
+      storage,
+      isOnline: () => true,
+      sendLabel: async (payload) => {
+        calls += 1;
+        if (calls === 1) throw err429;
+        sentIds.push(Number(payload.market_id));
+        return { saved: true, label: { market_id: Number(payload.market_id) } };
+      },
+    });
+    const firstPass = await flusher.flush({ rater: "Helper One" });
+    expect(firstPass.stoppedReason).toBe("rate_limited");
+    expect(firstPass.retryAfterSeconds).toBe(4);
+    expect(firstPass.rejectedItems).toHaveLength(0);
+
+    const secondPass = await flusher.flush({ rater: "Helper One" });
+    expect(secondPass.stoppedReason).toBe("completed");
+    expect(sentIds).toEqual([700, 1202, 1203, 1204]);
+    expect(getPendingSubmissionsForRater("Helper One", storage)).toHaveLength(0);
+  });
+
+  it("does not let one permanently refused waiting answer block later queued cards", async () => {
+    const storage = new MemoryStorage();
+    for (const id of [801, 802, 803]) {
+      await submitOrQueueLabel({
+        split: "sealed",
+        role: "helper",
+        rater: "Alex",
+        marketId: id,
+        title: `Card ${id}`,
+        payload: makePayload({ split: "sealed", rater: "Alex", marketId: id, role: "helper" }),
+        storage,
+        isOnline: false,
+        sendLabel: async () => ({ saved: true, label: {} }),
+      });
+    }
+    const flusher = createCuOutboxFlusher({
+      storage,
+      isOnline: () => true,
+      sendLabel: async (payload) => {
+        if (payload.market_id === 801) {
+          throw new AdminApiError(422, "Invalid geography_answer");
+        }
+        return { saved: true, label: { market_id: Number(payload.market_id) } };
+      },
+    });
+    const res = await flusher.flush({ rater: "Alex" });
+    expect(res.stoppedReason).toBe("completed");
+    expect(res.sentMarketIds).toEqual([802, 803]);
+    expect(res.rejectedItems).toHaveLength(1);
+    expect(res.rejectedItems[0].marketId).toBe(801);
+
+    const key801 = res.rejectedItems[0].key;
+    clearPendingSubmissionRejection(key801, storage);
+    removePendingSubmissionByKey(key801, storage);
+    expect(getPendingSubmissionsForRater("Alex", storage)).toHaveLength(0);
+  });
+
+  it("increments own_revision_summary.total_finished alongside completed_by_rater on save", () => {
+    const baseQueue: CuQueueResponse = {
+      split: "sealed",
+      role: "helper",
+      scope: "shared_100",
+      rater: "Helper One",
+      dataset_file_present: true,
+      dataset_file_missing_message: null,
+      sealed_locked: false,
+      practice_status: {
+        required: 10,
+        completed: 10,
+        correct: 9,
+        unlocked_sealed: true,
+        completed_ids: [],
+        practice_card_ids: [],
+      },
+      own_revision_summary: {
+        total_finished: 1,
+        flagged_unsure_count: 0,
+        cards_revised: 0,
+        answers_changed: 0,
+      },
+      total_in_scope: 100,
+      completed_by_rater: 1,
+      remaining: 2,
+      items: [makeQueueItem(901), makeQueueItem(902)],
+    };
+
+    const next = removeMarketFromQueue(baseQueue, 901, { incrementCompletedOnServer: true });
+    expect(next.completed_by_rater).toBe(2);
+    expect(next.own_revision_summary?.total_finished).toBe(2);
+    expect(next.remaining).toBe(1);
   });
 });

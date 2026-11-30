@@ -16,9 +16,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, quote_plus
+from zoneinfo import ZoneInfo
 
 from app.utils.cu_frame import (
     _CURRENCY_SIGNS,
@@ -36,8 +38,9 @@ from app.utils.cu_frame import (
 from app.utils.market_team_sport import market_event_slug
 
 EVENT_DATE_CANNOT_TELL = "cannot_tell"
+EVENT_DATE_UNKNOWN = "date_unknown"
 VALID_SPLITS: tuple[str, ...] = ("practice", "sealed", "dev")
-VALID_ROLES: tuple[str, ...] = ("primary", "second", "tiebreak")
+VALID_ROLES: tuple[str, ...] = ("helper", "primary", "second", "tiebreak")
 VALID_SCOPES: tuple[str, ...] = ("shared_100", "all")
 VALID_STRUCTURES: tuple[str, ...] = ("ladder", "dated_bucket", "neither")
 VALID_SUBJECT_MODES: tuple[str, ...] = ("candidate", "custom", "none_of_these", "not_sure")
@@ -45,76 +48,183 @@ FACT_FIELDS: tuple[str, ...] = ("subjects", "event_date", "geography")
 TASTE_FIELDS: tuple[str, ...] = ("stakes", "breadth")
 CLAIM_SLOTS: tuple[str, ...] = FRAME_SLOTS
 NONE_OF_THESE = "none_of_these"
+PRACTICE_PASS_THRESHOLD = 8
+REVIEW_METADATA_KEY = "_review"
+_ET_ZONE = ZoneInfo("America/New_York")
 
-# Five curated dev-set practice cards shown before the sealed test set opens (#13900 / 472: A).
-# Swapped 2 cards after Fable's first-time look so practice teaches the hard cases directly
-# without repeating items already shown in card examples.
+# Ten curated practice cards teaching every named trap (#13900 / 485: A / 486: B).
+# Pass gate: at least 8 of 10 right opens the sealed Shared 100 set; missed cards come round again.
 PRACTICE_ROUND_CARDS: tuple[dict[str, Any], ...] = (
     {
+        "market_id": 70885527,
+        "trap": "league_game_with_canadian_team",
+        "market_snapshot": {
+            "market_id": 70885527,
+            "title": "Senators vs. Predators",
+            "source": "polymarket",
+            "external_id": "0xff559d07a335e14ed2d2487f34df8ba027c51e2574fbbdc581cbb08f7eceadfb",
+            "category": "game_prop",
+            "llm_sport_category": "hockey",
+            "linked_start": "2026-11-30T18:00:00+00:00",
+            "resolution_date": "2026-11-30T18:00:00+00:00",
+            "rules_text": "",
+            "outcomes": [
+                {"name": "Senators", "probability": 0.455},
+                {"name": "Predators", "probability": 0.545},
+            ],
+            "outcome_names": ["Senators", "Predators"],
+        },
+        "subjects": {"selection_kind": "candidate", "selected": ["Predators", "Senators"]},
+        "accepted_subject_sets": (
+            ("Predators", "Senators"),
+            ("Ottawa Senators", "Nashville Predators"),
+        ),
+        "event_date": {"mode": "date", "value": "2026-11-30"},
+        "geography": "us",
+        "typical_stakes": (2, 3),
+        "typical_breadth": (2, 3),
+        "rule_sentence": (
+            "NHL, NBA, MLB, NFL, and US college games go under US even when a Canadian team plays."
+        ),
+        "explanation": (
+            "Pick both teams (Senators and Predators). The scheduled start is Nov 30, 2026, and an NHL game stays under US even with a Canadian team."
+        ),
+    },
+    {
+        "market_id": 72770923,
+        "trap": "us_company_own_number",
+        "subjects": {"selection_kind": "candidate", "selected": ["Amazon"]},
+        "accepted_subject_sets": (("Amazon",), ("AMZN",), ("Amazon", "AMZN")),
+        "event_date": {"mode": "date", "value": "2026-11-30"},
+        "geography": "us",
+        "typical_stakes": (2, 3),
+        "typical_breadth": (2, 4),
+        "rule_sentence": "A US company's own price or metric goes under US, not Global.",
+        "explanation": (
+            "Pick Amazon, use Nov 30, 2026 from the title, and choose US because this is a single US company's stock close."
+        ),
+    },
+    {
+        "market_id": 52755572,
+        "trap": "worldwide_total_vs_company",
+        "subjects": {"selection_kind": "candidate", "selected": ["Ferrari"]},
+        "accepted_subject_sets": (("Ferrari",),),
+        "event_date": {"mode": "no_single_day", "value": None},
+        "geography": "global",
+        "typical_stakes": (2, 3),
+        "typical_breadth": (2, 3),
+        "rule_sentence": "A worldwide total goes under Global, even when it is about one brand.",
+        "explanation": (
+            "Pick Ferrari, choose No single day because 'in 2026' spans the full year, and choose Global because total car shipments are a worldwide total."
+        ),
+    },
+    {
+        "market_id": 58495125,
+        "trap": "awards_show_date_not_on_card",
+        "subjects": {"selection_kind": "none_of_these", "selected": []},
+        "accepted_subject_sets": (),
+        "event_date": {"mode": "date_unknown", "value": None},
+        "geography": "us",
+        "typical_stakes": (2, 4),
+        "typical_breadth": (3, 5),
+        "rule_sentence": (
+            "Do not look dates up: when an event happens on one real day you do not know from the card or venue link, choose It has a date, I don't know it."
+        ),
+        "explanation": (
+            "Names asks for a named person, team, company, bill, tournament, or country in the title — not a ceremony name or actors listed only in options (None of these). Do not look up the Oscars date (choose It has a date, I don't know it), and put the US show under US."
+        ),
+    },
+    {
+        "market_id": 70136122,
+        "trap": "settlement_date_not_event_day",
+        "subjects": {"selection_kind": "none_of_these", "selected": []},
+        "accepted_subject_sets": (),
+        "event_date": {"mode": "date", "value": "2028-11-07", "allow_date_unknown": True},
+        "geography": "local",
+        "typical_stakes": (1, 2),
+        "typical_breadth": (1, 2),
+        "rule_sentence": (
+            "Pick the real day the event happens (Nov 7, 2028 US Election Day) — never a later venue settlement date — or choose It has a date, I don't know it when not shown on the card."
+        ),
+        "explanation": (
+            "No candidate is named in the title (None of these). Vermont's election day is Nov 7, 2028 (Kalshi settles later on May 7, 2029), and a state House district is Local."
+        ),
+    },
+    {
+        "market_id": 56722496,
+        "trap": "name_missing_from_chips",
+        "subjects": {"selection_kind": "candidate", "selected": ["Cowboys", "Commanders"]},
+        "accepted_subject_sets": (
+            ("Cowboys", "Commanders"),
+            ("Dallas Cowboys", "Washington Commanders"),
+        ),
+        "event_date": {"mode": "no_single_day", "value": None},
+        "geography": "us",
+        "typical_stakes": (2, 3),
+        "typical_breadth": (2, 4),
+        "rule_sentence": (
+            "Keep the right chips and tap Add a name for any named team or person in the title that is missing from the chips."
+        ),
+        "explanation": (
+            "Pick Cowboys from the chips and add Commanders with Add a name. A season series spans multiple games (No single day) in the NFL (US)."
+        ),
+    },
+    {
+        "market_id": 5455924,
+        "trap": "by_deadline",
+        "subjects": {"selection_kind": "candidate", "selected": ["China", "Taiwan"]},
+        "accepted_subject_sets": (("China", "Taiwan"),),
+        "event_date": {"mode": "no_single_day", "value": None},
+        "geography": "global",
+        "typical_stakes": (5, 5),
+        "typical_breadth": (5, 5),
+        "rule_sentence": "A 'by' or 'before' deadline can happen on any day in the window, so choose No single day.",
+        "explanation": (
+            "Include both China and Taiwan, choose No single day because 'by December 31, 2027' is a deadline window, and choose Global because two countries are involved."
+        ),
+    },
+    {
         "market_id": 72559511,
+        "trap": "city_place",
         "subjects": {"selection_kind": "none_of_these", "selected": []},
         "accepted_subject_sets": (),
         "event_date": {"mode": "date", "value": "2026-11-28"},
         "geography": "local",
         "typical_stakes": (1, 2),
         "typical_breadth": (1, 2),
+        "rule_sentence": "A city goes under Where as Local, not in Names.",
         "explanation": (
-            "A city weather forecast has no named person, team, company, bill, or country, so choose None of these "
-            "(a place smaller than a country goes under Where). The day is printed right on the card (Nov 28, 2026) and it covers one city (Local)."
+            "Cities belong in Where (Local), not Names (None of these), and Nov 28, 2026 is printed right in the title."
         ),
     },
     {
-        "market_id": 63119270,
-        "subjects": {"selection_kind": "candidate", "selected": ["San Jose Sharks"]},
-        "accepted_subject_sets": (("San Jose Sharks",),),
-        "event_date": {"mode": "no_single_day", "value": None},
-        "geography": "us",
-        "typical_stakes": (2, 3),
-        "typical_breadth": (2, 3),
-        "explanation": (
-            "Pick the team (San Jose Sharks), not the competition. Qualifying for the 2026-27 playoffs spans the entire NHL regular season rather than one day "
-            "(No single day), and a team in a US national league (NHL) belongs under US (nationwide), not Local."
-        ),
-    },
-    {
-        "market_id": 70136122,
+        "market_id": 68806126,
+        "trap": "title_names_nobody",
         "subjects": {"selection_kind": "none_of_these", "selected": []},
         "accepted_subject_sets": (),
-        "event_date": {"mode": "date", "value": "2028-11-07"},
-        "geography": "local",
-        "typical_stakes": (1, 2),
-        "typical_breadth": (1, 2),
-        "explanation": (
-            "When an election market lists only party choices and no named candidates, choose None of these. "
-            "Vermont's general election is fixed by law for the first Tuesday after the first Monday in November — Nov 7, 2028 "
-            "(Kalshi settles months later on May 7, 2029) — and a state legislative district is Local."
-        ),
-    },
-    {
-        "market_id": 70733228,
-        "subjects": {"selection_kind": "candidate", "selected": ["Israel", "Iran"]},
-        "accepted_subject_sets": (("Israel", "Iran"),),
-        "event_date": {"mode": "no_single_day", "value": None},
+        "event_date": {"mode": "date", "value": "2026-11-30"},
         "geography": "global",
-        "typical_stakes": (4, 5),
-        "typical_breadth": (3, 5),
+        "typical_stakes": (2, 4),
+        "typical_breadth": (3, 4),
+        "rule_sentence": "Look only at the title for Names — if companies or people appear only in the options, choose None of these.",
         "explanation": (
-            "Include both Israel and Iran. Phrases on the card like 'through November 30' describe a multi-day window rather than one day "
-            "(No single day), and a ceasefire between two countries is Global (multiple countries)."
+            "No company is named in the title (None of these), 'end of November 2026' is Nov 30, 2026, and world company rankings are Global."
         ),
     },
     {
-        "market_id": 71609185,
-        "subjects": {"selection_kind": "candidate", "selected": ["Marvell"]},
-        "accepted_subject_sets": (("Marvell",), ("MRVL",), ("Marvell", "MRVL")),
-        "event_date": {"mode": "date", "value": "2026-12-01"},
-        "geography": "us",
+        "market_id": 61373121,
+        "trap": "one_country_league",
+        "subjects": {"selection_kind": "candidate", "selected": ["Boca Juniors"]},
+        "accepted_subject_sets": (("Boca Juniors",),),
+        "event_date": {"mode": "no_single_day", "value": None},
+        "geography": "country:AR",
         "typical_stakes": (2, 3),
         "typical_breadth": (2, 3),
+        "rule_sentence": (
+            "Pick the team (Boca Juniors) only — a country that only says where a league or team is based goes under Where, not Names."
+        ),
         "explanation": (
-            "Pick Marvell (no need to add the ticker). Marvell's Nov 6, 2026 Investor Relations press release announced Q3 FY27 earnings for Dec 1, 2026 — "
-            "here Polymarket's settlement date happens to match the real day, and the rule is to confirm it from a public source rather than assume it. "
-            "A US-listed company's quarterly earnings report belongs under US (nationwide)."
+            "Pick Boca Juniors only — Argentina only says where the league is based, so put it under Where -> One country (Argentina, AR), not Names; choose No single day for the 2026 season."
         ),
     },
 )
@@ -316,10 +426,17 @@ def load_practice_markets(
     *,
     dataset_paths: dict[str, Path] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return the five ordered practice-round cards from the frozen dev file."""
+    """Return the ten ordered practice-round cards (dev file plus embedded snapshots)."""
     dev_markets = load_frozen_split("dev", dataset_paths=dataset_paths)
     by_id = {int(m["market_id"]): m for m in dev_markets}
-    return [by_id[mid] for mid in PRACTICE_CARD_IDS if mid in by_id]
+    out: list[dict[str, Any]] = []
+    for spec in PRACTICE_ROUND_CARDS:
+        mid = int(spec["market_id"])
+        if mid in by_id:
+            out.append(by_id[mid])
+        elif isinstance(spec.get("market_snapshot"), dict):
+            out.append(dict(spec["market_snapshot"]))
+    return out
 
 
 def load_frozen_split(
@@ -753,6 +870,78 @@ def normalize_claim_frame(raw: Any, *, title: str | None = None) -> dict[str, An
     }
 
 
+def extract_review_metadata(claim_frame: Any) -> dict[str, Any]:
+    """Read `_review` metadata stored safely inside `claim_frame` without migrating."""
+    if not isinstance(claim_frame, dict):
+        return {
+            "flagged_unsure": False,
+            "first_submission": None,
+            "revision_count": 0,
+            "changed_fields": [],
+            "revised_at": None,
+        }
+    raw_rev = claim_frame.get(REVIEW_METADATA_KEY)
+    if not isinstance(raw_rev, dict):
+        return {
+            "flagged_unsure": False,
+            "first_submission": None,
+            "revision_count": 0,
+            "changed_fields": [],
+            "revised_at": None,
+        }
+    changed = raw_rev.get("changed_fields")
+    return {
+        "flagged_unsure": bool(raw_rev.get("flagged_unsure")),
+        "first_submission": raw_rev.get("first_submission") if isinstance(raw_rev.get("first_submission"), dict) else None,
+        "revision_count": int(raw_rev.get("revision_count") or 0),
+        "changed_fields": [str(f) for f in changed if isinstance(f, str)] if isinstance(changed, list) else [],
+        "revised_at": str(raw_rev["revised_at"]) if raw_rev.get("revised_at") else None,
+    }
+
+
+def merge_review_into_claim_frame(
+    clean_frame: dict[str, Any] | None,
+    review_meta: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Attach `_review` revision/flag metadata to `claim_frame` without leaking into CLAIM_SLOTS."""
+    base = dict(clean_frame) if isinstance(clean_frame, dict) else {}
+    if not isinstance(review_meta, dict):
+        return base or None
+    base[REVIEW_METADATA_KEY] = review_meta
+    return base
+
+
+def _snapshot_answers(row: dict[str, Any], *, saved_at: str | None = None) -> dict[str, Any]:
+    return {
+        "subjects_answer": row.get("subjects_answer"),
+        "event_date_answer": row.get("event_date_answer"),
+        "no_single_day": bool(row.get("no_single_day")),
+        "geography_answer": row.get("geography_answer"),
+        "stakes": row.get("stakes"),
+        "breadth": row.get("breadth"),
+        "evidence_note": row.get("evidence_note"),
+        "flagged_unsure": bool(row.get("flagged_unsure")),
+        "saved_at": saved_at,
+    }
+
+
+def compute_changed_fields(
+    first_sub: dict[str, Any],
+    current_sub: dict[str, Any],
+    *,
+    market_title: str | None = None,
+) -> list[str]:
+    """Return field names whose answer changed between the first save and a revision."""
+    changed: list[str] = []
+    for field in FACT_FIELDS:
+        if not _fact_fields_agree(first_sub, current_sub, field, market_title=market_title):
+            changed.append(field)
+    for field in TASTE_FIELDS:
+        if first_sub.get(field) != current_sub.get(field):
+            changed.append(field)
+    return changed
+
+
 def validate_label_submission(
     payload: dict[str, Any],
     *,
@@ -780,17 +969,20 @@ def validate_label_submission(
     no_single_day = bool(payload.get("no_single_day", False))
     event_date_raw = payload.get("event_date_answer")
     event_date_token = str(event_date_raw).strip() if event_date_raw is not None else ""
-    if no_single_day and event_date_token.lower() == EVENT_DATE_CANNOT_TELL:
-        raise ValueError("Cannot choose both 'No single day' and 'Cannot tell'")
+    event_date_low = event_date_token.lower()
+    if no_single_day and event_date_low in {EVENT_DATE_CANNOT_TELL, EVENT_DATE_UNKNOWN}:
+        raise ValueError("Cannot choose both 'No single day' and a special event_date mode")
 
     event_date: str | None
     if no_single_day:
         event_date = None
-    elif event_date_token.lower() == EVENT_DATE_CANNOT_TELL:
+    elif event_date_low == EVENT_DATE_CANNOT_TELL:
         event_date = EVENT_DATE_CANNOT_TELL
+    elif event_date_low == EVENT_DATE_UNKNOWN:
+        event_date = EVENT_DATE_UNKNOWN
     elif not event_date_token:
         raise ValueError(
-            "event_date_answer is required (calendar day, 'No single day', or 'Cannot tell')"
+            "event_date_answer is required (calendar day, 'No single day', 'Cannot tell', or 'date_unknown')"
         )
     else:
         event_date = event_date_token
@@ -816,6 +1008,7 @@ def validate_label_submission(
     if evidence_note == "":
         evidence_note = None
 
+    flagged_unsure = bool(payload.get("flagged_unsure", False))
     stakes = payload.get("stakes")
     breadth = payload.get("breadth")
 
@@ -826,11 +1019,11 @@ def validate_label_submission(
         if not evidence_note:
             raise ValueError("evidence_note explaining written evidence is required for tiebreak")
         if existing_market_rows is not None:
-            pair = _extract_distinct_rater_pair(existing_market_rows)
+            pair = _extract_distinct_rater_pair(existing_market_rows, split=split)
             if pair is None:
-                raise ValueError("Tiebreak requires both primary and second raters to finish first")
+                raise ValueError("Tiebreak requires both helpers to finish first")
             if not fact_disagreements(pair[0], pair[1], market_title=market_title):
-                raise ValueError("Tiebreak only applies when primary and second disagree on a fact field")
+                raise ValueError("Tiebreak only applies when both helpers disagree on a fact field")
     else:
         for name, val in (("stakes", stakes), ("breadth", breadth)):
             if not isinstance(val, int) or isinstance(val, bool) or val < 1 or val > 5:
@@ -850,6 +1043,7 @@ def validate_label_submission(
         "stakes": None if role == "tiebreak" else int(stakes),
         "breadth": None if role == "tiebreak" else int(breadth),
         "evidence_note": evidence_note,
+        "flagged_unsure": flagged_unsure,
     }
 
 
@@ -904,8 +1098,11 @@ def _canonical_fact_value(
         if row.get("no_single_day"):
             return ("no_single_day", None)
         val = row.get("event_date_answer")
-        if str(val or "").strip().lower() == EVENT_DATE_CANNOT_TELL:
+        low = str(val or "").strip().lower()
+        if low == EVENT_DATE_CANNOT_TELL:
             return (EVENT_DATE_CANNOT_TELL, None)
+        if low == EVENT_DATE_UNKNOWN:
+            return (EVENT_DATE_UNKNOWN, None)
         return ("date", str(val).strip() if val else None)
     if field == "geography":
         val = row.get("geography_answer")
@@ -975,8 +1172,58 @@ def fact_disagreements(
     ]
 
 
-def _extract_distinct_rater_pair(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Pick the (primary, second) pair for one market when two distinct raters finished."""
+def _sorted_distinct_helpers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return distinct `helper` submissions ordered deterministically by normalized rater name."""
+    helpers = [r for r in rows if str(r.get("role") or "").strip().lower() == "helper"]
+    by_rater: dict[str, dict[str, Any]] = {}
+    for r in sorted(
+        helpers,
+        key=lambda row: (
+            " ".join(str(row.get("rater") or "").split()).strip().lower(),
+            str(row.get("rater") or ""),
+            str(row.get("updated_at") or ""),
+            str(row.get("id") or ""),
+        ),
+    ):
+        key = " ".join(str(r.get("rater") or "").split()).strip().lower()
+        if key and key not in by_rater:
+            by_rater[key] = r
+    return [by_rater[k] for k in sorted(by_rater.keys())]
+
+
+def _extract_helper_pair(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Pick two distinct `helper` submissions deterministically (Ruling 486: B)."""
+    helpers = _sorted_distinct_helpers(rows)
+    if len(helpers) >= 2:
+        return (helpers[0], helpers[1])
+    return None
+
+
+def _is_helper_protocol(rows: list[dict[str, Any]], *, split: str | None = None) -> bool:
+    """True on `sealed` (Ruling 486: B) or whenever `role == 'helper'` is used.
+
+    On the sealed set, owner `primary` rows never supply fact answers, whether or not
+    any helper has saved a card yet.
+    """
+    if split == "sealed":
+        return True
+    return any(str(r.get("role") or "").strip().lower() == "helper" for r in rows)
+
+
+def _extract_distinct_rater_pair(
+    rows: list[dict[str, Any]],
+    *,
+    split: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Pick the blind two-rater fact pair for one market.
+
+    Under Ruling 486: B, whenever `role == 'helper'` rows exist, only two distinct
+    helpers form the pair; the owner's `primary` pass never pairs into fact agreement.
+    Without helpers (legacy dev/unit fixtures), pair `primary` and `second`.
+    """
+    if _is_helper_protocol(rows, split=split):
+        return _extract_helper_pair(rows)
+
     primary = [r for r in rows if r.get("role") == "primary"]
     second = [r for r in rows if r.get("role") == "second"]
     if primary and second:
@@ -1005,7 +1252,13 @@ def _strip_taste(row: dict[str, Any]) -> dict[str, Any]:
         "no_single_day": bool(row.get("no_single_day")),
         "geography_answer": row.get("geography_answer"),
         "structure_answer": row.get("structure_answer"),
-        "claim_frame": row.get("claim_frame"),
+        "claim_frame": {
+            k: v
+            for k, v in (row.get("claim_frame") or {}).items()
+            if k != REVIEW_METADATA_KEY
+        }
+        if isinstance(row.get("claim_frame"), dict)
+        else row.get("claim_frame"),
         "evidence_note": row.get("evidence_note"),
     }
 
@@ -1015,14 +1268,16 @@ def visible_labels_for_rater(
     *,
     role: str,
     rater: str,
+    split: str | None = None,
 ) -> dict[str, Any]:
     """Enforce blind visibility on queue items.
 
-    - Primary / second labelers only ever see their OWN submission (if any) plus a
-      boolean indicating whether both raters have finished this market. Another rater's
-      answers are NEVER returned while labeling.
-    - Tiebreak raters see both primary and second FACT answers (never stakes/breadth)
-      only when two distinct raters finished AND disagree on >= 1 fact field.
+    - Helper, primary, and second labelers only ever see their OWN submission
+      (if any) plus whether both fact labelers finished this market.
+    - Tiebreak raters see both helpers' fact answers (never stakes/breadth) ONLY
+      when both helpers finished AND disagree on >= 1 fact field. When an earlier
+      owner (`primary`) pass exists alongside helpers (or on `sealed`), it is
+      shown ONLY here as `third_opinion` (facts only, Ruling 486: B).
     """
     norm_rater = " ".join(rater.split()).strip().lower()
     if role not in VALID_ROLES:
@@ -1032,16 +1287,18 @@ def visible_labels_for_rater(
             (
                 r
                 for r in market_rows
-                if str(r.get("rater") or "").strip().lower() == norm_rater and r.get("role") == role
+                if " ".join(str(r.get("rater") or "").split()).strip().lower() == norm_rater
+                and r.get("role") == role
             ),
             None,
         )
-    pair = _extract_distinct_rater_pair(market_rows)
-    if role in {"primary", "second"}:
+    pair = _extract_distinct_rater_pair(market_rows, split=split)
+    if role in {"helper", "primary", "second"}:
         return {
             "own_label": own_row,
             "pair_complete": pair is not None,
             "peer_labels": [],
+            "third_opinion": None,
             "disagreeing_fact_fields": [],
         }
 
@@ -1050,6 +1307,7 @@ def visible_labels_for_rater(
             "own_label": own_row,
             "pair_complete": False,
             "peer_labels": [],
+            "third_opinion": None,
             "disagreeing_fact_fields": [],
         }
 
@@ -1059,13 +1317,22 @@ def visible_labels_for_rater(
             "own_label": own_row,
             "pair_complete": True,
             "peer_labels": [],
+            "third_opinion": None,
             "disagreeing_fact_fields": [],
         }
+
+    owner_primary = next((r for r in market_rows if r.get("role") == "primary"), None)
+    third_opinion = (
+        _strip_taste(owner_primary)
+        if owner_primary is not None and _is_helper_protocol(market_rows, split=split)
+        else None
+    )
 
     return {
         "own_label": own_row,
         "pair_complete": True,
         "peer_labels": [_strip_taste(pair[0]), _strip_taste(pair[1])],
+        "third_opinion": third_opinion,
         "disagreeing_fact_fields": diffs,
     }
 
@@ -1076,8 +1343,11 @@ def _summarize_field_for_example(row: dict[str, Any], field: str, *, market_titl
     if field == "event_date":
         if row.get("no_single_day"):
             return "no_single_day"
-        if str(row.get("event_date_answer") or "").strip().lower() == EVENT_DATE_CANNOT_TELL:
+        low = str(row.get("event_date_answer") or "").strip().lower()
+        if low == EVENT_DATE_CANNOT_TELL:
             return EVENT_DATE_CANNOT_TELL
+        if low == EVENT_DATE_UNKNOWN:
+            return EVENT_DATE_UNKNOWN
         return row.get("event_date_answer")
     if field == "geography":
         return row.get("geography_answer")
@@ -1088,17 +1358,73 @@ def _summarize_field_for_example(row: dict[str, Any], field: str, *, market_titl
     return row.get(field)
 
 
+def _compute_revision_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    cards_revised = 0
+    answers_changed = 0
+    flagged_unsure_count = 0
+    by_field: dict[str, int] = {f: 0 for f in (*FACT_FIELDS, *TASTE_FIELDS)}
+    by_rater_map: dict[str, dict[str, Any]] = {}
+
+    for row in rows:
+        rev = extract_review_metadata(row.get("claim_frame"))
+        flagged = bool(row.get("flagged_unsure")) or rev["flagged_unsure"]
+        changed_fields = list(row.get("changed_fields") or rev["changed_fields"] or [])
+        revision_count = int(row.get("revision_count") or rev["revision_count"] or 0)
+        rater = str(row.get("rater") or "")
+        role = str(row.get("role") or "")
+        rater_key = f"{role}:{' '.join(rater.split()).strip().lower()}"
+        bucket = by_rater_map.setdefault(
+            rater_key,
+            {
+                "rater": rater,
+                "role": role,
+                "total_cards": 0,
+                "cards_revised": 0,
+                "answers_changed": 0,
+                "flagged_unsure_count": 0,
+            },
+        )
+        bucket["total_cards"] += 1
+        if flagged:
+            flagged_unsure_count += 1
+            bucket["flagged_unsure_count"] += 1
+        if revision_count > 0 or changed_fields:
+            cards_revised += 1
+            bucket["cards_revised"] += 1
+            delta = len(changed_fields)
+            answers_changed += delta
+            bucket["answers_changed"] += delta
+            for f in changed_fields:
+                if f in by_field:
+                    by_field[f] += 1
+
+    return {
+        "cards_revised": cards_revised,
+        "answers_changed": answers_changed,
+        "flagged_unsure_count": flagged_unsure_count,
+        "by_field": {k: v for k, v in by_field.items() if v > 0},
+        "by_rater": sorted(by_rater_map.values(), key=lambda item: (item["role"], item["rater"].lower())),
+    }
+
+
 def compute_cu_fact_agreement(
     rows: list[dict[str, Any]],
     *,
     split: str,
     markets_by_id: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Compute per-field dual-rater agreement: exact/normalized on facts, within-1 on taste."""
+    """Compute per-field dual-rater agreement.
+
+    Under Ruling 486: B (whenever `role == 'helper'` exists, or on `sealed` when only
+    `primary` + `helper` exist), fact agreement is strictly between two `helper`
+    raters while the owner's `primary` pass stands as the taste key and helpers'
+    taste answers are reported beside the owner's in `taste_comparison`.
+    """
+    split_rows = [row for row in rows if row.get("dataset_split") == split]
+    helper_mode = _is_helper_protocol(split_rows, split=split)
+
     by_market: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        if row.get("dataset_split") != split:
-            continue
+    for row in split_rows:
         by_market.setdefault(int(row["market_id"]), []).append(row)
 
     paired_markets = 0
@@ -1112,14 +1438,75 @@ def compute_cu_fact_agreement(
         f: [] for f in (*FACT_FIELDS, *TASTE_FIELDS)
     }
 
+    owner_taste_rows = 0
+    taste_comp_counts: dict[str, dict[str, int]] = {
+        f: {"owner_total": 0, "helper_pairs": 0, "within_1_of_owner": 0}
+        for f in TASTE_FIELDS
+    }
+    taste_samples: list[dict[str, Any]] = []
+    extra_helper_markets: list[dict[str, Any]] = []
+    event_date_disagreement_count = 0
+    event_date_unknown_disagreement_count = 0
+
     for market_id, mrows in sorted(by_market.items()):
-        pair = _extract_distinct_rater_pair(mrows)
+        meta = (markets_by_id or {}).get(market_id) or {}
+        title = meta.get("title") or meta.get("name")
+        owner_row = next((r for r in mrows if r.get("role") == "primary"), None)
+        helpers = _sorted_distinct_helpers(mrows)
+        if len(helpers) > 2:
+            extra_helper_markets.append(
+                {
+                    "market_id": market_id,
+                    "title": title,
+                    "helper_names": [r.get("rater") for r in helpers],
+                    "paired_helpers": [helpers[0].get("rater"), helpers[1].get("rater")],
+                    "extra_helpers": [r.get("rater") for r in helpers[2:]],
+                }
+            )
+
+        if owner_row is not None:
+            has_owner_taste = any(isinstance(owner_row.get(f), int) for f in TASTE_FIELDS)
+            if has_owner_taste:
+                owner_taste_rows += 1
+            for tf in TASTE_FIELDS:
+                if isinstance(owner_row.get(tf), int):
+                    taste_comp_counts[tf]["owner_total"] += 1
+
+        if helper_mode and owner_row is not None and helpers:
+            for h in helpers:
+                for tf in TASTE_FIELDS:
+                    ov = owner_row.get(tf)
+                    hv = h.get(tf)
+                    if isinstance(ov, int) and isinstance(hv, int):
+                        taste_comp_counts[tf]["helper_pairs"] += 1
+                        if abs(ov - hv) <= 1:
+                            taste_comp_counts[tf]["within_1_of_owner"] += 1
+            if len(taste_samples) < 25:
+                taste_samples.append(
+                    {
+                        "market_id": market_id,
+                        "title": title,
+                        "owner": {
+                            "rater": owner_row.get("rater"),
+                            "stakes": owner_row.get("stakes"),
+                            "breadth": owner_row.get("breadth"),
+                        },
+                        "helpers": [
+                            {
+                                "rater": h.get("rater"),
+                                "stakes": h.get("stakes"),
+                                "breadth": h.get("breadth"),
+                            }
+                            for h in helpers
+                        ],
+                    }
+                )
+
+        pair = _extract_distinct_rater_pair(mrows, split=split)
         if pair is None:
             continue
         paired_markets += 1
         a, b = pair
-        meta = (markets_by_id or {}).get(market_id) or {}
-        title = meta.get("title") or meta.get("name")
         has_fact_diff = False
         for field in FACT_FIELDS:
             counts[field]["total"] += 1
@@ -1127,6 +1514,18 @@ def compute_cu_fact_agreement(
                 counts[field]["agreed"] += 1
             else:
                 has_fact_diff = True
+                if field == "event_date":
+                    event_date_disagreement_count += 1
+                    a_du = (
+                        not a.get("no_single_day")
+                        and str(a.get("event_date_answer") or "").strip().lower() == EVENT_DATE_UNKNOWN
+                    )
+                    b_du = (
+                        not b.get("no_single_day")
+                        and str(b.get("event_date_answer") or "").strip().lower() == EVENT_DATE_UNKNOWN
+                    )
+                    if a_du != b_du:
+                        event_date_unknown_disagreement_count += 1
                 if len(disagreement_examples[field]) < 5:
                     disagreement_examples[field].append(
                         {
@@ -1165,7 +1564,9 @@ def compute_cu_fact_agreement(
         c = counts[field]
         total = c["total"]
         rate = round(c["agreed"] / total, 4) if total else None
-        below_80 = rate is not None and rate < 0.80
+        # Under 486: B, owner's taste answers stand as the key regardless of helper taste spread.
+        is_owner_taste = helper_mode and field in TASTE_FIELDS and owner_taste_rows > 0
+        below_80 = (not is_owner_taste) and (rate is not None and rate < 0.80)
         if below_80:
             below_80_fields.append(field)
         field_summary.append(
@@ -1177,17 +1578,44 @@ def compute_cu_fact_agreement(
                 "agreement_rate": rate,
                 "below_80_pct": below_80,
                 "tiebreak_allowed": field not in TASTE_FIELDS,
+                "taste_key_source": "owner" if is_owner_taste else "raters",
             }
         )
 
+    taste_comparison = {
+        "mode": "two_helpers_facts_owner_taste" if helper_mode else "legacy_dual_rater",
+        "owner_taste_cards": owner_taste_rows,
+        "fields": [
+            {
+                "field": tf,
+                "owner_answered": taste_comp_counts[tf]["owner_total"],
+                "helper_comparisons": taste_comp_counts[tf]["helper_pairs"],
+                "within_1_of_owner": taste_comp_counts[tf]["within_1_of_owner"],
+                "within_1_rate": (
+                    round(taste_comp_counts[tf]["within_1_of_owner"] / taste_comp_counts[tf]["helper_pairs"], 4)
+                    if taste_comp_counts[tf]["helper_pairs"]
+                    else None
+                ),
+            }
+            for tf in TASTE_FIELDS
+        ],
+        "samples": taste_samples,
+    }
+
     return {
         "split": split,
+        "protocol_mode": "two_helpers_facts_owner_taste" if helper_mode else "legacy_dual_rater",
         "paired_markets": paired_markets,
         "needs_tiebreak": needs_tiebreak,
         "resolved_tiebreaks": resolved_tiebreaks,
         "below_80_fields": below_80_fields,
         "disagreement_examples": {k: v for k, v in disagreement_examples.items() if v},
         "fields": field_summary,
+        "taste_comparison": taste_comparison,
+        "revision_summary": _compute_revision_summary(split_rows),
+        "extra_helper_markets": extra_helper_markets,
+        "event_date_disagreements_total": event_date_disagreement_count,
+        "event_date_unknown_disagreements": event_date_unknown_disagreement_count,
     }
 
 
@@ -1228,13 +1656,18 @@ def _row_to_scorecard_answers(
     }
     raw_event_date = row.get("event_date_answer")
     event_date_token = str(raw_event_date).strip() if raw_event_date is not None else ""
+    event_date_low = event_date_token.lower()
     if row.get("no_single_day"):
         answers["event_date"] = None
-    elif event_date_token.lower() == EVENT_DATE_CANNOT_TELL:
+    elif event_date_low == EVENT_DATE_CANNOT_TELL:
         # Store "cannot_tell" explicitly in the key so a writer that invents a
         # specific calendar day is scored wrong (rather than omitted), while still
         # tracking the separate cannot_tell_event_date_count summary counter.
         answers["event_date"] = EVENT_DATE_CANNOT_TELL
+    elif event_date_low == EVENT_DATE_UNKNOWN:
+        # Ruling 485: A — "It has a date, I don't know it": omit from the day score,
+        # the same way "Not sure" is left out of the names score.
+        pass
     elif event_date_token:
         answers["event_date"] = event_date_token
 
@@ -1299,28 +1732,43 @@ def build_answer_key_bundle(
         for f in withheld_fields
     }
 
+    split_rows = [r for r in rows if r.get("dataset_split") == split]
+    helper_mode = _is_helper_protocol(split_rows, split=split)
+
     by_market: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        if row.get("dataset_split") != split:
-            continue
+    for row in split_rows:
         by_market.setdefault(int(row["market_id"]), []).append(row)
 
     exported: list[dict[str, Any]] = []
     unlisted_measure_count = 0
     cannot_tell_event_date_count = 0
+    date_unknown_event_date_count = 0
     none_of_these_subjects_count = 0
     for mid, mrows in sorted(by_market.items()):
         tiebreak = next((r for r in mrows if r.get("role") == "tiebreak"), None)
-        pair = _extract_distinct_rater_pair(mrows)
-        single = next((r for r in mrows if r.get("role") == "primary"), None) or mrows[0]
-        source_row = tiebreak or (pair[0] if pair else single)
+        pair = _extract_distinct_rater_pair(mrows, split=split)
+        owner_row = next((r for r in mrows if r.get("role") == "primary"), None)
+        helpers = [r for r in mrows if r.get("role") == "helper"]
+
+        if helper_mode:
+            # Ruling 486: B — fact key comes ONLY from two helpers + tiebreak, never owner's primary pass.
+            if pair is None and tiebreak is None:
+                continue
+            source_row = tiebreak or pair[0]
+            taste_pair = None if owner_row is not None else pair
+            taste_single = owner_row
+        else:
+            single = owner_row or mrows[0]
+            source_row = tiebreak or (pair[0] if pair else single)
+            taste_pair = pair
+            taste_single = single if pair is None and tiebreak is None else None
 
         meta = markets_by_id.get(mid) or {}
         title = meta.get("title") or meta.get("name")
         answers, unlisted_measure = _row_to_scorecard_answers(
             source_row,
-            taste_pair=pair,
-            taste_single=single if pair is None and tiebreak is None else None,
+            taste_pair=taste_pair,
+            taste_single=taste_single,
             withheld_fields=withheld_set,
             market_title=title,
         )
@@ -1334,12 +1782,19 @@ def build_answer_key_bundle(
 
         if unlisted_measure and "claim_frame" not in unresolved:
             unlisted_measure_count += 1
+        src_date_low = str(source_row.get("event_date_answer") or "").strip().lower()
         if (
             not source_row.get("no_single_day")
-            and str(source_row.get("event_date_answer") or "").strip().lower() == EVENT_DATE_CANNOT_TELL
+            and src_date_low == EVENT_DATE_CANNOT_TELL
             and "event_date" not in unresolved
         ):
             cannot_tell_event_date_count += 1
+        if (
+            not source_row.get("no_single_day")
+            and src_date_low == EVENT_DATE_UNKNOWN
+            and "event_date" not in unresolved
+        ):
+            date_unknown_event_date_count += 1
         subj_mode = str((source_row.get("subjects_answer") or {}).get("selection_kind") or "").strip().lower()
         is_none_of_these_subjects = (
             subj_mode == "none_of_these"
@@ -1361,6 +1816,12 @@ def build_answer_key_bundle(
                 "unresolved_fact_fields": unresolved,
                 "unlisted_measure": bool(unlisted_measure and "claim_frame" not in unresolved),
                 "none_of_these_subjects": is_none_of_these_subjects,
+                "helper_taste_ratings": [
+                    {"rater": h.get("rater"), "stakes": h.get("stakes"), "breadth": h.get("breadth")}
+                    for h in helpers
+                ]
+                if helpers
+                else [],
                 "market_meta": {
                     "market_id": mid,
                     "title": title,
@@ -1388,6 +1849,7 @@ def build_answer_key_bundle(
         "withheld_examples": withheld_examples,
         "unlisted_measure_count": unlisted_measure_count,
         "cannot_tell_event_date_count": cannot_tell_event_date_count,
+        "date_unknown_event_date_count": date_unknown_event_date_count,
         "none_of_these_subjects_count": none_of_these_subjects_count,
     }
 
@@ -1484,6 +1946,16 @@ def _normalize_date_score_token(value: str | None) -> str:
     if value is None:
         return ""
     text = str(value).strip()
+    if len(text) == 10 and _DATE_RE.match(text):
+        return text
+    if ("T" in text or " " in text) and len(text) > 10:
+        iso_candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        try:
+            dt: datetime | None = datetime.fromisoformat(iso_candidate)
+        except ValueError:
+            dt = None
+        if dt is not None and dt.tzinfo is not None:
+            return dt.astimezone(_ET_ZONE).date().isoformat()
     if len(text) >= 10 and _DATE_RE.match(text[:10]):
         return text[:10]
     return text
@@ -1532,11 +2004,126 @@ def _format_subjects_label(subjects_answer: dict[str, Any] | None) -> str:
     return ", ".join(selected) if selected else "Blank"
 
 
+_MONTH_LOOKUP: dict[str, int] = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_TEXT_MONTH_DAY_RE = re.compile(
+    r"\b("
+    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+    r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(20\d{2}))?\b",
+    re.IGNORECASE,
+)
+_TEXT_ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
+_TEXT_SLASH_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(20\d{2})\b")
+
+
+def _iso_dt_to_et_date(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if len(text) == 10 and _DATE_RE.match(text):
+        return text
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_ET_ZONE).date().isoformat()
+
+
+def _extract_dates_from_text(text: str, *, default_year: int) -> list[str]:
+    if not text:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _push(yr: int, mo: int, dy: int) -> None:
+        try:
+            iso = datetime(yr, mo, dy).date().isoformat()
+        except ValueError:
+            return
+        if iso not in seen:
+            seen.add(iso)
+            found.append(iso)
+
+    for m in _TEXT_ISO_DATE_RE.finditer(text):
+        _push(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    for m in _TEXT_SLASH_DATE_RE.finditer(text):
+        _push(int(m.group(3)), int(m.group(1)), int(m.group(2)))
+    for m in _TEXT_MONTH_DAY_RE.finditer(text):
+        mo = _MONTH_LOOKUP.get(m.group(1).lower().rstrip("."))
+        dy = int(m.group(2))
+        yr = int(m.group(3)) if m.group(3) else default_year
+        if mo:
+            _push(yr, mo, dy)
+    return found
+
+
+def extract_date_candidates(
+    market: dict[str, Any],
+    db_meta_row: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Extract unique candidate calendar days with plain-English source labels (485: A)."""
+    title = str(market.get("title") or market.get("name") or "")
+    rules_text = str(market.get("rules_text") or (db_meta_row or {}).get("description") or "")
+    linked_start_day = _iso_dt_to_et_date(market.get("linked_start") or (db_meta_row or {}).get("commence_time"))
+    payout_day = _iso_dt_to_et_date(market.get("resolution_date"))
+    anchor = linked_start_day or payout_day
+    default_year = int(anchor[:4]) if anchor else 2026
+
+    candidates: list[dict[str, str]] = []
+    by_date: dict[str, dict[str, str]] = {}
+
+    def _add(date_iso: str | None, source_label: str) -> None:
+        if not date_iso or not _DATE_RE.match(date_iso):
+            return
+        if date_iso in by_date:
+            if source_label not in by_date[date_iso]["source"]:
+                by_date[date_iso]["source"] = f"{by_date[date_iso]['source']} · {source_label}"
+            return
+        entry = {
+            "date": date_iso,
+            "label": _format_plain_calendar_date(date_iso),
+            "source": source_label,
+        }
+        by_date[date_iso] = entry
+        candidates.append(entry)
+
+    for d in _extract_dates_from_text(title, default_year=default_year):
+        _add(d, "From the title")
+    if linked_start_day:
+        _add(linked_start_day, "From scheduled start")
+    for d in _extract_dates_from_text(rules_text, default_year=default_year):
+        _add(d, "From the venue's rules")
+    if payout_day:
+        raw_source = str((db_meta_row or {}).get("source") or market.get("source") or "").strip().lower()
+        venue_name = "Kalshi" if raw_source == "kalshi" else ("Polymarket" if raw_source == "polymarket" else "Venue")
+        _add(payout_day, f"{venue_name} payout date")
+
+    return candidates
+
+
 def _format_event_date_label(event_date_answer: str | None, no_single_day: bool) -> str:
     if no_single_day:
         return "No single day"
-    if str(event_date_answer or "").strip().lower() == EVENT_DATE_CANNOT_TELL:
+    low = str(event_date_answer or "").strip().lower()
+    if low == EVENT_DATE_CANNOT_TELL:
         return "Cannot tell"
+    if low == EVENT_DATE_UNKNOWN:
+        return "It has a date, I don't know it"
     if not event_date_answer:
         return "Blank"
     return _format_plain_calendar_date(str(event_date_answer))
@@ -1564,22 +2151,53 @@ def compute_practice_status(
     practice_rows: list[dict[str, Any]],
     rater: str,
 ) -> dict[str, Any]:
-    """Compute mandatory 5-card practice completion status for one typed rater."""
+    """Compute mandatory 10-card practice completion and 8/10 pass status for one rater."""
     norm_rater = " ".join(rater.split()).strip().lower()
-    completed_ids = {
-        int(row["market_id"])
-        for row in practice_rows
-        if row.get("dataset_split") == "practice"
-        and " ".join(str(row.get("rater") or "").split()).strip().lower() == norm_rater
-        and int(row["market_id"]) in PRACTICE_CARD_BY_ID
-    }
-    ordered_completed = [mid for mid in PRACTICE_CARD_IDS if mid in completed_ids]
+    rows_by_mid: dict[int, dict[str, Any]] = {}
+    for row in practice_rows:
+        if row.get("dataset_split") != "practice":
+            continue
+        if " ".join(str(row.get("rater") or "").split()).strip().lower() != norm_rater:
+            continue
+        mid = int(row["market_id"])
+        if mid not in PRACTICE_CARD_BY_ID:
+            continue
+        rows_by_mid[mid] = row
+
+    ordered_completed: list[int] = []
+    correct_ids: list[int] = []
+    missed_ids: list[int] = []
+    unattempted_ids: list[int] = []
+
+    for mid in PRACTICE_CARD_IDS:
+        row = rows_by_mid.get(mid)
+        if row is None:
+            unattempted_ids.append(mid)
+            continue
+        ordered_completed.append(mid)
+        fb = evaluate_practice_submission(mid, row)
+        if fb and fb["all_facts_matched"]:
+            correct_ids.append(mid)
+        else:
+            missed_ids.append(mid)
+
     required = len(PRACTICE_CARD_IDS)
+    pass_threshold = PRACTICE_PASS_THRESHOLD
+    correct_count = len(correct_ids)
+    unlocked = correct_count >= pass_threshold
+    needs_retry = (len(ordered_completed) >= required) and (not unlocked) and bool(missed_ids)
+
     return {
         "required": required,
+        "pass_threshold": pass_threshold,
         "completed": len(ordered_completed),
-        "unlocked_sealed": len(ordered_completed) >= required,
+        "correct": correct_count,
+        "unlocked_sealed": unlocked,
+        "needs_retry": needs_retry,
         "completed_ids": ordered_completed,
+        "correct_ids": correct_ids,
+        "missed_ids": missed_ids,
+        "unattempted_ids": unattempted_ids,
         "practice_card_ids": list(PRACTICE_CARD_IDS),
     }
 
@@ -1588,7 +2206,7 @@ def evaluate_practice_submission(
     market_id: int,
     submission: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Grade one practice-round card and return immediate right-answer feedback."""
+    """Grade one practice-round card and return immediate 1-sentence rule feedback."""
     spec = PRACTICE_CARD_BY_ID.get(int(market_id))
     if spec is None:
         return None
@@ -1619,21 +2237,36 @@ def evaluate_practice_submission(
         )
 
     gold_date = spec["event_date"]
+    gold_mode = gold_date["mode"]
     gold_date_row = {
-        "no_single_day": gold_date["mode"] == "no_single_day",
+        "no_single_day": gold_mode == "no_single_day",
         "event_date_answer": (
             EVENT_DATE_CANNOT_TELL
-            if gold_date["mode"] == "cannot_tell"
-            else gold_date.get("value")
+            if gold_mode == "cannot_tell"
+            else (EVENT_DATE_UNKNOWN if gold_mode == "date_unknown" else gold_date.get("value"))
         ),
     }
-    date_ok = _fact_fields_agree(gold_date_row, submission, "event_date")
+    used_honest_date_unknown = (
+        gold_mode == "date"
+        and bool(gold_date.get("allow_date_unknown"))
+        and not submission.get("no_single_day")
+        and str(submission.get("event_date_answer") or "").strip().lower() == EVENT_DATE_UNKNOWN
+    )
+    date_ok = True if used_honest_date_unknown else _fact_fields_agree(gold_date_row, submission, "event_date")
 
     geo_ok = _fact_fields_agree(
         {"geography_answer": spec["geography"]},
         submission,
         "geography",
     )
+
+    right_date_label = _format_event_date_label(
+        gold_date_row["event_date_answer"],
+        gold_date_row["no_single_day"],
+    )
+    if used_honest_date_unknown and gold_date.get("value"):
+        plain_day = _format_plain_calendar_date(str(gold_date["value"]))
+        right_date_label = f"Right. If you are sure of it, the day is {plain_day}"
 
     fields = [
         {
@@ -1651,10 +2284,7 @@ def evaluate_practice_submission(
                 submission.get("event_date_answer"),
                 bool(submission.get("no_single_day")),
             ),
-            "right_answer": _format_event_date_label(
-                gold_date_row["event_date_answer"],
-                gold_date_row["no_single_day"],
-            ),
+            "right_answer": right_date_label,
         },
         {
             "field": "geography",
@@ -1671,5 +2301,6 @@ def evaluate_practice_submission(
         "fields": fields,
         "typical_stakes": list(spec["typical_stakes"]),
         "typical_breadth": list(spec["typical_breadth"]),
+        "rule_sentence": spec.get("rule_sentence") or spec["explanation"],
         "explanation": spec["explanation"],
     }
