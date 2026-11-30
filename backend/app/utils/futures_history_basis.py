@@ -374,3 +374,77 @@ def devigged_consensus_by_time(
             series[captured_at] = point
 
     return series
+
+
+def single_outcome_consensus_by_time(
+    raw_by_time: Mapping[datetime, Mapping[str, Mapping[int, float]]],
+    outcome_id: int,
+    *,
+    mutually_exclusive: bool = True,
+    do_not_carry: frozenset | set = frozenset(),
+    carry_until: Mapping[int, datetime] | None = None,
+) -> dict[datetime, dict[int, float]]:
+    """Aggregate one outcome's historical bookmaker quotes without scanning siblings (#14002).
+
+    Used when ``GET /api/futures/{market_id}/history?outcome_id=...`` slices a single
+    contender out of a multi-outcome market (>2 legs). Runs ``carry_forward_quotes`` on
+    only that outcome's quotes and averages valid bookmakers with ``aggregate_probabilities``
+    without dividing one outcome by itself or running full-field display normalization.
+    """
+    import math
+
+    from app.routes.playoffs import (
+        _ALREADY_PROBABILITY_SOURCES,
+        _DEVIGGED_AT_INGEST_SOURCES,
+    )
+    from app.utils.odds_math import aggregate_probabilities
+
+    if not raw_by_time:
+        return {}
+
+    unknown_sources = {
+        bookmaker
+        for books in raw_by_time.values()
+        for bookmaker in books
+        if bookmaker not in _ALREADY_PROBABILITY_SOURCES
+        and bookmaker not in _DEVIGGED_AT_INGEST_SOURCES
+    }
+    if unknown_sources:
+        logger.warning(
+            "futures history: unclassified snapshot source(s) %s de-vigged by "
+            "default — if any of them stores a probability rather than a price, "
+            "its charted line is re-scaled by the column sum (#6675)",
+            sorted(unknown_sources),
+        )
+
+    carried = carry_forward_quotes(
+        raw_by_time,
+        do_not_carry=do_not_carry,
+        carry_until=carry_until,
+    )
+
+    series: dict[datetime, dict[int, float]] = {}
+    strict_positive_book = mutually_exclusive is True
+    for captured_at, books in carried.items():
+        values: list[float] = []
+        for bookmaker, column in books.items():
+            raw = column.get(outcome_id)
+            if raw is None:
+                continue
+            value = float(raw)
+            if not math.isfinite(value):
+                continue
+            if (
+                bookmaker not in _ALREADY_PROBABILITY_SOURCES
+                and strict_positive_book
+                and value <= 0.0
+            ):
+                continue
+            values.append(value)
+        if not values:
+            continue
+        aggregated = aggregate_probabilities(values, method="mean")
+        if aggregated is not None:
+            series[captured_at] = {outcome_id: aggregated}
+
+    return series
