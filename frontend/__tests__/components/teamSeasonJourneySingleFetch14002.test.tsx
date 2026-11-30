@@ -8,8 +8,6 @@
  * live-stream/grid/prop-races update), firing 3 to 10 overlapping 4320h requests per minute.
  */
 
-import React from "react";
-
 type HookEffectEntry = {
   deps: unknown[] | undefined;
   effect: () => void | (() => void);
