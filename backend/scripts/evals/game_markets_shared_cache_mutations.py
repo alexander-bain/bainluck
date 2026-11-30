@@ -87,8 +87,8 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         """        if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body""",
-        "        if True:\n            return body",
+            return _http_or_dict(body)""",
+        "        if True:\n            return _http_or_dict(body)",
     ),
     (
         "M5",
@@ -108,10 +108,14 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # A replacement has no uniqueness contract, so nothing enforced this;
         # keeping it distinctive is the only thing that does.
         "    for cache_id in _game_markets_cache_ids(event_id, response):\n"
-        "        gmc.write(cache_id, enveloped)\n"
-        "        _write_game_markets_memo(cache_id, source_status, served)",
+        "        gmc.write(cache_id, enveloped, encoded=raw_enveloped)\n"
+        "        _write_game_markets_memo(\n"
+        "            cache_id, source_status, served, encoded_bytes=served_bytes\n"
+        "        )",
         "    for cache_id in _game_markets_cache_ids(event_id, response):\n"
-        "        _write_game_markets_memo(cache_id, source_status, served)",
+        "        _write_game_markets_memo(\n"
+        "            cache_id, source_status, served, encoded_bytes=served_bytes\n"
+        "        )",
     ),
     (
         "M6",
@@ -155,8 +159,14 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # #6975 re-target: same two lines, now inside the publish loop, so the
         # id is `cache_id` rather than `event_id`. The mutant is unchanged —
         # memoise `response` (un-enveloped) where `served` (enveloped) belongs.
-        "        _write_game_markets_memo(cache_id, source_status, served)\n    return served",
-        "        _write_game_markets_memo(cache_id, source_status, response)\n    return served",
+        "        _write_game_markets_memo(\n"
+        "            cache_id, source_status, served, encoded_bytes=served_bytes\n"
+        "        )\n"
+        "    return served",
+        "        _write_game_markets_memo(\n"
+        "            cache_id, source_status, response, encoded_bytes=served_bytes\n"
+        "        )\n"
+        "    return served",
     ),
     (
         "M12",
@@ -176,12 +186,14 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         "M15",
         "store the un-encoded dict — the first reader and the next get different shapes",
         ROUTE,
-        """    enveloped = jsonable_encoder(
+        """    raw_enveloped = gmc.encode_json_str(
         gmc.stamp(
             response, source_status=source_status, lifecycle_watermark=watermark
         )
-    )""",
-        """    enveloped = gmc.stamp(
+    )
+    enveloped = json.loads(raw_enveloped)""",
+        """    raw_enveloped = None
+    enveloped = gmc.stamp(
         response, source_status=source_status, lifecycle_watermark=watermark
     )""",
     ),
@@ -198,14 +210,14 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         """        if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body
+            return _http_or_dict(body)
         # No running loop to refresh behind us — fall through and build, rather
         # than serve stale with nothing coming to replace it.""",
         """        if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body
-        return body""",
+            return _http_or_dict(body)
+        return _http_or_dict(body)""",
     ),
     # ── #6355: a release must not be able to pin its own pre-ship payload ──
     # The tier's age bounds were all correct and none of them could express
