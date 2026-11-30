@@ -469,3 +469,139 @@ async def test_free_arm_skip_respects_cache_soundness_and_multi_team_wave_topup(
     assert res_w == res_f
     assert len(res_w["items"]) == 18
     assert all(len(w) == 12 for w in wave_calls[:2])
+
+
+async def test_only_outcome_ids_by_market_scopes_non_exclusive_and_skips_exclusive():
+    """#14011 PR 3: non-exclusive boards query snapshots only for matched team outcomes; exclusive boards stay full."""
+    now = _now()
+    non_excl_meta = {"shape": {"exhaustive": False, "expected_winners": 1, "outcome_relation": "independent"}}
+    m_non_excl = _board(
+        601,
+        "polymarket",
+        [
+            # Midpoint candidates on a non-exclusive Polymarket board
+            _leg(6011, 601, prob=0.49, bid=0.20, ask=0.78, vol_24h=50.0, stamp=now),
+            _leg(6012, 601, prob=0.49, bid=0.20, ask=0.78, vol_24h=50.0, stamp=now),
+            _leg(6013, 601, prob=0.49, bid=0.20, ask=0.78, vol_24h=50.0, stamp=now),
+            _leg(6014, 601, prob=0.25, bid=0.23, ask=0.27, vol_24h=500.0, stamp=now),
+        ],
+        market_type="prop",
+        market_metadata=non_excl_meta,
+    )
+    m_excl = _board(
+        602,
+        "kalshi",
+        [
+            _leg(6021, 602, prob=0.40, bid=0.38, ask=0.42, vol_24h=500.0, stamp=now),
+            _leg(6022, 602, prob=0.55, bid=0.05, ask=0.55, vol_24h=0.0, stamp=now),
+            _leg(6023, 602, prob=0.42, bid=0.01, ask=0.95, vol_24h=0.0, stamp=now),
+        ],
+        market_type="field",
+        market_metadata=_EXCLUSIVE_META,
+    )
+
+    kalshi_trade_map = {6022: None}
+    venue_rows_map = {"polymarket": [(6011, 0.49), (6012, 0.01), (6013, 0.01)]}
+    recorded_queries: list[tuple[str, list[int]]] = []
+
+    async def fake_kalshi_trades(_db, oids):
+        recorded_queries.append(("kalshi", list(oids)))
+        return {oid: kalshi_trade_map[oid] for oid in oids if oid in kalshi_trade_map and kalshi_trade_map[oid] is not None}
+
+    async def fake_venue_rows(_db, venue, oids):
+        recorded_queries.append((venue, list(oids)))
+        return [row for row in venue_rows_map.get(venue, ()) if row[0] in set(oids)]
+
+    partial_mids: set[int] = set()
+    with patch.object(fps, "_newest_kalshi_trades", fake_kalshi_trades), patch.object(
+        fps, "_newest_venue_trade_rows", fake_venue_rows
+    ):
+        unscoped = await fps.withheld_price_outcome_ids_for_markets(SimpleNamespace(), [m_non_excl, m_excl])
+        recorded_queries.clear()
+        scoped = await fps.withheld_price_outcome_ids_for_markets(
+            SimpleNamespace(),
+            [m_non_excl, m_excl],
+            only_outcome_ids_by_market={601: {6011}, 602: {6021}},
+            partial_market_ids_out=partial_mids,
+        )
+
+    assert (6011 in scoped[601]) is (6011 in unscoped[601])
+    assert scoped[602] == unscoped[602]
+    assert partial_mids == {601}
+    assert recorded_queries == [("kalshi", [6022]), ("polymarket", [6011])]
+
+
+async def test_query_team_futures_skips_redis_screen_cache_for_partial_non_exclusive_only(monkeypatch):
+    """#14011 PR 3: partial non-exclusive board verdicts never write to shared Redis screen cache; full/exclusive boards do."""
+    user_route._team_futures_cache.clear()
+    user_route._shared_team_futures_cache.clear()
+    user_route._award_outcomes_cache.clear()
+    sc_mod.clear_team_futures_shared_cache()
+
+    fake_redis = _FakeAsyncRedis()
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:56379/0")
+    monkeypatch.setattr(sc_mod, "get_shared_async_redis", lambda: _coro_val(fake_redis))
+
+    now = _now()
+    non_excl_meta = {"shape": {"exhaustive": False, "expected_winners": 1, "outcome_relation": "independent"}}
+    m951 = SimpleNamespace(
+        id=951,
+        source="polymarket",
+        external_id="PM-951",
+        sport_id=1,
+        event_id=None,
+        name="Non-Exclusive Multi-Leg Prop",
+        llm_sport_category="basketball",
+        market_tier=1,
+        market_type="prop",
+        status="open",
+        resolution_date=None,
+        canonical_market_key=None,
+        market_metadata=non_excl_meta,
+        updated_at=now,
+    )
+    o9511 = SimpleNamespace(
+        id=9511,
+        market_id=951,
+        external_id="PM-951-BOS",
+        name="Boston Celtics",
+        team_id=100,
+        current_probability=0.55,
+        probability_change_24h=0.0,
+        current_yes_bid=0.54,
+        current_yes_ask=0.56,
+        rank=1,
+        is_winner=False,
+        resolution_source=None,
+        volume_24h=500.0,
+        volume_24h_at=now,
+        last_updated=now,
+    )
+    m952 = SimpleNamespace(
+        **{**m951.__dict__, "id": 952, "source": "kalshi", "external_id": "KX-952", "name": "Exclusive Board", "market_type": "field", "market_metadata": _EXCLUSIVE_META}
+    )
+    o9521 = SimpleNamespace(**{**o9511.__dict__, "id": 9521, "market_id": 952, "external_id": "KX-952-BOS"})
+
+    db = _fake_real_pg_db(
+        _route_pg_sql(
+            fk_market_ids=[951, 952],
+            q1_rows=[(o9511, m951, "basketball_nba"), (o9521, m952, "basketball_nba")],
+            wave_markets={},
+            wave_outcomes={
+                951: [
+                    (9511, 951, 0.55, 0.54, 0.56, None, False, 500.0, now, now),
+                    # Unmatched opponent leg is a midpoint candidate -> skipped on non-exclusive scope
+                    (9512, 951, 0.49, 0.20, 0.78, None, False, 50.0, now, now),
+                ],
+                952: [
+                    (9521, 952, 0.55, 0.54, 0.56, None, False, 500.0, now, now),
+                    (9522, 952, 0.45, 0.44, 0.46, None, False, 500.0, now, now),
+                ],
+            },
+            fleet_now=now,
+        )
+    )
+    res = await user_route._query_team_futures([100], db, limit=20)
+    assert {it["market_id"] for it in res["items"]} == {951, 952}
+    assert "team_futures:mkt_screen:v1:951" not in fake_redis.data
+    assert "team_futures:mkt_screen:v1:952" in fake_redis.data

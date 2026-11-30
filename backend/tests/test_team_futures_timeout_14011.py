@@ -443,3 +443,179 @@ async def test_publish_open_fk_index_logs_loudly_and_never_clobbers_state(monkey
     assert out_ok["status"] == "ok" and out_ok["bytes"] > 0
     assert rc.data[sc_mod.OPEN_FK_INDEX_L2_KEY].startswith(b"z1:")
     assert any("open_fk_index published:" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_single_team_high_limit_uses_120_wave_and_series_dedup_early_stop():
+    """#14011 PR 3: 1-team high-limit reads use wave 120, dedup-prioritize series, and keep fallback rung when top rung is withheld."""
+    from datetime import datetime, timedelta, timezone
+
+    from tests.test_team_futures_perf_13552 import _build_pg_session, _market, _outcome
+
+    now = datetime.now(timezone.utc)
+    team = SimpleNamespace(
+        id=1,
+        name="Los Angeles Rams",
+        sport_id=1,
+        espn_id="14",
+        logo_url_small=None,
+        logo_url=None,
+        primary_color=None,
+        alternate_names=None,
+        roster_players=None,
+    )
+
+    # 1) 90 coherent distinct-series boards for 1 team at limit=50 finish in 1 wave (<= 120).
+    mkts_90 = []
+    for i in range(90):
+        mid = 7000 + i
+        prob = round(0.92 - i * 0.005, 4)
+        mkts_90.append(
+            _market(
+                mid,
+                f"Rams Coherent Market {i}",
+                [_outcome(mid * 10, mid, "Los Angeles Rams", prob, stamp=now, team_id=1, bid=prob - 0.01, ask=prob + 0.01)],
+                updated_at=now,
+                source="polymarket",
+            )
+        )
+    db_1w, _, wave_calls_1w = _build_pg_session(
+        teams=[team],
+        fk_rows=[(m.outcomes[0], m, "americanfootball_nfl") for m in mkts_90],
+        markets=mkts_90,
+        fleet_stamp=now,
+    )
+    res_1w = await user_route._query_team_futures([1], db_1w, limit=50)
+    assert len(res_1w["items"]) == 50
+    assert len(wave_calls_1w) == 1
+    assert len(wave_calls_1w[0]) == 90
+
+    # 2) Wave prioritization & early-stop past redundant over-sum series rungs.
+    def _over_sum_kalshi(mid: int, ext_id: str, prob: float, *, stale_flag: bool = False) -> SimpleNamespace:
+        stamp = (now - timedelta(days=90)) if stale_flag else now
+        o_rams = _outcome(mid * 10 + 1, mid, "Los Angeles Rams", prob, stamp=stamp, team_id=1, bid=prob - 0.01, ask=prob + 0.01)
+        o_fill1 = _outcome(mid * 10 + 2, mid, "Field A", 0.90, stamp=stamp, team_id=None, rank=2, bid=0.89, ask=0.91)
+        o_fill2 = _outcome(mid * 10 + 3, mid, "Field B", 0.90, stamp=stamp, team_id=None, rank=3, bid=0.89, ask=0.91)
+        m = _market(mid, f"Prop {ext_id}", [o_rams, o_fill1, o_fill2], updated_at=stamp, source="kalshi")
+        m.external_id = ext_id
+        return m
+
+    mkts_ser: list[SimpleNamespace] = []
+    # Top rung of KXSERIESA at 0.85, followed by 50 lower rungs 0.84..0.59, then 19 distinct series and final distinct KXFIN-1.
+    mkts_ser.append(_over_sum_kalshi(8000, "KXSERIESA-1", 0.85))
+    for j in range(50):
+        mkts_ser.append(_over_sum_kalshi(8001 + j, f"KXSERIESA-{j + 2}", round(0.84 - j * 0.004, 4)))
+    for k in range(29):
+        mkts_ser.append(_over_sum_kalshi(8100 + k, f"KXOTHER{k}-1", round(0.55 - k * 0.005, 4)))
+    mkts_ser.append(_over_sum_kalshi(8200, "KXFIN-1", 0.30))
+
+    db_ser_w, _, ser_wave_calls = _build_pg_session(
+        teams=[team],
+        fk_rows=[(m.outcomes[0], m, "americanfootball_nfl") for m in mkts_ser],
+        markets=mkts_ser,
+        fleet_stamp=now,
+    )
+    db_ser_f, _, _ = _build_pg_session(
+        teams=[team],
+        fk_rows=[(m.outcomes[0], m, "americanfootball_nfl") for m in mkts_ser],
+        markets=mkts_ser,
+        fleet_stamp=now,
+    )
+    orig_wave = user_route._SCREEN_WAVE_SIZE
+    try:
+        user_route._SCREEN_WAVE_SIZE = 32
+        res_ser_w = await user_route._query_team_futures([1], db_ser_w, limit=31)
+        user_route._SCREEN_WAVE_SIZE = 1000
+        res_ser_f = await user_route._query_team_futures([1], db_ser_f, limit=31)
+    finally:
+        user_route._SCREEN_WAVE_SIZE = orig_wave
+
+    assert res_ser_w == res_ser_f
+    assert len(res_ser_w["items"]) == 31
+    assert len(ser_wave_calls) == 1
+    assert 8200 in ser_wave_calls[0]
+
+    # 3) Negative case: when top rung (KXSERIESA-1) IS withheld, second rung (KXSERIESA-2) IS screened and served.
+    mkts_neg = [_over_sum_kalshi(8000, "KXSERIESA-1", 0.85, stale_flag=True)] + [
+        _over_sum_kalshi(8001 + j, f"KXSERIESA-{j + 2}", round(0.84 - j * 0.004, 4)) for j in range(10)
+    ] + [
+        _over_sum_kalshi(8100 + k, f"KXOTHER{k}-1", round(0.55 - k * 0.005, 4)) for k in range(35)
+    ]
+    db_neg, _, _ = _build_pg_session(
+        teams=[team],
+        fk_rows=[(m.outcomes[0], m, "americanfootball_nfl") for m in mkts_neg],
+        markets=mkts_neg,
+        fleet_stamp=now,
+    )
+    try:
+        user_route._SCREEN_WAVE_SIZE = 20
+        res_neg = await user_route._query_team_futures([1], db_neg, limit=31)
+    finally:
+        user_route._SCREEN_WAVE_SIZE = orig_wave
+    neg_mids = {it["market_id"] for it in res_neg["items"]}
+    assert 8000 not in neg_mids
+    assert 8001 in neg_mids
+
+
+@pytest.mark.asyncio
+async def test_warm_open_fk_index_l1_also_warms_award_cache_safely(monkeypatch):
+    """Startup L1 warm populates both open_fk_index and cached L2 award rows without blocking or failing."""
+    import json
+    import time
+
+    import app.utils.request_cache as rc_mod
+
+    now_ts = time.time()
+    good_snap = sc_mod.OpenFkIndexSnapshot(
+        built_at=now_ts,
+        market_watermark=10,
+        outcome_watermark=100,
+        award_mids=(11,),
+        cat_by_mid={10: "basketball"},
+        team_outcomes={49: ((101, 10),)},
+    )
+    award_payload = json.dumps(
+        {
+            "ts": now_ts,
+            "rows": [
+                [
+                    {"id": 501, "market_id": 11, "name": "Star Player", "team_id": None, "current_probability": 0.4, "probability_change_24h": 0.0, "rank": 1, "is_winner": False},
+                    {"id": 11, "source": "polymarket", "name": "NBA MVP", "llm_sport_category": "basketball", "market_tier": 1, "status": "open", "resolution_date": None, "canonical_market_key": None},
+                    "basketball_nba",
+                ]
+            ],
+        }
+    ).encode("utf-8")
+
+    class _FakeRedis:
+        def __init__(self, award_bytes: bytes):
+            self.kv = {
+                sc_mod.OPEN_FK_INDEX_L2_KEY: sc_mod.serialize_open_fk_index(good_snap),
+                sc_mod._AWARD_Q2_L2_KEY: award_bytes,
+            }
+
+        async def get(self, key: str):
+            return self.kv.get(key)
+
+    async def _fake_get_redis():
+        return fake_rc
+
+    fake_rc = _FakeRedis(award_payload)
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:56379/0")
+    monkeypatch.setattr(sc_mod, "get_shared_async_redis", _fake_get_redis)
+    monkeypatch.setattr(rc_mod, "get_shared_async_redis", _fake_get_redis)
+
+    sync_eng = object()
+    eng = SimpleNamespace(sync_engine=sync_eng)
+    status_res = await sc_mod.warm_open_fk_index_l1(eng)
+    assert status_res == "l2"
+    assert id(sync_eng) in user_route._award_outcomes_cache
+    assert user_route._award_outcomes_cache[id(sync_eng)][2][0][0].id == 501
+
+    # Corrupt award payload still leaves open_fk_index warm status healthy.
+    user_route._award_outcomes_cache.clear()
+    sc_mod.clear_team_futures_shared_cache()
+    fake_rc = _FakeRedis(b"{not-valid-json")
+    status_bad = await sc_mod.warm_open_fk_index_l1(eng)
+    assert status_bad == "l2"
+    assert id(sync_eng) not in user_route._award_outcomes_cache

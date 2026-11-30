@@ -885,7 +885,11 @@ def free_per_leg_withheld_outcome_ids(market: FuturesMarket) -> set[int]:
 
 
 async def withheld_price_outcome_ids_for_markets(
-    db: AsyncSession, markets: Sequence[FuturesMarket]
+    db: AsyncSession,
+    markets: Sequence[FuturesMarket],
+    *,
+    only_outcome_ids_by_market: dict[int, set[int]] | None = None,
+    partial_market_ids_out: set[int] | None = None,
 ) -> dict[int, set[int]]:
     """`_withheld_price_outcome_ids` over MANY boards, in a constant query count.
 
@@ -955,12 +959,33 @@ async def withheld_price_outcome_ids_for_markets(
     for market in markets:
         try:
             free_ids = free_per_leg_withheld_outcome_ids(market)
-            unsupported = [
+            scoped_oids: set[int] | None = None
+            if (
+                only_outcome_ids_by_market is not None
+                and market.id in only_outcome_ids_by_market
+                and not market_is_proved_exclusive_field(
+                    getattr(market, "market_type", None),
+                    getattr(market, "market_metadata", None),
+                )
+            ):
+                scoped_oids = only_outcome_ids_by_market[market.id]
+            raw_unsupported = [
                 o for o in _unsupported_price_candidates(market) if o.id not in free_ids
             ]
-            midpoint = [
+            raw_midpoint = [
                 o for o in _refuted_midpoint_candidates(market) if o.id not in free_ids
             ]
+            if scoped_oids is not None:
+                unsupported = [o for o in raw_unsupported if o.id in scoped_oids]
+                midpoint = [o for o in raw_midpoint if o.id in scoped_oids]
+                if partial_market_ids_out is not None and (
+                    len(unsupported) < len(raw_unsupported)
+                    or len(midpoint) < len(raw_midpoint)
+                ):
+                    partial_market_ids_out.add(market.id)
+            else:
+                unsupported = raw_unsupported
+                midpoint = raw_midpoint
         except Exception:
             logger.warning(
                 "withheld-price screen could not read market %s — its card "
