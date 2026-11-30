@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -601,7 +601,23 @@ async def test_query_team_futures_skips_redis_screen_cache_for_partial_non_exclu
             fleet_now=now,
         )
     )
+    from app.routes import futures as futures_route
+
+    scoped_calls: list[dict[int, set[int]] | None] = []
+    orig_screen_fn = futures_route.withheld_price_outcome_ids_for_markets
+
+    async def _spy_screen(db_arg, mkts_arg, **kwargs):
+        scoped_calls.append(kwargs.get("only_outcome_ids_by_market"))
+        return await orig_screen_fn(db_arg, mkts_arg, **kwargs)
+
+    # Set both attributes identically so _apply_free_skip stays active on the route.
+    monkeypatch.setattr(futures_route, "withheld_price_outcome_ids_for_markets", _spy_screen)
+    monkeypatch.setattr(user_route, "_CANONICAL_WITHHELD_PRICE_FN", _spy_screen)
     res = await user_route._query_team_futures([100], db, limit=20)
     assert {it["market_id"] for it in res["items"]} == {951, 952}
+    assert len(scoped_calls) == 1
+    assert scoped_calls[0] is not None
+    assert 951 in scoped_calls[0]
+    assert 952 not in scoped_calls[0]
     assert "team_futures:mkt_screen:v1:951" not in fake_redis.data
     assert "team_futures:mkt_screen:v1:952" in fake_redis.data

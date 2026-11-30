@@ -3188,7 +3188,7 @@ async def _query_team_futures(
                                         )
                                         _t_award_q2 = _stage_enter("award_q2")
                                         raw_award = (await db.execute(query2)).all()
-                                        if len(raw_award) < 500 and len(award_mids) >= 5:
+                                        if len(raw_award) < 500:
                                             _award_hit_cap_check = int(
                                                 (
                                                     await db.execute(
@@ -3571,6 +3571,7 @@ async def _query_team_futures(
                     if _apply_free_skip:
                         _scoped_by_mid: dict[int, set[int]] = {}
                         for _m in _surviving_markets:
+                            # Screen helper also guards proved-exclusive boards; skipping them here avoids building matched sets.
                             if not market_is_proved_exclusive_field(
                                 getattr(_m, "market_type", None),
                                 getattr(_m, "market_metadata", None),

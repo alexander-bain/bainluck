@@ -727,39 +727,93 @@ async def _verify_14011_pr3_top_cuts_and_award_fallback_pg(q1_pg_session, now: d
                 "volume_24h": 500,
                 "volume_24h_at": now,
             })
-        # Extra game (" vs ") market linked to team 3001 to verify build_open_fk_index excludes " vs " boards.
-        mkt_rows.append({
-            "id": 300999,
-            "source": "polymarket",
-            "external_id": "PR3-VS-999",
-            "sport_id": 1,
-            "event_id": None,
-            "name": "Trail Blazers vs Lakers",
-            "llm_sport_category": "basketball",
-            "market_tier": 1,
-            "status": "open",
-            "updated_at": now,
-        })
-        out_rows.append({
-            "id": 400999,
-            "market_id": 300999,
-            "external_id": "PR3-FO-VS",
-            "name": "Portland Trail Blazers",
-            "team_id": 3001,
-            "current_probability": 0.50,
-            "current_yes_bid": 0.49,
-            "current_yes_ask": 0.51,
-            "last_updated": now,
-            "volume_24h": 500,
-            "volume_24h_at": now,
-        })
+        # Extra closed / game-linked / past-resolution markets linked to team 3001 to verify build_open_fk_index excludes all non-eligible rows.
+        await db.execute(
+            insert(Event),
+            [
+                {
+                    "id": 39001,
+                    "sport_id": 1,
+                    "external_id": "pr3-ev-39001",
+                    "home_team_name": "Portland Trail Blazers",
+                    "away_team_name": "Denver Nuggets",
+                    "commence_time": now + timedelta(days=1),
+                    "status": "scheduled",
+                }
+            ],
+        )
+        extra_invalid_mkts = [
+            {
+                "id": 300999,
+                "source": "polymarket",
+                "external_id": "PR3-VS-999",
+                "sport_id": 1,
+                "event_id": None,
+                "name": "Trail Blazers vs Lakers",
+                "llm_sport_category": "basketball",
+                "market_tier": 1,
+                "status": "open",
+                "updated_at": now,
+            },
+            {
+                "id": 300998,
+                "source": "polymarket",
+                "external_id": "PR3-CLOSED-998",
+                "sport_id": 1,
+                "event_id": None,
+                "name": "Blazers Closed Board",
+                "llm_sport_category": "basketball",
+                "market_tier": 1,
+                "status": "closed",
+                "updated_at": now,
+            },
+            {
+                "id": 300997,
+                "source": "polymarket",
+                "external_id": "PR3-EV-997",
+                "sport_id": 1,
+                "event_id": 39001,
+                "name": "Blazers Game Tied Board",
+                "llm_sport_category": "basketball",
+                "market_tier": 1,
+                "status": "open",
+                "updated_at": now,
+            },
+        ]
+        extra_invalid_outs = [
+            {
+                "id": 400999 - idx,
+                "market_id": 300999 - idx,
+                "external_id": f"PR3-INV-FO-{idx}",
+                "name": "Portland Trail Blazers",
+                "team_id": 3001,
+                "current_probability": 0.99,
+                "current_yes_bid": 0.98,
+                "current_yes_ask": 0.99,
+                "last_updated": now,
+                "volume_24h": 500,
+                "volume_24h_at": now,
+            }
+            for idx in range(3)
+        ]
+        mkt_rows.extend(extra_invalid_mkts)
+        out_rows.extend(extra_invalid_outs)
         await db.execute(insert(FuturesMarket), mkt_rows)
         await db.execute(insert(FuturesOutcome), out_rows)
+        # Seed stale closed/game-tied rows into open_futures_outcomes to prove name_stmt excludes them.
+        await db.execute(
+            text(
+                "INSERT INTO open_futures_outcomes (outcome_id, market_id, name) VALUES "
+                "(400998, 300998, 'Portland Trail Blazers'), "
+                "(400997, 300997, 'Portland Trail Blazers')"
+            )
+        )
         await db.commit()
 
-        # 1) Normal top_fo path (limit=2 -> limit*5+64 = 74 < 80): matches db_fallback and emits top_fo CTE.
+        # 1) Normal top_fo path (limit=2 -> limit*5+64 = 74 < 80): matches db_fallback and excludes invalid markets.
         snap_all, _ = await sc_mod.build_open_fk_index(db)
-        assert 400999 not in {oid for oid, _mid in snap_all.team_outcomes.get(3001, ())}
+        indexed_mids = {mid for _oid, mid in snap_all.team_outcomes.get(3001, ())}
+        assert indexed_mids.isdisjoint({300997, 300998, 300999})
         assert len(snap_all.team_outcomes.get(3001, ())) == 80
 
         sql_normal: list[str] = []
@@ -772,7 +826,7 @@ async def _verify_14011_pr3_top_cuts_and_award_fallback_pg(q1_pg_session, now: d
                     sql_normal.append(s)
             return await orig_exec(stmt, *a, **k)
 
-        async def _run_blazers(*, snap, lim: int):
+        async def _run_blazers(*, snap, lim: int, tids: list[int] | None = None):
             user_route._award_outcomes_cache.clear()
             sc_mod.clear_team_futures_shared_cache()
             ofo_mod._memo["at"] = None
@@ -786,32 +840,52 @@ async def _verify_14011_pr3_top_cuts_and_award_fallback_pg(q1_pg_session, now: d
                 "read_open_fk_index_cache",
                 return_value=(snap, "l1" if snap is not None else "absent"),
             ):
-                return await _query_team_futures([3001], db, limit=lim)
+                return await _query_team_futures(tids or [3001], db, limit=lim)
 
         db.execute = _spy_exec  # type: ignore[method-assign]
         res_top = await _run_blazers(snap=snap_all, lim=2)
         db.execute = orig_exec  # type: ignore[method-assign]
         res_fb_1 = await _run_blazers(snap=None, lim=2)
         assert res_top["items"] == res_fb_1["items"]
+        assert {it["market_id"] for it in res_top["items"]}.isdisjoint({300997, 300998, 300999})
         assert len(sql_normal) == 1
         assert "top_fo AS MATERIALIZED" in sql_normal[0]
 
-        # 2) Close top 70 indexed markets in DB without rebuilding snap_all -> buffer exhaustion triggers full fallback seamlessly.
-        closed_mids = [300001 + idx for idx in range(70)]
-        await db.execute(update(FuturesMarket).where(FuturesMarket.id.in_(closed_mids)).values(status="closed"))
-        await db.commit()
-        res_stale_cut = await _run_blazers(snap=snap_all, lim=2)
-        res_fb_stale = await _run_blazers(snap=None, lim=2)
-        assert res_stale_cut["items"] == res_fb_stale["items"]
-        assert [it["market_id"] for it in res_stale_cut["items"]] == [300071, 300072]
-
-        # 3) Award Q2 top_award_fo cut + fallback check (6 open award markets, 575 outcomes; close highest market -> top 100 closed, next 475 survive).
+        # 2a) +64 margin check: close top 60 of 80 -> remaining 20 include 14 inside limit*5+64 (74), 0 inside limit*5 (10).
+        # With +64 margin preserved, a single top_fo query suffices (no fallback query runs).
         await db.execute(
-            update(Team).where(Team.id == 3001).values(roster_players=[{"name": "Award Star 570"}])
+            update(FuturesMarket).where(FuturesMarket.id.in_([300001 + i for i in range(60)])).values(status="closed")
+        )
+        await db.commit()
+        sql_normal.clear()
+        db.execute = _spy_exec  # type: ignore[method-assign]
+        res_margin = await _run_blazers(snap=snap_all, lim=2)
+        db.execute = orig_exec  # type: ignore[method-assign]
+        assert len(sql_normal) == 1
+        assert [it["market_id"] for it in res_margin["items"]] == [300061, 300062]
+
+        # 2b) Exhaust top_fo (< limit open rows remain in top 74): close top 73 -> fallback recovers the 2nd open row.
+        await db.execute(
+            update(FuturesMarket).where(FuturesMarket.id.in_([300001 + i for i in range(60, 73)])).values(status="closed")
+        )
+        await db.commit()
+        sql_normal.clear()
+        db.execute = _spy_exec  # type: ignore[method-assign]
+        res_stale_cut = await _run_blazers(snap=snap_all, lim=2)
+        db.execute = orig_exec  # type: ignore[method-assign]
+        res_fb_stale = await _run_blazers(snap=None, lim=2)
+        assert len(sql_normal) == 2
+        assert res_stale_cut["items"] == res_fb_stale["items"]
+        assert [it["market_id"] for it in res_stale_cut["items"]] == [300074, 300075]
+
+        # 3) Award Q2 top_award_fo cut + fallback check with 4 award markets (Fable's <5 markets seed: 575 outcomes across 4 award markets total).
+        await db.execute(
+            insert(Team),
+            [{"id": 3002, "sport_id": 1, "name": "Utah Jazz", "slug": "jazz-pr3", "abbreviation": "UTA", "espn_id": "26", "roster_players": [{"name": "Award Star 570"}]}],
         )
         aw_mkts = []
         aw_outs = []
-        for am_idx in range(6):
+        for am_idx in range(2):
             amid = 310001 + am_idx
             aw_mkts.append({
                 "id": amid,
@@ -826,7 +900,7 @@ async def _verify_14011_pr3_top_cuts_and_award_fallback_pg(q1_pg_session, now: d
                 "updated_at": now,
             })
         for ao_idx in range(575):
-            am_idx = 0 if ao_idx < 100 else 1 + ((ao_idx - 100) % 5)
+            am_idx = 0 if ao_idx < 100 else 1
             amid = 310001 + am_idx
             p = round(0.98 - ao_idx * 0.001, 4)
             aw_outs.append({
@@ -847,10 +921,11 @@ async def _verify_14011_pr3_top_cuts_and_award_fallback_pg(q1_pg_session, now: d
         await db.commit()
 
         snap_with_awards, _ = await sc_mod.build_open_fk_index(db)
+        assert len(snap_with_awards.award_mids) == 4
         # Close top award market 310001 (top 100 rows) -> top_award_fo (564) drops below 500 -> fallback recovers "Award Star 570"!
         await db.execute(update(FuturesMarket).where(FuturesMarket.id == 310001).values(status="closed"))
         await db.commit()
-        res_award_fb = await _run_blazers(snap=snap_with_awards, lim=20)
+        res_award_fb = await _run_blazers(snap=snap_with_awards, lim=20, tids=[3002])
         assert any(it["outcome_id"] == 410001 + 570 for it in res_award_fb["items"])
 
 

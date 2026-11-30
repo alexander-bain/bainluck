@@ -71,6 +71,12 @@ async def test_pg_q1_isolates_ofo_and_tail_scan_and_fk_hits():
     assert "WITH ofo_raw AS MATERIALIZED" in qname
     assert "ofo_hits AS MATERIALIZED" in qname
     assert "JOIN futures_markets ON futures_markets.id = ofo_raw.market_id" in qname
+    # Note: _q1_from_hits also enforces *market_base_filters, so pin ofo_hits itself carrying them.
+    ofo_hits_block = qname.split("ofo_hits AS MATERIALIZED", 1)[1].split("tail_scan AS MATERIALIZED", 1)[0]
+    assert "futures_markets.status = 'open'" in ofo_hits_block
+    assert "futures_markets.event_id IS NULL" in ofo_hits_block
+    assert "futures_markets.name NOT ILIKE '%% vs %%'" in ofo_hits_block
+    assert "futures_markets.llm_sport_category IN ('basketball')" in ofo_hits_block
     assert "tail_scan AS MATERIALIZED" in qname
     assert "WHERE futures_outcomes.id > 4000000" in qname
     # Critical: tail_scan itself must NOT carry ILIKE (no 8.8M GIN scan); ILIKE filters tail_scan in tail_hits.
