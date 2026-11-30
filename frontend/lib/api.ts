@@ -1150,7 +1150,7 @@ export async function fetchFuturesHistory(
   outcomeId?: number,
   topN?: number,
   champion?: string,
-  options?: { fresh?: boolean; signal?: AbortSignal; range?: HistoryRangeRequest }
+  options?: { fresh?: boolean; signal?: AbortSignal; range?: HistoryRangeRequest; maxRetries?: number }
 ): Promise<FuturesHistoryResponse> {
   const params = new URLSearchParams();
   params.set("hours", hours.toString());
@@ -1164,9 +1164,24 @@ export async function fetchFuturesHistory(
   if (options?.range) params.set("range", options.range);
   if (options?.fresh) params.set("fresh", "true");
 
+  const hasFetchOpts = Boolean(
+    options?.fresh || options?.signal || options?.maxRetries !== undefined
+  );
+  const fetchOpts = hasFetchOpts
+    ? {
+        ...(options?.fresh ? { cache: "no-store" as const } : {}),
+        ...(options?.maxRetries !== undefined
+          ? { maxRetries: options.maxRetries }
+          : options?.fresh
+            ? { maxRetries: 0 }
+            : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      }
+    : undefined;
+
   const body = await apiFetch<FuturesHistoryResponse>(
     `/api/futures/${marketId}/history?${params.toString()}`,
-    options?.fresh ? { cache: "no-store", maxRetries: 0, signal: options.signal } : undefined
+    fetchOpts
   );
   // #11186: privately record the range THIS request asked for, so a page body
   // from a server that sends no `history_range` is still known to answer it
