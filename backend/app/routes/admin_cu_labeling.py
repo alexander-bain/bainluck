@@ -18,23 +18,29 @@ from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db, get_db_rw
 from app.utils.cu_fact_labeling import (
     PRACTICE_CARD_BY_ID,
+    REVIEW_METADATA_KEY,
     VALID_ROLES,
     VALID_SCOPES,
     VALID_SPLITS,
     build_answer_key_bundle,
     build_venue_market_link,
+    compute_changed_fields,
     compute_cu_fact_agreement,
     compute_practice_status,
     evaluate_practice_submission,
+    extract_date_candidates,
+    extract_review_metadata,
     extract_subject_candidates,
     frozen_split_exists,
     get_claim_vocabulary,
     load_frozen_split,
     load_repeatability_priority_ids,
+    merge_review_into_claim_frame,
     order_queue_markets,
     sort_outcomes_for_display,
     validate_label_submission,
     visible_labels_for_rater,
+    _snapshot_answers,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,6 +53,15 @@ DEFAULT_DATASET_MISSING_MESSAGE = (
 
 
 def _row_to_dict(row: CuFactLabel) -> dict[str, Any]:
+    raw_cf = row.claim_frame
+    rev = extract_review_metadata(raw_cf)
+    clean_cf = (
+        {k: v for k, v in raw_cf.items() if k != REVIEW_METADATA_KEY}
+        if isinstance(raw_cf, dict)
+        else raw_cf
+    )
+    if clean_cf == {}:
+        clean_cf = None
     return {
         "id": row.id,
         "dataset_split": row.dataset_split,
@@ -58,10 +73,15 @@ def _row_to_dict(row: CuFactLabel) -> dict[str, Any]:
         "no_single_day": bool(row.no_single_day),
         "geography_answer": row.geography_answer,
         "structure_answer": row.structure_answer,
-        "claim_frame": row.claim_frame,
+        "claim_frame": clean_cf,
         "stakes": row.stakes,
         "breadth": row.breadth,
         "evidence_note": row.evidence_note,
+        "flagged_unsure": rev["flagged_unsure"],
+        "revision_count": rev["revision_count"],
+        "changed_fields": rev["changed_fields"],
+        "first_submission": rev["first_submission"],
+        "revised_at": rev["revised_at"],
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -147,6 +167,7 @@ class CuFactLabelPayload(BaseModel):
     stakes: int | None = None
     breadth: int | None = None
     evidence_note: str | None = None
+    flagged_unsure: bool = False
 
 
 class SealedScorecardPayload(BaseModel):
@@ -208,6 +229,7 @@ def _build_blind_market_payload(
             "own_label": own_label,
             "pair_complete": False,
             "peer_labels": [],
+            "third_opinion": None,
             "disagreeing_fact_fields": [],
         }
     else:
@@ -241,9 +263,11 @@ def _build_blind_market_payload(
         "outcomes": sorted_outcomes,
         "outcome_names": sorted_outcome_names,
         "subject_candidates": extract_subject_candidates(market),
+        "date_candidates": extract_date_candidates(market, db_meta_row),
         "own_label": vis["own_label"],
         "pair_complete": vis["pair_complete"],
         "peer_labels": vis["peer_labels"],
+        "third_opinion": vis.get("third_opinion"),
         "disagreeing_fact_fields": vis["disagreeing_fact_fields"],
     }
     if split == "practice" and vis["own_label"] is not None:
@@ -259,15 +283,16 @@ async def cu_labeling_queue(
     request: Request,
     secret: str = Query(None),
     split: str = Query("sealed"),
-    role: str = Query("primary"),
+    role: str = Query("helper"),
     scope: str = Query("shared_100"),
     rater: str = Query(...),
     include_completed: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
-    """Serve one-by-one blind fact-labeling queue for practice, primary, second, or tiebreak."""
+    """Serve one-by-one blind fact-labeling queue for practice, helper, owner, or tiebreak."""
     _check_admin_secret(secret, request=request)
     cleaned_rater = _validate_queue_params(split, role, scope, rater)
+    norm_rater = cleaned_rater.lower()
 
     file_present = frozen_split_exists(split)
     markets = load_frozen_split(split) if file_present else []
@@ -282,11 +307,29 @@ async def cu_labeling_queue(
     all_rows = await _db_rows_for_split(db, split)
     practice_rows = all_rows if split == "practice" else await _db_rows_for_split(db, "practice")
     practice_status = compute_practice_status(practice_rows, cleaned_rater)
-    sealed_locked = split == "sealed" and not practice_status["unlocked_sealed"]
+    # Owner review of their already-submitted primary rows stays open; new raters pass >= 8/10 first.
+    has_existing_owner_rows = role == "primary" and any(
+        " ".join(str(r.get("rater") or "").split()).strip().lower() == norm_rater
+        and r.get("role") == "primary"
+        for r in all_rows
+    )
+    sealed_locked = (
+        split == "sealed"
+        and not practice_status["unlocked_sealed"]
+        and not has_existing_owner_rows
+        and role != "tiebreak"
+    )
 
     rows_by_market: dict[int, list[dict[str, Any]]] = {}
     for row in all_rows:
         rows_by_market.setdefault(int(row["market_id"]), []).append(row)
+
+    own_rater_rows = [
+        r
+        for r in all_rows
+        if " ".join(str(r.get("rater") or "").split()).strip().lower() == norm_rater
+        and (split == "practice" or r.get("role") == role)
+    ]
 
     db_meta_by_id = (
         {}
@@ -294,6 +337,7 @@ async def cu_labeling_queue(
         else await _db_venue_metadata(db, [int(m["market_id"]) for m in ordered])
     )
 
+    missed_practice_set = set(practice_status["missed_ids"]) if practice_status["needs_retry"] else set()
     queue_items: list[dict[str, Any]] = []
     completed_by_rater = 0
     for market in ordered:
@@ -311,6 +355,13 @@ async def cu_labeling_queue(
             completed_by_rater += 1
         if sealed_locked:
             continue
+        if split == "practice" and practice_status["needs_retry"]:
+            if mid in missed_practice_set:
+                payload["is_retry"] = True
+                if not include_completed:
+                    payload["own_label"] = None
+                queue_items.append(payload)
+            continue
         if split != "practice" and role == "tiebreak" and not payload["disagreeing_fact_fields"]:
             continue
         if not include_completed and payload["own_label"] is not None:
@@ -326,6 +377,14 @@ async def cu_labeling_queue(
         "dataset_file_missing_message": None if file_present else DEFAULT_DATASET_MISSING_MESSAGE,
         "sealed_locked": sealed_locked,
         "practice_status": practice_status,
+        "check_cards_skipped": True,
+        "check_cards_reason": "Skipped: 0 settled non-sealed CU answer cards exist (< 20).",
+        "own_revision_summary": {
+            "total_finished": len(own_rater_rows),
+            "flagged_unsure_count": sum(1 for r in own_rater_rows if r.get("flagged_unsure")),
+            "cards_revised": sum(1 for r in own_rater_rows if (r.get("revision_count") or 0) > 0),
+            "answers_changed": sum(len(r.get("changed_fields") or []) for r in own_rater_rows),
+        },
         "claim_vocabulary": get_claim_vocabulary(),
         "total_in_scope": len(ordered),
         "completed_by_rater": completed_by_rater,
@@ -341,25 +400,21 @@ async def cu_labeling_submit(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """Store one practice answer, blind label, or fact-only tiebreak row into cu_fact_labels."""
+    """Store one practice answer, blind label, revision, or tiebreak row into cu_fact_labels."""
     _check_admin_secret(secret, request=request)
 
     norm_split = str(payload.dataset_split or "").strip().lower()
     if norm_split not in VALID_SPLITS:
         raise HTTPException(status_code=400, detail=f"Invalid split {payload.dataset_split!r}")
+    norm_role = str(payload.role or "").strip().lower()
     if norm_split == "practice":
         if int(payload.market_id) not in PRACTICE_CARD_BY_ID:
-            raise HTTPException(status_code=400, detail=f"Market {payload.market_id} is not part of the 5-card practice round.")
-        if str(payload.role or "").strip().lower() == "tiebreak":
-            raise HTTPException(status_code=400, detail="Practice cards cannot be submitted in tiebreak mode.")
-    elif norm_split == "sealed":
-        practice_rows = await _db_rows_for_split(db, "practice")
-        practice_status = compute_practice_status(practice_rows, payload.rater)
-        if not practice_status["unlocked_sealed"]:
             raise HTTPException(
-                status_code=403,
-                detail="Complete all 5 practice cards before labeling the sealed set.",
+                status_code=400,
+                detail=f"Market {payload.market_id} is not part of the 10-card practice round.",
             )
+        if norm_role == "tiebreak":
+            raise HTTPException(status_code=400, detail="Practice cards cannot be submitted in tiebreak mode.")
 
     market_name = (
         await db.execute(
@@ -393,6 +448,22 @@ async def cu_labeling_submit(
         .all()
     ]
 
+    if norm_split == "sealed" and norm_role != "tiebreak":
+        norm_rater = " ".join(str(payload.rater or "").split()).strip().lower()
+        has_own_primary = norm_role == "primary" and any(
+            " ".join(str(r.get("rater") or "").split()).strip().lower() == norm_rater
+            and r.get("role") == "primary"
+            for r in existing_rows
+        )
+        if not has_own_primary:
+            practice_rows = await _db_rows_for_split(db, "practice")
+            practice_status = compute_practice_status(practice_rows, payload.rater)
+            if not practice_status["unlocked_sealed"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Pass the practice round (at least 8 of 10 right) before labeling the sealed set.",
+                )
+
     try:
         clean = validate_label_submission(
             payload.model_dump(),
@@ -403,6 +474,42 @@ async def cu_labeling_submit(
         raise HTTPException(status_code=422, detail=str(validation_err)) from validation_err
 
     now = datetime.now(timezone.utc)
+    prior_row = next(
+        (
+            r
+            for r in existing_rows
+            if " ".join(str(r.get("rater") or "").split()).strip().lower() == clean["rater"].lower()
+            and r.get("role") == clean["role"]
+        ),
+        None,
+    )
+    if prior_row is None:
+        first_sub = _snapshot_answers(clean, saved_at=now.isoformat())
+        review_meta: dict[str, Any] = {
+            "flagged_unsure": clean["flagged_unsure"],
+            "first_submission": first_sub,
+            "revision_count": 0,
+            "changed_fields": [],
+            "revised_at": None,
+        }
+    else:
+        first_sub = prior_row.get("first_submission") or _snapshot_answers(
+            prior_row,
+            saved_at=prior_row.get("created_at") or now.isoformat(),
+        )
+        changed_fields = compute_changed_fields(first_sub, clean, market_title=market_title)
+        changed_since_prior = compute_changed_fields(prior_row, clean, market_title=market_title)
+        prior_rev_count = int(prior_row.get("revision_count") or 0)
+        new_rev_count = prior_rev_count + (1 if changed_since_prior else 0)
+        review_meta = {
+            "flagged_unsure": clean["flagged_unsure"],
+            "first_submission": first_sub,
+            "revision_count": new_rev_count,
+            "changed_fields": changed_fields,
+            "revised_at": now.isoformat() if new_rev_count > 0 else prior_row.get("revised_at"),
+        }
+    stored_claim_frame = merge_review_into_claim_frame(clean["claim_frame"], review_meta)
+
     stmt = pg_insert(CuFactLabel).values(
         dataset_split=clean["dataset_split"],
         market_id=clean["market_id"],
@@ -413,7 +520,7 @@ async def cu_labeling_submit(
         no_single_day=clean["no_single_day"],
         geography_answer=clean["geography_answer"],
         structure_answer=clean["structure_answer"],
-        claim_frame=clean["claim_frame"],
+        claim_frame=stored_claim_frame,
         stakes=clean["stakes"],
         breadth=clean["breadth"],
         evidence_note=clean["evidence_note"],
@@ -490,6 +597,8 @@ async def cu_labeling_export_answer_key(
         "withheld_taste_fields": bundle["withheld_taste_fields"],
         "withheld_examples": bundle["withheld_examples"],
         "unlisted_measure_count": bundle["unlisted_measure_count"],
+        "cannot_tell_event_date_count": bundle["cannot_tell_event_date_count"],
+        "date_unknown_event_date_count": bundle["date_unknown_event_date_count"],
         "agreement": bundle["agreement"],
         "rows": bundle["rows"],
     }
@@ -575,4 +684,6 @@ async def cu_labeling_score_sealed(
         "withheld_taste_fields": bundle["withheld_taste_fields"],
         "withheld_examples": bundle["withheld_examples"],
         "unlisted_measure_count": bundle["unlisted_measure_count"],
+        "cannot_tell_event_date_count": bundle["cannot_tell_event_date_count"],
+        "date_unknown_event_date_count": bundle["date_unknown_event_date_count"],
     }

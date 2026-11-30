@@ -7,10 +7,12 @@ import { adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import {
   buildSubmissionPayload,
   COUNTRY_OPTIONS,
+  draftFromLabel,
   emptyCuDraft,
   formatEventStartSentence,
   formatPayoutDateSentence,
   formatPeerEventDate,
+  formatRemainingProgress,
   normalizeRaterName,
   RATER_STORAGE_KEY,
   type CuAgreementResponse,
@@ -18,14 +20,15 @@ import {
   type CuLabelSubmitResponse,
   type CuPracticeFeedback,
   type CuPracticeStatus,
+  type CuQueueItem,
   type CuQueueResponse,
   type CuRole,
   type CuScope,
   type CuSplit,
-  type CuSubjectMode,
 } from "@/lib/cuLabeling";
 import {
   applyPendingOutboxToQueue,
+  clearPendingSubmissionRejection,
   createCuOutboxFlusher,
   formatPendingCountLabel,
   formatSyncCompleteMessage,
@@ -34,6 +37,7 @@ import {
   loadLastSelection,
   loadQueueWithOfflineFallback,
   removeMarketFromQueue,
+  removePendingSubmissionByKey,
   saveDeviceQueue,
   saveLastSelection,
   submitOrQueueLabel,
@@ -41,82 +45,44 @@ import {
   type CuPendingSubmission,
 } from "@/lib/cuLabelingOffline";
 
-const EVENT_DAY_CHOICES: ReadonlyArray<{
-  mode: "date" | "no_single_day" | "cannot_tell";
-  label: string;
-  description: string;
-}> = [
-  {
-    mode: "date",
-    label: "Specific day",
-    description: "Happens on one known calendar day (pick it below — not the venue settlement date).",
-  },
-  {
-    mode: "no_single_day",
-    label: "No single day",
-    description: "Not tied to one day — a month, a season, or a 'by / before / through' deadline.",
-  },
-  {
-    mode: "cannot_tell",
-    label: "Cannot tell",
-    description: "Happens on one day and nothing you can read on the card or venue page says which.",
-  },
-];
-
 const WHERE_CHOICES: ReadonlyArray<{
   preset: "local" | "us" | "country" | "global";
   label: string;
-  belongs: string;
-  example: string;
+  rule: string;
+  moreRule: string;
 }> = [
   {
     preset: "local",
     label: "Local",
-    belongs:
-      "One city or town (anywhere in the world — US or non-US), one metro area, one whole US state, or a US state legislative district.",
-    example: "Chicago rain, Tokyo mayor, California governor, or Ohio House seat.",
+    rule: "One city, county, or US state.",
+    moreRule:
+      "One city or town anywhere in the world (Denver, Tokyo), one metro area, one US state (California governor), or a US state legislative district (Vermont House Orleans-3).",
   },
   {
     preset: "us",
-    label: "US (nationwide)",
-    belongs:
-      "Federal US politics, US-wide business or macro releases, or teams and games in a US national league (use the league's country, not the team's city).",
-    example: "Fed rate move, Apple stock close, or Boston Bruins / NFL / NBA.",
+    label: "US",
+    rule: "NHL, NBA, MLB, NFL and college games, even when a Canadian team plays; a US company.",
+    moreRule:
+      "Any team or game in a US national league (use the league's country even when a Canadian team plays), US federal politics, US macro releases, Fed decisions, and US companies.",
   },
   {
     preset: "country",
-    label: "One country (outside the US)",
-    belongs:
-      "National politics, economy, a firm mostly inside one non-US country, or a domestic league inside one country other than the US.",
-    example: "Japan tax bill (JP), Italy credit rating (IT), or Premier League (GB).",
+    label: "One country",
+    rule: "a company or league based in one other country.",
+    moreRule:
+      "National politics, economy, a firm or domestic sports league based in one single country outside the US (e.g. Argentina Liga Profesional -> AR, China -> CN, Premier League -> GB).",
   },
   {
     preset: "global",
-    label: "Global (multiple countries)",
-    belongs:
-      "Two or more countries (including players from two countries meeting in a third), worldwide shipments or totals for a global company, or international competitions.",
-    example: "Eurovision, World Cup, French vs Spanish player in Dubai, or Toyota worldwide deliveries.",
+    label: "Global",
+    rule: "two countries or national teams against each other; a worldwide total.",
+    moreRule:
+      "Two or more countries or national teams against each other (even on neutral ground), international tournaments (World Cup, Champions League), and worldwide totals even for one company (Ferrari worldwide shipments).",
   },
 ];
 
-const STAKES_ANCHORS: ReadonlyArray<{ score: number; label: string }> = [
-  { score: 1, label: "1 — Local seat, city weather, or tiny niche stat" },
-  { score: 2, label: "2 — Regular-season game or routine regional company metric" },
-  { score: 3, label: "3 — Major national game, governor/senate race, or big earnings report" },
-  { score: 4, label: "4 — Championship final, Fed decision, court ruling, or major treaty" },
-  { score: 5, label: "5 — Presidential election, war/peace shift, or global shock" },
-];
-
-const BREADTH_ANCHORS: ReadonlyArray<{ score: number; label: string }> = [
-  { score: 1, label: "1 — Only a few locals or niche fans follow this" },
-  { score: 2, label: "2 — Fans of one team, state, or industry care" },
-  { score: 3, label: "3 — Followed across a major sport, politics, or business audience" },
-  { score: 4, label: "4 — Most people in a country or big sport pay attention" },
-  { score: 5, label: "5 — Household-name story people follow around the world" },
-];
-
 const AGREEMENT_FIELD_LABELS: Record<string, string> = {
-  subjects: "Which named people, teams, companies or countries is it about?",
+  subjects: "Names",
   event_date: "The event's own day",
   geography: "Where",
   stakes: "How much this matters",
@@ -124,20 +90,16 @@ const AGREEMENT_FIELD_LABELS: Record<string, string> = {
 };
 
 const ROLE_LABELS: Record<CuRole, string> = {
-  primary: "First person",
-  second: "Second person",
+  helper: "Helper (Shared 100)",
+  primary: "Owner review (Alex's 100)",
+  second: "Second rater (dev)",
   tiebreak: "Tie-breaker",
 };
 
 const SPLIT_LABELS: Record<CuSplit, string> = {
-  practice: "Practice round (5 cards)",
-  sealed: "Sealed test set",
+  practice: "Practice round (10 cards)",
+  sealed: "Shared 100",
   dev: "Extra practice set (200)",
-};
-
-const SCOPE_LABELS: Record<CuScope, string> = {
-  shared_100: "Shared 100",
-  all: "Full set",
 };
 
 function formatSourceLabel(rawSource: string | null | undefined): string {
@@ -147,6 +109,15 @@ function formatSourceLabel(rawSource: string | null | undefined): string {
   if (s === "odds_api") return "Odds API";
   if (s === "datagolf") return "DataGolf";
   return rawSource || "Unknown source";
+}
+
+function summarizeSubjects(
+  subj: { selection_kind: string; selected: string[] } | null | undefined
+): string {
+  if (!subj) return "blank";
+  if (subj.selection_kind === "none_of_these") return "None of these";
+  if (subj.selection_kind === "not_sure") return "Not sure";
+  return (subj.selected || []).join(", ") || "blank";
 }
 
 export default function CuFactLabelingPage() {
@@ -159,7 +130,7 @@ export default function CuFactLabelingPage() {
   const [raterInput, setRaterInput] = useState("");
   const [activeRater, setActiveRater] = useState("");
   const [split, setSplit] = useState<CuSplit>("practice");
-  const [role, setRole] = useState<CuRole>("primary");
+  const [role, setRole] = useState<CuRole>("helper");
   const [scope, setScope] = useState<CuScope>("shared_100");
   const [index, setIndex] = useState(0);
 
@@ -168,11 +139,24 @@ export default function CuFactLabelingPage() {
   const [practiceFeedback, setPracticeFeedback] = useState<CuPracticeFeedback | null>(null);
   const [agreement, setAgreement] = useState<CuAgreementResponse | null>(null);
   const [showAgreement, setShowAgreement] = useState(false);
+  const [showOrganizerOptions, setShowOrganizerOptions] = useState(false);
+
+  // Finished cards second-look drawer (#13900 Item 5)
+  const [showFinishedDrawer, setShowFinishedDrawer] = useState(false);
+  const [finishedFilter, setFinishedFilter] = useState<"all" | "unsure">("all");
+  const [finishedItems, setFinishedItems] = useState<CuQueueItem[]>([]);
+  const [loadingFinished, setLoadingFinished] = useState(false);
+  const [editingItem, setEditingItem] = useState<CuQueueItem | null>(null);
 
   const [draft, setDraft] = useState<CuFactLabelDraft>(emptyCuDraft);
   const [geoPreset, setGeoPreset] = useState<string>("");
   const [countryInput, setCountryInput] = useState("");
-  const [showExamples, setShowExamples] = useState(true);
+  const [showAddNameBox, setShowAddNameBox] = useState(false);
+  const [addNameInput, setAddNameInput] = useState("");
+  const [showDayPicker, setShowDayPicker] = useState(false);
+  const [showWhereMore, setShowWhereMore] = useState(false);
+  const [showExamples, setShowExamples] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -184,12 +168,58 @@ export default function CuFactLabelingPage() {
   const [syncProgress, setSyncProgress] = useState<CuFlushProgress | null>(null);
   const [syncCompleteMsg, setSyncCompleteMsg] = useState<string | null>(null);
 
+  // Rolling pace estimate for "Card X of 100 · about M minutes left"
+  const cardStartAtRef = useRef<number>(Date.now());
+  const durationsSecRef = useRef<number[]>([]);
+  const [secondsPerCard, setSecondsPerCard] = useState<number>(25);
+
   const secretRef = useRef(secret);
   secretRef.current = secret;
   const activeRaterRef = useRef(activeRater);
   activeRaterRef.current = activeRater;
   const splitRef = useRef(split);
   splitRef.current = split;
+  const roleRef = useRef(role);
+  roleRef.current = role;
+  const retryTimerRef = useRef<number | null>(null);
+
+  const restoreRaterSelection = useCallback((raterName: string) => {
+    const savedSel = loadLastSelection(raterName);
+    if (savedSel) {
+      setSplit(savedSel.split);
+      setRole(savedSel.role);
+      setScope(savedSel.scope);
+    } else {
+      setSplit("practice");
+      setRole("helper");
+      setScope("shared_100");
+    }
+  }, []);
+
+  useEffect(() => {
+    setIsOffline(!getBrowserOnlineStatus());
+    try {
+      const saved = window.localStorage.getItem(RATER_STORAGE_KEY);
+      if (saved) {
+        const norm = normalizeRaterName(saved);
+        setRaterInput(norm);
+        if (norm) {
+          setActiveRater(norm);
+          restoreRaterSelection(norm);
+        }
+      }
+    } catch {
+      // Ignore storage access errors cleanly.
+    }
+  }, [restoreRaterSelection]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(retryTimerRef.current);
+      }
+    };
+  }, []);
 
   const flusher = useMemo(
     () =>
@@ -197,7 +227,7 @@ export default function CuFactLabelingPage() {
         sendLabel: (payload) => {
           const currentSecret = secretRef.current;
           if (!currentSecret) {
-            return Promise.reject(new Error("Admin access required"));
+            return Promise.reject(new Error("Missing admin session"));
           }
           return adminFetchJSON<CuLabelSubmitResponse>("/api/admin/cu-labeling/label", currentSecret, {
             method: "POST",
@@ -209,82 +239,79 @@ export default function CuFactLabelingPage() {
     []
   );
 
-  const restoreRaterSelection = useCallback((normRater: string) => {
-    const savedSel = loadLastSelection(normRater);
-    if (savedSel) {
-      setSplit(savedSel.split);
-      setRole(savedSel.role);
-      setScope(savedSel.scope);
-      setShowExamples(savedSel.split === "practice");
-    }
-    setPendingItems(getPendingSubmissionsForRater(normRater));
-  }, []);
-
-  useEffect(() => {
-    setIsOffline(!getBrowserOnlineStatus());
-    try {
-      const saved = window.localStorage.getItem(RATER_STORAGE_KEY) || "";
-      const norm = normalizeRaterName(saved);
-      if (norm) {
-        setRaterInput(norm);
-        setActiveRater(norm);
-        restoreRaterSelection(norm);
-      }
-    } catch {
-      // Ignore storage failures in restricted contexts.
-    }
-  }, [restoreRaterSelection]);
-
   const flushWaitingAnswers = useCallback(async () => {
-    const raterNow = activeRaterRef.current;
-    if (!secretRef.current || !raterNow) return null;
-    if (getPendingSubmissionsForRater(raterNow).length === 0) {
-      setPendingItems([]);
-      return null;
+    const currentRater = activeRaterRef.current;
+    const currentSecret = secretRef.current;
+    if (!currentRater || !currentSecret) return;
+    if (!getBrowserOnlineStatus()) {
+      setIsOffline(true);
+      setPendingItems(getPendingSubmissionsForRater(currentRater));
+      return;
     }
+
+    if (retryTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+
+    const beforePending = getPendingSubmissionsForRater(currentRater);
+    if (beforePending.length === 0) return;
 
     setSyncing(true);
     setSyncProgress(null);
+    setSyncCompleteMsg(null);
     try {
       const res = await flusher.flush({
-        rater: raterNow,
-        onProgress: setSyncProgress,
+        rater: currentRater,
+        onProgress: (p) => setSyncProgress(p),
       });
-      setPendingItems(getPendingSubmissionsForRater(raterNow));
+      const afterPending = getPendingSubmissionsForRater(currentRater);
+      setPendingItems(afterPending);
+
       if (res.latestPracticeStatus) {
         setPracticeStatus(res.latestPracticeStatus);
       }
-      if (res.sentMarketIds.length > 0) {
-        const sentSet = new Set(res.sentMarketIds);
+      if (res.sentCount > 0) {
+        setErrorMsg(null);
         setQueue((prev) => {
           if (!prev) return prev;
-          const nextItems = prev.items.filter((item) => !sentSet.has(item.market_id));
+          const sentSet = new Set(res.sentMarketIds);
+          const nextItems = (prev.items || []).filter((it) => !sentSet.has(it.market_id));
           const updated: CuQueueResponse = {
             ...prev,
+            completed_by_rater: prev.completed_by_rater + res.sentCount,
             items: nextItems,
             remaining: nextItems.length,
-            completed_by_rater: prev.completed_by_rater + res.sentCount,
             practice_status: res.latestPracticeStatus ?? prev.practice_status,
           };
           saveDeviceQueue(updated);
           return updated;
         });
       }
-      if (res.stoppedReason === "offline") {
-        setIsOffline(true);
-      } else {
+
+      if (res.stoppedReason === "completed" && afterPending.length === 0) {
         setIsOffline(false);
-        if (res.stoppedReason === "completed" && res.remainingCount === 0 && res.sentCount > 0) {
-          setSyncCompleteMsg(formatSyncCompleteMessage(res.sentCount));
-          setErrorMsg(null);
+        setSyncCompleteMsg(formatSyncCompleteMessage(res.sentCount));
+        if (res.sentCount > 0) {
+          setStatusMsg(null);
           if (splitRef.current === "practice" && res.latestPracticeFeedback) {
             setPracticeFeedback(res.latestPracticeFeedback);
           }
-        } else if (res.errorMessage) {
-          setErrorMsg(res.errorMessage);
         }
+      } else if (res.stoppedReason === "rate_limited") {
+        setIsOffline(false);
+        const waitSec = res.retryAfterSeconds ?? 3;
+        setStatusMsg(`Sending... waiting ${waitSec}s before retrying cleanly.`);
+        if (typeof window !== "undefined") {
+          retryTimerRef.current = window.setTimeout(() => {
+            void flushWaitingAnswers();
+          }, waitSec * 1000);
+        }
+      } else if (res.stoppedReason === "offline") {
+        setIsOffline(true);
+      } else if (res.stoppedReason === "auth_required") {
+        setErrorMsg(res.errorMessage);
       }
-      return res;
     } finally {
       setSyncing(false);
       setSyncProgress(null);
@@ -298,13 +325,7 @@ export default function CuFactLabelingPage() {
     };
     const handleOnline = () => {
       setIsOffline(false);
-      if (
-        secretRef.current &&
-        activeRaterRef.current &&
-        getPendingSubmissionsForRater(activeRaterRef.current).length > 0
-      ) {
-        void flushWaitingAnswers();
-      }
+      void flushWaitingAnswers();
     };
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", handleOnline);
@@ -314,13 +335,36 @@ export default function CuFactLabelingPage() {
     };
   }, [flushWaitingAnswers]);
 
+  const loadFinishedCards = useCallback(
+    async (opts?: { openDrawer?: boolean }) => {
+      if (!secret || !activeRater) return;
+      if (opts?.openDrawer) setShowFinishedDrawer(true);
+      setLoadingFinished(true);
+      try {
+        const effectiveRole: CuRole = split === "practice" ? "helper" : role;
+        const res = await adminFetchJSON<CuQueueResponse>(
+          `/api/admin/cu-labeling/queue?split=${split}&role=${effectiveRole}&scope=${scope}&rater=${encodeURIComponent(activeRater)}&include_completed=true`,
+          secret
+        );
+        const doneOnly = (res.items || []).filter((it) => it.own_label !== null);
+        setFinishedItems(doneOnly);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Could not load finished cards");
+      } finally {
+        setLoadingFinished(false);
+      }
+    },
+    [secret, activeRater, split, role, scope]
+  );
+
   const loadData = useCallback(async () => {
     if (!secret || !activeRater) return;
     setLoading(true);
     setErrorMsg(null);
     setPracticeFeedback(null);
+    setEditingItem(null);
     try {
-      const effectiveRole: CuRole = split === "practice" ? "primary" : role;
+      const effectiveRole: CuRole = split === "practice" ? "helper" : role;
       if (getBrowserOnlineStatus() && getPendingSubmissionsForRater(activeRater).length > 0) {
         await flushWaitingAnswers();
       }
@@ -348,6 +392,10 @@ export default function CuFactLabelingPage() {
       setDraft(emptyCuDraft());
       setGeoPreset("");
       setCountryInput("");
+      setShowAddNameBox(false);
+      setAddNameInput("");
+      setShowDayPicker(false);
+      cardStartAtRef.current = Date.now();
 
       if (loadRes.queue && !loadRes.offline) {
         saveLastSelection({ rater: activeRater, split, role: effectiveRole, scope });
@@ -366,7 +414,7 @@ export default function CuFactLabelingPage() {
           );
           setAgreement(ag);
         } catch {
-          // Agreement report is advisory; do not block offline/flaky card labeling.
+          // Agreement report is advisory; never block card labeling.
         }
       } else {
         setAgreement(null);
@@ -385,24 +433,56 @@ export default function CuFactLabelingPage() {
   }, [secret, activeRater, loadData]);
 
   const items = queue?.items || [];
-  const current = items[index] || null;
-  const unlockedSealed = Boolean(practiceStatus?.unlocked_sealed ?? queue?.practice_status?.unlocked_sealed);
-  const practiceDone = practiceStatus?.completed ?? queue?.practice_status?.completed ?? 0;
-  const practiceRequired = practiceStatus?.required ?? queue?.practice_status?.required ?? 5;
-  const practiceCardIndex = current
-    ? (practiceStatus?.practice_card_ids ?? queue?.practice_status?.practice_card_ids ?? []).indexOf(
-        current.market_id
-      )
-    : -1;
-  const practiceCardNumber = practiceCardIndex >= 0 ? practiceCardIndex + 1 : index + 1;
+  const activeCard = editingItem || items[index] || null;
+  const activePrStatus = practiceStatus ?? queue?.practice_status ?? null;
+  const unlockedSealed = Boolean(activePrStatus?.unlocked_sealed);
+  const practiceDone = activePrStatus?.completed ?? 0;
+  const practiceCorrect = activePrStatus?.correct ?? 0;
+  const practiceRequired = activePrStatus?.required ?? 10;
+  const practicePassThreshold = activePrStatus?.pass_threshold ?? 8;
+  const practiceNeedsRetry = Boolean(activePrStatus?.needs_retry);
+
+  const practiceCardNumber = useMemo(() => {
+    if (!activeCard) return index + 1;
+    const ids = activePrStatus?.practice_card_ids || [];
+    const pos = ids.indexOf(activeCard.market_id);
+    return pos >= 0 ? pos + 1 : index + 1;
+  }, [activeCard, activePrStatus?.practice_card_ids, index]);
+
+  const progressLine = useMemo(() => {
+    if (editingItem) {
+      return `Second look · Market ${editingItem.market_id}`;
+    }
+    if (split === "practice") {
+      return `Practice card ${practiceCardNumber} of ${practiceRequired} · ${practiceCorrect} right (need ${practicePassThreshold})`;
+    }
+    if (!queue) return "";
+    return formatRemainingProgress({
+      completedCount: queue.completed_by_rater,
+      totalInScope: queue.total_in_scope,
+      remainingCount: Math.max(1, items.length - index),
+      secondsPerCard,
+    });
+  }, [
+    editingItem,
+    split,
+    practiceCardNumber,
+    practiceRequired,
+    practiceCorrect,
+    practicePassThreshold,
+    queue,
+    items.length,
+    index,
+    secondsPerCard,
+  ]);
 
   const payoutDateSentence = useMemo(
-    () => formatPayoutDateSentence(current?.resolution_date, current?.source),
-    [current?.resolution_date, current?.source]
+    () => formatPayoutDateSentence(activeCard?.resolution_date, activeCard?.source),
+    [activeCard?.resolution_date, activeCard?.source]
   );
   const eventStartSentence = useMemo(
-    () => formatEventStartSentence(current?.linked_start),
-    [current?.linked_start]
+    () => formatEventStartSentence(activeCard?.linked_start),
+    [activeCard?.linked_start]
   );
 
   const currentGeography = useMemo(() => {
@@ -416,6 +496,16 @@ export default function CuFactLabelingPage() {
     setDraft((d) => ({ ...d, geography: currentGeography }));
   }, [currentGeography]);
 
+  const resetFormState = () => {
+    setDraft(emptyCuDraft());
+    setGeoPreset("");
+    setCountryInput("");
+    setShowAddNameBox(false);
+    setAddNameInput("");
+    setShowDayPicker(false);
+    cardStartAtRef.current = Date.now();
+  };
+
   const applyTypedName = (e: React.FormEvent) => {
     e.preventDefault();
     const norm = normalizeRaterName(raterInput);
@@ -427,7 +517,9 @@ export default function CuFactLabelingPage() {
     setStatusMsg(null);
     setSyncCompleteMsg(null);
     setActiveRater(norm);
-    restoreRaterSelection(norm);
+    if (!showOrganizerOptions && role === "helper") {
+      restoreRaterSelection(norm);
+    }
     try {
       window.localStorage.setItem(RATER_STORAGE_KEY, norm);
     } catch {
@@ -436,19 +528,20 @@ export default function CuFactLabelingPage() {
   };
 
   const handleSelectSplit = (nextSplit: CuSplit) => {
-    if (nextSplit === "sealed" && activeRater && !unlockedSealed) {
+    if (nextSplit === "sealed" && activeRater && !unlockedSealed && role === "helper") {
       setErrorMsg(
-        `Finish the 5-card practice round first (${practiceDone}/${practiceRequired} completed) to open the Sealed test set.`
+        `Pass the practice round first (${practiceCorrect}/${practiceRequired} right — need ${practicePassThreshold}) to open Shared 100.`
       );
       return;
     }
     setErrorMsg(null);
     setStatusMsg(null);
     setPracticeFeedback(null);
-    setShowExamples(nextSplit === "practice");
+    setEditingItem(null);
     setSplit(nextSplit);
   };
 
+  // Item 1: tapping a chip keeps typed custom names intact!
   const toggleCandidate = (candidate: string) => {
     setDraft((prev) => {
       const exists = prev.selectedCandidates.includes(candidate);
@@ -457,6 +550,48 @@ export default function CuFactLabelingPage() {
         : [...prev.selectedCandidates, candidate];
       return { ...prev, subjectMode: "candidate", selectedCandidates: next };
     });
+  };
+
+  // Item 1: adding a typed name keeps all picked chips intact!
+  const handleAddCustomName = () => {
+    const clean = addNameInput.trim().replace(/\s+/g, " ");
+    if (!clean) return;
+    setDraft((prev) => {
+      const exists = prev.customSubjects.some(
+        (item) => item.toLowerCase() === clean.toLowerCase()
+      );
+      const nextCustom = exists ? prev.customSubjects : [...prev.customSubjects, clean];
+      return {
+        ...prev,
+        subjectMode: "candidate",
+        customSubjects: nextCustom,
+      };
+    });
+    setAddNameInput("");
+  };
+
+  const removeCustomName = (name: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      customSubjects: prev.customSubjects.filter((item) => item !== name),
+    }));
+  };
+
+  const handleOpenFinishedForEdit = (item: CuQueueItem) => {
+    const restored = draftFromLabel(item.own_label, item.subject_candidates);
+    setDraft(restored.draft);
+    setGeoPreset(restored.geoPreset);
+    setCountryInput(restored.countryInput);
+    setShowAddNameBox(restored.draft.customSubjects.length > 0);
+    setAddNameInput("");
+    setShowDayPicker(
+      restored.draft.eventDateMode === "date" &&
+        !(item.date_candidates || []).some((d) => d.date === restored.draft.eventDate)
+    );
+    setEditingItem(item);
+    setPracticeFeedback(null);
+    setErrorMsg(null);
+    setShowFinishedDrawer(false);
   };
 
   const advanceQueueAfterSubmit = (
@@ -479,18 +614,41 @@ export default function CuFactLabelingPage() {
     setIndex((prev) => Math.min(prev, Math.max(0, nextWithPending.items.length - 1)));
   };
 
+  const recordCardPace = () => {
+    const elapsedSec = Math.max(5, Math.min(240, (Date.now() - cardStartAtRef.current) / 1000));
+    durationsSecRef.current = [...durationsSecRef.current.slice(-19), elapsedSec];
+    const sorted = [...durationsSecRef.current].sort((a, b) => a - b);
+    const mid = sorted[Math.floor(sorted.length / 2)];
+    setSecondsPerCard(Math.round(mid));
+  };
+
   const handleSubmit = async () => {
-    if (!current || !secret || !activeRater) return;
+    if (!activeCard || !secret || !activeRater) return;
     setErrorMsg(null);
     setStatusMsg(null);
     setSyncCompleteMsg(null);
-    const effectiveRole: CuRole = split === "practice" ? "primary" : role;
+
+    // If the user typed a name into the "Add a name" box without pressing Add, include it cleanly.
+    let draftToSubmit = draft;
+    const pendingCustom = addNameInput.trim().replace(/\s+/g, " ");
+    if (pendingCustom && draft.subjectMode !== "none_of_these" && draft.subjectMode !== "not_sure") {
+      const exists = draft.customSubjects.some(
+        (item) => item.toLowerCase() === pendingCustom.toLowerCase()
+      );
+      draftToSubmit = {
+        ...draft,
+        subjectMode: "candidate",
+        customSubjects: exists ? draft.customSubjects : [...draft.customSubjects, pendingCustom],
+      };
+    }
+
+    const effectiveRole: CuRole = split === "practice" ? "helper" : role;
     const built = buildSubmissionPayload({
       split,
       role: effectiveRole,
       rater: activeRater,
-      marketId: current.market_id,
-      draft,
+      marketId: activeCard.market_id,
+      draft: draftToSubmit,
     });
     if (!built.ok) {
       setErrorMsg(built.error);
@@ -503,8 +661,8 @@ export default function CuFactLabelingPage() {
         split,
         role: effectiveRole,
         rater: activeRater,
-        marketId: current.market_id,
-        title: current.title,
+        marketId: activeCard.market_id,
+        title: activeCard.title,
         payload: built.payload,
         isOnline: getBrowserOnlineStatus(),
         flusher,
@@ -519,46 +677,83 @@ export default function CuFactLabelingPage() {
       const raterPending = getPendingSubmissionsForRater(activeRater);
       setPendingItems(raterPending);
 
+      if (res.outcome === "storage_refused") {
+        setErrorMsg(res.errorMessage);
+        return;
+      }
+
       if (res.outcome === "sent") {
         setIsOffline(false);
+        recordCardPace();
         if (res.response.practice_status) {
           setPracticeStatus(res.response.practice_status);
         }
-        advanceQueueAfterSubmit(current.market_id, {
+        if (editingItem) {
+          const revCount = res.response.label?.revision_count ?? 0;
+          const changed = res.response.label?.changed_fields ?? [];
+          setEditingItem(null);
+          resetFormState();
+          setStatusMsg(
+            changed.length > 0
+              ? `Updated card ${activeCard.market_id} (${changed.length} ${changed.length === 1 ? "answer" : "answers"} changed from first pass; first answers kept).`
+              : `Saved second look for card ${activeCard.market_id} (revisions recorded: ${revCount}).`
+          );
+          if (showFinishedDrawer) {
+            void loadFinishedCards();
+          }
+          return;
+        }
+
+        advanceQueueAfterSubmit(activeCard.market_id, {
           incrementCompletedOnServer: true,
           updatedPracticeStatus: res.response.practice_status,
         });
-        setDraft(emptyCuDraft());
-        setGeoPreset("");
-        setCountryInput("");
+        resetFormState();
         if (split === "practice" && res.response.practice_feedback) {
           setPracticeFeedback(res.response.practice_feedback);
+          const prSt = res.response.practice_status;
           setStatusMsg(
-            `Saved practice card (${res.response.practice_status?.completed ?? practiceDone + 1}/${practiceRequired}).`
+            `Saved (${prSt?.correct ?? practiceCorrect} right of ${prSt?.completed ?? practiceDone + 1}; pass at ${practicePassThreshold}).`
           );
         } else {
-          setStatusMsg(`Saved your answers for market ${current.market_id}.`);
+          setStatusMsg(null);
         }
       } else if (res.outcome === "queued_offline") {
-        setIsOffline(true);
-        setPracticeFeedback(null);
-        advanceQueueAfterSubmit(current.market_id, {
-          incrementCompletedOnServer: false,
-        });
-        setDraft(emptyCuDraft());
-        setGeoPreset("");
-        setCountryInput("");
-        setStatusMsg(
-          `Saved on this device for market ${current.market_id} (${formatPendingCountLabel(raterPending.length)}).`
-        );
+        recordCardPace();
+        if (editingItem) {
+          setEditingItem(null);
+        } else {
+          advanceQueueAfterSubmit(activeCard.market_id, {
+            incrementCompletedOnServer: false,
+          });
+        }
+        resetFormState();
+        if (res.rateLimited) {
+          setIsOffline(false);
+          const waitSec = res.retryAfterSeconds ?? 3;
+          setStatusMsg(`Sending... saved safely and retrying in ${waitSec}s.`);
+          if (typeof window !== "undefined") {
+            retryTimerRef.current = window.setTimeout(() => {
+              void flushWaitingAnswers();
+            }, waitSec * 1000);
+          }
+        } else {
+          setIsOffline(true);
+          setPracticeFeedback(null);
+          setStatusMsg(
+            `Saved on device (${formatPendingCountLabel(raterPending.length)}).`
+          );
+        }
       } else {
-        advanceQueueAfterSubmit(current.market_id, {
-          incrementCompletedOnServer: false,
-        });
-        setDraft(emptyCuDraft());
-        setGeoPreset("");
-        setCountryInput("");
-        setStatusMsg(`Already saved for market ${current.market_id} — moved to the next card.`);
+        if (editingItem) {
+          setEditingItem(null);
+        } else {
+          advanceQueueAfterSubmit(activeCard.market_id, {
+            incrementCompletedOnServer: false,
+          });
+        }
+        resetFormState();
+        setStatusMsg(`Already saved for market ${activeCard.market_id} — moved to the next card.`);
       }
     } catch (err) {
       if (isAdminAuthError(err)) {
@@ -573,28 +768,88 @@ export default function CuFactLabelingPage() {
     }
   };
 
+  const handleRetrySinglePending = async (entry: CuPendingSubmission) => {
+    clearPendingSubmissionRejection(entry.key);
+    setPendingItems(getPendingSubmissionsForRater(activeRater));
+    await flushWaitingAnswers();
+  };
+
+  const handleSetAsidePending = (entry: CuPendingSubmission) => {
+    removePendingSubmissionByKey(entry.key);
+    setPendingItems(getPendingSubmissionsForRater(activeRater));
+  };
+
   const handleAdvanceAfterPracticeFeedback = async () => {
     setPracticeFeedback(null);
     setStatusMsg(null);
-    if (unlockedSealed && practiceDone >= practiceRequired && items.length === 0) {
+    if (unlockedSealed) {
       setSplit("sealed");
+    } else if (items.length === 0) {
+      await loadData();
     }
   };
 
+  const filteredFinishedItems = useMemo(() => {
+    if (finishedFilter === "unsure") {
+      return finishedItems.filter((it) => Boolean(it.own_label?.flagged_unsure));
+    }
+    return finishedItems;
+  }, [finishedItems, finishedFilter]);
+
+  const totalRejectedPending = pendingItems.filter((p) => Boolean(p.rejectedError)).length;
+  const waitingToSendCount = pendingItems.length - totalRejectedPending;
+
   return (
-    <div className="w-full max-w-4xl mx-auto px-3 sm:px-4 pb-10 space-y-5 text-text-primary">
-      <div className="space-y-1">
-        <h1 className="text-xl font-bold text-text-primary">Market Fact Check</h1>
-        <p className="text-sm text-text-secondary-strong">
-          Start with the 5-card practice round to see right answers after each card, then label the sealed set independently.
-        </p>
+    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pb-12 space-y-5 text-text-primary">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-text-primary">Market Fact Check</h1>
+          <p className="text-sm font-medium text-text-primary">
+            Type your name, pass the 10-card practice (8/10), then label the Shared 100.
+          </p>
+        </div>
+        {activeRater && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (showFinishedDrawer) {
+                  setShowFinishedDrawer(false);
+                } else {
+                  void loadFinishedCards({ openDrawer: true });
+                }
+              }}
+              className="min-h-[44px] px-3.5 py-2 text-sm font-semibold rounded-lg border border-surface-border bg-surface-card text-text-primary hover:border-accent-brand"
+            >
+              {showFinishedDrawer
+                ? "Hide finished"
+                : `My finished (${queue?.own_revision_summary?.total_finished ?? queue?.completed_by_rater ?? 0})`}
+            </button>
+            {split !== "practice" && (
+              <button
+                type="button"
+                onClick={() => setShowAgreement((v) => !v)}
+                className="min-h-[44px] px-3.5 py-2 text-sm font-semibold rounded-lg border border-surface-border bg-surface-card text-text-primary hover:border-accent-brand"
+              >
+                {showAgreement ? "Hide agreement" : "Agreement report"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowOrganizerOptions((v) => !v)}
+              className="min-h-[44px] px-3.5 py-2 text-sm font-medium rounded-lg border border-surface-border bg-surface-elevated text-text-primary"
+            >
+              {showOrganizerOptions ? "Hide options" : "Organizer options"}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Typed labeler identity & queue controls */}
-      <div className="bg-surface-card border border-surface-border rounded-xl p-4 space-y-4">
+      {/* Simple rater identity entry (helper-first) */}
+      <div className="bg-surface-card border border-surface-border rounded-xl p-4 space-y-3">
         <form onSubmit={applyTypedName} className="flex flex-wrap items-end gap-3">
-          <div className="flex-1 min-w-[200px]">
-            <label className="block text-xs font-semibold uppercase tracking-wide text-text-secondary mb-1">
+          <div className="flex-1 min-w-[220px]">
+            <label className="block text-sm font-semibold text-text-primary mb-1">
               Your name
             </label>
             <input
@@ -603,214 +858,385 @@ export default function CuFactLabelingPage() {
               onChange={(e) => setRaterInput(e.target.value)}
               placeholder="Type your name"
               maxLength={64}
-              className="w-full px-3 py-2 text-sm bg-surface-deep border border-surface-border rounded-lg text-text-primary focus:outline-none focus:ring-2 focus:ring-accent-brand"
+              className="w-full min-h-[48px] px-3.5 py-2 text-base bg-surface-deep border border-surface-border rounded-lg text-text-primary focus:outline-none focus:ring-2 focus:ring-accent-brand"
             />
           </div>
           <button
             type="submit"
-            className="px-4 py-2 text-sm font-medium rounded-lg bg-accent-brand text-text-inverse hover:opacity-90 transition-opacity"
+            className="min-h-[48px] px-5 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90 transition-opacity"
           >
-            Start labeling
+            Start
           </button>
-          {split !== "practice" && (
-            <button
-              type="button"
-              onClick={() => setShowAgreement((v) => !v)}
-              className="px-3 py-2 text-xs font-medium rounded-lg border border-surface-border bg-surface-elevated text-text-secondary-strong hover:text-text-primary"
-            >
-              {showAgreement ? "Hide agreement" : "Agreement report"}
-            </button>
-          )}
         </form>
 
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-text-secondary-strong">Market set:</span>
-            <button
-              type="button"
-              onClick={() => handleSelectSplit("practice")}
-              className={`px-2.5 py-1 rounded-md border ${
-                split === "practice"
-                  ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
+        {/* Visible simple set switcher: Practice vs Shared 100 */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleSelectSplit("practice")}
+            className={`min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg border ${
+              split === "practice"
+                ? "bg-accent-brand text-text-inverse border-accent-brand"
+                : "bg-surface-deep text-text-primary border-surface-border"
+            }`}
+          >
+            Practice ({practiceCorrect}/{practiceRequired} right)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectSplit("sealed")}
+            aria-disabled={Boolean(activeRater && !unlockedSealed && role === "helper")}
+            className={`min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg border ${
+              split === "sealed"
+                ? "bg-accent-brand text-text-inverse border-accent-brand"
+                : activeRater && !unlockedSealed && role === "helper"
+                  ? "bg-surface-elevated text-text-secondary border-surface-border opacity-75"
                   : "bg-surface-deep text-text-primary border-surface-border"
-              }`}
-            >
-              Practice round ({practiceDone}/{practiceRequired})
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectSplit("sealed")}
-              aria-disabled={Boolean(activeRater && !unlockedSealed)}
-              className={`px-2.5 py-1 rounded-md border ${
-                split === "sealed"
-                  ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
-                  : activeRater && !unlockedSealed
-                    ? "bg-surface-elevated text-text-secondary border-surface-border opacity-75"
-                    : "bg-surface-deep text-text-primary border-surface-border"
-              }`}
-            >
-              {activeRater && !unlockedSealed ? "Sealed test set (Locked)" : "Sealed test set"}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectSplit("dev")}
-              className={`px-2.5 py-1 rounded-md border ${
-                split === "dev"
-                  ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
-                  : "bg-surface-deep text-text-primary border-surface-border"
-              }`}
-            >
-              {SPLIT_LABELS.dev}
-            </button>
-          </div>
-
-          {split !== "practice" && (
-            <>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-text-secondary-strong">Queue:</span>
-                {(["shared_100", "all"] as const).map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setScope(opt)}
-                    className={`px-2.5 py-1 rounded-md border ${
-                      scope === opt
-                        ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
-                        : "bg-surface-deep text-text-primary border-surface-border"
-                    }`}
-                  >
-                    {SCOPE_LABELS[opt]}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-text-secondary-strong">Role:</span>
-                {(["primary", "second", "tiebreak"] as const).map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setRole(opt)}
-                    className={`px-2.5 py-1 rounded-md border ${
-                      role === opt
-                        ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
-                        : "bg-surface-deep text-text-primary border-surface-border"
-                    }`}
-                  >
-                    {ROLE_LABELS[opt]}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-
-          {queue && queue.dataset_file_present && !queue.sealed_locked && (
-            <span className="sm:ml-auto text-text-secondary-strong">
-              {queue.completed_by_rater} done / {queue.total_in_scope} in queue ({queue.remaining} left)
+            }`}
+          >
+            {activeRater && !unlockedSealed && role === "helper"
+              ? `Shared 100 (pass ${practicePassThreshold}/10 practice first)`
+              : "Shared 100"}
+          </button>
+          {progressLine && (
+            <span className="sm:ml-auto text-sm font-semibold text-text-primary">
+              {progressLine}
             </span>
           )}
         </div>
-        {split !== "practice" && (
-          <p className="text-xs text-text-secondary-strong">
-            Leave Queue and Role as they are unless the organizer asked you to change them.
-          </p>
+
+        {/* Organizer options tucked behind disclosure so helpers only type name and start */}
+        {showOrganizerOptions && (
+          <div className="pt-3 border-t border-surface-border flex flex-wrap items-center gap-3 text-sm">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-text-primary">Set:</span>
+              <button
+                type="button"
+                onClick={() => handleSelectSplit("dev")}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg border ${
+                  split === "dev"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
+                    : "bg-surface-deep text-text-primary border-surface-border"
+                }`}
+              >
+                {SPLIT_LABELS.dev}
+              </button>
+              <button
+                type="button"
+                onClick={() => setScope("shared_100")}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg border ${
+                  scope === "shared_100"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
+                    : "bg-surface-deep text-text-primary border-surface-border"
+                }`}
+              >
+                Shared 100
+              </button>
+              <button
+                type="button"
+                onClick={() => setScope("all")}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg border ${
+                  scope === "all"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
+                    : "bg-surface-deep text-text-primary border-surface-border"
+                }`}
+              >
+                All 300
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-text-primary">Role:</span>
+              {(["helper", "tiebreak", "primary"] as const).map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setRole(opt)}
+                  className={`min-h-[40px] px-3 py-1.5 rounded-lg border ${
+                    role === opt
+                      ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
+                      : "bg-surface-deep text-text-primary border-surface-border"
+                  }`}
+                >
+                  {ROLE_LABELS[opt]}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
       </div>
 
+      {/* Second-look drawer: reopen own finished cards (Item 5) */}
+      {showFinishedDrawer && (
+        <div
+          data-testid="cu-finished-drawer"
+          className="bg-surface-card border border-surface-border rounded-xl p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-text-primary">
+              My finished cards ({finishedItems.length})
+            </h2>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setFinishedFilter("all")}
+                className={`min-h-[38px] px-3 py-1 text-sm font-semibold rounded-lg border ${
+                  finishedFilter === "all"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand"
+                    : "bg-surface-deep text-text-primary border-surface-border"
+                }`}
+              >
+                All ({finishedItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFinishedFilter("unsure")}
+                className={`min-h-[38px] px-3 py-1 text-sm font-semibold rounded-lg border ${
+                  finishedFilter === "unsure"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand"
+                    : "bg-surface-deep text-text-primary border-surface-border"
+                }`}
+              >
+                Flagged not sure ({finishedItems.filter((it) => it.own_label?.flagged_unsure).length})
+              </button>
+            </div>
+          </div>
+          {loadingFinished ? (
+            <div className="text-sm text-text-primary">Loading finished cards...</div>
+          ) : filteredFinishedItems.length === 0 ? (
+            <div className="text-sm text-text-primary">No matching finished cards yet.</div>
+          ) : (
+            <div className="max-h-72 overflow-y-auto divide-y divide-surface-border border border-surface-border rounded-lg">
+              {filteredFinishedItems.map((it) => {
+                const changed = it.own_label?.changed_fields || [];
+                const flagged = Boolean(it.own_label?.flagged_unsure);
+                return (
+                  <button
+                    key={it.market_id}
+                    type="button"
+                    onClick={() => handleOpenFinishedForEdit(it)}
+                    className="w-full text-left px-3.5 py-3 bg-surface-deep hover:bg-surface-elevated flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="text-sm font-medium text-text-primary">
+                      #{it.market_id} — {it.title}
+                    </span>
+                    <span className="flex items-center gap-2 text-xs font-semibold">
+                      {flagged && (
+                        <span className="px-2 py-0.5 rounded-full border border-accent-warning text-accent-warning bg-surface-card">
+                          Not sure
+                        </span>
+                      )}
+                      {changed.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full border border-accent-brand text-accent-brand bg-surface-card">
+                          {changed.length} changed
+                        </span>
+                      )}
+                      <span className="text-accent-brand">Reopen →</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Agreement report (486: B — 2 helpers on facts, owner taste key + revision summary) */}
       {showAgreement && agreement && (
-        <div className="bg-surface-card border border-surface-border rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <span className="font-semibold">
-              How often the two labelers agreed ({SPLIT_LABELS[split]})
-            </span>
-            <span className="text-xs text-text-secondary-strong">
-              Double-checked: {agreement.paired_markets} · Waiting for tie-breaker:{" "}
+        <div
+          data-testid="cu-agreement-report"
+          className="bg-surface-card border border-surface-border rounded-xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-bold text-text-primary">
+              Agreement report ({SPLIT_LABELS[split]})
+            </h2>
+            <span className="text-sm font-medium text-text-primary">
+              Paired by helpers: {agreement.paired_markets} · Waiting for tie-break:{" "}
               {agreement.needs_tiebreak} · Resolved: {agreement.resolved_tiebreaks}
             </span>
           </div>
+
           <div className="overflow-x-auto max-w-full">
-            <table className="w-full text-xs border-collapse">
+            <table className="w-full text-sm border-collapse">
               <thead>
-                <tr className="border-b border-surface-border text-text-secondary text-left">
-                  <th className="py-1.5 pr-3">Question</th>
-                  <th className="py-1.5 pr-3">Rule</th>
-                  <th className="py-1.5 pr-3">Agreed</th>
-                  <th className="py-1.5 pr-3">Checked</th>
-                  <th className="py-1.5 pr-3">Rate</th>
-                  <th className="py-1.5">Status</th>
+                <tr className="border-b border-surface-border text-text-primary text-left">
+                  <th className="py-2 pr-3">Question</th>
+                  <th className="py-2 pr-3">Agreed</th>
+                  <th className="py-2 pr-3">Paired</th>
+                  <th className="py-2 pr-3">Rate</th>
+                  <th className="py-2">Key rule</th>
                 </tr>
               </thead>
               <tbody>
                 {agreement.fields.map((f) => (
                   <tr key={f.field} className="border-b border-surface-border">
-                    <td className="py-1.5 pr-3 font-medium text-text-primary">
+                    <td className="py-2 pr-3 font-semibold text-text-primary">
                       {AGREEMENT_FIELD_LABELS[f.field] || f.field}
                     </td>
-                    <td className="py-1.5 pr-3 text-text-secondary-strong">
-                      {f.metric === "within_1"
-                        ? "Within 1 step"
-                        : f.field === "subjects"
-                          ? "Same names"
-                          : "Exact match"}
-                    </td>
-                    <td className="py-1.5 pr-3">{f.agreed}</td>
-                    <td className="py-1.5 pr-3">{f.total}</td>
-                    <td className="py-1.5 pr-3">
+                    <td className="py-2 pr-3">{f.agreed}</td>
+                    <td className="py-2 pr-3">{f.total}</td>
+                    <td className="py-2 pr-3 font-semibold">
                       {f.agreement_rate === null ? "—" : `${(f.agreement_rate * 100).toFixed(1)}%`}
                     </td>
-                    <td className="py-1.5">
-                      {f.below_80_pct ? (
-                        <span className="text-accent-danger font-semibold">
-                          Below 80% — held back for Alex
-                        </span>
-                      ) : (
-                        <span className="text-text-secondary-strong">
-                          {f.tiebreak_allowed ? "Fact (tie-breaker allowed)" : "Opinion (Alex decides)"}
-                        </span>
-                      )}
+                    <td className="py-2 text-text-primary">
+                      {f.taste_key_source === "owner"
+                        ? "Owner's 100 stands as key"
+                        : f.below_80_pct
+                          ? "Below 80% — held back"
+                          : f.tiebreak_allowed
+                            ? "Two helpers + tie-break"
+                            : "Within 1 step"}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          {agreement.taste_comparison && (
+            <div className="space-y-2 pt-2 border-t border-surface-border">
+              <div className="text-sm font-bold text-text-primary">
+                Taste ratings: owner&apos;s key beside helpers ({agreement.taste_comparison.owner_taste_cards} owner cards)
+              </div>
+              <div className="flex flex-wrap gap-4 text-sm text-text-primary">
+                {agreement.taste_comparison.fields.map((tf) => (
+                  <span key={tf.field}>
+                    <strong>{AGREEMENT_FIELD_LABELS[tf.field]}:</strong>{" "}
+                    {tf.within_1_rate === null
+                      ? `${tf.owner_answered} owner cards`
+                      : `${tf.within_1_of_owner}/${tf.helper_comparisons} helper ratings within 1 of owner (${(tf.within_1_rate * 100).toFixed(0)}%)`}
+                  </span>
+                ))}
+              </div>
+              {agreement.taste_comparison.samples.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-surface-border text-left text-text-primary">
+                        <th className="py-1.5 pr-3">Market</th>
+                        <th className="py-1.5 pr-3">Owner key</th>
+                        <th className="py-1.5">Helpers beside owner</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {agreement.taste_comparison.samples.slice(0, 8).map((s) => (
+                        <tr key={s.market_id} className="border-b border-surface-border">
+                          <td className="py-1.5 pr-3 font-medium text-text-primary">
+                            #{s.market_id} {s.title ? `· ${s.title}` : ""}
+                          </td>
+                          <td className="py-1.5 pr-3 font-semibold text-text-primary">
+                            matters {s.owner.stakes ?? "—"} / audience {s.owner.breadth ?? "—"}
+                          </td>
+                          <td className="py-1.5 text-text-primary">
+                            {s.helpers
+                              .map(
+                                (h) =>
+                                  `${h.rater || "Helper"}: ${h.stakes ?? "—"}/${h.breadth ?? "—"}`
+                              )
+                              .join(" · ")}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {agreement.revision_summary && (
+            <div className="pt-2 border-t border-surface-border text-sm text-text-primary flex flex-wrap gap-4">
+              <span>
+                <strong>Second look revisions:</strong> {agreement.revision_summary.cards_revised} cards revised ·{" "}
+                {agreement.revision_summary.answers_changed} answers changed
+              </span>
+              <span>
+                <strong>Flagged not sure:</strong> {agreement.revision_summary.flagged_unsure_count}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
-      {(isOffline || usingDeviceCache || pendingItems.length > 0 || syncing) && (
+      {/* Offline / waiting / 429 sending banner */}
+      {(isOffline || usingDeviceCache || waitingToSendCount > 0 || syncing) && (
         <div
           data-testid="cu-pending-sync-banner"
           className="px-4 py-3 rounded-lg border border-accent-warning bg-surface-card text-text-primary text-sm flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="space-y-0.5">
+          <div className="space-y-1">
             <div className="font-semibold">
               {syncing
                 ? syncProgress
-                  ? `Sending waiting answers (${syncProgress.index} of ${syncProgress.total})...`
-                  : "Sending waiting answers..."
+                  ? `Sending (${syncProgress.index} of ${syncProgress.total})...`
+                  : "Sending..."
                 : isOffline
                   ? "No connection — keeping answers on this device"
-                  : formatPendingCountLabel(pendingItems.length)}
+                  : formatPendingCountLabel(waitingToSendCount)}
             </div>
-            <div className="text-xs text-text-secondary-strong">
-              {pendingItems.length > 0
-                ? `${formatPendingCountLabel(pendingItems.length)}. They will send in order as soon as the connection returns.`
-                : usingDeviceCache
-                  ? "Working from cards saved on this device while offline."
-                  : "Any answers you save now will stay on this device until you reconnect."}
+            <div className="text-sm text-text-primary">
+              Keep this tab open while offline — your answers stay saved on this device, but this page cannot reload without a connection.
             </div>
           </div>
-          {!isOffline && !syncing && pendingItems.length > 0 && (
+          {!isOffline && !syncing && waitingToSendCount > 0 && (
             <button
               type="button"
               onClick={() => void flushWaitingAnswers()}
-              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
+              className="min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
             >
-              Send waiting answers now
+              Send now
             </button>
           )}
         </div>
       )}
+
+      {/* Named permanently rejected answers kept aside without blocking anything behind them */}
+      {totalRejectedPending > 0 && (
+        <div
+          data-testid="cu-rejected-pending-banner"
+          className="px-4 py-3 rounded-lg border border-accent-danger bg-surface-card text-text-primary text-sm space-y-2"
+        >
+          <div className="font-bold text-accent-danger">
+            {totalRejectedPending === 1
+              ? "1 saved answer was refused by the server"
+              : `${totalRejectedPending} saved answers were refused by the server`}
+          </div>
+          <div className="space-y-2">
+            {pendingItems
+              .filter((item) => Boolean(item.rejectedError))
+              .map((item) => (
+                <div
+                  key={item.key}
+                  className="p-3 rounded-lg border border-surface-border bg-surface-deep flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="font-semibold">
+                      Market #{item.marketId} — {item.title}
+                    </div>
+                    <div className="text-sm text-accent-danger">{item.rejectedError}</div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleRetrySinglePending(item)}
+                      className="min-h-[40px] px-3 py-1.5 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetAsidePending(item)}
+                      className="min-h-[40px] px-3 py-1.5 text-sm font-semibold rounded-lg border border-surface-border bg-surface-card text-text-primary"
+                    >
+                      Set aside
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
       {syncCompleteMsg && pendingItems.length === 0 && (
         <div
           data-testid="cu-sync-complete-banner"
@@ -821,22 +1247,22 @@ export default function CuFactLabelingPage() {
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 rounded-lg border border-accent-danger bg-surface-card text-accent-danger text-sm">
+        <div className="px-4 py-3 rounded-lg border border-accent-danger bg-surface-card text-accent-danger text-sm font-medium">
           {errorMsg}
         </div>
       )}
       {statusMsg && (
-        <div className="px-4 py-2.5 rounded-lg border border-accent-brand bg-surface-card text-text-primary text-sm">
+        <div className="px-4 py-3 rounded-lg border border-accent-brand bg-surface-card text-text-primary text-sm font-medium">
           {statusMsg}
         </div>
       )}
 
       {!activeRater ? (
-        <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-secondary-strong">
-          Type your name above and click <strong>Start labeling</strong> to begin the 5-card practice round.
+        <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-base text-text-primary">
+          Type your name above and tap <strong>Start</strong> to begin the 10-card practice round.
         </div>
       ) : loading ? (
-        <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-sm text-text-muted animate-pulse">
+        <div className="bg-surface-card border border-surface-border rounded-xl p-6 text-base text-text-primary animate-pulse">
           Loading cards...
         </div>
       ) : queue && !queue.dataset_file_present ? (
@@ -844,28 +1270,28 @@ export default function CuFactLabelingPage() {
           data-testid="cu-labeling-missing-dataset"
           className="bg-surface-card border border-accent-warning rounded-xl p-6 space-y-2 text-sm"
         >
-          <div className="font-semibold text-text-primary">Market file not loaded yet</div>
-          <p className="text-text-secondary-strong">
+          <div className="font-bold text-text-primary">Market file not loaded yet</div>
+          <p className="text-text-primary">
             {queue.dataset_file_missing_message ||
-              "The frozen market list for this set is not loaded on this server yet, so there are no cards to check."}
+              "The frozen market list for this set is not loaded on this server yet."}
           </p>
         </div>
       ) : queue && queue.sealed_locked ? (
         <div
           data-testid="cu-labeling-sealed-locked"
-          className="bg-surface-card border border-accent-warning rounded-xl p-6 space-y-3 text-sm"
+          className="bg-surface-card border border-accent-warning rounded-xl p-6 space-y-3 text-base"
         >
-          <div className="font-semibold text-text-primary">
-            Complete the 5-card practice round first
+          <div className="font-bold text-text-primary">
+            Pass the practice round first ({practicePassThreshold} right out of {practiceRequired})
           </div>
-          <p className="text-text-secondary-strong">
-            You have completed <strong>{practiceDone} of {practiceRequired}</strong> practice cards.
-            Finish the practice round so you can check your answers before the Sealed test set opens.
+          <p className="text-text-primary">
+            You have <strong>{practiceCorrect} right</strong> across {practiceDone} of {practiceRequired} practice cards.
+            Once you have {practicePassThreshold} right, Shared 100 opens automatically.
           </p>
           <button
             type="button"
             onClick={() => setSplit("practice")}
-            className="px-4 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
+            className="min-h-[48px] px-5 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
           >
             Go to Practice round
           </button>
@@ -875,50 +1301,43 @@ export default function CuFactLabelingPage() {
           data-testid="cu-practice-feedback"
           className="bg-surface-card border border-accent-brand rounded-xl p-5 space-y-4"
         >
-          <div className="space-y-1">
-            <div className="text-xs font-semibold uppercase tracking-wide text-accent-brand">
-              Practice answer check · {practiceDone} of {practiceRequired} done
+          <div className="space-y-1.5">
+            <div className="text-sm font-bold uppercase tracking-wide text-accent-brand">
+              Practice check · {practiceCorrect} right of {practiceRequired} (pass at {practicePassThreshold})
             </div>
-            <h2 className="text-lg font-bold text-text-primary">
+            <h2 className="text-xl font-bold text-text-primary">
               {practiceFeedback.all_facts_matched
-                ? "Nice — all three facts matched the answer key."
-                : unlockedSealed
-                  ? "Review the answer key below — practice is complete and the Sealed test set is open."
-                  : "Review the answer key below before the next card."}
+                ? "Right — all three facts match."
+                : practiceFeedback.rule_sentence || practiceFeedback.explanation}
             </h2>
-            <p className="text-sm text-text-secondary-strong">{practiceFeedback.explanation}</p>
+            {!practiceFeedback.all_facts_matched && (
+              <p className="text-sm text-text-primary">{practiceFeedback.explanation}</p>
+            )}
           </div>
 
           <div className="space-y-2">
             {practiceFeedback.fields.map((f) => (
               <div
                 key={f.field}
-                className="p-3 rounded-lg border border-surface-border bg-surface-deep flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm"
+                className="p-3.5 rounded-lg border border-surface-border bg-surface-deep flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm"
               >
                 <div className="space-y-0.5 min-w-0">
-                  <div className="font-semibold text-text-primary">{f.label}</div>
-                  <div className="text-xs text-text-secondary-strong">
-                    Your answer: <strong className="text-text-primary">{f.your_answer}</strong> · Right answer:{" "}
-                    <strong className="text-text-primary">{f.right_answer}</strong>
+                  <div className="font-bold text-text-primary">{f.label}</div>
+                  <div className="text-sm text-text-primary">
+                    Yours: <strong>{f.your_answer}</strong> · Key: <strong>{f.right_answer}</strong>
                   </div>
                 </div>
                 <span
-                  className={`self-start sm:self-center px-2.5 py-0.5 text-xs font-semibold rounded-full border ${
+                  className={`self-start sm:self-center px-3 py-1 text-xs font-bold rounded-full border ${
                     f.matched
                       ? "border-accent-brand text-accent-brand bg-surface-card"
                       : "border-accent-warning text-accent-warning bg-surface-card"
                   }`}
                 >
-                  {f.matched ? "Match" : "Review"}
+                  {f.matched ? "Right" : "Missed"}
                 </span>
               </div>
             ))}
-          </div>
-
-          <div className="text-xs text-text-secondary-strong">
-            Opinion ratings (1–5) are never marked wrong — typical range for this card: matters{" "}
-            {practiceFeedback.typical_stakes[0]}–{practiceFeedback.typical_stakes[1]}, audience{" "}
-            {practiceFeedback.typical_breadth[0]}–{practiceFeedback.typical_breadth[1]}.
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
@@ -926,192 +1345,218 @@ export default function CuFactLabelingPage() {
               <button
                 type="button"
                 onClick={() => handleSelectSplit("sealed")}
-                className="px-5 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
+                className="min-h-[48px] px-6 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
               >
-                Open Sealed test set →
+                Practice passed ({practiceCorrect}/10) — Start Shared 100 →
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => void handleAdvanceAfterPracticeFeedback()}
-                className="px-5 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
+                className="min-h-[48px] px-6 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
               >
-                Next practice card →
+                {practiceNeedsRetry && items.length === 0
+                  ? "Retry missed cards →"
+                  : "Next practice card →"}
               </button>
             )}
           </div>
         </div>
-      ) : !current ? (
-        <div className="bg-surface-card border border-surface-border rounded-xl p-6 space-y-3 text-sm text-text-secondary-strong">
+      ) : !activeCard ? (
+        <div className="bg-surface-card border border-surface-border rounded-xl p-6 space-y-3 text-base text-text-primary">
           <div>
-            No remaining cards in this queue ({SPLIT_LABELS[split]}).
+            {split === "practice" && practiceNeedsRetry
+              ? `You got ${practiceCorrect} of ${practiceRequired}. Missed cards are coming back around now.`
+              : `No remaining cards in ${SPLIT_LABELS[split]}.`}
           </div>
+          {split === "practice" && practiceNeedsRetry && (
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="min-h-[48px] px-5 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse"
+            >
+              Load missed practice cards →
+            </button>
+          )}
           {split === "practice" && unlockedSealed && (
             <button
               type="button"
               onClick={() => handleSelectSplit("sealed")}
-              className="px-4 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
+              className="min-h-[48px] px-5 py-2.5 text-base font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90"
             >
-              Open Sealed test set →
+              Start Shared 100 →
             </button>
           )}
         </div>
       ) : (
         <div
           data-testid="cu-labeling-card"
-          data-market-id={current.market_id}
-          className="bg-surface-card border border-surface-border rounded-xl p-4 sm:p-5 space-y-5 min-w-0"
+          data-market-id={activeCard.market_id}
+          className="bg-surface-card border border-surface-border rounded-xl p-4 sm:p-6 space-y-5 min-w-0"
         >
+          {/* Second-look notice if reopening a finished card */}
+          {editingItem && (
+            <div className="p-3.5 rounded-lg border border-accent-brand bg-surface-elevated flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="font-semibold text-text-primary">
+                Second look — your first answers stay on record and we count what changed.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingItem(null);
+                  resetFormState();
+                }}
+                className="min-h-[38px] px-3 py-1 rounded-lg border border-surface-border bg-surface-card font-semibold text-text-primary"
+              >
+                Back to queue
+              </button>
+            </div>
+          )}
+
+          {/* Retry badge in practice */}
+          {split === "practice" && activeCard.is_retry && (
+            <div className="p-3 rounded-lg border border-accent-warning bg-surface-elevated text-sm font-semibold text-text-primary">
+              Missed earlier — answer this one again to hit {practicePassThreshold} right out of {practiceRequired}.
+            </div>
+          )}
+
           {/* Market card header */}
-          <div className="border-b border-surface-border pb-4 space-y-2.5 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
-              <span>
-                Market {current.market_id} · {formatSourceLabel(current.source)} · {current.category || "uncategorized"}
+          <div className="border-b border-surface-border pb-4 space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-text-primary">
+              <span className="font-medium">
+                Market {activeCard.market_id} · {formatSourceLabel(activeCard.source)} ·{" "}
+                {activeCard.category || "general"}
               </span>
-              <span>
-                {split === "practice"
-                  ? `Card ${practiceCardNumber} of ${practiceRequired}`
-                  : `Card ${index + 1} of ${items.length}`}
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowExamples((v) => !v)}
+                  className="min-h-[38px] px-3 py-1 text-sm font-semibold rounded-lg border border-surface-border bg-surface-elevated text-text-primary"
+                >
+                  {showExamples ? "Hide examples" : "Examples"}
+                </button>
+              </div>
             </div>
 
-            <h2 className="text-lg font-semibold text-text-primary break-words">{current.title}</h2>
+            <h2 className="text-xl font-bold text-text-primary break-words">{activeCard.title}</h2>
 
             {eventStartSentence && (
-              <div className="text-sm font-medium text-text-primary">{eventStartSentence}</div>
+              <div className="text-sm font-semibold text-text-primary">{eventStartSentence}</div>
             )}
-
             {payoutDateSentence && (
-              <div className="text-sm text-text-secondary-strong">{payoutDateSentence}</div>
+              <div className="text-sm font-medium text-text-primary">{payoutDateSentence}</div>
             )}
 
-            {current.outcomes.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {current.outcomes.slice(0, 16).map((o, idx) => (
+            {activeCard.outcomes.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {activeCard.outcomes.slice(0, 14).map((o, idx) => (
                   <span
                     key={`${o.name}-${idx}`}
-                    className="px-2 py-0.5 text-xs rounded-md bg-surface-elevated border border-surface-border text-text-primary"
+                    className="px-2.5 py-1 text-sm rounded-md bg-surface-elevated border border-surface-border text-text-primary"
                   >
                     {o.name}
                   </span>
                 ))}
-                {current.outcomes.length > 16 && (
-                  <span className="px-2 py-0.5 text-xs text-text-secondary">
-                    +{current.outcomes.length - 16} more
+                {activeCard.outcomes.length > 14 && (
+                  <span className="px-2.5 py-1 text-sm font-medium text-text-primary">
+                    +{activeCard.outcomes.length - 14} more
                   </span>
                 )}
               </div>
-            ) : (
-              <div className="text-sm text-text-secondary-strong pt-1">No options listed</div>
             )}
 
-            {current.rules_text && (
-              <p className="text-xs text-text-secondary-strong bg-surface-deep p-3 rounded-lg border border-surface-border whitespace-pre-wrap break-words">
-                {current.rules_text}
+            {activeCard.rules_text && (
+              <p className="text-sm text-text-primary bg-surface-deep p-3.5 rounded-lg border border-surface-border whitespace-pre-wrap break-words">
+                {activeCard.rules_text}
               </p>
             )}
 
-            {/* Venue link on every card so labelers can open the original market rules */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <a
-                href={current.venue_url}
+                href={activeCard.venue_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand transition-colors"
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg border border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand transition-colors"
               >
-                {current.venue_link_label} ↗
+                {activeCard.venue_link_label} ↗
               </a>
-              <span className="text-xs text-text-secondary-strong">
-                Read the full rules on the original market page if the card text is not enough.
-              </span>
             </div>
           </div>
 
-          {/* Blind vs Tiebreak peer panel */}
-          {split === "practice" ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary-strong">
-              <span>
-                Practice card {practiceCardNumber} of {practiceRequired}: click &quot;Check practice answer&quot; below to see the right answer and explanation.
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowExamples((v) => !v)}
-                className="px-2.5 py-1 text-xs font-medium rounded-md border border-surface-border bg-surface-elevated text-text-secondary-strong hover:text-text-primary"
-              >
-                {showExamples ? "Hide examples" : "Show examples"}
-              </button>
-            </div>
-          ) : role !== "tiebreak" ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
-              <span>Please label on your own. Nobody sees another labeler&apos;s answers.</span>
-              <button
-                type="button"
-                onClick={() => setShowExamples((v) => !v)}
-                className="px-2.5 py-1 text-xs font-medium rounded-md border border-surface-border bg-surface-elevated text-text-secondary-strong hover:text-text-primary"
-              >
-                {showExamples ? "Hide examples" : "Show examples"}
-              </button>
-            </div>
-          ) : (
-            <div className="bg-surface-elevated border border-surface-border rounded-lg p-3 space-y-2 text-xs">
-              <div className="font-semibold text-text-primary">
+          {/* Tie-break peer answers + Owner third opinion (shown ONLY at tie-break, 486: B) */}
+          {role === "tiebreak" && split !== "practice" && (
+            <div className="bg-surface-elevated border border-surface-border rounded-xl p-4 space-y-3 text-sm">
+              <div className="font-bold text-text-primary">
                 Disagreeing fact fields:{" "}
-                {current.disagreeing_fact_fields
+                {activeCard.disagreeing_fact_fields
                   .map((f) => AGREEMENT_FIELD_LABELS[f] || f)
-                  .join(", ")}{" "}
-                (1–5 opinion ratings excluded)
+                  .join(", ")}
               </div>
-              <div className="grid md:grid-cols-2 gap-3">
-                {current.peer_labels.map((peer) => (
+              <div className="grid sm:grid-cols-2 gap-3">
+                {activeCard.peer_labels.map((peer) => (
                   <div
                     key={`${peer.rater}-${peer.role}`}
-                    className="bg-surface-card border border-surface-border rounded-lg p-2.5 space-y-1"
+                    className="bg-surface-card border border-surface-border rounded-lg p-3 space-y-1"
                   >
-                    <div className="font-semibold text-text-primary">
-                      {peer.rater} ({ROLE_LABELS[peer.role]})
+                    <div className="font-bold text-text-primary">
+                      {peer.rater} ({ROLE_LABELS[peer.role] || peer.role})
                     </div>
-                    <div>
-                      Who or what:{" "}
-                      {peer.subjects_answer?.selection_kind === "none_of_these"
-                        ? "None of these"
-                        : peer.subjects_answer?.selection_kind === "not_sure"
-                          ? "Not sure"
-                          : (peer.subjects_answer?.selected || []).join(", ") || "blank"}
-                    </div>
+                    <div>Names: {summarizeSubjects(peer.subjects_answer)}</div>
                     <div>Day: {formatPeerEventDate(peer.event_date_answer, peer.no_single_day)}</div>
                     <div>Where: {peer.geography_answer || "blank"}</div>
                   </div>
                 ))}
               </div>
+              {activeCard.third_opinion && (
+                <div
+                  data-testid="cu-tiebreak-third-opinion"
+                  className="bg-surface-card border border-accent-brand rounded-lg p-3 space-y-1"
+                >
+                  <div className="font-bold text-text-primary">
+                    Third opinion ({activeCard.third_opinion.rater} · earlier pass, not counted in helper agreement)
+                  </div>
+                  <div>Names: {summarizeSubjects(activeCard.third_opinion.subjects_answer)}</div>
+                  <div>
+                    Day:{" "}
+                    {formatPeerEventDate(
+                      activeCard.third_opinion.event_date_answer,
+                      activeCard.third_opinion.no_single_day
+                    )}
+                  </div>
+                  <div>Where: {activeCard.third_opinion.geography_answer || "blank"}</div>
+                </div>
+              )}
             </div>
           )}
 
-          {/* Question 1: Which named people, teams, companies or countries is it about? */}
-          <div className="space-y-2.5">
+          {/* Question 1: Names (chips stay selected while adding a missing name) */}
+          <div className="space-y-3">
             <div className="space-y-1">
-              <div className="text-sm font-semibold text-text-primary">
-                1. Which named people, teams, companies or countries is it about?
-              </div>
-              <p className="text-xs text-text-secondary-strong">
-                Pick only what the title names — not the answer options (if the title names nobody, choose None of these). Pick every named person, team, company, agency, bill, tournament, or country in the title; pick only the team beside a league playoff, choose None of these for city weather or party-only seats, and put places smaller than a country under Where.
+              <div className="text-base font-bold text-text-primary">1. Names</div>
+              <p className="text-sm text-text-primary">
+                Pick every person, team, company, or country named in the title — not the answer options.
               </p>
               {showExamples && (
-                <p className="text-xs text-text-secondary">
-                  <strong>Example:</strong> &quot;Brazil vs Chile&quot; → <strong>Brazil</strong> and <strong>Chile</strong> · &quot;Fitch downgrades Portugal&quot; → <strong>Fitch</strong> and <strong>Portugal</strong> · &quot;Best AI this month&quot;, city temperature, or party-only house seat → <strong>None of these</strong>.
+                <p className="text-sm text-text-primary bg-surface-deep p-2.5 rounded-lg border border-surface-border">
+                  <strong>Examples:</strong> &quot;Cowboys vs Commanders&quot; → keep Cowboys and Add a name Commanders · &quot;Denver weather&quot; or &quot;3rd Largest Company?&quot; → None of these.
                 </p>
               )}
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {current.subject_candidates.map((cand) => {
-                const active = draft.subjectMode === "candidate" && draft.selectedCandidates.includes(cand);
+
+            <div className="flex flex-wrap gap-2">
+              {activeCard.subject_candidates.map((cand) => {
+                const active =
+                  draft.subjectMode !== "none_of_these" &&
+                  draft.subjectMode !== "not_sure" &&
+                  draft.selectedCandidates.includes(cand);
                 return (
                   <button
                     key={cand}
                     type="button"
                     onClick={() => toggleCandidate(cand)}
-                    className={`px-2.5 py-1.5 text-xs rounded-md border transition-colors ${
+                    className={`min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border transition-colors ${
                       active
-                        ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
+                        ? "bg-accent-brand text-text-inverse border-accent-brand"
                         : "bg-surface-deep text-text-primary border-surface-border"
                     }`}
                   >
@@ -1119,112 +1564,213 @@ export default function CuFactLabelingPage() {
                   </button>
                 );
               })}
-              {(["custom", "none_of_these", "not_sure"] as CuSubjectMode[]).map((mode) => (
+              {draft.customSubjects.map((custom) => (
+                <button
+                  key={`custom-${custom}`}
+                  type="button"
+                  onClick={() => removeCustomName(custom)}
+                  className="min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border bg-accent-brand text-text-inverse border-accent-brand"
+                  title="Tap to remove"
+                >
+                  {custom} ×
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowAddNameBox((v) => !v)}
+                className={`min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border transition-colors ${
+                  showAddNameBox
+                    ? "bg-surface-elevated text-text-primary border-accent-brand"
+                    : "bg-surface-elevated text-text-primary border-surface-border"
+                }`}
+              >
+                Add a name
+              </button>
+              {(["none_of_these", "not_sure"] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    setShowAddNameBox(false);
+                    setAddNameInput("");
                     setDraft((d) => ({
                       ...d,
                       subjectMode: mode,
-                      selectedCandidates: mode === "candidate" ? d.selectedCandidates : [],
-                    }))
-                  }
-                  className={`px-2.5 py-1.5 text-xs rounded-md border transition-colors ${
+                      selectedCandidates: [],
+                      customSubjects: [],
+                      customSubject: "",
+                    }));
+                  }}
+                  className={`min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border transition-colors ${
                     draft.subjectMode === mode
-                      ? "bg-accent-brand text-text-inverse border-accent-brand font-semibold"
+                      ? "bg-accent-brand text-text-inverse border-accent-brand"
                       : "bg-surface-elevated text-text-primary border-surface-border"
                   }`}
                 >
-                  {mode === "custom" ? "Add a name" : mode === "none_of_these" ? "None of these" : "Not sure"}
+                  {mode === "none_of_these" ? "None of these" : "Not sure"}
                 </button>
               ))}
             </div>
-            {draft.subjectMode === "custom" && (
-              <input
-                type="text"
-                value={draft.customSubject}
-                onChange={(e) => setDraft((d) => ({ ...d, customSubject: e.target.value }))}
-                placeholder="Type comma-separated names from the title"
-                className="w-full px-3 py-2 text-sm bg-surface-deep border border-surface-border rounded-lg"
-              />
+
+            {showAddNameBox && (
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={addNameInput}
+                  onChange={(e) => setAddNameInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomName();
+                    }
+                  }}
+                  placeholder="Type missing name from the title"
+                  className="flex-1 min-w-[200px] min-h-[48px] px-3.5 py-2 text-base bg-surface-deep border border-surface-border rounded-lg text-text-primary"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomName}
+                  className="min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse"
+                >
+                  Add
+                </button>
+              </div>
             )}
           </div>
 
-          {/* Question 2: The event's own day */}
-          <div className="space-y-2.5 pt-2 border-t border-surface-border">
+          {/* Question 2: The event's own day (one-tap date candidates + 485: A options) */}
+          <div className="space-y-3 pt-3 border-t border-surface-border">
             <div className="space-y-1">
-              <div className="text-sm font-semibold text-text-primary">2. The event&apos;s own day</div>
-              <p className="text-xs text-text-secondary-strong">
-                The real-world day the event happens — read the card, then the venue link, then any fixed public date you are sure of (like an election day). Choose Cannot tell only when none of those settles it.
+              <div className="text-base font-bold text-text-primary">2. The event&apos;s own day</div>
+              <p className="text-sm font-medium text-text-primary">
+                Do not look it up. Use the card, the venue link, or a date you are sure of.
               </p>
               {showExamples && (
-                <p className="text-xs text-text-secondary">
-                  <strong>Example:</strong> Nov 2028 general election settling in May 2029 → <strong>Specific day</strong> · &quot;By Dec 31, 2027&quot; → <strong>No single day</strong> · Undated court ruling with no date in the rules → <strong>Cannot tell</strong>.
+                <p className="text-sm text-text-primary bg-surface-deep p-2.5 rounded-lg border border-surface-border">
+                  <strong>Examples:</strong> Election day Nov 7, 2028 settling in May 2029 → pick Nov 7, 2028 · &quot;By Dec 31, 2027&quot; → No single day · Oscars with no date on card → It has a date, I don&apos;t know it.
                 </p>
               )}
             </div>
-            <div className="grid sm:grid-cols-3 gap-2">
-              {EVENT_DAY_CHOICES.map((opt) => {
-                const selected = draft.eventDateMode === opt.mode;
+
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              {(activeCard.date_candidates || []).map((dc) => {
+                const selected = draft.eventDateMode === "date" && draft.eventDate === dc.date && !showDayPicker;
                 return (
                   <button
-                    key={opt.mode}
+                    key={dc.date}
                     type="button"
-                    onClick={() =>
-                      setDraft((d) => ({
-                        ...d,
-                        eventDateMode: opt.mode,
-                        eventDate: opt.mode === "date" ? d.eventDate : "",
-                      }))
-                    }
-                    className={`p-3 text-left rounded-lg border transition-colors ${
+                    onClick={() => {
+                      setShowDayPicker(false);
+                      setDraft((d) => ({ ...d, eventDateMode: "date", eventDate: dc.date }));
+                    }}
+                    className={`min-h-[56px] px-4 py-3 text-left rounded-lg border transition-colors ${
                       selected
-                        ? "border-2 border-accent-brand bg-surface-elevated text-text-primary ring-1 ring-accent-brand"
-                        : "border-surface-border bg-surface-deep text-text-primary"
+                        ? "bg-accent-brand text-text-inverse border-accent-brand"
+                        : "bg-surface-deep text-text-primary border-surface-border"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">{opt.label}</span>
-                      {selected && (
-                        <span className="text-[11px] font-semibold text-accent-brand">Selected</span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-xs text-text-secondary-strong">{opt.description}</p>
+                    <div className="text-base font-bold">{dc.label}</div>
+                    <div className="text-sm opacity-90">{dc.source}</div>
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDayPicker(true);
+                  setDraft((d) => ({ ...d, eventDateMode: "date" }));
+                }}
+                className={`min-h-[56px] px-4 py-3 text-left rounded-lg border transition-colors ${
+                  showDayPicker && draft.eventDateMode === "date"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand"
+                    : "bg-surface-elevated text-text-primary border-surface-border"
+                }`}
+              >
+                <div className="text-base font-bold">Another day</div>
+                <div className="text-sm opacity-90">A fixed public day you are sure of</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDayPicker(false);
+                  setDraft((d) => ({ ...d, eventDateMode: "no_single_day", eventDate: "" }));
+                }}
+                className={`min-h-[56px] px-4 py-3 text-left rounded-lg border transition-colors ${
+                  draft.eventDateMode === "no_single_day"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand"
+                    : "bg-surface-elevated text-text-primary border-surface-border"
+                }`}
+              >
+                <div className="text-base font-bold">No single day</div>
+                <div className="text-sm opacity-90">A month, season, or &quot;by / before&quot; deadline</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDayPicker(false);
+                  setDraft((d) => ({ ...d, eventDateMode: "cannot_tell", eventDate: "" }));
+                }}
+                className={`min-h-[56px] px-4 py-3 text-left rounded-lg border transition-colors ${
+                  draft.eventDateMode === "cannot_tell"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand"
+                    : "bg-surface-elevated text-text-primary border-surface-border"
+                }`}
+              >
+                <div className="text-base font-bold">Cannot tell</div>
+                <div className="text-sm opacity-90">No date has been set yet</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDayPicker(false);
+                  setDraft((d) => ({ ...d, eventDateMode: "date_unknown", eventDate: "" }));
+                }}
+                className={`min-h-[56px] px-4 py-3 text-left rounded-lg border transition-colors ${
+                  draft.eventDateMode === "date_unknown"
+                    ? "bg-accent-brand text-text-inverse border-accent-brand"
+                    : "bg-surface-elevated text-text-primary border-surface-border"
+                }`}
+              >
+                <div className="text-base font-bold">It has a date, I don&apos;t know it</div>
+                <div className="text-sm opacity-90">One real day, not shown here</div>
+              </button>
             </div>
-            {draft.eventDateMode === "date" && (
-              <div className="pt-1 flex flex-wrap items-center gap-2">
-                <label className="text-xs font-medium text-text-secondary-strong">
-                  Calendar day:
-                </label>
+
+            {showDayPicker && draft.eventDateMode === "date" && (
+              <div className="pt-1 flex flex-wrap items-center gap-3">
+                <label className="text-sm font-semibold text-text-primary">Calendar day:</label>
                 <input
                   type="date"
                   value={draft.eventDate}
                   onChange={(e) =>
                     setDraft((d) => ({ ...d, eventDateMode: "date", eventDate: e.target.value }))
                   }
-                  className="px-3 py-1.5 text-sm bg-surface-deep border border-surface-border rounded-lg text-text-primary"
+                  className="min-h-[48px] px-3.5 py-2 text-base bg-surface-deep border border-surface-border rounded-lg text-text-primary"
                 />
               </div>
             )}
           </div>
 
-          {/* Question 3: Where (non-overlapping choices, each with rule + example) */}
-          <div className="space-y-2.5 pt-2 border-t border-surface-border">
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-text-primary">3. Where</div>
-              <p className="text-xs text-text-secondary-strong">
-                Pick the single smallest region where the event takes place or applies — these four choices do not overlap.
-              </p>
-              {showExamples && (
-                <p className="text-xs text-text-secondary">
-                  <strong>Example:</strong> City or US state race → <strong>Local</strong> · US national league or federal policy → <strong>US (nationwide)</strong> · Japan policy → <strong>One country (outside the US)</strong> · World Cup or Toyota worldwide deliveries → <strong>Global</strong>.
-                </p>
-              )}
+          {/* Question 3: Where (exact plain rules on buttons + "More" tap) */}
+          <div className="space-y-3 pt-3 border-t border-surface-border">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-base font-bold text-text-primary">3. Where</div>
+                <p className="text-sm text-text-primary">Pick the smallest region where it happens.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWhereMore((v) => !v)}
+                className="min-h-[40px] px-3 py-1.5 text-sm font-semibold rounded-lg border border-surface-border bg-surface-elevated text-text-primary"
+              >
+                {showWhereMore ? "Less" : "More"}
+              </button>
             </div>
+
             <div className="grid sm:grid-cols-2 gap-2.5">
               {WHERE_CHOICES.map((opt) => {
                 const selected = geoPreset === opt.preset;
@@ -1233,35 +1779,29 @@ export default function CuFactLabelingPage() {
                     key={opt.preset}
                     type="button"
                     onClick={() => setGeoPreset(opt.preset)}
-                    className={`p-3 text-left rounded-lg border transition-colors ${
+                    className={`min-h-[64px] p-4 text-left rounded-lg border transition-colors ${
                       selected
-                        ? "border-2 border-accent-brand bg-surface-elevated text-text-primary ring-1 ring-accent-brand"
-                        : "border-surface-border bg-surface-deep text-text-primary"
+                        ? "bg-accent-brand text-text-inverse border-accent-brand"
+                        : "bg-surface-deep text-text-primary border-surface-border"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold">{opt.label}</span>
-                      {selected && (
-                        <span className="text-[11px] font-semibold text-accent-brand">Selected</span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-xs text-text-secondary-strong">{opt.belongs}</p>
-                    {showExamples && (
-                      <p className="mt-1 text-xs text-text-secondary">
-                        <strong>Example:</strong> {opt.example}
-                      </p>
+                    <div className="text-base font-bold">{opt.label}</div>
+                    <p className="mt-1 text-sm">{opt.rule}</p>
+                    {showWhereMore && (
+                      <p className="mt-2 text-sm border-t border-surface-border pt-2">{opt.moreRule}</p>
                     )}
                   </button>
                 );
               })}
             </div>
+
             {geoPreset === "country" && (
               <div className="pt-1">
                 <select
                   aria-label="Country"
                   value={countryInput}
                   onChange={(e) => setCountryInput(e.target.value)}
-                  className="w-full sm:w-auto px-3 py-1.5 text-sm bg-surface-deep border border-surface-border rounded-lg text-text-primary"
+                  className="w-full sm:w-auto min-h-[48px] px-3.5 py-2 text-base bg-surface-deep border border-surface-border rounded-lg text-text-primary"
                 >
                   <option value="">Choose a country outside the US...</option>
                   {COUNTRY_OPTIONS.map((c) => (
@@ -1274,139 +1814,118 @@ export default function CuFactLabelingPage() {
             )}
           </div>
 
-          {/* Questions 4 & 5: How much this matters & How many people care (asked last, hidden in tiebreak) */}
-          {(role !== "tiebreak" || split === "practice") ? (
-            <div className="space-y-4 pt-2 border-t border-surface-border">
-              <div className="grid md:grid-cols-2 gap-6">
-                <div className="space-y-2">
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold text-text-primary">
-                      4. How much this matters (1–5)
-                    </div>
-                    <p className="text-xs text-text-secondary-strong">
-                      Your own judgment of the real-world impact if this happens.
-                    </p>
-                    {showExamples && (
-                      <p className="text-xs text-text-secondary">
-                        <strong>Example:</strong> City rain is <strong>1</strong> · regular-season NBA game is <strong>2</strong> · Fed rate decision is <strong>4</strong>.
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex gap-1.5">
-                    {STAKES_ANCHORS.map((item) => (
-                      <button
-                        key={item.score}
-                        type="button"
-                        onClick={() => setDraft((d) => ({ ...d, stakes: item.score }))}
-                        className={`w-9 h-9 text-xs font-semibold rounded-md border transition-colors ${
-                          draft.stakes === item.score
-                            ? "bg-accent-brand text-text-inverse border-accent-brand"
-                            : "bg-surface-deep text-text-primary border-surface-border"
-                        }`}
-                      >
-                        {item.score}
-                      </button>
-                    ))}
-                  </div>
-                  <ul className="space-y-0.5 text-xs text-text-secondary-strong">
-                    {STAKES_ANCHORS.map((item) => (
-                      <li key={item.score}>{item.label}</li>
-                    ))}
-                  </ul>
+          {/* Questions 4 & 5: Big tap targets */}
+          {role !== "tiebreak" || split === "practice" ? (
+            <div className="grid lg:grid-cols-2 gap-5 pt-3 border-t border-surface-border">
+              <div className="space-y-2.5" data-testid="cu-taste-stakes">
+                <div className="text-base font-bold text-text-primary">4. How much this matters</div>
+                <p className="text-sm text-text-primary">1 = tiny daily stat · 5 = historic global shift.</p>
+                <div className="grid grid-cols-5 gap-2 max-w-[270px]">
+                  {[1, 2, 3, 4, 5].map((score) => (
+                    <button
+                      key={score}
+                      type="button"
+                      onClick={() => setDraft((d) => ({ ...d, stakes: score }))}
+                      className={`h-12 text-base font-bold rounded-lg border transition-colors ${
+                        draft.stakes === score
+                          ? "bg-accent-brand text-text-inverse border-accent-brand"
+                          : "bg-surface-deep text-text-primary border-surface-border"
+                      }`}
+                    >
+                      {score}
+                    </button>
+                  ))}
                 </div>
+              </div>
 
-                <div className="space-y-2">
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold text-text-primary">
-                      5. How many people care (1–5)
-                    </div>
-                    <p className="text-xs text-text-secondary-strong">
-                      Your own judgment of how wide the audience following this story is.
-                    </p>
-                    {showExamples && (
-                      <p className="text-xs text-text-secondary">
-                        <strong>Example:</strong> Local council race is <strong>1</strong> · one US league is <strong>3</strong> · global celebrity or war news is <strong>5</strong>.
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex gap-1.5">
-                    {BREADTH_ANCHORS.map((item) => (
-                      <button
-                        key={item.score}
-                        type="button"
-                        onClick={() => setDraft((d) => ({ ...d, breadth: item.score }))}
-                        className={`w-9 h-9 text-xs font-semibold rounded-md border transition-colors ${
-                          draft.breadth === item.score
-                            ? "bg-accent-brand text-text-inverse border-accent-brand"
-                            : "bg-surface-deep text-text-primary border-surface-border"
-                        }`}
-                      >
-                        {item.score}
-                      </button>
-                    ))}
-                  </div>
-                  <ul className="space-y-0.5 text-xs text-text-secondary-strong">
-                    {BREADTH_ANCHORS.map((item) => (
-                      <li key={item.score}>{item.label}</li>
-                    ))}
-                  </ul>
+              <div className="space-y-2.5" data-testid="cu-taste-breadth">
+                <div className="text-base font-bold text-text-primary">5. How many people care</div>
+                <p className="text-sm text-text-primary">1 = a few locals · 5 = household story worldwide.</p>
+                <div className="grid grid-cols-5 gap-2 max-w-[270px]">
+                  {[1, 2, 3, 4, 5].map((score) => (
+                    <button
+                      key={score}
+                      type="button"
+                      onClick={() => setDraft((d) => ({ ...d, breadth: score }))}
+                      className={`h-12 text-base font-bold rounded-lg border transition-colors ${
+                        draft.breadth === score
+                          ? "bg-accent-brand text-text-inverse border-accent-brand"
+                          : "bg-surface-deep text-text-primary border-surface-border"
+                      }`}
+                    >
+                      {score}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
           ) : (
-            <div className="space-y-2 pt-2 border-t border-surface-border">
-              <div className="text-sm font-semibold text-text-primary">
-                4. Written evidence note (required for tie-break)
+            <div className="space-y-2 pt-3 border-t border-surface-border">
+              <div className="text-base font-bold text-text-primary">
+                4. Written evidence note (tie-break)
               </div>
-              <p className="text-xs text-text-secondary-strong">
-                Open the venue link above if needed, then quote the phrase or rule that settles the fact disagreement.
-              </p>
-              <p className="text-xs text-text-secondary">
-                <strong>Example:</strong> &quot;Venue rules say quarterly earnings release is Dec 3, 2026 → Dec 3, 2026.&quot;
-              </p>
+              <p className="text-sm text-text-primary">Quote the phrase or rule that settles the facts.</p>
               <textarea
                 rows={3}
                 value={draft.evidenceNote}
                 onChange={(e) => setDraft((d) => ({ ...d, evidenceNote: e.target.value }))}
-                placeholder="Quote the exact phrase in the title, options, or venue rules."
-                className="w-full px-3 py-2 text-sm bg-surface-deep border border-surface-border rounded-lg"
+                placeholder="Quote the phrase from the card or venue link"
+                className="w-full px-3.5 py-2.5 text-base bg-surface-deep border border-surface-border rounded-lg text-text-primary"
               />
             </div>
           )}
 
-          {/* Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-surface-border">
-            <div className="flex gap-2">
+          {/* Actions: Not sure flag + 1-tap Save & next */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-surface-border">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={index <= 0}
-                onClick={() => setIndex((i) => Math.max(0, i - 1))}
-                className="px-3 py-1.5 text-xs rounded-lg border border-surface-border bg-surface-elevated text-text-secondary-strong disabled:opacity-40"
+                onClick={() => setDraft((d) => ({ ...d, flaggedUnsure: !d.flaggedUnsure }))}
+                className={`min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border transition-colors ${
+                  draft.flaggedUnsure
+                    ? "bg-accent-warning text-text-inverse border-accent-warning"
+                    : "bg-surface-elevated text-text-primary border-surface-border"
+                }`}
               >
-                Prev
+                {draft.flaggedUnsure ? "Flagged: Not sure about this card ✓" : "Not sure about this card"}
               </button>
-              <button
-                type="button"
-                disabled={index >= items.length - 1}
-                onClick={() => setIndex((i) => Math.min(items.length - 1, i + 1))}
-                className="px-3 py-1.5 text-xs rounded-lg border border-surface-border bg-surface-elevated text-text-secondary-strong disabled:opacity-40"
-              >
-                Skip / Next
-              </button>
+              {!editingItem && items.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={index <= 0}
+                    onClick={() => setIndex((i) => Math.max(0, i - 1))}
+                    className="min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border border-surface-border bg-surface-elevated text-text-primary disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={index >= items.length - 1}
+                    onClick={() => setIndex((i) => Math.min(items.length - 1, i + 1))}
+                    className="min-h-[48px] px-4 py-2 text-sm font-semibold rounded-lg border border-surface-border bg-surface-elevated text-text-primary disabled:opacity-40"
+                  >
+                    Skip
+                  </button>
+                </>
+              )}
             </div>
+
             <button
               type="button"
               disabled={submitting}
               onClick={handleSubmit}
-              className="px-5 py-2 text-sm font-semibold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90 disabled:opacity-50"
+              className="min-h-[52px] w-full sm:w-auto px-6 py-3 text-base font-bold rounded-lg bg-accent-brand text-text-inverse hover:opacity-90 disabled:opacity-50"
             >
               {submitting
                 ? "Saving..."
-                : split === "practice"
-                  ? "Check practice answer"
-                  : role === "tiebreak"
-                    ? "Save fact tie-break"
-                    : "Save answers"}
+                : editingItem
+                  ? "Save changes"
+                  : split === "practice"
+                    ? "Save & check practice card"
+                    : role === "tiebreak"
+                      ? "Save tie-break"
+                      : "Save & next card"}
             </button>
           </div>
         </div>

@@ -1,11 +1,14 @@
 import {
   buildSubmissionPayload,
   COUNTRY_OPTIONS,
+  draftFromLabel,
   emptyCuDraft,
   EVENT_DATE_CANNOT_TELL,
+  EVENT_DATE_UNKNOWN,
   formatEventStartSentence,
   formatPayoutDateSentence,
   formatPeerEventDate,
+  formatRemainingProgress,
   normalizeRaterName,
 } from "../cuLabeling";
 
@@ -124,7 +127,64 @@ describe("cuLabeling", () => {
       "Event starts Nov 28, 2026 (US Eastern)."
     );
     expect(formatPeerEventDate("cannot_tell", false)).toBe("Cannot tell");
+    expect(formatPeerEventDate("date_unknown", false)).toBe("It has a date, I don't know it");
     expect(formatPeerEventDate(null, true)).toBe("No single day");
     expect(formatPeerEventDate("2026-11-28", false)).toBe("Nov 28, 2026");
+  });
+
+  it("keeps chips and custom names together, supports date_unknown and second look", () => {
+    const draft = emptyCuDraft();
+    draft.subjectMode = "candidate";
+    draft.selectedCandidates = ["Cowboys"];
+    draft.customSubjects = ["Commanders"];
+    draft.eventDateMode = "date_unknown";
+    draft.geography = "us";
+    draft.stakes = 3;
+    draft.breadth = 4;
+    draft.flaggedUnsure = true;
+
+    const built = buildSubmissionPayload({
+      split: "sealed",
+      role: "helper",
+      rater: "Helper One",
+      marketId: 56722496,
+      draft,
+    });
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      expect(built.payload.event_date_answer).toBe(EVENT_DATE_UNKNOWN);
+      expect(built.payload.flagged_unsure).toBe(true);
+      expect(built.payload.subjects_answer).toEqual({
+        selection_kind: "candidate",
+        selected: ["Cowboys", "Commanders"],
+      });
+    }
+
+    const restored = draftFromLabel(
+      {
+        subjects_answer: { selection_kind: "candidate", selected: ["Cowboys", "Commanders"] },
+        event_date_answer: EVENT_DATE_UNKNOWN,
+        no_single_day: false,
+        geography_answer: "us",
+        stakes: 3,
+        breadth: 4,
+        flagged_unsure: true,
+      },
+      ["Pro Football", "Cowboys"]
+    );
+    expect(restored.draft.selectedCandidates).toEqual(["Cowboys"]);
+    expect(restored.draft.customSubjects).toEqual(["Commanders"]);
+    expect(restored.draft.eventDateMode).toBe("date_unknown");
+    expect(restored.geoPreset).toBe("us");
+    expect(restored.draft.flaggedUnsure).toBe(true);
+
+    expect(
+      formatRemainingProgress({
+        completedCount: 36,
+        totalInScope: 100,
+        remainingCount: 34,
+        secondsPerCard: 25,
+      })
+    ).toBe("Card 37 of 100 · about 14 minutes left");
   });
 });

@@ -20,13 +20,16 @@ from app.utils.cu_fact_labeling import (
     DEFAULT_DATASET_PATHS,
     DEFAULT_REPEATABILITY_PATH,
     EVENT_DATE_CANNOT_TELL,
+    EVENT_DATE_UNKNOWN,
     PRACTICE_CARD_BY_ID,
     PRACTICE_CARD_IDS,
+    PRACTICE_PASS_THRESHOLD,
     build_answer_key_bundle,
     build_answer_key_rows,
     build_venue_market_link,
     compute_practice_status,
     evaluate_practice_submission,
+    extract_date_candidates,
     extract_subject_candidates,
     fact_disagreements,
     get_claim_vocabulary,
@@ -39,6 +42,7 @@ from app.utils.cu_fact_labeling import (
     validate_label_submission,
     visible_labels_for_rater,
 )
+from app.utils import rate_limit as rl_limits
 from app.utils.cu_frame import sanitize_cu_frame
 
 
@@ -749,7 +753,8 @@ def test_migration_router_and_sealed_protection(monkeypatch, caplog):
         assert q_body["dataset_file_present"] is False
         assert "not loaded" in q_body["dataset_file_missing_message"]
         assert q_body["sealed_locked"] is True
-        assert q_body["practice_status"]["required"] == 5
+        assert q_body["practice_status"]["required"] == 10
+        assert q_body["practice_status"]["pass_threshold"] == PRACTICE_PASS_THRESHOLD
         assert "wins" in q_body["claim_vocabulary"]["measures"]
 
         # Sealed & practice exports are forbidden so only dev exports leave the server.
@@ -838,6 +843,8 @@ def test_migration_router_and_sealed_protection(monkeypatch, caplog):
             "withheld_taste_fields",
             "withheld_examples",
             "unlisted_measure_count",
+            "cannot_tell_event_date_count",
+            "date_unknown_event_date_count",
         }
         assert "cu_sealed_scorecard_call run_id=run-full writer_rev=10 market_count=1" in caplog.text
     finally:
@@ -903,17 +910,34 @@ def test_live_datasets_and_real_score_sealed_route(monkeypatch):
         assert four_body["sealed_locked"] is True
         assert four_body["items"] == []
 
-        # After saving all 5 practice cards for tester, sealed unlocks cleanly.
-        completed_practice_rows = [
-            _sample_label(dataset_split="practice", market_id=mid, rater="tester", role="primary")
-            for mid in PRACTICE_CARD_IDS
-        ]
+        # After passing >= 8 of 10 practice cards for tester, sealed unlocks cleanly.
+        completed_practice_rows = []
+        for mid in PRACTICE_CARD_IDS:
+            spec = PRACTICE_CARD_BY_ID[mid]
+            ed = spec["event_date"]
+            mode = ed["mode"]
+            completed_practice_rows.append(
+                _sample_label(
+                    dataset_split="practice",
+                    market_id=mid,
+                    rater="tester",
+                    role="helper",
+                    subjects_answer=spec["subjects"],
+                    event_date=(
+                        EVENT_DATE_CANNOT_TELL
+                        if mode == "cannot_tell"
+                        else (EVENT_DATE_UNKNOWN if mode == "date_unknown" else ed.get("value"))
+                    ),
+                    no_single_day=(mode == "no_single_day"),
+                    geography=spec["geography"],
+                )
+            )
         monkeypatch.setattr(
             admin_cu_labeling,
             "_db_rows_for_split",
             AsyncMock(side_effect=lambda _db, split: completed_practice_rows if split == "practice" else []),
         )
-        sealed_q = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "tester"})
+        sealed_q = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "role": "helper", "rater": "tester"})
         assert sealed_q.status_code == 200
         sealed_body = sealed_q.json()
         assert sealed_body["dataset_file_present"] is True
@@ -923,8 +947,8 @@ def test_live_datasets_and_real_score_sealed_route(monkeypatch):
         assert sealed_body["items"][0]["venue_url"].startswith("https://")
         assert sealed_body["items"][0]["venue_link_label"]
 
-        # Another rater remains locked until they finish their own 5 practice cards.
-        other_locked = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "rater": "other-person"})
+        # Another rater remains locked until they pass 8/10 practice cards.
+        other_locked = client.get("/api/admin/cu-labeling/queue", params={"split": "sealed", "scope": "all", "role": "helper", "rater": "other-person"})
         assert other_locked.status_code == 200
         assert other_locked.json()["sealed_locked"] is True
         assert other_locked.json()["items"] == []
@@ -1238,13 +1262,13 @@ def test_venue_market_link_variants_and_practice_round_feedback():
     practice_markets = load_practice_markets()
     assert [m["market_id"] for m in practice_markets] == list(PRACTICE_CARD_IDS)
 
-    marvell_key = PRACTICE_CARD_BY_ID[71609185]["event_date"]["value"]
-    assert marvell_key is not None
+    oscars_key = PRACTICE_CARD_BY_ID[58495125]["event_date"]
+    assert oscars_key["mode"] == "date_unknown"
     feedback_ok = evaluate_practice_submission(
-        71609185,
+        58495125,
         {
-            "subjects_answer": {"selection_kind": "candidate", "selected": ["Marvell"]},
-            "event_date_answer": marvell_key,
+            "subjects_answer": {"selection_kind": "none_of_these", "selected": []},
+            "event_date_answer": EVENT_DATE_UNKNOWN,
             "no_single_day": False,
             "geography_answer": "us",
         },
@@ -1252,22 +1276,23 @@ def test_venue_market_link_variants_and_practice_round_feedback():
     assert feedback_ok is not None
     assert feedback_ok["all_facts_matched"] is True
     assert feedback_ok["fields"][0]["label"] == "Which named people, teams, companies or countries is it about?"
-    assert feedback_ok["fields"][1]["your_answer"] == "Dec 1, 2026"
-    assert feedback_ok["fields"][1]["right_answer"] == "Dec 1, 2026"
+    assert feedback_ok["fields"][1]["your_answer"] == "It has a date, I don't know it"
+    assert feedback_ok["fields"][1]["right_answer"] == "It has a date, I don't know it"
 
     feedback_cant_tell = evaluate_practice_submission(
-        71609185,
+        70136122,
         {
-            "subjects_answer": {"selection_kind": "candidate", "selected": ["Marvell"]},
+            "subjects_answer": {"selection_kind": "none_of_these", "selected": []},
             "event_date_answer": EVENT_DATE_CANNOT_TELL,
             "no_single_day": False,
-            "geography_answer": "us",
+            "geography_answer": "local",
         },
     )
     assert feedback_cant_tell is not None
     assert feedback_cant_tell["all_facts_matched"] is False
     assert feedback_cant_tell["fields"][1]["matched"] is False
-    assert feedback_cant_tell["fields"][1]["right_answer"] == "Dec 1, 2026"
+    assert feedback_cant_tell["fields"][1]["right_answer"] == "Nov 7, 2028"
+    assert feedback_cant_tell["rule_sentence"]
 
     denver_key = PRACTICE_CARD_BY_ID[72559511]["event_date"]["value"]
     denver_feedback = evaluate_practice_submission(
@@ -1287,13 +1312,19 @@ def test_venue_market_link_variants_and_practice_round_feedback():
     iso_date_re = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
     for mid, card_spec in PRACTICE_CARD_BY_ID.items():
         assert not iso_date_re.search(card_spec["explanation"]), (mid, card_spec["explanation"])
+        assert not iso_date_re.search(card_spec["rule_sentence"]), (mid, card_spec["rule_sentence"])
+        ed_mode = card_spec["event_date"]["mode"]
         probe = evaluate_practice_submission(
             mid,
             {
                 "subjects_answer": card_spec["subjects"],
                 "event_date_answer": card_spec["event_date"].get("value")
-                or (EVENT_DATE_CANNOT_TELL if card_spec["event_date"]["mode"] == "cannot_tell" else None),
-                "no_single_day": card_spec["event_date"]["mode"] == "no_single_day",
+                or (
+                    EVENT_DATE_CANNOT_TELL
+                    if ed_mode == "cannot_tell"
+                    else (EVENT_DATE_UNKNOWN if ed_mode == "date_unknown" else None)
+                ),
+                "no_single_day": ed_mode == "no_single_day",
                 "geography_answer": card_spec["geography"],
             },
         )
@@ -1303,25 +1334,44 @@ def test_venue_market_link_variants_and_practice_round_feedback():
             assert not iso_date_re.search(row["your_answer"]), row
             assert not iso_date_re.search(row["right_answer"]), row
 
-    status_four = compute_practice_status(
-        [
-            {"dataset_split": "practice", "market_id": mid, "rater": "  Alice  "}
-            for mid in PRACTICE_CARD_IDS[:4]
-        ],
-        "alice",
-    )
-    assert status_four["completed"] == 4
-    assert status_four["unlocked_sealed"] is False
+    def _practice_row(mid: int, *, wrong: bool = False) -> dict:
+        spec = PRACTICE_CARD_BY_ID[mid]
+        ed = spec["event_date"]
+        mode = ed["mode"]
+        return {
+            "dataset_split": "practice",
+            "market_id": mid,
+            "rater": "  Alice  ",
+            "subjects_answer": {"selection_kind": "not_sure", "selected": []} if wrong else spec["subjects"],
+            "event_date_answer": (
+                EVENT_DATE_CANNOT_TELL
+                if mode == "cannot_tell"
+                else (EVENT_DATE_UNKNOWN if mode == "date_unknown" else ed.get("value"))
+            ),
+            "no_single_day": mode == "no_single_day",
+            "geography_answer": spec["geography"],
+        }
 
-    status_five = compute_practice_status(
-        [
-            {"dataset_split": "practice", "market_id": mid, "rater": "  Alice  "}
-            for mid in PRACTICE_CARD_IDS
-        ],
+    # 7 right out of 10 keeps sealed locked and sends missed 3 back round.
+    status_seven = compute_practice_status(
+        [_practice_row(mid, wrong=(i >= 7)) for i, mid in enumerate(PRACTICE_CARD_IDS)],
         "alice",
     )
-    assert status_five["completed"] == 5
-    assert status_five["unlocked_sealed"] is True
+    assert status_seven["completed"] == 10
+    assert status_seven["correct"] == 7
+    assert status_seven["unlocked_sealed"] is False
+    assert status_seven["needs_retry"] is True
+    assert status_seven["missed_ids"] == list(PRACTICE_CARD_IDS[7:])
+
+    # 8 right out of 10 unlocks sealed.
+    status_eight = compute_practice_status(
+        [_practice_row(mid, wrong=(i >= 8)) for i, mid in enumerate(PRACTICE_CARD_IDS)],
+        "alice",
+    )
+    assert status_eight["completed"] == 10
+    assert status_eight["correct"] == 8
+    assert status_eight["unlocked_sealed"] is True
+    assert status_eight["needs_retry"] is False
 
 
 def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feedback(monkeypatch):
@@ -1348,17 +1398,17 @@ def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feed
                 row = CuFactLabel(
                     id=1,
                     dataset_split="practice",
-                    market_id=70733228,
+                    market_id=5455924,
                     rater="Alice",
-                    role="primary",
-                    subjects_answer={"selection_kind": "candidate", "selected": ["Israel", "Iran"]},
+                    role="helper",
+                    subjects_answer={"selection_kind": "candidate", "selected": ["China", "Taiwan"]},
                     event_date_answer=None,
                     no_single_day=True,
                     geography_answer="global",
                     structure_answer=None,
                     claim_frame=None,
-                    stakes=4,
-                    breadth=4,
+                    stakes=5,
+                    breadth=5,
                     evidence_note=None,
                 )
                 return _ScalarRes(row)
@@ -1382,7 +1432,7 @@ def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feed
                 "dataset_split": "sealed",
                 "market_id": 68851041,
                 "rater": "Alice",
-                "role": "primary",
+                "role": "helper",
                 "subjects_answer": {"selection_kind": "candidate", "selected": ["Trump"]},
                 "event_date_answer": None,
                 "no_single_day": True,
@@ -1392,26 +1442,42 @@ def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feed
             },
         )
         assert blocked.status_code == 403
-        assert "5 practice cards" in blocked.json()["detail"]
+        assert "8 of 10" in blocked.json()["detail"]
 
-        # 4 completed practice cards still keeps sealed POST locked (5 required).
+        # 7 right out of 10 still keeps sealed POST locked (8/10 required).
+        seven_right_rows = []
+        for idx, mid in enumerate(PRACTICE_CARD_IDS):
+            spec = PRACTICE_CARD_BY_ID[mid]
+            ed = spec["event_date"]
+            mode = ed["mode"]
+            seven_right_rows.append(
+                _sample_label(
+                    dataset_split="practice",
+                    market_id=mid,
+                    rater="Alice",
+                    role="helper",
+                    subjects_answer={"selection_kind": "not_sure", "selected": []} if idx >= 7 else spec["subjects"],
+                    event_date=(
+                        EVENT_DATE_CANNOT_TELL
+                        if mode == "cannot_tell"
+                        else (EVENT_DATE_UNKNOWN if mode == "date_unknown" else ed.get("value"))
+                    ),
+                    no_single_day=(mode == "no_single_day"),
+                    geography=spec["geography"],
+                )
+            )
         monkeypatch.setattr(
             admin_cu_labeling,
             "_db_rows_for_split",
-            AsyncMock(
-                return_value=[
-                    _sample_label(dataset_split="practice", market_id=mid, rater="Alice", role="primary")
-                    for mid in PRACTICE_CARD_IDS[:4]
-                ]
-            ),
+            AsyncMock(return_value=seven_right_rows),
         )
-        blocked_at_four = client.post(
+        blocked_at_seven = client.post(
             "/api/admin/cu-labeling/label",
             json={
                 "dataset_split": "sealed",
                 "market_id": 68851041,
                 "rater": "Alice",
-                "role": "primary",
+                "role": "helper",
                 "subjects_answer": {"selection_kind": "candidate", "selected": ["Trump"]},
                 "event_date_answer": None,
                 "no_single_day": True,
@@ -1420,15 +1486,24 @@ def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feed
                 "breadth": 4,
             },
         )
-        assert blocked_at_four.status_code == 403
-        assert "5 practice cards" in blocked_at_four.json()["detail"]
+        assert blocked_at_seven.status_code == 403
+        assert "8 of 10" in blocked_at_seven.json()["detail"]
 
         monkeypatch.setattr(
             admin_cu_labeling,
             "_db_rows_for_split",
             AsyncMock(
                 return_value=[
-                    _sample_label(dataset_split="practice", market_id=70733228, rater="Alice", role="primary")
+                    _sample_label(
+                        dataset_split="practice",
+                        market_id=5455924,
+                        rater="Alice",
+                        role="helper",
+                        subjects_answer={"selection_kind": "candidate", "selected": ["China", "Taiwan"]},
+                        event_date=None,
+                        no_single_day=True,
+                        geography="global",
+                    )
                 ]
             ),
         )
@@ -1436,15 +1511,15 @@ def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feed
             "/api/admin/cu-labeling/label",
             json={
                 "dataset_split": "practice",
-                "market_id": 70733228,
+                "market_id": 5455924,
                 "rater": "Alice",
-                "role": "primary",
-                "subjects_answer": {"selection_kind": "candidate", "selected": ["Israel", "Iran"]},
+                "role": "helper",
+                "subjects_answer": {"selection_kind": "candidate", "selected": ["China", "Taiwan"]},
                 "event_date_answer": None,
                 "no_single_day": True,
                 "geography_answer": "global",
-                "stakes": 4,
-                "breadth": 4,
+                "stakes": 5,
+                "breadth": 5,
             },
         )
         assert saved.status_code == 200
@@ -1452,6 +1527,298 @@ def test_post_label_sealed_403_until_practice_complete_and_practice_returns_feed
         assert body["saved"] is True
         assert body["practice_feedback"]["all_facts_matched"] is True
         assert body["practice_status"]["completed"] == 1
+        assert body["practice_status"]["correct"] == 1
         assert body["practice_status"]["unlocked_sealed"] is False
     finally:
         app.dependency_overrides.pop(get_db_rw, None)
+
+
+def test_ruling_485a_date_candidates_date_unknown_and_cannot_tell_scoring():
+    from app.utils.cu_eval_scorecard import score_cu_eval_run
+
+    # Candidate extraction shows source tags in US Eastern time and strips ISO ambiguity cleanly.
+    cands = extract_date_candidates(
+        {
+            "market_id": 72770923,
+            "title": "Amazon (AMZN) closes above ___ on November 30?",
+            "source": "polymarket",
+            "linked_start": None,
+            "resolution_date": "2026-12-01T04:59:00+00:00",
+            "rules_text": "Resolves based on closing price on 11/30/2026.",
+        }
+    )
+    assert cands == [
+        {
+            "date": "2026-11-30",
+            "label": "Nov 30, 2026",
+            "source": "From the title · From the venue's rules · Polymarket payout date",
+        }
+    ]
+
+    # date_unknown leaves event_date out of scorecard; cannot_tell marks an invented day wrong.
+    rows = [
+        _sample_label(
+            market_id=810,
+            rater="h1",
+            role="helper",
+            event_date=EVENT_DATE_UNKNOWN,
+            geography="us",
+            stakes=2,
+            breadth=3,
+        ),
+        _sample_label(
+            market_id=810,
+            rater="h2",
+            role="helper",
+            event_date=EVENT_DATE_UNKNOWN,
+            geography="us",
+            stakes=4,
+            breadth=4,
+        ),
+        _sample_label(
+            market_id=811,
+            rater="h1",
+            role="helper",
+            event_date=EVENT_DATE_CANNOT_TELL,
+            geography="us",
+            stakes=2,
+            breadth=2,
+        ),
+        _sample_label(
+            market_id=811,
+            rater="h2",
+            role="helper",
+            event_date=EVENT_DATE_CANNOT_TELL,
+            geography="us",
+            stakes=3,
+            breadth=3,
+        ),
+    ]
+    markets_by_id = {
+        810: {"market_id": 810, "title": "Oscars 2027 Winner", "source": "polymarket", "category": "entertainment", "outcome_names": ["A", "B"]},
+        811: {"market_id": 811, "title": "Undated Court Ruling", "source": "kalshi", "category": "politics", "outcome_names": ["Yes", "No"]},
+    }
+    bundle = build_answer_key_bundle(markets_by_id, rows, split="sealed")
+    assert bundle["date_unknown_event_date_count"] == 1
+    assert bundle["cannot_tell_event_date_count"] == 1
+    by_mid = {r["market_id"]: r for r in bundle["rows"]}
+    assert "event_date" not in by_mid[810]["answers"]
+    assert by_mid[811]["answers"]["event_date"] == EVENT_DATE_CANNOT_TELL
+
+    preds = [
+        {"market_id": 810, "profile": {"entities": ["Boston Celtics"], "geography": "us", "event_date": "2027-03-14", "junk_flags": [], "stakes": 3, "breadth": 3}},
+        {"market_id": 811, "profile": {"entities": ["Boston Celtics"], "geography": "us", "event_date": "2027-05-01", "junk_flags": [], "stakes": 3, "breadth": 3}},
+    ]
+    sc = score_cu_eval_run(bundle["rows"], preds, as_of="2026-11-30", dataset="sealed")
+    day_row = next(r for r in sc["fields"] if r["field"] == "event_date")
+    # Only market 811 is scored (market 810 is omitted because of date_unknown), and 811 is wrong.
+    assert day_row["total"] == {"right": 0, "wrong": 1, "blank": 0, "said_not_known": 0, "total": 1}
+
+
+def test_ruling_486b_two_helpers_on_facts_owner_taste_key_and_third_opinion():
+    rows = [
+        # Owner's earlier 100 pass: DIFFERENT fact answer ("local") that must NEVER pollute helper agreement or fact key,
+        # while owner stakes/breadth stand as the taste key.
+        _sample_label(
+            market_id=901,
+            rater="Alex",
+            role="primary",
+            geography="local",
+            event_date="2026-12-01",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Owner Choice"]},
+            stakes=5,
+            breadth=4,
+        ),
+        _sample_label(
+            market_id=901,
+            rater="Helper One",
+            role="helper",
+            geography="us",
+            event_date="2026-12-01",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
+            stakes=1,
+            breadth=1,
+        ),
+        _sample_label(
+            market_id=901,
+            rater="Helper Two",
+            role="helper",
+            geography="global",
+            event_date="2026-12-01",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
+            stakes=4,
+            breadth=5,
+        ),
+    ]
+    markets_by_id = {
+        901: {"market_id": 901, "title": "Boston Celtics vs Global", "source": "polymarket", "category": "sports", "outcome_names": ["Yes", "No"]},
+    }
+
+    # Blindness: Helper sees neither peer nor owner's earlier pass.
+    vis_helper = visible_labels_for_rater(rows, role="helper", rater="Helper One")
+    assert vis_helper["peer_labels"] == []
+    assert vis_helper["third_opinion"] is None
+
+    # Tie-break sees both helpers AND owner's primary pass as third_opinion (facts only).
+    vis_tb = visible_labels_for_rater(rows, role="tiebreak", rater="Alex")
+    assert vis_tb["disagreeing_fact_fields"] == ["geography"]
+    assert [p["rater"] for p in vis_tb["peer_labels"]] == ["Helper One", "Helper Two"]
+    assert vis_tb["third_opinion"]["rater"] == "Alex"
+    assert vis_tb["third_opinion"]["geography_answer"] == "local"
+    assert "stakes" not in vis_tb["third_opinion"]
+
+    bundle = build_answer_key_bundle(markets_by_id, rows, split="sealed")
+    ag = bundle["agreement"]
+    assert ag["protocol_mode"] == "two_helpers_facts_owner_taste"
+    assert ag["paired_markets"] == 1
+    assert ag["taste_comparison"]["owner_taste_cards"] == 1
+    assert len(ag["taste_comparison"]["samples"]) == 1
+    assert ag["taste_comparison"]["samples"][0]["owner"]["stakes"] == 5
+    # Helpers disagreed by >1 on stakes (1 vs 4), yet stakes is NOT withheld because owner's taste stands as key!
+    assert "stakes" not in bundle["withheld_fields"]
+
+    by_mid = {r["market_id"]: r for r in bundle["rows"]}
+    assert by_mid[901]["answers"]["stakes"] == 5
+    assert by_mid[901]["answers"]["breadth"] == 4
+    # Fact disagreement between helpers stays unresolved until tiebreak (owner did not auto-decide or agree it).
+    assert "geography" not in by_mid[901]["answers"]
+    assert by_mid[901]["answers"]["entities"] == ["Boston Celtics"]
+
+
+def test_cu_labeling_rate_limit_bucket_14009(monkeypatch):
+    from collections import defaultdict
+    from fastapi import FastAPI
+
+    monkeypatch.setattr(rl_limits, "_cu_labeling_limit", None)
+    monkeypatch.setattr(rl_limits, "_anon_limit", None)
+    monkeypatch.setattr(rl_limits, "CU_LABELING_RATE_LIMIT", "5/minute")
+    monkeypatch.setattr(rl_limits, "_CU_LABELING_MAX", 5)
+    monkeypatch.setattr(rl_limits, "ANON_RATE_LIMIT", "2/minute")
+    monkeypatch.setattr(rl_limits, "_ANON_MAX", 2)
+    monkeypatch.setattr(rl_limits, "_resolve_trusted_uid", lambda token: "helper-uid" if token == "fb-token" else None)
+
+    calls = defaultdict(int)
+    monkeypatch.setattr(rl_limits, "_get_async_rl_redis", lambda: object())
+
+    async def _hit(client, key, now):
+        calls[key] += 1
+        return calls[key]
+
+    monkeypatch.setattr(rl_limits, "_redis_fixed_window_hit", _hit)
+
+    rl_app = FastAPI()
+    rl_app.add_middleware(rl_limits.RateLimitMiddleware)
+
+    async def _ok():
+        return {"ok": True}
+
+    rl_app.add_api_route("/api/admin/cu-labeling/label", _ok, methods=["POST"])
+    rl_app.add_api_route("/api/events/1", _ok, methods=["GET"])
+
+    client = TestClient(rl_app, headers={"Authorization": "Bearer fb-token"})
+    for _ in range(5):
+        assert client.post("/api/admin/cu-labeling/label").status_code == 200
+    blocked = client.post("/api/admin/cu-labeling/label")
+    assert blocked.status_code == 429
+    assert blocked.json()["retry_after"] >= 1
+    assert any(k.startswith("cu-labeling:") for k in calls)
+    # Ordinary traffic uses its separate bucket cleanly.
+    assert client.get("/api/events/1").status_code == 200
+
+
+def test_revision_preserves_first_submission_and_practice_retry_returns_missed_cards(monkeypatch):
+    from app.utils.cu_fact_labeling import (
+        compute_cu_fact_agreement,
+        extract_review_metadata,
+        merge_review_into_claim_frame,
+        _snapshot_answers,
+    )
+
+    first_row = _sample_label(
+        market_id=501,
+        rater="Alex",
+        role="primary",
+        subjects_answer={"selection_kind": "none_of_these", "selected": []},
+        geography="global",
+        event_date="2026-11-30",
+        stakes=3,
+        breadth=3,
+    )
+    first_snap = _snapshot_answers(first_row, saved_at="2026-11-29T16:00:00Z")
+    rev_cf = merge_review_into_claim_frame(
+        None,
+        {
+            "flagged_unsure": True,
+            "first_submission": first_snap,
+            "revision_count": 1,
+            "changed_fields": ["geography", "stakes"],
+            "revised_at": "2026-11-30T05:00:00Z",
+        },
+    )
+    meta = extract_review_metadata(rev_cf)
+    assert meta["flagged_unsure"] is True
+    assert meta["first_submission"]["geography_answer"] == "global"
+    assert meta["changed_fields"] == ["geography", "stakes"]
+
+    ag = compute_cu_fact_agreement(
+        [
+            {
+                **first_row,
+                "geography_answer": "us",
+                "stakes": 2,
+                "flagged_unsure": True,
+                "revision_count": 1,
+                "changed_fields": ["geography", "stakes"],
+                "claim_frame": rev_cf,
+            }
+        ],
+        split="sealed",
+    )
+    assert ag["revision_summary"]["cards_revised"] == 1
+    assert ag["revision_summary"]["answers_changed"] == 2
+    assert ag["revision_summary"]["flagged_unsure_count"] == 1
+
+    # When 7 of 10 practice cards are right and 3 missed, practice queue serves ONLY the 3 missed cards again.
+    practice_rows = []
+    for idx, mid in enumerate(PRACTICE_CARD_IDS):
+        spec = PRACTICE_CARD_BY_ID[mid]
+        ed = spec["event_date"]
+        mode = ed["mode"]
+        practice_rows.append(
+            _sample_label(
+                dataset_split="practice",
+                market_id=mid,
+                rater="Helper Retry",
+                role="helper",
+                subjects_answer={"selection_kind": "not_sure", "selected": []} if idx >= 7 else spec["subjects"],
+                event_date=(
+                    EVENT_DATE_CANNOT_TELL
+                    if mode == "cannot_tell"
+                    else (EVENT_DATE_UNKNOWN if mode == "date_unknown" else ed.get("value"))
+                ),
+                no_single_day=(mode == "no_single_day"),
+                geography=spec["geography"],
+            )
+        )
+
+    async def _fake_db():
+        yield AsyncMock()
+
+    monkeypatch.setattr(admin_cu_labeling, "_check_admin_secret", lambda *args, **kwargs: None)
+    monkeypatch.setattr(admin_cu_labeling, "_db_rows_for_split", AsyncMock(return_value=practice_rows))
+    monkeypatch.setattr(admin_cu_labeling, "_db_venue_metadata", AsyncMock(return_value={}))
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        client = TestClient(app)
+        resp = client.get(
+            "/api/admin/cu-labeling/queue",
+            params={"split": "practice", "role": "helper", "rater": "Helper Retry"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["practice_status"]["needs_retry"] is True
+        assert body["practice_status"]["correct"] == 7
+        assert [item["market_id"] for item in body["items"]] == list(PRACTICE_CARD_IDS[7:])
+        assert all(item["is_retry"] is True and item["own_label"] is None for item in body["items"])
+    finally:
+        app.dependency_overrides.pop(get_db, None)

@@ -1,12 +1,13 @@
 /** Types and pure validation/draft helpers for /admin/cu-labeling. */
 
 export type CuSplit = "practice" | "sealed" | "dev";
-export type CuRole = "primary" | "second" | "tiebreak";
+export type CuRole = "helper" | "primary" | "second" | "tiebreak";
 export type CuScope = "shared_100" | "all";
 export type CuSubjectMode = "candidate" | "custom" | "none_of_these" | "not_sure";
-export type CuEventDateMode = "date" | "no_single_day" | "cannot_tell" | "";
+export type CuEventDateMode = "date" | "no_single_day" | "cannot_tell" | "date_unknown" | "";
 
 export const EVENT_DATE_CANNOT_TELL = "cannot_tell";
+export const EVENT_DATE_UNKNOWN = "date_unknown";
 
 // Alphabetical ISO 3166-1 alpha-2 country list (excluding US, which has its own button).
 export const COUNTRY_OPTIONS: ReadonlyArray<{ code: string; name: string }> = [
@@ -214,6 +215,7 @@ export const COUNTRY_OPTIONS: ReadonlyArray<{ code: string; name: string }> = [
 export interface CuFactLabelDraft {
   subjectMode: CuSubjectMode;
   selectedCandidates: string[];
+  customSubjects: string[];
   customSubject: string;
   eventDateMode: CuEventDateMode;
   eventDate: string;
@@ -221,11 +223,38 @@ export interface CuFactLabelDraft {
   stakes: number | null;
   breadth: number | null;
   evidenceNote: string;
+  flaggedUnsure: boolean;
 }
 
 export interface CuQueueOutcome {
   name: string;
   prob?: number | null;
+}
+
+export interface CuDateCandidate {
+  date: string;
+  label: string;
+  source: string;
+}
+
+export interface CuOwnLabelRecord {
+  id?: number;
+  market_id?: number;
+  rater?: string;
+  role?: CuRole;
+  subjects_answer?: { selection_kind: CuSubjectMode; selected: string[] } | null;
+  event_date_answer?: string | null;
+  no_single_day?: boolean;
+  geography_answer?: string | null;
+  stakes?: number | null;
+  breadth?: number | null;
+  evidence_note?: string | null;
+  flagged_unsure?: boolean;
+  revision_count?: number;
+  changed_fields?: string[];
+  first_submission?: Record<string, unknown> | null;
+  revised_at?: string | null;
+  [key: string]: unknown;
 }
 
 export interface CuPeerFactAnswer {
@@ -251,14 +280,21 @@ export interface CuPracticeFeedback {
   fields: CuPracticeFeedbackField[];
   typical_stakes: [number, number];
   typical_breadth: [number, number];
+  rule_sentence?: string;
   explanation: string;
 }
 
 export interface CuPracticeStatus {
   required: number;
+  pass_threshold?: number;
   completed: number;
+  correct?: number;
   unlocked_sealed: boolean;
+  needs_retry?: boolean;
   completed_ids: number[];
+  correct_ids?: number[];
+  missed_ids?: number[];
+  unattempted_ids?: number[];
   practice_card_ids: number[];
 }
 
@@ -276,11 +312,14 @@ export interface CuQueueItem {
   outcomes: CuQueueOutcome[];
   outcome_names: string[];
   subject_candidates: string[];
-  own_label: Record<string, unknown> | null;
+  date_candidates?: CuDateCandidate[];
+  own_label: CuOwnLabelRecord | null;
   practice_feedback?: CuPracticeFeedback | null;
   pair_complete: boolean;
   peer_labels: CuPeerFactAnswer[];
+  third_opinion?: CuPeerFactAnswer | null;
   disagreeing_fact_fields: string[];
+  is_retry?: boolean;
 }
 
 export interface CuQueueResponse {
@@ -292,6 +331,14 @@ export interface CuQueueResponse {
   dataset_file_missing_message: string | null;
   sealed_locked: boolean;
   practice_status: CuPracticeStatus;
+  check_cards_skipped?: boolean;
+  check_cards_reason?: string;
+  own_revision_summary?: {
+    total_finished: number;
+    flagged_unsure_count: number;
+    cards_revised: number;
+    answers_changed: number;
+  };
   total_in_scope: number;
   completed_by_rater: number;
   remaining: number;
@@ -300,7 +347,7 @@ export interface CuQueueResponse {
 
 export interface CuLabelSubmitResponse {
   saved: boolean;
-  label: Record<string, unknown>;
+  label: CuOwnLabelRecord;
   practice_feedback?: CuPracticeFeedback | null;
   practice_status?: CuPracticeStatus;
 }
@@ -313,15 +360,54 @@ export interface CuAgreementFieldRow {
   agreement_rate: number | null;
   below_80_pct: boolean;
   tiebreak_allowed: boolean;
+  taste_key_source?: "owner" | "raters";
+}
+
+export interface CuTasteComparisonField {
+  field: "stakes" | "breadth";
+  owner_answered: number;
+  helper_comparisons: number;
+  within_1_of_owner: number;
+  within_1_rate: number | null;
+}
+
+export interface CuTasteComparisonSample {
+  market_id: number;
+  title?: string | null;
+  owner: { rater?: string | null; stakes?: number | null; breadth?: number | null };
+  helpers: Array<{ rater?: string | null; stakes?: number | null; breadth?: number | null }>;
+}
+
+export interface CuRevisionRaterRow {
+  rater: string;
+  role: string;
+  total_cards: number;
+  cards_revised: number;
+  answers_changed: number;
+  flagged_unsure_count: number;
 }
 
 export interface CuAgreementResponse {
   split: CuSplit;
+  protocol_mode?: "two_helpers_facts_owner_taste" | "legacy_dual_rater";
   paired_markets: number;
   needs_tiebreak: number;
   resolved_tiebreaks: number;
   below_80_fields: string[];
   fields: CuAgreementFieldRow[];
+  taste_comparison?: {
+    mode: string;
+    owner_taste_cards: number;
+    fields: CuTasteComparisonField[];
+    samples: CuTasteComparisonSample[];
+  };
+  revision_summary?: {
+    cards_revised: number;
+    answers_changed: number;
+    flagged_unsure_count: number;
+    by_field: Record<string, number>;
+    by_rater: CuRevisionRaterRow[];
+  };
 }
 
 export const RATER_STORAGE_KEY = "bainluck_cu_fact_rater_name";
@@ -330,6 +416,7 @@ export function emptyCuDraft(): CuFactLabelDraft {
   return {
     subjectMode: "candidate",
     selectedCandidates: [],
+    customSubjects: [],
     customSubject: "",
     eventDateMode: "",
     eventDate: "",
@@ -337,7 +424,86 @@ export function emptyCuDraft(): CuFactLabelDraft {
     stakes: null,
     breadth: null,
     evidenceNote: "",
+    flaggedUnsure: false,
   };
+}
+
+export function splitSubjectsForDraft(
+  selected: ReadonlyArray<string>,
+  subjectCandidates: ReadonlyArray<string>
+): { selectedCandidates: string[]; customSubjects: string[] } {
+  const candByLower = new Map<string, string>();
+  for (const c of subjectCandidates) {
+    candByLower.set(c.trim().toLowerCase(), c);
+  }
+  const chips: string[] = [];
+  const custom: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of selected) {
+    const clean = raw.trim().replace(/\s+/g, " ");
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const matchedChip = candByLower.get(key);
+    if (matchedChip) {
+      chips.push(matchedChip);
+    } else {
+      custom.push(clean);
+    }
+  }
+  return { selectedCandidates: chips, customSubjects: custom };
+}
+
+export function draftFromLabel(
+  label: CuOwnLabelRecord | null | undefined,
+  subjectCandidates: ReadonlyArray<string>
+): { draft: CuFactLabelDraft; geoPreset: string; countryInput: string } {
+  const base = emptyCuDraft();
+  if (!label) {
+    return { draft: base, geoPreset: "", countryInput: "" };
+  }
+  const subj = label.subjects_answer;
+  if (subj && (subj.selection_kind === "none_of_these" || subj.selection_kind === "not_sure")) {
+    base.subjectMode = subj.selection_kind;
+  } else if (subj && Array.isArray(subj.selected)) {
+    const { selectedCandidates, customSubjects } = splitSubjectsForDraft(
+      subj.selected,
+      subjectCandidates
+    );
+    base.subjectMode = "candidate";
+    base.selectedCandidates = selectedCandidates;
+    base.customSubjects = customSubjects;
+  }
+
+  const rawDate = (label.event_date_answer || "").trim();
+  if (label.no_single_day) {
+    base.eventDateMode = "no_single_day";
+  } else if (rawDate.toLowerCase() === EVENT_DATE_CANNOT_TELL) {
+    base.eventDateMode = "cannot_tell";
+  } else if (rawDate.toLowerCase() === EVENT_DATE_UNKNOWN) {
+    base.eventDateMode = "date_unknown";
+  } else if (rawDate) {
+    base.eventDateMode = "date";
+    base.eventDate = rawDate.slice(0, 10);
+  }
+
+  const rawGeo = (label.geography_answer || "").trim();
+  let geoPreset = "";
+  let countryInput = "";
+  if (rawGeo === "local" || rawGeo === "us" || rawGeo === "global") {
+    geoPreset = rawGeo;
+  } else if (rawGeo) {
+    geoPreset = "country";
+    countryInput = rawGeo;
+  }
+  base.geography = rawGeo;
+  base.stakes = typeof label.stakes === "number" ? label.stakes : null;
+  base.breadth = typeof label.breadth === "number" ? label.breadth : null;
+  base.evidenceNote = typeof label.evidence_note === "string" ? label.evidence_note : "";
+  base.flaggedUnsure = Boolean(label.flagged_unsure);
+
+  return { draft: base, geoPreset, countryInput };
 }
 
 export function normalizeRaterName(raw: string): string {
@@ -397,6 +563,9 @@ export function formatPeerEventDate(
   if (text.toLowerCase() === EVENT_DATE_CANNOT_TELL) {
     return "Cannot tell";
   }
+  if (text.toLowerCase() === EVENT_DATE_UNKNOWN) {
+    return "It has a date, I don't know it";
+  }
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
   if (match) {
     const year = Number(match[1]);
@@ -407,6 +576,38 @@ export function formatPeerEventDate(
     }
   }
   return text || "blank";
+}
+
+export function formatRemainingProgress(params: {
+  completedCount: number;
+  totalInScope: number;
+  remainingCount: number;
+  secondsPerCard?: number;
+}): string {
+  const total = Math.max(0, params.totalInScope);
+  if (total === 0) return "";
+  const currentNum = Math.min(total, Math.max(1, params.completedCount + 1));
+  const cardsLeft = Math.max(1, params.remainingCount);
+  const sec = Math.max(8, Math.min(180, params.secondsPerCard ?? 25));
+  const mins = Math.max(1, Math.round((cardsLeft * sec) / 60));
+  return `Card ${currentNum} of ${total} · about ${mins} ${mins === 1 ? "minute" : "minutes"} left`;
+}
+
+export function collectSelectedSubjects(draft: CuFactLabelDraft): string[] {
+  const combined: string[] = [];
+  const seen = new Set<string>();
+  const push = (val: string) => {
+    const clean = val.trim().replace(/\s+/g, " ");
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    combined.push(clean);
+  };
+  for (const s of draft.selectedCandidates || []) push(s);
+  for (const s of draft.customSubjects || []) push(s);
+  for (const s of (draft.customSubject || "").split(",")) push(s);
+  return combined;
 }
 
 export function buildSubmissionPayload(params: {
@@ -424,22 +625,19 @@ export function buildSubmissionPayload(params: {
   const { draft, role, split, marketId } = params;
 
   let selected: string[] = [];
-  if (draft.subjectMode === "candidate") {
-    selected = draft.selectedCandidates.map((s) => s.trim()).filter(Boolean);
+  let selectionKind: CuSubjectMode = draft.subjectMode;
+  if (draft.subjectMode === "candidate" || draft.subjectMode === "custom") {
+    selected = collectSelectedSubjects(draft);
     if (selected.length === 0) {
       return {
         ok: false,
-        error: "Select at least one named chip, Add a name, 'None of these', or 'Not sure'.",
+        error:
+          draft.subjectMode === "custom"
+            ? "Type at least one name after clicking Add a name."
+            : "Pick at least one chip, Add a name, 'None of these', or 'Not sure'.",
       };
     }
-  } else if (draft.subjectMode === "custom") {
-    selected = draft.customSubject
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (selected.length === 0) {
-      return { ok: false, error: "Type at least one name after clicking Add a name." };
-    }
+    selectionKind = draft.selectedCandidates.length > 0 ? "candidate" : "custom";
   }
 
   let eventDateAnswer: string | null = null;
@@ -450,19 +648,22 @@ export function buildSubmissionPayload(params: {
   } else if (draft.eventDateMode === "cannot_tell") {
     noSingleDay = false;
     eventDateAnswer = EVENT_DATE_CANNOT_TELL;
+  } else if (draft.eventDateMode === "date_unknown") {
+    noSingleDay = false;
+    eventDateAnswer = EVENT_DATE_UNKNOWN;
   } else if (draft.eventDateMode === "date") {
     const cleaned = draft.eventDate.trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
       return {
         ok: false,
-        error: "Pick a calendar day, 'No single day', or 'Cannot tell'.",
+        error: "Pick a calendar day, 'No single day', 'Cannot tell', or 'It has a date, I don't know it'.",
       };
     }
     eventDateAnswer = cleaned;
   } else {
     return {
       ok: false,
-      error: "Choose 'Specific day', 'No single day', or 'Cannot tell' for the event's own day.",
+      error: "Choose one option for the event's own day.",
     };
   }
 
@@ -492,7 +693,7 @@ export function buildSubmissionPayload(params: {
       rater,
       role,
       subjects_answer: {
-        selection_kind: draft.subjectMode,
+        selection_kind: selectionKind,
         selected,
       },
       event_date_answer: eventDateAnswer,
@@ -502,6 +703,7 @@ export function buildSubmissionPayload(params: {
       stakes: role === "tiebreak" ? null : draft.stakes,
       breadth: role === "tiebreak" ? null : draft.breadth,
       evidence_note: draft.evidenceNote.trim() || null,
+      flagged_unsure: Boolean(draft.flaggedUnsure),
     },
   };
 }

@@ -1,28 +1,16 @@
 /**
- * Client-side offline queue, waiting outbox, duplicate-send protection, and
- * ordered reconnect sync for `/admin/cu-labeling` (#13900).
+ * Client-side offline queue, 429 retry-after & waiting outbox, duplicate-send
+ * protection, and ordered reconnect sync for `/admin/cu-labeling` (#13900, #14009).
  *
- * Server repeat-save rule verified in `backend/app/routes/admin_cu_labeling.py`
- * (`cu_labeling_submit`) and `backend/alembic/versions/cu_fact_labels_13900.py`:
+ * Server repeat-save rule verified in `backend/app/routes/admin_cu_labeling.py`:
  *   POST `/api/admin/cu-labeling/label` executes PostgreSQL
  *   `INSERT ... ON CONFLICT ON CONSTRAINT uq_cu_fact_labels_split_market_rater_role DO UPDATE`
- *   keyed on `(dataset_split, market_id, rater, role)` and returns `200 OK` on
- *   every repeat save rather than rejecting duplicates.
- *
- * Because the server upserts silently, "never send an answer twice" is enforced
- * here via:
- *   1. Deterministic key deduplication (`split:marketId:normalizedRater:role`)
- *      in the persistent waiting outbox.
- *   2. Single-flight in-process sync locking and per-item immediate removal upon
- *      confirmation.
- *   3. A persistent confirmed-sent fingerprint ledger so identical already-saved
- *      answers are never re-POSTed across retries or reconnects.
+ *   keyed on `(dataset_split, market_id, rater, role)`.
  *
  * Sealed-set hygiene:
  *   Cached queues strip `own_label`, `practice_feedback`, `pair_complete`,
- *   `peer_labels`, and `disagreeing_fact_fields` before writing to storage.
- *   `tiebreak` queues (which carry peer fact answers) are never written to
- *   device storage. Right answers in `practice` come only from the server response.
+ *   `peer_labels`, `third_opinion`, and `disagreeing_fact_fields` before writing
+ *   to storage. `tiebreak` queues are never written to device storage.
  */
 
 import { isAdminAuthError } from "@/lib/adminFetch";
@@ -54,6 +42,8 @@ export interface CuPendingSubmission {
   title: string;
   payload: Record<string, unknown>;
   queuedAt: string;
+  rejectedError?: string | null;
+  rejectedAt?: string | null;
 }
 
 export interface CuConfirmedSubmission {
@@ -77,10 +67,17 @@ export type CuSubmitOutcome =
   | {
       outcome: "queued_offline";
       pending: CuPendingSubmission[];
+      rateLimited?: boolean;
+      retryAfterSeconds?: number | null;
     }
   | {
       outcome: "duplicate_ignored";
       pending: CuPendingSubmission[];
+    }
+  | {
+      outcome: "storage_refused";
+      pending: CuPendingSubmission[];
+      errorMessage: string;
     };
 
 export interface CuFlushResult {
@@ -90,7 +87,9 @@ export interface CuFlushResult {
   sentMarketIds: number[];
   latestPracticeStatus: CuPracticeStatus | null;
   latestPracticeFeedback: CuPracticeFeedback | null;
-  stoppedReason: "completed" | "offline" | "auth_required" | "server_rejected";
+  rejectedItems: CuPendingSubmission[];
+  stoppedReason: "completed" | "offline" | "auth_required" | "rate_limited";
+  retryAfterSeconds?: number | null;
   errorMessage: string | null;
 }
 
@@ -114,7 +113,7 @@ export const CU_SENT_LEDGER_SLOT = "cu_sent_v1";
 export const CU_SELECTION_STORAGE_PREFIX = "bainluck_cu_labeling_selection_v1";
 
 const MAX_CONFIRMED_LEDGER_ENTRIES = 500;
-const TRANSIENT_HTTP_STATUSES = new Set([408, 502, 503, 504, 522, 524]);
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 504, 522, 524]);
 const directSubmitInFlightKeys = new Set<string>();
 
 function getBrowserStorage(override?: StorageLike | null): StorageLike | null {
@@ -139,13 +138,35 @@ function normalizedRaterKey(rater: string): string {
   return normalizeRaterName(rater).toLowerCase();
 }
 
+export function extractRetryAfterSeconds(err: unknown): number | null {
+  if (!err || typeof err !== "object") return null;
+  const status = (err as { status?: unknown }).status;
+  if (status !== 429) return null;
+  const body = (err as { body?: unknown }).body;
+  if (typeof body === "string") {
+    try {
+      const parsed = JSON.parse(body) as { retry_after?: unknown };
+      const val = Number(parsed?.retry_after);
+      if (Number.isFinite(val) && val > 0) {
+        return Math.min(60, Math.max(1, Math.ceil(val)));
+      }
+    } catch {
+      const m = /"retry_after"\s*:\s*(\d+)/.exec(body);
+      if (m) {
+        return Math.min(60, Math.max(1, Number(m[1])));
+      }
+    }
+  }
+  return 3;
+}
+
 export function deviceQueueStorageKey(params: {
   rater: string;
   split: CuSplit;
   role: CuRole;
   scope: CuScope;
 }): string {
-  const effectiveRole: CuRole = params.split === "practice" ? "primary" : params.role;
+  const effectiveRole: CuRole = params.split === "practice" ? "helper" : params.role;
   return `${CU_DEVICE_QUEUE_STORAGE_PREFIX}:${normalizedRaterKey(params.rater)}:${params.split}:${effectiveRole}:${params.scope}`;
 }
 
@@ -155,7 +176,7 @@ export function cuSubmissionKey(params: {
   rater: string;
   role: CuRole;
 }): string {
-  const effectiveRole: CuRole = params.split === "practice" ? "primary" : params.role;
+  const effectiveRole: CuRole = params.split === "practice" ? "helper" : params.role;
   return `${params.split}:${params.marketId}:${normalizedRaterKey(params.rater)}:${effectiveRole}`;
 }
 
@@ -228,11 +249,14 @@ export function sanitizeQueueItemForDeviceCache(item: CuQueueItem): CuQueueItem 
     outcomes: Array.isArray(item.outcomes) ? item.outcomes : [],
     outcome_names: Array.isArray(item.outcome_names) ? item.outcome_names : [],
     subject_candidates: Array.isArray(item.subject_candidates) ? item.subject_candidates : [],
+    date_candidates: Array.isArray(item.date_candidates) ? item.date_candidates : [],
     own_label: null,
     practice_feedback: null,
     pair_complete: false,
     peer_labels: [],
+    third_opinion: null,
     disagreeing_fact_fields: [],
+    is_retry: item.is_retry,
   };
 }
 
@@ -257,7 +281,6 @@ export function saveDeviceQueue(
     scope: queue.scope,
   });
 
-  // Never store tie-break queues on device because they carry peer answers.
   if (queue.role === "tiebreak") {
     try {
       storage.removeItem(key);
@@ -323,7 +346,7 @@ export function applyPendingOutboxToQueue(
   pending: ReadonlyArray<CuPendingSubmission>
 ): CuQueueResponse {
   const raterKey = normalizedRaterKey(queue.rater);
-  const effectiveRole: CuRole = queue.split === "practice" ? "primary" : queue.role;
+  const effectiveRole: CuRole = queue.split === "practice" ? "helper" : queue.role;
   const queuedMarketIds = new Set(
     pending
       .filter(
@@ -372,17 +395,18 @@ export function loadPendingSubmissions(
 export function savePendingSubmissions(
   items: ReadonlyArray<CuPendingSubmission>,
   storageOverride?: StorageLike | null
-): void {
+): boolean {
   const storage = getBrowserStorage(storageOverride);
-  if (!storage) return;
+  if (!storage) return false;
   try {
     if (items.length === 0) {
       storage.removeItem(CU_OUTBOX_STORAGE_KEY);
     } else {
       storage.setItem(CU_OUTBOX_STORAGE_KEY, JSON.stringify(items));
     }
+    return true;
   } catch {
-    // Ignore storage quota errors cleanly.
+    return false;
   }
 }
 
@@ -458,10 +482,40 @@ export function removePendingSubmissionByKey(
   return next;
 }
 
+export function markPendingSubmissionRejected(
+  key: string,
+  errorMessage: string,
+  storageOverride?: StorageLike | null
+): CuPendingSubmission[] {
+  const now = new Date().toISOString();
+  const next = loadPendingSubmissions(storageOverride).map((item) =>
+    item.key === key
+      ? { ...item, rejectedError: errorMessage, rejectedAt: now }
+      : item
+  );
+  savePendingSubmissions(next, storageOverride);
+  return next;
+}
+
+export function clearPendingSubmissionRejection(
+  key: string,
+  storageOverride?: StorageLike | null
+): CuPendingSubmission[] {
+  const next = loadPendingSubmissions(storageOverride).map((item) =>
+    item.key === key ? { ...item, rejectedError: null, rejectedAt: null } : item
+  );
+  savePendingSubmissions(next, storageOverride);
+  return next;
+}
+
 export function enqueuePendingSubmission(
   entry: CuPendingSubmission,
   storageOverride?: StorageLike | null
-): { enqueued: boolean; reason?: "already_sent"; pending: CuPendingSubmission[] } {
+): {
+  enqueued: boolean;
+  reason?: "already_sent" | "storage_failed";
+  pending: CuPendingSubmission[];
+} {
   if (hasConfirmedSubmission(entry.key, entry.fingerprint, storageOverride)) {
     return {
       enqueued: false,
@@ -471,11 +525,22 @@ export function enqueuePendingSubmission(
   }
   const existing = loadPendingSubmissions(storageOverride);
   const idx = existing.findIndex((item) => item.key === entry.key);
+  const cleanEntry: CuPendingSubmission = {
+    ...entry,
+    rejectedError: null,
+    rejectedAt: null,
+  };
   const next =
     idx >= 0
-      ? existing.map((item, i) => (i === idx ? entry : item))
-      : [...existing, entry];
-  savePendingSubmissions(next, storageOverride);
+      ? existing.map((item, i) => (i === idx ? cleanEntry : item))
+      : [...existing, cleanEntry];
+  if (!savePendingSubmissions(next, storageOverride)) {
+    return {
+      enqueued: false,
+      reason: "storage_failed",
+      pending: existing,
+    };
+  }
   return { enqueued: true, pending: next };
 }
 
@@ -542,18 +607,21 @@ export function createCuOutboxFlusher(deps: {
     const storage = getBrowserStorage(deps.storage);
     const targetRaterKey = opts?.rater ? normalizedRaterKey(opts.rater) : null;
     const allPending = loadPendingSubmissions(storage);
-    const queue = targetRaterKey
+    const scopedPending = targetRaterKey
       ? allPending.filter((item) => normalizedRaterKey(item.rater) === targetRaterKey)
       : allPending;
+    const queue = scopedPending.filter((item) => !item.rejectedError);
+    const rejectedItems: CuPendingSubmission[] = scopedPending.filter((item) => Boolean(item.rejectedError));
 
     if (queue.length === 0) {
       return {
         sentCount: 0,
         skippedDuplicateCount: 0,
-        remainingCount: 0,
+        remainingCount: rejectedItems.length,
         sentMarketIds: [],
         latestPracticeStatus: null,
         latestPracticeFeedback: null,
+        rejectedItems,
         stoppedReason: "completed",
         errorMessage: null,
       };
@@ -564,10 +632,11 @@ export function createCuOutboxFlusher(deps: {
       return {
         sentCount: 0,
         skippedDuplicateCount: 0,
-        remainingCount: queue.length,
+        remainingCount: queue.length + rejectedItems.length,
         sentMarketIds: [],
         latestPracticeStatus: null,
         latestPracticeFeedback: null,
+        rejectedItems,
         stoppedReason: "offline",
         errorMessage: null,
       };
@@ -585,10 +654,11 @@ export function createCuOutboxFlusher(deps: {
         return {
           sentCount,
           skippedDuplicateCount,
-          remainingCount: queue.length - idx,
+          remainingCount: queue.length - idx + rejectedItems.length,
           sentMarketIds,
           latestPracticeStatus,
           latestPracticeFeedback,
+          rejectedItems,
           stoppedReason: "offline",
           errorMessage: null,
         };
@@ -628,40 +698,54 @@ export function createCuOutboxFlusher(deps: {
           return {
             sentCount,
             skippedDuplicateCount,
-            remainingCount: queue.length - idx,
+            remainingCount: queue.length - idx + rejectedItems.length,
             sentMarketIds,
             latestPracticeStatus,
             latestPracticeFeedback,
+            rejectedItems,
             stoppedReason: "auth_required",
             errorMessage:
               "Your admin session needs to be renewed before sending waiting answers. Nothing was lost.",
+          };
+        }
+        const retryAfter = extractRetryAfterSeconds(err);
+        if (retryAfter !== null) {
+          return {
+            sentCount,
+            skippedDuplicateCount,
+            remainingCount: queue.length - idx + rejectedItems.length,
+            sentMarketIds,
+            latestPracticeStatus,
+            latestPracticeFeedback,
+            rejectedItems,
+            stoppedReason: "rate_limited",
+            retryAfterSeconds: retryAfter,
+            errorMessage: null,
           };
         }
         if (isConnectionError(err, checkOnline())) {
           return {
             sentCount,
             skippedDuplicateCount,
-            remainingCount: queue.length - idx,
+            remainingCount: queue.length - idx + rejectedItems.length,
             sentMarketIds,
             latestPracticeStatus,
             latestPracticeFeedback,
+            rejectedItems,
             stoppedReason: "offline",
             errorMessage: null,
           };
         }
-        return {
-          sentCount,
-          skippedDuplicateCount,
-          remainingCount: queue.length - idx,
-          sentMarketIds,
-          latestPracticeStatus,
-          latestPracticeFeedback,
-          stoppedReason: "server_rejected",
-          errorMessage:
-            err instanceof Error
-              ? err.message
-              : "The server refused one waiting answer; remaining answers are still kept on this device.",
-        };
+        const reason =
+          err instanceof Error
+            ? err.message
+            : "The server refused this answer.";
+        markPendingSubmissionRejected(item.key, reason, storage);
+        rejectedItems.push({
+          ...item,
+          rejectedError: reason,
+          rejectedAt: new Date().toISOString(),
+        });
       } finally {
         inFlightKeys.delete(item.key);
       }
@@ -678,6 +762,7 @@ export function createCuOutboxFlusher(deps: {
       sentMarketIds,
       latestPracticeStatus,
       latestPracticeFeedback,
+      rejectedItems,
       stoppedReason: "completed",
       errorMessage: null,
     };
@@ -732,7 +817,7 @@ export async function submitOrQueueLabel(params: {
     key,
     fingerprint,
     split: params.split,
-    role: params.split === "practice" ? "primary" : params.role,
+    role: params.split === "practice" ? "helper" : params.role,
     rater: normalizeRaterName(params.rater),
     marketId: params.marketId,
     title: params.title,
@@ -742,8 +827,16 @@ export async function submitOrQueueLabel(params: {
 
   if (!online) {
     const queued = enqueuePendingSubmission(entry, storage);
-    if (!queued.enqueued && queued.reason === "already_sent") {
-      return { outcome: "duplicate_ignored", pending: queued.pending };
+    if (!queued.enqueued) {
+      if (queued.reason === "already_sent") {
+        return { outcome: "duplicate_ignored", pending: queued.pending };
+      }
+      return {
+        outcome: "storage_refused",
+        pending: queued.pending,
+        errorMessage:
+          "This device refused to save your answer locally. Stay on this card and reconnect before moving on.",
+      };
     }
     return { outcome: "queued_offline", pending: queued.pending };
   }
@@ -755,12 +848,26 @@ export async function submitOrQueueLabel(params: {
     const remaining = removePendingSubmissionByKey(key, storage);
     return { outcome: "sent", response, pending: remaining };
   } catch (err) {
+    const retryAfter = extractRetryAfterSeconds(err);
     if (isConnectionError(err, getBrowserOnlineStatus(params.isOnline))) {
       const queued = enqueuePendingSubmission(entry, storage);
-      if (!queued.enqueued && queued.reason === "already_sent") {
-        return { outcome: "duplicate_ignored", pending: queued.pending };
+      if (!queued.enqueued) {
+        if (queued.reason === "already_sent") {
+          return { outcome: "duplicate_ignored", pending: queued.pending };
+        }
+        return {
+          outcome: "storage_refused",
+          pending: queued.pending,
+          errorMessage:
+            "Could not reach the server, and this device refused to store the answer locally. Nothing was saved; stay on this card and try again.",
+        };
       }
-      return { outcome: "queued_offline", pending: queued.pending };
+      return {
+        outcome: "queued_offline",
+        pending: queued.pending,
+        rateLimited: retryAfter !== null,
+        retryAfterSeconds: retryAfter,
+      };
     }
     throw err;
   } finally {
@@ -810,7 +917,7 @@ export function loadLastSelection(
     const parsed = JSON.parse(raw) as { split?: unknown; role?: unknown; scope?: unknown };
     if (
       (parsed.split === "practice" || parsed.split === "sealed" || parsed.split === "dev") &&
-      (parsed.role === "primary" || parsed.role === "second") &&
+      (parsed.role === "helper" || parsed.role === "primary" || parsed.role === "second") &&
       (parsed.scope === "shared_100" || parsed.scope === "all")
     ) {
       return { split: parsed.split, role: parsed.role, scope: parsed.scope };
