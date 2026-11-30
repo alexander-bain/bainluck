@@ -528,7 +528,10 @@ struct OddsChartView: View {
     /// #9483 R4 V2 — the full-size key's names rail is never chosen narrower
     /// than one readable source key, scaled with the key's text.
     @ScaledMetric(relativeTo: .caption2) private var railReadableWidth9483: CGFloat = OddsChartView.railReadableKeyWidth9483
-    private var axisFontSize: CGFloat { EventChartTypography.labelSize(scaled: scaledAxisFontSize) }
+    private var axisFontSize: CGFloat {
+        let base = EventChartTypography.labelSize(scaled: scaledAxisFontSize)
+        return dynamicTypeSize.isAccessibilitySize ? min(max(scaledAxisFontSize, base), 19) : base
+    }
     let eventId: Int
     var teamColors: (away: Color, home: Color)?
     var commenceTime: String?
@@ -1676,7 +1679,7 @@ struct OddsChartView: View {
     }
 
     private var timeRangePicker: some View {
-        HStack(spacing: 0) {
+        let pill = HStack(spacing: 0) {
             ForEach(OddsTimeRange.allCases) { range in
                 Button {
                     selectedRange = range
@@ -1685,6 +1688,8 @@ struct OddsChartView: View {
                     Text(range.label)
                         .font(.caption2)
                         .fontWeight(selectedRange == range ? .semibold : .regular)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize, vertical: false)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         // #12364 — both chips read at 4.5:1 or better (system blue and grey did not).
@@ -1697,6 +1702,16 @@ struct OddsChartView: View {
         // hairline beside an 11 pt label as the label's colour.
         .background(DS.trackBg)
         .clipShape(Capsule())
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    pill
+                }
+            } else {
+                pill
+            }
+        }
     }
 
     // MARK: - Data Filtering
@@ -2432,20 +2447,30 @@ struct OddsChartView: View {
         let drawnDates = dataPoints.map(\.date) + extraDomainDates
         let domain = xAxisDomain(for: dataPoints, checkpointDates: extraDomainDates)
         let drawnDateRange = Self.dataDateRange(of: drawnDates)
-        let plan = Self.xAxisPlan(
+        let effectivePlotWidth = Self.axisPlanWidth(
+            own: plotWidth.wrappedValue,
+            pageNarrowest: sharesPageAxis ? pageAxisPlotWidth : 0)
+        let basePlan = Self.xAxisPlan(
             for: domain,
-            plotWidth: Self.axisPlanWidth(
-                own: plotWidth.wrappedValue,
-                pageNarrowest: sharesPageAxis ? pageAxisPlotWidth : 0),
+            plotWidth: effectivePlotWidth,
             calendar: chartCalendar,
             labelScale: axisFontSize / 9)
-        let ticks = Self.xAxisContextTicks(
-            for: domain, plan: plan,
+        let baseRawTicks = Self.xAxisContextTicks(
+            for: domain, plan: basePlan,
             plotWidth: Self.axisPlanWidth(own: plotWidth.wrappedValue,
                 pageNarrowest: sharesPageAxis ? pageAxisPlotWidth : 0),
             labelScale: axisFontSize / 9,
             calendar: chartCalendar,
             dataRange: drawnDateRange)
+        let (plan, ticks) = Self.accessibilityResolvedXAxis(
+            domain: domain,
+            basePlan: basePlan,
+            baseTicks: baseRawTicks,
+            plotWidth: effectivePlotWidth,
+            calendar: chartCalendar,
+            dataRange: drawnDateRange,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
         // #4974 — neither runs under a checkpoint mount. The balance ink would
         // draw the blend a second time, uncut, and color a crossing of 50% that
         // nothing recorded; the live split is a live page's, and a mount is a
@@ -2520,7 +2545,13 @@ struct OddsChartView: View {
                     .preference(key: PlotWidthPreferenceKey.self, value: plotFrame.width)
                     .preference(key: PageAxisPlotWidthPreferenceKey.self,
                                 value: sharesPageAxis ? plotFrame.width : 0)
-                ChartTimeAxisLabels(ticks: ticks, plan: plan, proxy: proxy, plotFrame: plotFrame)
+                ChartTimeAxisLabels(
+                    ticks: ticks,
+                    plan: plan,
+                    proxy: proxy,
+                    plotFrame: plotFrame,
+                    fontSizeOverride: dynamicTypeSize.isAccessibilitySize ? axisFontSize : nil
+                )
                 let atlasSettledResult: EventAtlasSettledResult11666? = (soccerThreeLine == nil && ReleaseSurfaces.isEventPageAtlasEnabled())
                     ? EventAtlasChartMarks11666.settledResult(
                         dataPoints: dataPoints,
@@ -4838,6 +4869,59 @@ struct OddsChartView: View {
         }
         result.append(effectiveClose)
         return result
+    }
+
+    /// #12312 Ruling 494: B — at accessibility text sizes, keep hourly/sub-hourly
+    /// clock ticks at every-other-hour spacing (~2 hours) rather than collapsing a
+    /// half-day chart down to four hours, while still thinning crowded 1h/minute ticks.
+    static func accessibilityResolvedXAxis(
+        domain: ClosedRange<Date>,
+        basePlan: XAxisPlan,
+        baseTicks: [Date],
+        plotWidth: CGFloat,
+        calendar: Calendar,
+        dataRange: ClosedRange<Date>?,
+        isAccessibilitySize: Bool
+    ) -> (plan: XAxisPlan, ticks: [Date]) {
+        guard isAccessibilitySize else { return (basePlan, baseTicks) }
+        if basePlan.component == .hour,
+           basePlan.count >= 3,
+           basePlan.labelStyle == .hourOfDay {
+            let twoHourPlan = XAxisPlan(
+                component: .hour,
+                count: 2,
+                labelStyle: .hourOfDay,
+                timeZone: calendar.timeZone
+            )
+            let candidateTicks = xAxisTicks(for: domain, plan: twoHourPlan, calendar: calendar)
+            let bounded = dataRange.map { r in
+                candidateTicks.filter { $0 >= r.lowerBound && $0 <= r.upperBound }
+            } ?? candidateTicks
+            let resolvedWidth = plotWidth > 0 ? plotWidth : 280
+            if bounded.count >= 3 && resolvedWidth / CGFloat(max(bounded.count - 1, 1)) >= 76 {
+                return (twoHourPlan, bounded)
+            }
+        }
+        return (basePlan, accessibilityThinnedTicks(baseTicks, plan: basePlan, isAccessibilitySize: true))
+    }
+
+    static func accessibilityThinnedTicks(
+        _ ticks: [Date],
+        plan: XAxisPlan,
+        isAccessibilitySize: Bool
+    ) -> [Date] {
+        guard isAccessibilitySize, ticks.count >= 4 else { return ticks }
+        let shouldThin: Bool
+        switch plan.component {
+        case .hour:
+            shouldThin = plan.count == 1
+        case .minute:
+            shouldThin = true
+        default:
+            shouldThin = false
+        }
+        guard shouldThin else { return ticks }
+        return stride(from: 0, to: ticks.count, by: 2).map { ticks[$0] }
     }
 
     /// Where each time label's CENTRE sits, in plot points, given where its tick
