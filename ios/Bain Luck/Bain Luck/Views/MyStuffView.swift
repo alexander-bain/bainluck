@@ -1518,7 +1518,7 @@ private struct PlayoffJourneyCard: View {
     }
 
     @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 10
-    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1806,7 +1806,7 @@ private struct TeamFuturesSection: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label.uppercased())
                 .font(.system(size: groupLabelSize12312, weight: .medium))
-                .tracking(dynamicTypeSize >= .xxxLarge ? 0.5 : 1.5)
+                .tracking(dynamicTypeSize >= .xLarge ? 0.5 : 1.5)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
@@ -1828,7 +1828,7 @@ private struct TeamFuturesSection: View {
         let isMultiSource = merged.sources.count > 1
         let displayProb = isMultiSource ? merged.avgProbability : merged.primary.probability
         let item = merged.primary
-        let isAX = dynamicTypeSize >= .xxxLarge
+        let isAX = dynamicTypeSize >= .xLarge
         let probHex = MyStuffTeamTextColour.probabilityHex(item.matchedTeam?.primaryColor, colorScheme: colorScheme)
         let logoHex = MyStuffTeamTextColour.logoTintHex(item.matchedTeam?.primaryColor, colorScheme: colorScheme)
 
@@ -1997,7 +1997,7 @@ struct MyTeamFuturesCard: View {
     }
 
     var body: some View {
-        let isAX = dynamicTypeSize >= .xxxLarge
+        let isAX = dynamicTypeSize >= .xLarge
         let hasAnySourceMark = futures.hasDrawableSourceMark || matchedOutcomes.contains(where: { $0.sourceMark?.draws == true })
         return VStack(alignment: .leading, spacing: 8) {
             // Header

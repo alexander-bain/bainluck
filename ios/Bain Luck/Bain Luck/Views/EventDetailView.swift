@@ -3033,7 +3033,7 @@ struct EventDetailView: View {
         let handedOver = heroHandedOver.isEmpty ? nflHandedOver : heroHandedOver
         let hasData = showsBroadcast || event.commenceTime != nil || !handedOver.isEmpty
         if hasData {
-            let isAX = dynamicTypeSize >= .xxxLarge
+            let isAX = dynamicTypeSize >= .xLarge
             let metaPillShape = RoundedRectangle(cornerRadius: isAX ? 12 : 999)
             let metaLayout = isAX
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))

@@ -4836,8 +4836,9 @@ struct NativeGuessCard: View {
     private var onNextQuestion: (() -> Void)? = nil
     private var nextButtonLabel: String = "Next"
     private var onGuessCompleted: (() -> Void)? = nil
+    private let fixedThresholdForTest: Int?
     @State private var guess: String? = nil
-    @State private var threshold: Int = 50
+    @State private var threshold: Int
     @State private var streak: Int? = nil
     @State private var displayPct: Int = 0
     @State private var showShare = false
@@ -4856,24 +4857,30 @@ struct NativeGuessCard: View {
         data: FeedFuturesData,
         onNextQuestion: (() -> Void)? = nil,
         nextButtonLabel: String = "Next",
-        onGuessCompleted: (() -> Void)? = nil
+        onGuessCompleted: (() -> Void)? = nil,
+        fixedThresholdForTest: Int? = nil
     ) {
         self.content = .futures(data)
         self.onNextQuestion = onNextQuestion
         self.nextButtonLabel = nextButtonLabel
         self.onGuessCompleted = onGuessCompleted
+        self.fixedThresholdForTest = fixedThresholdForTest
+        self._threshold = State(initialValue: fixedThresholdForTest ?? 50)
     }
 
     init(
         event: FeedEventData,
         onNextQuestion: (() -> Void)? = nil,
         nextButtonLabel: String = "Next",
-        onGuessCompleted: (() -> Void)? = nil
+        onGuessCompleted: (() -> Void)? = nil,
+        fixedThresholdForTest: Int? = nil
     ) {
         self.content = .event(event)
         self.onNextQuestion = onNextQuestion
         self.nextButtonLabel = nextButtonLabel
         self.onGuessCompleted = onGuessCompleted
+        self.fixedThresholdForTest = fixedThresholdForTest
+        self._threshold = State(initialValue: fixedThresholdForTest ?? 50)
     }
 
     private var actualPct: Int { content.actualPct }
@@ -5206,6 +5213,7 @@ struct NativeGuessCard: View {
     }
 
     private func generateThreshold() {
+        guard fixedThresholdForTest == nil else { return }
         let actual = Double(actualPct) / 100.0
         let goHigher = Bool.random()
         let offset = 0.10 + Double.random(in: 0...0.15)
