@@ -4112,11 +4112,29 @@ def _schedule_anonymous_stale_feed_refresh(
     return True
 
 
+#: Hard Postgres statement bound for ``_load_live_sports_size_scores`` so a
+#: slow pregame lookup can never stall ``GET /api/feed`` (#11937).
+LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS = 250
+
+
 async def _load_live_sports_size_scores(
     db: AsyncSession,
     feed_items: list[dict],
+    *,
+    timeout_ms: int = LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS,
 ) -> dict[int, float]:
-    """Compute stored #11937 game size scores for live event cards on Sports 'All'."""
+    """Compute stored #11937 game size scores for live event cards on Sports 'All'.
+
+    Isolated inside a database savepoint with a strict Postgres
+    ``statement_timeout`` and explicit rollback in ``finally`` so:
+    1) A failed or timed-out query can NEVER abort the outer session's
+       transaction and break ``_attach_feed_venue_settlement`` afterwards.
+    2) ``SET LOCAL statement_timeout`` never leaks onto subsequent queries on
+       clean exit (gotcha #42 / #7807 savepoint GUC rule).
+    """
+    from types import SimpleNamespace
+    from sqlalchemy import text as sa_text
+
     live_ids: list[int] = []
     seen: set[int] = set()
     for item in feed_items:
@@ -4132,20 +4150,81 @@ async def _load_live_sports_size_scores(
         if isinstance(eid, int) and not isinstance(eid, bool) and eid not in seen:
             seen.add(eid)
             live_ids.append(eid)
-    if not live_ids or db is None:
+    if db is None:
         return {}
-    try:
-        from app.utils.size_score import compute_game_size_scores
+    if not live_ids:
+        logger.info("sports_live_size_lookup path=no_live_events live_count=0 scored=0 elapsed_ms=0.0")
+        return {}
 
-        events = (
-            await db.execute(select(Event).where(Event.id.in_(live_ids)))
-        ).scalars().all()
-        if not events:
+    from app.utils.size_score import _is_postgres_session, compute_game_size_scores
+
+    started = time.monotonic()
+    nested = None
+    try:
+        if hasattr(db, "begin_nested"):
+            nested = await db.begin_nested()
+        if _is_postgres_session(db):
+            await db.execute(
+                sa_text("SELECT set_config('statement_timeout', CAST(:ms AS text), true)"),
+                {"ms": f"{int(timeout_ms)}ms"},
+            )
+        rows = (
+            await db.execute(
+                select(
+                    Event.id,
+                    Event.sport_id,
+                    Event.home_team_name,
+                    Event.away_team_name,
+                    Event.win_probability_sources,
+                    Event.espn_win_prob_home,
+                    Event.commence_time,
+                ).where(Event.id.in_(live_ids))
+            )
+        ).all()
+        if not rows:
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            logger.info(
+                "sports_live_size_lookup path=stored_empty live_count=%d scored=0 elapsed_ms=%.1f",
+                len(live_ids),
+                elapsed_ms,
+            )
             return {}
-        return await compute_game_size_scores(db, events)
+        events = [
+            SimpleNamespace(
+                id=int(r.id),
+                sport_id=r.sport_id,
+                home_team_name=r.home_team_name,
+                away_team_name=r.away_team_name,
+                win_probability_sources=r.win_probability_sources,
+                espn_win_prob_home=r.espn_win_prob_home,
+                commence_time=r.commence_time,
+            )
+            for r in rows
+        ]
+        scores = await compute_game_size_scores(db, events)
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        logger.info(
+            "sports_live_size_lookup path=stored live_count=%d scored=%d elapsed_ms=%.1f",
+            len(live_ids),
+            len(scores),
+            elapsed_ms,
+        )
+        return scores
     except Exception as exc:
-        logger.debug("Sports live size score lookup skipped: %s", exc)
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        logger.warning(
+            "sports_live_size_lookup path=fallback live_count=%d elapsed_ms=%.1f error=%s",
+            len(live_ids),
+            elapsed_ms,
+            str(exc)[:200],
+        )
         return {}
+    finally:
+        if nested is not None:
+            try:
+                await nested.rollback()
+            except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
+                pass
 
 
 @router.get("")

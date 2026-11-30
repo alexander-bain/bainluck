@@ -552,3 +552,168 @@ class TestHowBigIsThisStoredDb:
             app.dependency_overrides.pop(get_db, None)
             monkeypatch.delenv("ADMIN_SECRET", raising=False)
             assert hasattr(admin_ranking_eval, "get_ranking_size_report")
+
+
+class TestFableReviewBlockers11937:
+    """Guard all four fixes requested by Fable on PR #14031."""
+
+    def test_missing_signal_or_one_short_book_never_drops_major_league_band(self):
+        # Fable blocker #4 table:
+        nba_21 = how_big_is_this(
+            GameSizeSignals(
+                sport_key="basketball_nba",
+                pregame_bookmaker_count=21,
+                has_kalshi=True,
+                has_polymarket=True,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        nba_20 = how_big_is_this(
+            GameSizeSignals(
+                sport_key="basketball_nba",
+                pregame_bookmaker_count=20,
+                has_kalshi=True,
+                has_polymarket=True,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        nhl_22_one_venue = how_big_is_this(
+            GameSizeSignals(
+                sport_key="icehockey_nhl",
+                pregame_bookmaker_count=22,
+                has_kalshi=True,
+                has_polymarket=False,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        nhl_21_one_venue = how_big_is_this(
+            GameSizeSignals(
+                sport_key="icehockey_nhl",
+                pregame_bookmaker_count=21,
+                has_kalshi=True,
+                has_polymarket=False,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        nhl_20_no_venue = how_big_is_this(
+            GameSizeSignals(
+                sport_key="icehockey_nhl",
+                pregame_bookmaker_count=20,
+                has_kalshi=False,
+                has_polymarket=False,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        nfl_23_one_venue_no_espn = how_big_is_this(
+            GameSizeSignals(
+                sport_key="americanfootball_nfl",
+                pregame_bookmaker_count=23,
+                has_kalshi=True,
+                has_polymarket=False,
+                has_espn=False,
+            ),
+            kind="game",
+        )
+        p4_college_full = how_big_is_this(
+            GameSizeSignals(
+                sport_key="basketball_ncaab",
+                pregame_bookmaker_count=22,
+                has_kalshi=True,
+                has_polymarket=True,
+                has_espn=True,
+                home_team="Duke Blue Devils",
+                away_team="North Carolina Tar Heels",
+            ),
+            kind="game",
+        )
+
+        assert size_band_from_score(nba_21) == 5
+        assert size_band_from_score(nba_20) == 5
+        assert nba_21 > nba_20
+        assert size_band_from_score(nfl_23_one_venue_no_espn) == 5
+        assert size_band_from_score(nhl_22_one_venue) == 4
+        assert size_band_from_score(nhl_21_one_venue) == 4
+        assert size_band_from_score(nhl_20_no_venue) == 4
+        assert nhl_22_one_venue > nhl_21_one_venue > nhl_20_no_venue
+        assert size_band_from_score(p4_college_full) == 3
+        assert nhl_20_no_venue > p4_college_full
+
+    def test_skipped_lookup_real_card_with_wps_falls_back_to_league_baseline(self):
+        # Fable blocker #3: real feed cards carry win_probability_sources without
+        # pregame_bookmaker_count when the stored lookup fails or is skipped.
+        from app.utils.size_score import game_size_signals_from_feed_item
+        from app.utils.sports_all_order import _live_game_size_band, order_sports_all_feed
+
+        nhl_real_card_no_lookup = {
+            "id": 901,
+            "sport": "icehockey_nhl",
+            "status": "live",
+            "home_team": "Boston Bruins",
+            "away_team": "Toronto Maple Leafs",
+            "win_probability_sources": {"betting": 0.52},
+            "current_odds": {"home_probability": 0.52, "away_probability": 0.48},
+            "commence_time": NOW.isoformat(),
+        }
+        p4_real_card_no_lookup = {
+            "id": 902,
+            "sport": "basketball_ncaab",
+            "status": "live",
+            "home_team": "Duke Blue Devils",
+            "away_team": "Wake Forest Demon Deacons",
+            "win_probability_sources": {"betting": 0.51, "espn": 0.52, "kalshi": 0.51},
+            "espn_win_prob_home": 0.52,
+            "current_odds": {"home_probability": 0.51, "away_probability": 0.49},
+            "commence_time": NOW.isoformat(),
+        }
+
+        _sig, has_stored = game_size_signals_from_feed_item(nhl_real_card_no_lookup)
+        assert has_stored is False
+        assert _live_game_size_band(nhl_real_card_no_lookup) == 4
+        assert _live_game_size_band(p4_real_card_no_lookup) == 3
+
+        ordered = order_sports_all_feed(
+            [
+                {"type": "event", "data": p4_real_card_no_lookup, "score": 90.0},
+                {"type": "event", "data": nhl_real_card_no_lookup, "score": 10.0},
+            ],
+            now=NOW,
+            game_size_scores=None,
+        )
+        assert [c["data"]["id"] for c in ordered] == [901, 902]
+
+    async def test_load_live_sports_size_scores_logs_warning_and_rolls_back_savepoint(self, caplog):
+        import logging
+        from app.routes.feed import _load_live_sports_size_scores
+
+        class _Savepoint:
+            def __init__(self):
+                self.rolled_back = False
+
+            async def rollback(self):
+                self.rolled_back = True
+
+        sp = _Savepoint()
+
+        class _FailingDB:
+            async def begin_nested(self):
+                return sp
+
+            async def execute(self, *_a, **_k):
+                raise RuntimeError("boom statement failure")
+
+        caplog.set_level(logging.WARNING)
+        out = await _load_live_sports_size_scores(
+            _FailingDB(),
+            [{"type": "event", "data": {"id": 42, "status": "live"}}],
+        )
+        assert out == {}
+        assert sp.rolled_back is True
+        assert any(
+            "sports_live_size_lookup" in r.message and "path=fallback" in r.message and "elapsed_ms=" in r.message
+            for r in caplog.records
+        )

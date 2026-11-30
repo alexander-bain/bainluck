@@ -19,9 +19,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
 import statistics
+from types import SimpleNamespace
 from typing import Any, Literal, Mapping, Sequence
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 
 from app.utils.league_classification import get_league_class, is_power_4_team
 
@@ -89,6 +90,8 @@ _GAME_MID_INTL_KEYS: frozenset[str] = frozenset(
         "golf_lpga",
         "cricket_t20_world_cup",
         "cricket_icc_world_cup",
+        "fieldhockey_olympics",
+        "curling_olympics",
     }
 )
 
@@ -129,46 +132,75 @@ def _clamp_100(value: float) -> float:
     return round(min(100.0, max(0.0, float(value))), 1)
 
 
+def _game_tier_profile(
+    sport_key: str | None,
+    *,
+    home_team: str | None = None,
+    away_team: str | None = None,
+) -> tuple[float, float, float, float]:
+    """Return ``(base, books_max, venues_max, espn_max)`` locked inside the league band.
+
+    No major-league 481: A game ever drops below its master league band floor
+    when a signal (ESPN, a prediction venue, or one sportsbook) is absent; the
+    signals lift and order games strictly inside that band.
+    """
+    key = (sport_key or "").strip().lower()
+    if key == "americanfootball_nfl":
+        return 84.0, 7.0, 5.0, 4.0  # Band 5: 84.0..100.0
+    if key == "basketball_nba":
+        return 82.0, 7.0, 5.0, 4.0  # Band 5: 82.0..98.0
+
+    league_cls = get_league_class(key)
+    if key in _GAME_PRO_SECOND_KEYS or league_cls == "pro_major":
+        return 58.0, 9.0, 8.0, 6.0  # Band 4: 58.0..81.0
+
+    if (
+        key in _GAME_MID_INTL_KEYS
+        or key.startswith("tennis_atp_")
+        or key.startswith("tennis_wta_")
+    ):
+        return 40.0, 6.0, 6.0, 4.0  # Band 3: 40.0..56.0
+
+    if league_cls == "college":
+        p4 = is_power_4_team(home_team or "") or is_power_4_team(away_team or "")
+        if p4:
+            if key == "americanfootball_ncaaf":
+                base = 43.0
+            elif key == "basketball_wncaab":
+                base = 40.0
+            else:
+                base = 41.0
+            return base, 5.5, 4.5, 3.5  # Band 3: 40.0..56.5
+        if key == "americanfootball_ncaaf":
+            base = 28.0
+        elif key == "basketball_wncaab":
+            base = 25.0
+        else:
+            base = 26.0
+        # Non-P4 college sits in Band 2 by default (25..39), while full ESPN +
+        # bookmaker backing lifts nationally televised college games into Band 3
+        # (<= 48.5), always strictly below Band 4 major pro (>= 58.0).
+        return base, 7.0, 4.5, 9.0
+
+    if league_cls == "international" or (key.startswith("soccer_") and not key.endswith("_other")):
+        return 15.0, 3.5, 3.5, 2.5  # Band 1: 15.0..24.5
+    if league_cls == "pro_minor":
+        return 10.0, 4.5, 4.0, 3.5  # Band 1: 10.0..22.0
+    return 4.0, 5.0, 5.0, 4.0  # Band 1: 4.0..18.0
+
+
 def _league_component(
     sport_key: str | None,
     *,
     home_team: str | None = None,
     away_team: str | None = None,
 ) -> float:
-    """Return the stored-league component (0..58) for ``how_big_is_this``."""
-    key = (sport_key or "").strip().lower()
-    if key == "americanfootball_nfl":
-        return 58.0
-    if key == "basketball_nba":
-        return 57.0
-    if key in _GAME_PRO_SECOND_KEYS:
-        return 39.0
-    if (
-        key in _GAME_MID_INTL_KEYS
-        or key.startswith("tennis_atp_")
-        or key.startswith("tennis_wta_")
-    ):
-        return 27.0
-
-    league_cls = get_league_class(key)
-    if league_cls == "college":
-        p4 = is_power_4_team(home_team or "") or is_power_4_team(away_team or "")
-        if key == "americanfootball_ncaaf":
-            return 25.0 if p4 else 19.0
-        if key == "basketball_wncaab":
-            return 14.0 if p4 else 10.0
-        # basketball_ncaab (default college tier)
-        return 20.0 if p4 else 13.0
-
-    if league_cls == "pro_major":
-        return 39.0
-    if league_cls == "international":
-        return 15.0
-    if league_cls == "pro_minor":
-        return 10.0
-    if key.startswith("soccer_") and not key.endswith("_other"):
-        return 15.0
-    return 4.0
+    """Return the stored-league base component for ``how_big_is_this``."""
+    return _game_tier_profile(
+        sport_key,
+        home_team=home_team,
+        away_team=away_team,
+    )[0]
 
 
 def league_baseline_size_score(
@@ -200,7 +232,7 @@ def league_baseline_size_score(
     ):
         return 48.0
     if get_league_class(key) == "international":
-        return 32.0
+        return 20.0
     return 15.0
 
 
@@ -219,21 +251,21 @@ def size_band_from_score(score: float) -> int:
 
 
 def _score_game(signals: GameSizeSignals) -> float:
-    league_pts = _league_component(
+    base, books_max, venues_max, espn_max = _game_tier_profile(
         signals.sport_key,
         home_team=signals.home_team,
         away_team=signals.away_team,
     )
     books = max(0, int(signals.pregame_bookmaker_count or 0))
-    books_pts = 14.0 * min(books, _BOOK_CAP) / float(_BOOK_CAP)
+    books_pts = books_max * min(books, _BOOK_CAP) / float(_BOOK_CAP)
     if signals.has_kalshi and signals.has_polymarket:
-        venues_pts = 12.0
+        venues_pts = venues_max
     elif signals.has_kalshi or signals.has_polymarket:
-        venues_pts = 4.0
+        venues_pts = venues_max * 0.4
     else:
         venues_pts = 0.0
-    espn_pts = 16.0 if signals.has_espn else 0.0
-    return _clamp_100(league_pts + books_pts + venues_pts + espn_pts)
+    espn_pts = espn_max if signals.has_espn else 0.0
+    return _clamp_100(base + books_pts + venues_pts + espn_pts)
 
 
 def _score_team(signals: TeamSizeSignals) -> float:
@@ -385,11 +417,11 @@ def game_size_signals_from_feed_item(
     raw_pregame = data.get("pregame_bookmaker_count")
     has_pregame_field = isinstance(raw_pregame, int) and not isinstance(raw_pregame, bool)
     wps = data.get("win_probability_sources")
-    has_wps = isinstance(wps, Mapping) and bool(wps)
-    has_flag_fields = any(
-        k in data for k in ("has_kalshi", "has_polymarket", "has_espn")
-    )
-    if not (has_pregame_field or has_wps or has_flag_fields):
+    # Real feed cards always carry `win_probability_sources` without an attached
+    # pregame count when the live stored lookup was skipped or timed out; only
+    # treat a card as carrying stored signals when `pregame_bookmaker_count` is
+    # explicitly attached, otherwise let callers use `league_baseline_size_score`.
+    if not has_pregame_field:
         return GameSizeSignals(
             sport_key=sport_key,
             home_team=home_team,
@@ -596,11 +628,38 @@ async def compute_game_size_scores(
     return scores
 
 
+def _is_postgres_session(db: Any) -> bool:
+    try:
+        bind = getattr(db, "bind", None)
+        if bind is None and hasattr(db, "get_bind"):
+            bind = db.get_bind()
+    except Exception:
+        return False
+    dialect = getattr(getattr(bind, "dialect", None), "name", None)
+    return str(dialect or "").lower().startswith("postgres")
+
+
+def _row_to_event_signal_obj(row: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=int(row.id),
+        sport_id=row.sport_id,
+        home_team_id=getattr(row, "home_team_id", None),
+        away_team_id=getattr(row, "away_team_id", None),
+        home_team_name=row.home_team_name,
+        away_team_name=row.away_team_name,
+        status=getattr(row, "status", None),
+        commence_time=row.commence_time,
+        win_probability_sources=row.win_probability_sources,
+        espn_win_prob_home=row.espn_win_prob_home,
+    )
+
+
 async def compute_team_size_scores_30d(
     db: Any,
     *,
     now: datetime | None = None,
     team_ids: Sequence[int] | None = None,
+    max_events: int = 1000,
 ) -> list[dict[str, Any]]:
     """Compute each team's usual (median) game size over the last 30 days."""
     from app.models.models import Event, Sport, Team
@@ -629,16 +688,27 @@ async def compute_team_size_scores_30d(
             )
         )
 
-    events = (
+    event_rows = (
         await db.execute(
-            select(Event)
+            select(
+                Event.id,
+                Event.sport_id,
+                Event.home_team_id,
+                Event.away_team_id,
+                Event.home_team_name,
+                Event.away_team_name,
+                Event.commence_time,
+                Event.win_probability_sources,
+                Event.espn_win_prob_home,
+            )
             .where(*filters)
             .order_by(Event.commence_time.desc(), Event.id.desc())
-            .limit(4000)
+            .limit(max(1, min(int(max_events), 4000)))
         )
-    ).scalars().all()
-    if not events:
+    ).all()
+    if not event_rows:
         return []
+    events = [_row_to_event_signal_obj(r) for r in event_rows]
 
     sport_rows = (await db.execute(select(Sport.id, Sport.key))).all()
     sport_keys_by_id = {int(sid): str(skey) for sid, skey in sport_rows if skey}
@@ -731,8 +801,11 @@ async def build_size_report(
     *,
     now: datetime | None = None,
     limit: int = 20,
+    max_games: int = 400,
+    max_team_events: int = 1000,
+    timeout_ms: int = 4000,
 ) -> dict[str, Any]:
-    """Build today's read-only top/bottom game and team size lists (#11937)."""
+    """Build today's bounded read-only top/bottom game and team size lists (#11937)."""
     from app.models.models import Event, Sport
 
     clock = now or datetime.now(timezone.utc)
@@ -743,89 +816,121 @@ async def build_size_report(
     slate_start = clock - timedelta(hours=24)
     slate_end = clock + timedelta(hours=48)
 
-    sport_rows = (await db.execute(select(Sport.id, Sport.key))).all()
-    sport_keys_by_id = {int(sid): str(skey) for sid, skey in sport_rows if skey}
-
-    events = (
-        await db.execute(
-            select(Event)
-            .where(
-                Event.commence_time >= slate_start,
-                Event.commence_time <= slate_end,
+    nested = None
+    try:
+        if hasattr(db, "begin_nested"):
+            nested = await db.begin_nested()
+        if _is_postgres_session(db):
+            await db.execute(
+                text("SELECT set_config('statement_timeout', CAST(:ms AS text), true)"),
+                {"ms": f"{int(timeout_ms)}ms"},
             )
-            .order_by(Event.commence_time.asc(), Event.id.asc())
-            .limit(1500)
-        )
-    ).scalars().all()
 
-    event_ids = [int(e.id) for e in events]
-    pregame_counts = await load_pregame_bookmaker_counts(db, event_ids)
-    linked_venues = await load_linked_prediction_venues(db, event_ids)
-    game_scores = await compute_game_size_scores(
-        db,
-        events,
-        sport_keys_by_id=sport_keys_by_id,
-        pregame_counts=pregame_counts,
-        linked_venues=linked_venues,
-    )
+        sport_rows = (await db.execute(select(Sport.id, Sport.key))).all()
+        sport_keys_by_id = {int(sid): str(skey) for sid, skey in sport_rows if skey}
 
-    game_rows: list[dict[str, Any]] = []
-    for ev in events:
-        eid = int(ev.id)
-        wps = getattr(ev, "win_probability_sources", None)
-        wps = wps if isinstance(wps, Mapping) else {}
-        venues = linked_venues.get(eid, set())
-        has_espn = ("espn" in wps and wps.get("espn") is not None) or (
-            getattr(ev, "espn_win_prob_home", None) is not None
-        )
-        game_rows.append(
-            {
-                "event_id": eid,
-                "sport_key": sport_keys_by_id.get(int(ev.sport_id))
-                if ev.sport_id is not None
-                else None,
-                "away_team": ev.away_team_name,
-                "home_team": ev.home_team_name,
-                "status": ev.status,
-                "commence_time": ev.commence_time.isoformat()
-                if isinstance(ev.commence_time, datetime)
-                else None,
-                "pregame_bookmaker_count": pregame_counts.get(eid, 0),
-                "has_kalshi": ("kalshi" in venues) or ("kalshi" in wps),
-                "has_polymarket": ("polymarket" in venues) or ("polymarket" in wps),
-                "has_espn": bool(has_espn),
-                "size_score": game_scores.get(eid, 0.0),
-            }
+        event_rows = (
+            await db.execute(
+                select(
+                    Event.id,
+                    Event.sport_id,
+                    Event.home_team_id,
+                    Event.away_team_id,
+                    Event.home_team_name,
+                    Event.away_team_name,
+                    Event.status,
+                    Event.commence_time,
+                    Event.win_probability_sources,
+                    Event.espn_win_prob_home,
+                )
+                .where(
+                    Event.commence_time >= slate_start,
+                    Event.commence_time <= slate_end,
+                )
+                .order_by(Event.commence_time.asc(), Event.id.asc())
+                .limit(max(1, min(int(max_games), 1500)))
+            )
+        ).all()
+        events = [_row_to_event_signal_obj(r) for r in event_rows]
+
+        event_ids = [int(e.id) for e in events]
+        pregame_counts = await load_pregame_bookmaker_counts(db, event_ids)
+        linked_venues = await load_linked_prediction_venues(db, event_ids)
+        game_scores = await compute_game_size_scores(
+            db,
+            events,
+            sport_keys_by_id=sport_keys_by_id,
+            pregame_counts=pregame_counts,
+            linked_venues=linked_venues,
         )
 
-    biggest_games = sorted(
-        game_rows,
-        key=lambda r: (-r["size_score"], -r["pregame_bookmaker_count"], r["event_id"]),
-    )[:n]
-    smallest_games = sorted(
-        game_rows,
-        key=lambda r: (r["size_score"], r["pregame_bookmaker_count"], r["event_id"]),
-    )[:n]
+        game_rows: list[dict[str, Any]] = []
+        for ev in events:
+            eid = int(ev.id)
+            wps = getattr(ev, "win_probability_sources", None)
+            wps = wps if isinstance(wps, Mapping) else {}
+            venues = linked_venues.get(eid, set())
+            has_espn = ("espn" in wps and wps.get("espn") is not None) or (
+                getattr(ev, "espn_win_prob_home", None) is not None
+            )
+            game_rows.append(
+                {
+                    "event_id": eid,
+                    "sport_key": sport_keys_by_id.get(int(ev.sport_id))
+                    if ev.sport_id is not None
+                    else None,
+                    "away_team": ev.away_team_name,
+                    "home_team": ev.home_team_name,
+                    "status": ev.status,
+                    "commence_time": ev.commence_time.isoformat()
+                    if isinstance(ev.commence_time, datetime)
+                    else None,
+                    "pregame_bookmaker_count": pregame_counts.get(eid, 0),
+                    "has_kalshi": ("kalshi" in venues) or ("kalshi" in wps),
+                    "has_polymarket": ("polymarket" in venues) or ("polymarket" in wps),
+                    "has_espn": bool(has_espn),
+                    "size_score": game_scores.get(eid, 0.0),
+                }
+            )
 
-    team_rows = await compute_team_size_scores_30d(db, now=clock)
-    biggest_teams = sorted(
-        team_rows,
-        key=lambda r: (-r["size_score"], -r["game_count"], r["team_name"]),
-    )[:n]
-    smallest_teams = sorted(
-        team_rows,
-        key=lambda r: (r["size_score"], -r["game_count"], r["team_name"]),
-    )[:n]
+        biggest_games = sorted(
+            game_rows,
+            key=lambda r: (-r["size_score"], -r["pregame_bookmaker_count"], r["event_id"]),
+        )[:n]
+        smallest_games = sorted(
+            game_rows,
+            key=lambda r: (r["size_score"], r["pregame_bookmaker_count"], r["event_id"]),
+        )[:n]
 
-    return {
-        "as_of": clock.isoformat(),
-        "game_count": len(game_rows),
-        "team_count": len(team_rows),
-        "biggest_games": biggest_games,
-        "smallest_games": smallest_games,
-        "biggest_teams": biggest_teams,
-        "smallest_teams": smallest_teams,
-    }
+        team_rows = await compute_team_size_scores_30d(
+            db,
+            now=clock,
+            max_events=max_team_events,
+        )
+        biggest_teams = sorted(
+            team_rows,
+            key=lambda r: (-r["size_score"], -r["game_count"], r["team_name"]),
+        )[:n]
+        smallest_teams = sorted(
+            team_rows,
+            key=lambda r: (r["size_score"], -r["game_count"], r["team_name"]),
+        )[:n]
+
+        return {
+            "as_of": clock.isoformat(),
+            "game_count": len(game_rows),
+            "team_count": len(team_rows),
+            "biggest_games": biggest_games,
+            "smallest_games": smallest_games,
+            "biggest_teams": biggest_teams,
+            "smallest_teams": smallest_teams,
+        }
+    finally:
+        if nested is not None:
+            try:
+                await nested.rollback()
+            except Exception:  # noqa: BLE001 — read-only report never leaks GUC/txn state
+                pass
 
 
 __all__ = [
