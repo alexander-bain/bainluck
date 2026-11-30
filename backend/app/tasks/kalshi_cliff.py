@@ -114,6 +114,8 @@ from app.models.models import FuturesOddsSnapshot
 from app.tasks.base import get_task_session
 from app.utils.kalshi_retention import (
     AT_RISK_AGE_DAYS,
+    AT_RISK_BAND_START_AGE_DAYS,
+    CAPTURE_PLANNING_AGE_DAYS,
     PROVABLY_PURGED_AGE_DAYS,
 )
 
@@ -277,6 +279,7 @@ _COHORT_SQL = """
       AND fo.external_id IS NOT NULL
       AND fm.resolution_date IS NOT NULL
       AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+      AND fm.resolution_date >= :cursor_date
       AND fm.resolution_date <= now()
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
@@ -299,6 +302,7 @@ _REMAINING_SQL = """
           AND fo.external_id IS NOT NULL
           AND fm.resolution_date IS NOT NULL
           AND fm.resolution_date >= now() - make_interval(days => :purge_days)
+          AND fm.resolution_date >= :cursor_date
           AND fm.resolution_date <= now()
           AND NOT EXISTS (
               SELECT 1 FROM futures_odds_snapshots fos
@@ -342,6 +346,9 @@ _REMAINING_CAP = 250_000
 #     end, which is behind the cursor.
 # Caught up therefore means "no rows ahead of the at-risk cursor", not "the
 # cursor reached some position" — the position it must reach moves every day.
+# Ordered oldest-first inside the safe-side ``AT_RISK_AGE_DAYS`` floor down to
+# ``AT_RISK_BAND_START_AGE_DAYS`` so the pass reaches outcomes BEFORE they cross
+# Kalshi's confirmed deletion line instead of getting pinned behind it (#14012).
 _AT_RISK_SQL = """
     /* at_risk_pass */
     SELECT fo.id                AS outcome_id,
@@ -353,8 +360,9 @@ _AT_RISK_SQL = """
       AND fm.status = 'resolved'
       AND fo.external_id IS NOT NULL
       AND fm.resolution_date IS NOT NULL
-      AND fm.resolution_date >= now() - make_interval(days => :purge_days)
-      AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+      AND fm.resolution_date >= now() - make_interval(days => :at_risk_days)
+      AND fm.resolution_date <  now() - make_interval(days => :at_risk_ceiling_days)
+      AND fm.resolution_date >= :cursor_date
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
           WHERE fos.outcome_id = fo.id
@@ -364,10 +372,10 @@ _AT_RISK_SQL = """
     LIMIT :limit
 """
 
-#: What is still unexamined in the band, and how much of it is out of time.
-#: ``expiring_soon`` is the only number here that describes a LOSS rather than
-#: a backlog: rows within ``AT_RISK_GRACE_DAYS`` of the floor that this pass
-#: has not reached. Nothing recovers them afterwards, by any rail.
+#: What is still unexamined in the pre-deletion at-risk band, and how much of it
+#: is close to the floor. ``expiring_soon`` counts outcomes within
+#: ``AT_RISK_GRACE_DAYS`` of ``AT_RISK_AGE_DAYS`` (``CAPTURE_PLANNING_AGE_DAYS``)
+#: so the drain acts before crossing into Kalshi's confirmed deletion horizon.
 _AT_RISK_COUNT_SQL = """
     /* at_risk_pass_count */
     SELECT
@@ -382,8 +390,9 @@ _AT_RISK_COUNT_SQL = """
       AND fm.status = 'resolved'
       AND fo.external_id IS NOT NULL
       AND fm.resolution_date IS NOT NULL
-      AND fm.resolution_date >= now() - make_interval(days => :purge_days)
-      AND fm.resolution_date <  now() - make_interval(days => :at_risk_days)
+      AND fm.resolution_date >= now() - make_interval(days => :at_risk_days)
+      AND fm.resolution_date <  now() - make_interval(days => :at_risk_ceiling_days)
+      AND fm.resolution_date >= :cursor_date
       AND NOT EXISTS (
           SELECT 1 FROM futures_odds_snapshots fos
           WHERE fos.outcome_id = fo.id
@@ -628,14 +637,14 @@ async def run_cliff_drain(
             statement_timeout_ms=60_000, lock_timeout_ms=15_000
         ) as session:
 
-            # --- pass 1: the at-risk band, on its own watermark -------------
+            # --- pass 1: the pre-deletion at-risk band, on its own watermark --
             if at_risk_limit > 0:
                 at_risk_rows = (
                     await session.execute(
                         text(_AT_RISK_SQL),
                         {
-                            "purge_days": PROVABLY_PURGED_AGE_DAYS,
                             "at_risk_days": AT_RISK_AGE_DAYS,
+                            "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
                             "limit": at_risk_limit,
                             **_at_risk_cursor_params(state),
                         },
@@ -791,9 +800,9 @@ async def run_cliff_drain(
     if isinstance(expiring, int) and expiring > 0:
         notes.append(
             f"IMMINENT LOSS: {expiring} uncovered outcome(s) are within "
-            f"{AT_RISK_GRACE_DAYS}d of the {PROVABLY_PURGED_AGE_DAYS}d floor "
-            "and are AHEAD of the at-risk watermark — they will expire "
-            "unexamined and nothing recovers them afterwards."
+            f"{AT_RISK_GRACE_DAYS}d of the {AT_RISK_AGE_DAYS}d earliest-purge edge "
+            "and are AHEAD of the at-risk watermark — reaching them before "
+            "they cross into Kalshi deletion."
         )
 
     duration = round(time.monotonic() - started, 1)
@@ -839,6 +848,7 @@ async def run_cliff_drain(
         "window": {
             "floor_days": PROVABLY_PURGED_AGE_DAYS,
             "at_risk_days": AT_RISK_AGE_DAYS,
+            "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
             "grace_days": AT_RISK_GRACE_DAYS,
         },
         "duration_s": duration,
@@ -978,11 +988,9 @@ async def _count_at_risk(
                 await session.execute(
                     text(_AT_RISK_COUNT_SQL),
                     {
-                        "purge_days": PROVABLY_PURGED_AGE_DAYS,
                         "at_risk_days": AT_RISK_AGE_DAYS,
-                        "expiry_edge_days": (
-                            PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS
-                        ),
+                        "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
+                        "expiry_edge_days": CAPTURE_PLANNING_AGE_DAYS,
                         **_at_risk_cursor_params(state),
                     },
                 )
@@ -1139,19 +1147,18 @@ async def cliff_drain_progress() -> dict[str, Any]:
         "window": {
             "floor_days": PROVABLY_PURGED_AGE_DAYS,
             "at_risk_days": AT_RISK_AGE_DAYS,
+            "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
             "grace_days": AT_RISK_GRACE_DAYS,
         },
         "note": (
             "`remaining` counts what is AHEAD of the watermark inside the "
             "retention window. Outcomes behind it were examined, whether or not "
             "they yielded history — that is what makes this a drain and not a "
-            "rescan. `at_risk` is the "
-            f"{AT_RISK_AGE_DAYS}-{PROVABLY_PURGED_AGE_DAYS}d band that expires "
-            "next — read it from `window` above and never from this sentence, "
-            "which is why it is interpolated: it said `74-86d` until the "
-            "2026-08-24 re-measurement moved the lower bound to 47 and left "
-            "this note contradicting the very fields it annotates. Anything "
-            "past floor_days is unrecoverable by any rail."
+            "rescan. `at_risk` is the pre-deletion "
+            f"{AT_RISK_BAND_START_AGE_DAYS}-{AT_RISK_AGE_DAYS}d band that approaches "
+            "Kalshi's earliest confirmed purge edge next — read it from `window` "
+            "above and never from a fixed literal. Anything past floor_days is "
+            "unrecoverable by any rail."
         ),
     }
 

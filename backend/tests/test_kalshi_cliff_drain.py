@@ -18,6 +18,8 @@ import pytest
 from app.tasks import kalshi_cliff as drain
 from app.utils.kalshi_retention import (
     AT_RISK_AGE_DAYS,
+    AT_RISK_BAND_START_AGE_DAYS,
+    CAPTURE_PLANNING_AGE_DAYS,
     PROVABLY_PURGED_AGE_DAYS,
 )
 
@@ -608,6 +610,7 @@ class TestRemainingCount:
             "fm.source = 'kalshi'",
             "fm.status = 'resolved'",
             ">= now() - make_interval(days => :purge_days)",
+            "fm.resolution_date >= :cursor_date",
             "(fm.resolution_date, fo.id) > (:cursor_date, :cursor_id)",
         ):
             assert clause in drain._COHORT_SQL
@@ -675,15 +678,20 @@ class TestAtRiskPass:
     """
 
     def test_the_band_is_bounded_on_both_sides(self):
-        # Gotcha #41 in both directions at once: a floor so the sweep never
-        # spends itself on the provably-dead, and a ceiling so it is the band
-        # and not the whole window.
-        assert ">= now() - make_interval(days => :purge_days)" in drain._AT_RISK_SQL
-        assert "<  now() - make_interval(days => :at_risk_days)" in drain._AT_RISK_SQL
+        # Gotcha #41 in both directions at once: a safe-side floor inside the
+        # earliest confirmed deletion horizon (`AT_RISK_AGE_DAYS`) so the pass
+        # reaches outcomes before they vanish, and a ceiling so it stays focused
+        # ahead of the main drain.
+        assert ">= now() - make_interval(days => :at_risk_days)" in drain._AT_RISK_SQL
+        assert "<  now() - make_interval(days => :at_risk_ceiling_days)" in drain._AT_RISK_SQL
+        assert "fm.resolution_date >= :cursor_date" in drain._AT_RISK_SQL
+        assert "fm.resolution_date >= :cursor_date" in drain._AT_RISK_COUNT_SQL
+        assert AT_RISK_BAND_START_AGE_DAYS < AT_RISK_AGE_DAYS < PROVABLY_PURGED_AGE_DAYS
+        assert CAPTURE_PLANNING_AGE_DAYS == AT_RISK_AGE_DAYS - drain.AT_RISK_GRACE_DAYS
 
     def test_the_band_uses_the_measured_constants_not_hand_counts(self):
         # A predicate cannot consume a range written in prose (gotcha #35).
-        for literal in ("74", "86"):
+        for literal in ("14", "33", "45", "47", "74", "86"):
             assert literal not in drain._AT_RISK_SQL
             assert literal not in drain._AT_RISK_COUNT_SQL
 
@@ -808,6 +816,8 @@ class TestAtRiskPass:
 
         result = await drain.run_cliff_drain(limit=100, at_risk_limit=25)
 
+        assert result["window"]["at_risk_days"] == AT_RISK_AGE_DAYS
+        assert result["window"]["at_risk_ceiling_days"] == AT_RISK_BAND_START_AGE_DAYS
         assert result["saturation"]["at_risk_cap_bound"] is False
         assert result["terminal"] == "partial"
 
@@ -817,6 +827,74 @@ class TestAtRiskPass:
             {"outcomes_seen": 5}, False, True, [],
             at_risk_expiring=None, at_risk_cap_bound=True,
         ) == "partial"
+
+
+class TestCeleryAlertingOnFailedVerdict:
+    """#14012 Item 3: a run ending ``terminal == 'failed'`` must raise to Celery."""
+
+    def _patch_runtime(self, monkeypatch, summary):
+        from app.tasks import redis_state
+
+        recorded = []
+
+        async def _fake_run(**kwargs):
+            return summary
+
+        monkeypatch.setattr(drain, "run_cliff_drain", _fake_run)
+        monkeypatch.setattr(redis_state, "touch_worker_liveness", lambda *a, **k: None)
+        monkeypatch.setattr(redis_state, "record_task_label", lambda *a, **k: None)
+        monkeypatch.setattr(
+            redis_state,
+            "record_task_failure",
+            lambda task_name, duration_ms, error, verdict="thrown", verdict_reason="", result_summary=None: recorded.append(
+                ("failure", task_name, verdict, verdict_reason, result_summary)
+            ),
+        )
+        monkeypatch.setattr(
+            redis_state,
+            "record_task_incomplete",
+            lambda task_name, duration_ms, verdict, verdict_reason, result_summary=None: recorded.append(
+                ("incomplete", task_name, verdict, verdict_reason, result_summary)
+            ),
+        )
+        monkeypatch.setattr(
+            redis_state,
+            "record_task_success",
+            lambda task_name, duration_ms, result_summary=None, verdict="complete", verdict_reason="": recorded.append(
+                ("success", task_name, verdict, verdict_reason, result_summary)
+            ),
+        )
+        return recorded
+
+    def test_failed_terminal_records_summary_and_raises_for_celery(self, monkeypatch):
+        from app.tasks import kalshi_cliff_drain
+        from app.utils.task_verdict import TaskFailedVerdictError
+
+        summary = {
+            "terminal": "failed",
+            "run": {"outcomes_seen": 0},
+            "errors": ["run_error: canceling statement due to statement timeout"],
+        }
+        recorded = self._patch_runtime(monkeypatch, summary)
+
+        with pytest.raises(TaskFailedVerdictError, match="statement timeout"):
+            kalshi_cliff_drain(limit=10)
+
+        assert len(recorded) == 1
+        kind, task_name, verdict, _reason, stored_summary = recorded[0]
+        assert kind == "failure"
+        assert task_name == "kalshi_cliff_drain"
+        assert verdict == "failed"
+        assert stored_summary == summary
+
+    @pytest.mark.parametrize("terminal", ["partial", "complete", "no_work"])
+    def test_non_failed_terminals_return_without_raising(self, monkeypatch, terminal):
+        from app.tasks import kalshi_cliff_drain
+
+        summary = {"terminal": terminal, "run": {"outcomes_seen": 10}, "errors": []}
+        self._patch_runtime(monkeypatch, summary)
+
+        assert kalshi_cliff_drain(limit=10) == summary
 
 
 class TestSaturation:

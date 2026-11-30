@@ -252,20 +252,20 @@ async def test_the_remaining_count_shares_the_bind_and_therefore_the_fix(
 
 
 async def test_the_at_risk_band_query_executes_against_real_postgres(pg_session):
-    """A cold at-risk watermark selects an outcome inside the 74-86d band."""
+    """A cold at-risk watermark selects an outcome inside the pre-deletion band."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
+    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS, AT_RISK_BAND_START_AGE_DAYS
 
     outcome_id, _ = await _seed_one_recoverable_outcome(
-        pg_session, age_days=PROVABLY_PURGED_AGE_DAYS - 5   # 81d — in the band
+        pg_session, age_days=AT_RISK_AGE_DAYS - 3
     )
 
     rows = (
         await pg_session.execute(
             text(drain._AT_RISK_SQL),
             {
-                "purge_days": PROVABLY_PURGED_AGE_DAYS,
                 "at_risk_days": AT_RISK_AGE_DAYS,
+                "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
                 "limit": 10,
                 **drain._at_risk_cursor_params(drain._default_state()),
             },
@@ -273,9 +273,9 @@ async def test_the_at_risk_band_query_executes_against_real_postgres(pg_session)
     ).fetchall()
 
     assert [r.outcome_id for r in rows] == [outcome_id], (
-        "the at-risk pass must reach an outcome in the band. An exception here "
-        "is #1884's bind made a second time; zero rows is a band predicate that "
-        "excludes the population it names."
+        "the at-risk pass must reach an outcome in the pre-deletion band. An "
+        "exception here is #1884's bind made a second time; zero rows is a band "
+        "predicate that excludes the population it names."
     )
 
 
@@ -283,7 +283,7 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
     """The ceiling is load-bearing: without it the 'at-risk' pass is just a
     second full sweep of the window competing with the main drain."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
+    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS, AT_RISK_BAND_START_AGE_DAYS
 
     await _seed_one_recoverable_outcome(
         pg_session, age_days=10, ext="KXBINDYOUNG-26"   # nowhere near the band
@@ -293,8 +293,8 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
         await pg_session.execute(
             text(drain._AT_RISK_SQL),
             {
-                "purge_days": PROVABLY_PURGED_AGE_DAYS,
                 "at_risk_days": AT_RISK_AGE_DAYS,
+                "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
                 "limit": 10,
                 **drain._at_risk_cursor_params(drain._default_state()),
             },
@@ -304,30 +304,129 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
     assert rows == []
 
 
-async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
-    """`ahead` is recoverable; `expiring_soon` has a deadline. One number for
-    both would make the alarm fire on work that is merely queued."""
+async def test_the_at_risk_band_excludes_past_deletion_and_orders_oldest_first(pg_session):
+    """Reaches outcomes BEFORE Kalshi's deletion edge, oldest-first inside the floor."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
+    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS, AT_RISK_BAND_START_AGE_DAYS
 
-    # 76d: in the band, comfortably clear of the grace edge (86 - 2 = 84d).
+    # Already past PROVABLY_PURGED_AGE_DAYS - 1: must NOT consume at-risk budget.
     await _seed_one_recoverable_outcome(
-        pg_session, age_days=76, ext="KXBINDQUEUED-26"
+        pg_session, age_days=PROVABLY_PURGED_AGE_DAYS - 1, ext="KXPASTLINE-26"
     )
-    # 85d: in the band AND past the grace edge — out of time.
+    younger_id, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=AT_RISK_BAND_START_AGE_DAYS + 2, ext="KXYOUNGER-26"
+    )
+    older_id, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=AT_RISK_AGE_DAYS - 1, ext="KXOLDER-26"
+    )
+
+    rows = (
+        await pg_session.execute(
+            text(drain._AT_RISK_SQL),
+            {
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
+                "limit": 10,
+                **drain._at_risk_cursor_params(drain._default_state()),
+            },
+        )
+    ).fetchall()
+
+    assert [r.outcome_id for r in rows] == [older_id, younger_id]
+
+
+async def test_warm_cursor_lower_bound_preserves_same_timestamp_tie_breaking(pg_session):
+    """`fm.resolution_date >= :cursor_date` must not skip sibling rows sharing a timestamp."""
+    from sqlalchemy import text
+
+    settled = datetime.now(timezone.utc) - timedelta(days=10)
+    mid = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_markets
+                    (name, source, category, mutually_exclusive,
+                     status, resolution_date, external_id)
+                VALUES
+                    ('Tie break market', 'kalshi', 'championship', TRUE,
+                     'resolved', :settled, 'KXTIE-26')
+                RETURNING id
+                """
+            ),
+            {"settled": settled},
+        )
+    ).scalar()
+    first_id = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_outcomes
+                    (market_id, name, external_id, is_winner)
+                VALUES (:mid, 'Yes', 'KXTIE-26-YES', FALSE)
+                RETURNING id
+                """
+            ),
+            {"mid": mid},
+        )
+    ).scalar()
+    second_id = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_outcomes
+                    (market_id, name, external_id, is_winner)
+                VALUES (:mid, 'No', 'KXTIE-26-NO', FALSE)
+                RETURNING id
+                """
+            ),
+            {"mid": mid},
+        )
+    ).scalar()
+    await pg_session.commit()
+
+    warm = drain._default_state()
+    warm["cursor_date"] = settled.isoformat()
+    warm["cursor_id"] = first_id
+
+    rows = (
+        await pg_session.execute(
+            text(drain._COHORT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "limit": 10,
+                **drain._cursor_params(warm),
+            },
+        )
+    ).fetchall()
+
+    assert [r.outcome_id for r in rows] == [second_id]
+
+
+async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
+    """`ahead` is queued in the pre-deletion band; `expiring_soon` is near the edge."""
+    from sqlalchemy import text
+    from app.utils.kalshi_retention import (
+        AT_RISK_AGE_DAYS,
+        AT_RISK_BAND_START_AGE_DAYS,
+        CAPTURE_PLANNING_AGE_DAYS,
+    )
+
+    # Clear of the grace edge (`CAPTURE_PLANNING_AGE_DAYS`), inside pre-deletion band.
     await _seed_one_recoverable_outcome(
-        pg_session, age_days=85, ext="KXBINDDYING-26"
+        pg_session, age_days=AT_RISK_BAND_START_AGE_DAYS + 3, ext="KXBINDQUEUED-26"
+    )
+    # Past the grace edge, still ahead of `AT_RISK_AGE_DAYS`.
+    await _seed_one_recoverable_outcome(
+        pg_session, age_days=AT_RISK_AGE_DAYS - 1, ext="KXBINDDYING-26"
     )
 
     row = (
         await pg_session.execute(
             text(drain._AT_RISK_COUNT_SQL),
             {
-                "purge_days": PROVABLY_PURGED_AGE_DAYS,
                 "at_risk_days": AT_RISK_AGE_DAYS,
-                "expiry_edge_days": (
-                    PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS
-                ),
+                "at_risk_ceiling_days": AT_RISK_BAND_START_AGE_DAYS,
+                "expiry_edge_days": CAPTURE_PLANNING_AGE_DAYS,
                 **drain._at_risk_cursor_params(drain._default_state()),
             },
         )
