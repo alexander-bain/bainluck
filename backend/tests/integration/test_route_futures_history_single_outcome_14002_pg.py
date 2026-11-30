@@ -1,7 +1,7 @@
 """Real-PostgreSQL equivalence, spike-preservation, and cost guard for #14002.
 
 Tests ``get_futures_history`` against an actual PostgreSQL database (no mocks
-for the snapshot queries):
+for the snapshot queries), isolated inside a disposable per-test schema:
 
 1. Calling with ``outcome_id=None`` leaves dense charts completely unthinned
    and unchanged across 168h, 720h, 2160h, and 4320h windows (preserving every
@@ -20,10 +20,13 @@ for the snapshot queries):
 from __future__ import annotations
 
 import os
+import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from unittest.mock import AsyncMock, patch
 
+import asyncpg
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -33,9 +36,8 @@ from app.routes import futures as futures_route
 from app.utils.kalshi_archive_reader import ArchiveHistory
 
 DB_URL = (
-    os.environ.get("TEST_DATABASE_URL")
-    or os.environ.get("SEARCH_TEST_DATABASE_URL")
-    or os.environ.get("DELAY_CONTRACT_DATABASE_URL")
+    os.environ.get("SEARCH_TEST_DATABASE_URL")
+    or os.environ.get("TEST_DATABASE_URL")
 )
 UTC = timezone.utc
 
@@ -44,8 +46,8 @@ pytestmark = [
     pytest.mark.skipif(
         not DB_URL,
         reason=(
-            "set TEST_DATABASE_URL / SEARCH_TEST_DATABASE_URL / "
-            "DELAY_CONTRACT_DATABASE_URL to run the #14002 real-Postgres contract"
+            "set SEARCH_TEST_DATABASE_URL / TEST_DATABASE_URL to run the "
+            "#14002 real-Postgres contract"
         ),
     ),
 ]
@@ -62,6 +64,59 @@ _WANTED_TABLES = [
         "futures_odds_snapshots",
     )
 ]
+
+
+def _sa_asyncpg_url(url: str) -> str:
+    if url.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + url[len("postgresql://") :]
+    if url.startswith("postgres://"):
+        return "postgresql+asyncpg://" + url[len("postgres://") :]
+    return url
+
+
+def _raw_pg_url(url: str) -> str:
+    return _sa_asyncpg_url(url).replace("postgresql+asyncpg://", "postgresql://", 1)
+
+
+@asynccontextmanager
+async def _isolated_pg_schema():
+    assert DB_URL
+    sa_url = _sa_asyncpg_url(DB_URL)
+    raw_url = _raw_pg_url(DB_URL)
+    schema = f"futures_hist_14002_{uuid.uuid4().hex[:12]}"
+
+    conn = await asyncpg.connect(raw_url)
+    try:
+        await conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        await conn.execute(f"CREATE SCHEMA {schema}")
+    finally:
+        await conn.close()
+
+    engine = create_async_engine(
+        sa_url,
+        pool_size=1,
+        max_overflow=0,
+        connect_args={"server_settings": {"search_path": schema}},
+    )
+    try:
+        async with engine.begin() as sa_conn:
+            await sa_conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_WANTED_TABLES)
+            )
+            await sa_conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_fos_outcome_captured "
+                    "ON futures_odds_snapshots (outcome_id, captured_at)"
+                )
+            )
+        yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    finally:
+        await engine.dispose()
+        drop_conn = await asyncpg.connect(raw_url)
+        try:
+            await drop_conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        finally:
+            await drop_conn.close()
 
 
 async def _run_history(session: AsyncSession, market_id: int, *, hours: int, outcome_id: int | None):
@@ -88,13 +143,7 @@ def _series_map(payload: dict, outcome_id: int) -> dict[str, float]:
 
 
 async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg():
-    engine = create_async_engine(DB_URL, future=True)
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=_WANTED_TABLES))
-            await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=_WANTED_TABLES))
-
-        Session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    async with _isolated_pg_schema() as Session:
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
 
         async with Session() as s:
@@ -130,9 +179,6 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
 
             leader_id = outcomes[0].id
             start = now - timedelta(days=30) + timedelta(minutes=15)
-            # 2,879 instants (15-min spacing across 30 days) with vig sum = 1.25.
-            # Put a 2-hour jump on leader from 0.30 -> 0.55 -> back to 0.30 inside ONE
-            # 4-hour bucket (~10 days ago), and write-time dedup sibling updates.
             spike_center = start + timedelta(days=20)
             bucket_sec = 720 * 3600 // 180
             spike_bucket = int(spike_center.timestamp() // bucket_sec)
@@ -146,8 +192,6 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
                 in_spike = spike_start_epoch <= ts_epoch < spike_end_epoch
                 leader_norm = 0.55 if in_spike else 0.30
                 sibling_norm = (1.0 - leader_norm) / 11.0
-                # Leader writes every 15m (subtle 1e-4 oscillation outside spike so
-                # write-time dedup still produces dense instants), plus vig 1.25.
                 osc = (step % 3) * 1e-4 if not in_spike else 0.0
                 leader_raw = (leader_norm + osc) * 1.25
                 sibling_raw = (sibling_norm - osc / 11.0) * 1.25
@@ -160,7 +204,6 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
                         "reading_count": 1,
                     }
                 )
-                # Siblings update at start, whenever spike transitions, and every 6h
                 if step == 0 or in_spike or (step % 24 == 0) or (
                     abs(ts_epoch - spike_end_epoch) <= 1800
                 ):
@@ -211,12 +254,10 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
                 else:
                     assert len(single_series) == len(full_series)
 
-                # Every kept instant equals the market's own normalized series at that instant.
                 for ts_iso, single_p in single_series.items():
                     assert ts_iso in full_series
                     assert single_p == pytest.approx(full_series[ts_iso], abs=1e-9)
 
-                # Window max and min (including the 2h 0.55 intra-bucket spike!) must be present.
                 full_max = max(full_series.values())
                 full_min = min(full_series.values())
                 assert max(single_series.values()) == pytest.approx(full_max, abs=1e-9)
@@ -224,18 +265,10 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
                 if hours >= 720:
                     assert full_max == pytest.approx(0.55, abs=1e-4)
                     assert max(single_series.values()) == pytest.approx(0.55, abs=1e-4)
-    finally:
-        await engine.dispose()
 
 
 async def test_large_market_180d_cost_guard_and_sparse_retention_real_pg():
-    engine = create_async_engine(DB_URL, future=True)
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=_WANTED_TABLES))
-            await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=_WANTED_TABLES))
-
-        Session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    async with _isolated_pg_schema() as Session:
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
 
         async with Session() as s:
@@ -271,11 +304,9 @@ async def test_large_market_180d_cost_guard_and_sparse_retention_real_pg():
 
             target_id = outcomes[0].id
             start = now - timedelta(days=175)
-            # 1,000 instants across 175 days (50 * 1,000 = 50,000 rows), with a valley + peak
             rows = []
             for step in range(1000):
                 ts = start + timedelta(hours=4 * step)
-                target_p = 0.25
                 if step == 400:
                     target_p = 0.62
                 elif step == 401:
@@ -329,5 +360,3 @@ async def test_large_market_180d_cost_guard_and_sparse_retention_real_pg():
             assert max(single_series.values()) == pytest.approx(0.62, abs=1e-4)
             assert min(single_series.values()) == pytest.approx(0.11, abs=1e-4)
             assert single_ms < 2000.0
-    finally:
-        await engine.dispose()
