@@ -104,16 +104,21 @@ async def lifespan(app: FastAPI):
         logger.debug("startup search cache warm-up skipped", exc_info=True)
     from app.services.database import engine
     from app.services.onboarding_team_aliases import refresh_onboarding_venue_aliases
+    from app.utils.team_futures_shared_cache import warm_open_fk_index_l1
 
     alias_refresh = asyncio.create_task(
         refresh_onboarding_venue_aliases(engine), name="onboarding-venue-aliases"
     )
+    open_fk_warm = asyncio.create_task(
+        warm_open_fk_index_l1(engine), name="team-futures-open-fk-warm"
+    )
     try:
         yield
     finally:
-        alias_refresh.cancel()
-        with suppress(asyncio.CancelledError):
-            await alias_refresh
+        for bg_task in (alias_refresh, open_fk_warm):
+            bg_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await bg_task
         try:
             from app.utils.request_cache import close_shared_async_redis
 
