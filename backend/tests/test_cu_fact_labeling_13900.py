@@ -1540,17 +1540,17 @@ def test_ruling_485a_date_candidates_date_unknown_and_cannot_tell_scoring():
     cands = extract_date_candidates(
         {
             "market_id": 72770923,
-            "title": "Amazon (AMZN) closes above ___ on November 30?",
+            "title": "Amazon (AMZN) closes above ___ on March 15?",
             "source": "polymarket",
             "linked_start": None,
-            "resolution_date": "2026-12-01T04:59:00+00:00",
-            "rules_text": "Resolves based on closing price on 11/30/2026.",
+            "resolution_date": "2027-03-16T03:59:00+00:00",
+            "rules_text": "Resolves based on closing price on 03/15/2027.",
         }
     )
     assert cands == [
         {
-            "date": "2026-11-30",
-            "label": "Nov 30, 2026",
+            "date": "2027-03-15",
+            "label": "Mar 15, 2027",
             "source": "From the title · From the venue's rules · Polymarket payout date",
         }
     ]
@@ -1609,7 +1609,7 @@ def test_ruling_485a_date_candidates_date_unknown_and_cannot_tell_scoring():
         {"market_id": 810, "profile": {"entities": ["Boston Celtics"], "geography": "us", "event_date": "2027-03-14", "junk_flags": [], "stakes": 3, "breadth": 3}},
         {"market_id": 811, "profile": {"entities": ["Boston Celtics"], "geography": "us", "event_date": "2027-05-01", "junk_flags": [], "stakes": 3, "breadth": 3}},
     ]
-    sc = score_cu_eval_run(bundle["rows"], preds, as_of="2026-11-30", dataset="sealed")
+    sc = score_cu_eval_run(bundle["rows"], preds, as_of="2027-03-15", dataset="sealed")
     day_row = next(r for r in sc["fields"] if r["field"] == "event_date")
     # Only market 811 is scored (market 810 is omitted because of date_unknown), and 811 is wrong.
     assert day_row["total"] == {"right": 0, "wrong": 1, "blank": 0, "said_not_known": 0, "total": 1}
@@ -1624,7 +1624,7 @@ def test_ruling_486b_two_helpers_on_facts_owner_taste_key_and_third_opinion():
             rater="Alex",
             role="primary",
             geography="local",
-            event_date="2026-12-01",
+            event_date="2027-03-16",
             subjects_answer={"selection_kind": "candidate", "selected": ["Owner Choice"]},
             stakes=5,
             breadth=4,
@@ -1634,7 +1634,7 @@ def test_ruling_486b_two_helpers_on_facts_owner_taste_key_and_third_opinion():
             rater="Helper One",
             role="helper",
             geography="us",
-            event_date="2026-12-01",
+            event_date="2027-03-16",
             subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
             stakes=1,
             breadth=1,
@@ -1644,7 +1644,7 @@ def test_ruling_486b_two_helpers_on_facts_owner_taste_key_and_third_opinion():
             rater="Helper Two",
             role="helper",
             geography="global",
-            event_date="2026-12-01",
+            event_date="2027-03-16",
             subjects_answer={"selection_kind": "candidate", "selected": ["Boston Celtics"]},
             stakes=4,
             breadth=5,
@@ -1740,11 +1740,11 @@ def test_revision_preserves_first_submission_and_practice_retry_returns_missed_c
         role="primary",
         subjects_answer={"selection_kind": "none_of_these", "selected": []},
         geography="global",
-        event_date="2026-11-30",
+        event_date="2027-03-15",
         stakes=3,
         breadth=3,
     )
-    first_snap = _snapshot_answers(first_row, saved_at="2026-11-29T16:00:00Z")
+    first_snap = _snapshot_answers(first_row, saved_at="2027-03-14T16:00:00Z")
     rev_cf = merge_review_into_claim_frame(
         None,
         {
@@ -1752,7 +1752,7 @@ def test_revision_preserves_first_submission_and_practice_retry_returns_missed_c
             "first_submission": first_snap,
             "revision_count": 1,
             "changed_fields": ["geography", "stakes"],
-            "revised_at": "2026-11-30T05:00:00Z",
+            "revised_at": "2027-03-15T05:00:00Z",
         },
     )
     meta = extract_review_metadata(rev_cf)
