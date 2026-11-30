@@ -362,22 +362,23 @@ function nbaInputs(body: { game_question_matrix: unknown }, over: Partial<Ladder
 }
 
 describe("#9483 NBA ladder cards", () => {
-  it("a final with no admitted pin: actual and verdict, no chance axis and no dot", () => {
+  it("501: A — a final with no pregame chance on any line is one line with the result and no chart", () => {
     const total = totalLadderCard(nbaInputs(nbaFinal, {}))!;
     const margin = marginLadderCard(nbaInputs(nbaFinal, {}))!;
     const html = deck([margin, total]);
     expect(html).toContain("Winning margin");
     expect(html).toContain("Scoring expectations");
-    expect(html).toContain("Clippers by 3");
-    expect(html).toContain("205 points");
-    expect((html.match(/>Pregame chance unavailable for these lines</g) ?? []).length).toBe(2);
-    expect(html).not.toMatch(/>100%<\/text>/);
-    expect(html).not.toMatch(/<circle/);
+    expect(html).toContain("Final: Clippers by 3");
+    expect(html).toContain("Final: 205 points");
+    expect(html).toContain('data-finished-no-pregame="true"');
     expect(html).toContain('data-actual="205"');
     expect(html).toContain('data-actual="3"');
-    // Opens on the line nearest what happened, with the producer's verdict.
     expect(html).toContain("Over 204.5");
     expect(html).toContain("HIT");
+    expect(html).not.toContain("Pregame chance unavailable for these lines");
+    expect(html).not.toContain("<svg");
+    expect(html).not.toContain("Previous line");
+    expect(html).not.toContain("Next line");
   });
 
   it("a final with the producer's pregame_reading: one dot, its chance named apart from the verdict", () => {
@@ -414,14 +415,14 @@ describe("#9483 NBA ladder cards", () => {
   // during play the line says nothing about it.
   const LINE_UNAVAILABLE = /Pregame chance unavailable(?! for these lines)/;
 
-  it("an all-null final: the caption says unavailable, the selected line does not repeat it", () => {
+  it("an all-null final collapses to one line with the verdict and omits unavailable copy and stepper", () => {
     const total = totalLadderCard(nbaInputs(nbaFinal, {}))!;
     const selected = renderToStaticMarkup(
       <NFLEventCardDeck cards={[total]} teams={TEAMS} selection={{ total: "o:240505186" }} onSelect={noop} onOpen={noop} openerRef={noop} />,
     );
-    expect(selected).toContain(">Pregame chance unavailable for these lines<");
-    expect(selected).toContain("HIT");
-    expect(selected).not.toMatch(LINE_UNAVAILABLE);
+    expect(selected).toContain("Final: 205 points · Over 204.5 · HIT");
+    expect(selected).not.toContain("Pregame chance unavailable");
+    expect(selected).not.toContain("<svg");
   });
 
   it("during play beside a pinned sibling: an unpinned line says nothing about unavailability", () => {
