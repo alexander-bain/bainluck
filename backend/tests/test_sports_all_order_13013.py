@@ -202,14 +202,14 @@ class TestSportsAllFourBlockOrder256B:
         ordered = order_sports_all_feed(items, now=NOW)
         ids = [i["data"]["id"] for i in ordered]
 
-        # Expected order:
-        # 1. Live major: in-doubt sorted by score (13, 12) -> decided (10) -> unpriced (11)
+        # Expected order (256: B blocks + 481: A live size -> closeness):
+        # 1. Live major: in-doubt NBA (12, bigger + closer) -> NHL (13) -> decided (10) -> unpriced (11)
         # 2. Live minor (tucked): (14)
         # 3. Starting within 6h: major (20) -> minor (21)
         # 4. Recent finals: major (30) -> minor (31)
         # 5. Futures & tournaments shelf: (1, 2)
         # 6. Later upcoming (> 6h): (40)
-        assert ids == [13, 12, 10, 11, 14, 20, 21, 30, 31, 1, 2, 40]
+        assert ids == [12, 13, 10, 11, 14, 20, 21, 30, 31, 1, 2, 40]
 
         # Present-only `sports_all_tucked` marker only on minor-league event cards
         by_id = {i["data"]["id"]: i["data"] for i in ordered}
