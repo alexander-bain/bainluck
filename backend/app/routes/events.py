@@ -27684,7 +27684,7 @@ async def get_game_markets(
     event_id: int,
     db: AsyncSession = Depends(get_db),
     fresh: bool = False,
-    response: Response = None,
+    response: Response = None, request: Request = None,
 ):
     """Game-level markets for an event (totals spectrum, player props, spreads).
 
@@ -27734,19 +27734,25 @@ async def get_game_markets(
         )
         if response is not None:
             response.headers["Cache-Control"] = "no-store"
-        return body
+        return _game_markets_http_or_dict(request, response, body)
 
     # L1 — in-memory. Live 30 s, completed `gmc.FRESH_TTL_FINAL` (#6355), and a
     # miss whenever the entry was built by another release.
     cached = _read_game_markets_memo(event_id)
     if cached is not None:
-        return cached
+        return _game_markets_http_or_dict(
+            request, response, cached, _read_game_markets_encoded(event_id, cached)
+        )
 
     # L2 — the shared slot, and its mirror.
     body, state = gmc.read(event_id)
     if state == "live" and body is not None:
+        from app.utils.game_markets_json import encode_json_bytes
+
+        raw_bytes = encode_json_bytes(body) if request is not None else None
         _write_game_markets_memo(event_id, gmc.source_status_of(body), body)
-        return body
+        _write_game_markets_encoded(event_id, body, raw_bytes)
+        return _game_markets_http_or_dict(request, response, body, raw_bytes)
     if state == "stale_ok" and body is not None:
         # Exactly one rebuild behind the mirror, fleet-wide-ish: single-flight is
         # per process (`_STALE_REFRESH_INFLIGHT`), and the shared slot the
@@ -27755,7 +27761,7 @@ async def get_game_markets(
         if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body
+            return _game_markets_http_or_dict(request, response, body)
         # No running loop to refresh behind us — fall through and build, rather
         # than serve stale with nothing coming to replace it.
 
@@ -27763,10 +27769,13 @@ async def get_game_markets(
         response, _, _ = await _build_game_markets(
             event_id, db, skip_opening_validity=True
         )
-        return response
-    response, source_status, market_ids = await _build_game_markets(event_id, db)
-    return await _publish_game_markets(
-        event_id, source_status, response, market_ids, db
+        return _game_markets_http_or_dict(request, response, response)
+    response_body, source_status, market_ids = await _build_game_markets(event_id, db)
+    served = await _publish_game_markets(
+        event_id, source_status, response_body, market_ids, db
+    )
+    return _game_markets_http_or_dict(
+        request, response, served, _read_game_markets_encoded(event_id, served)
     )
 
 
@@ -27898,11 +27907,11 @@ async def _publish_game_markets(
     reader gets from a build and what the next reader gets from Redis are the
     same bytes plus one `availability`.
     """
-    from fastapi.encoders import jsonable_encoder
-
     from app.utils import game_markets_cache as gmc
 
     watermark = await gmc.compute_watermark(db, list(market_ids or []))
+    from app.utils.game_markets_json import encode_json_bytes, encode_json_str
+
     # 🔴 ENCODE BEFORE STORING, AND SERVE WHAT WAS STORED. The tier's codec is
     # `json.dumps(payload, default=str)`, so any value that is not natively JSON
     # survives the Redis round trip as `str(value)` — a datetime would come back
@@ -27912,16 +27921,19 @@ async def _publish_game_markets(
     # and `write_payload` swallows its own failures so a genuinely unencodable
     # value would disable this cache SILENTLY.
     #
-    # `jsonable_encoder` is what FastAPI was already going to apply to whatever
-    # this route returned, so running it here changes nothing on the wire and
-    # makes the codec lossless by construction: what is stored, what is served
-    # now, and what is served an hour from now are one dict.
-    enveloped = jsonable_encoder(
+    # `encode_json_str` matches FastAPI's `jsonable_encoder` wire output
+    # byte-for-byte in C `json` without pure-Python tree traversal, so running
+    # it here changes nothing on the wire and makes the codec lossless by
+    # construction: what is stored, what is served now, and what is served an
+    # hour from now are one dict (with L1 HTTP bytes pre-encoded once).
+    raw_enveloped = encode_json_str(
         gmc.stamp(
             response, source_status=source_status, lifecycle_watermark=watermark
         )
     )
+    enveloped = json.loads(raw_enveloped)
     served = gmc.with_availability(enveloped, gmc.AVAILABILITY_LIVE)
+    served_bytes = encode_json_bytes(served)
     # #6975: publish under the id the caller ASKED FOR as well as the row the
     # payload was built from — the detail route's Q050 rule, applied to this
     # tier. A twin id is the one population that always pays the identity
@@ -27933,7 +27945,54 @@ async def _publish_game_markets(
     for cache_id in _game_markets_cache_ids(event_id, response):
         gmc.write(cache_id, enveloped)
         _write_game_markets_memo(cache_id, source_status, served)
+        _write_game_markets_encoded(cache_id, served, served_bytes)
     return served
+
+
+_game_markets_encoded_cache: dict[int, tuple[int, bytes]] = {}
+# event_id → (id(response), utf8_json_bytes)
+
+
+def _game_markets_http_or_dict(
+    request: Request | None,
+    response: Response | None,
+    body_dict: dict,
+    encoded_bytes: bytes | None = None,
+):
+    """Return pre-encoded JSON ``Response`` on HTTP calls or ``dict`` on direct Python calls."""
+    if request is None:
+        return body_dict
+    from app.utils.game_markets_json import encode_json_bytes
+
+    raw = encoded_bytes if encoded_bytes is not None else encode_json_bytes(body_dict)
+    headers = dict(response.headers) if response is not None else None
+    return Response(content=raw, media_type="application/json", headers=headers)
+
+
+def _read_game_markets_encoded(event_id: int, cached_response: dict) -> bytes:
+    """Return pre-encoded UTF-8 JSON bytes for ``cached_response``, computing once."""
+    from app.utils.game_markets_json import encode_json_bytes
+
+    entry = _game_markets_encoded_cache.get(event_id)
+    target_id = id(cached_response)
+    if entry is not None and entry[0] == target_id:
+        return entry[1]
+    raw = encode_json_bytes(cached_response)
+    if event_id in _game_markets_cache:
+        _game_markets_encoded_cache[event_id] = (target_id, raw)
+    return raw
+
+
+def _write_game_markets_encoded(
+    event_id: int, cached_response: dict, encoded_bytes: bytes | None
+) -> None:
+    """Sync pre-encoded L1 bytes alongside ``_game_markets_cache``."""
+    for stale_id in [k for k in _game_markets_encoded_cache if k not in _game_markets_cache]:
+        _game_markets_encoded_cache.pop(stale_id, None)
+    if encoded_bytes is not None and event_id in _game_markets_cache:
+        _game_markets_encoded_cache[event_id] = (id(cached_response), encoded_bytes)
+    else:
+        _game_markets_encoded_cache.pop(event_id, None)
 
 
 def _game_markets_cache_ids(requested_id: int, response) -> tuple[int, ...]:
@@ -28502,7 +28561,14 @@ async def _build_game_markets(
         load_latest_observed_at,
     )
 
-    if skip_opening_validity and not event_is_finished and outcomes:
+    if event_is_finished and outcomes:
+        observed_ids = [
+            o.id
+            for o in outcomes
+            if getattr(o, "resolution_source", None) is None
+            and getattr(o, "is_winner", None) is None
+        ]
+    elif skip_opening_validity and not event_is_finished and outcomes:
         observed_ids = []
         for o in outcomes:
             if o.current_probability is None:
