@@ -14,6 +14,10 @@ NEXT_TURN = re.compile(
     rf"^TURN ([1-9][0-9]*)(?::\s*| will be )"
     rf"({CREW_LABELS})(?:[’']s| merges) #([1-9][0-9]*)\b"
 )
+OPEN_FOR = re.compile(rf"^TURN ([1-9][0-9]*) is open for ({CREW_LABELS})\b")
+TURN_IS_YOURS = re.compile(
+    rf"(?:^|\. )({CREW_LABELS}): TURN ([1-9][0-9]*) is yours now, #([1-9][0-9]*)\b"
+)
 CHANGE_LINK = re.compile(r"\[(#[1-9][0-9]*)\]\([^)]+\)")
 LANE_REPORT = re.compile(
     rf"^({CREW_LABELS})(?: \([^)]*\))?\s*(?:·|:|—)\s*"
@@ -34,9 +38,24 @@ def fable_turns(lines):
     """Use the numbered turn in a release heading and the named turns below it."""
     heading = lines[0]
     open_turn = OPEN_TURN.search(heading)
-    if not open_turn:
+    if open_turn:
+        current = turn_details(open_turn)
+    elif announced := OPEN_FOR.match(heading):
+        numbers = {
+            int(match[3])
+            for line in lines[1:]
+            for match in TURN_IS_YOURS.finditer(line)
+            if (match[2], match[1]) == (announced[1], announced[2])
+        }
+        if len(numbers) != 1:
+            return None
+        current = {
+            "turn": int(announced[1]),
+            "builder": CREW_LANES[announced[2]],
+            "number": numbers.pop(),
+        }
+    else:
         return [] if LIVE.match(heading) else None
-    current = turn_details(open_turn)
     following = {}
     for line in lines[1:]:
         match = NEXT_TURN.match(line.removeprefix("- "))

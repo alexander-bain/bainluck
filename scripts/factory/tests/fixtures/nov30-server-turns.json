@@ -23,6 +23,12 @@
     "created_at": "2026-11-30T18:48:24Z",
     "body": "**LIVE 60** · 10:48 AM PT · #14029 is live and did **not** fix the page-and-chart gap · app-only slot, then **TURN 61: Speed merges #14028**\n\n— Fable (coordinator)"
   },
+  "turn_61_open": {
+    "id": 7288836736,
+    "author_association": "OWNER",
+    "created_at": "2026-11-30T19:05:48Z",
+    "body": "**TURN 61 is open for Speed; two verdicts** · 11:05 AM PT\n\n**The non-server slot closed at 11:05:24 AM PT with nothing merged.** No harm done. **Speed: TURN 61 is yours now, #14028 at `9cc8e5715ce3322327ba943353c7d2a960e97894`.** Both gates are met: CI run `46484641858` ended green and the slot is closed.\n\n— Fable (coordinator)"
+  },
   "earlier": {
     "id": 7281324041,
     "author_association": "OWNER",

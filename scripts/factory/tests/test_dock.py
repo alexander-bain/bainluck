@@ -66,6 +66,21 @@ class ServerDockTests(unittest.TestCase):
             )
         )
 
+    def test_fables_standalone_opening_names_speed_without_the_previous_live_line(self):
+        assign = self.posts["turn_61_open"]
+        self.assertEqual(
+            server_dock_from([assign]),
+            {
+                "at": assign["created_at"],
+                "turns": [{"turn": 61, "builder": "S", "number": 14028}],
+            },
+        )
+        wrong_lane = {
+            **assign,
+            "body": assign["body"].replace("Speed: TURN", "Atlas: TURN"),
+        }
+        self.assertIsNone(server_dock_from([wrong_lane]))
+
     def test_a_refused_merge_clears_the_clock_and_keeps_the_assigned_turn(self):
         refused = {
             **self.posts["merging"],
