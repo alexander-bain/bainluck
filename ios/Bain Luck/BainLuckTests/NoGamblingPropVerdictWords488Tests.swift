@@ -102,6 +102,11 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
         XCTAssertEqual(MarketMapRail.totalLadderResultLabel(.under), "✗")
         XCTAssertEqual(MarketMapRail.totalLadderResultAccessibilityLabel(.over), "happened")
         XCTAssertEqual(MarketMapRail.totalLadderResultAccessibilityLabel(.under), "did not happen")
+        for r: MarketMapRail.TotalLadderResult in [.over, .under, .push] {
+            assertNoBannedWords(MarketMapRail.totalLadderResultLabel(r), context: "market map verdict mark")
+            assertNoBannedWords(MarketMapRail.totalLadderResultAccessibilityLabel(r), context: "market map VoiceOver")
+        }
+
         // 5. Finished player-prop rungs draw a check or cross, never a grey minus (489: A follow-up)
         XCTAssertEqual(PlayerPropsCardView.rungVerdictSystemName(isHit: true), "checkmark")
         XCTAssertEqual(PlayerPropsCardView.rungVerdictSystemName(isHit: false), "xmark")
