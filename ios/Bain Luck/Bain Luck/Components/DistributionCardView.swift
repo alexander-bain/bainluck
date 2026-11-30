@@ -33,7 +33,7 @@ struct DistributionCardView: View {
         self.onOpen = onOpen
     }
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var primaryInk: Color {
         colorScheme == .dark ? Color.primary : DS.textPrimary
@@ -150,8 +150,8 @@ struct DistributionCardView: View {
                             Text("\(shownOutcomes.count + 1)")
                                 .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(DS.textMuted)
-                                .frame(minWidth: rankWidth12312, alignment: .leading)
-                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
+                                .fixedSize(horizontal: isAX, vertical: false)
                         }
 
                         if isAX {
@@ -308,8 +308,8 @@ struct DistributionCardView: View {
                 Text("\(rank)")
                     .font(.system(size: rowMetaSize12312, weight: .semibold, design: .monospaced))
                     .foregroundStyle(mutedInk)
-                    .frame(minWidth: rankWidth12312, alignment: .leading)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
+                    .fixedSize(horizontal: isAX, vertical: false)
             }
 
             if isAX {
@@ -389,7 +389,7 @@ struct DistributionCardView: View {
                     Text(pctLabel)
                         .font(.system(size: rowLabelSize12312, weight: .bold, design: .monospaced))
                         .foregroundStyle(primaryInk)
-                        .frame(width: pctWidth12312, alignment: .trailing)
+                        .frame(width: isAX ? pctWidth12312 : 40, alignment: .trailing)
                         .accessibilityLabel(spokenProbabilityText(pctLabel))
 
                     if shownOutcomes.contains(where: { $0.sourceMark?.draws == true }) {

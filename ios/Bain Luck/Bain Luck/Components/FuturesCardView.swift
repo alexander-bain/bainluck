@@ -13,7 +13,7 @@ struct FuturesCardView: View {
         self.futures = futures
     }
 
-    private var namesWrap: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var namesWrap: Bool { dynamicTypeSize >= .xxxLarge }
 
     /// #11920 / Ruling 141: collection & list cards never print raw `"both"` or venue names
     /// (`"Kalshi"` / `"Polymarket"`) on the card face.
@@ -91,6 +91,7 @@ struct FuturesCardView: View {
                 .font(.subheadline)
                 .fontWeight(.medium)
                 .lineLimit(namesWrap ? nil : 3)
+                .allowsTightening(namesWrap)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Top outcomes (Direction 228 #12885: numerical scales list ascending without #rank)
@@ -182,7 +183,7 @@ private struct FuturesCardOutcomeRow12312: View {
                 Text("#\(rank)")
                     .font(.system(size: rankSize, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
-                    .frame(minWidth: rankColumnWidth, alignment: .trailing)
+                    .frame(minWidth: namesWrap ? rankColumnWidth : 20, maxWidth: namesWrap ? nil : 20, alignment: .trailing)
                     .fixedSize(horizontal: true, vertical: false)
             }
             if namesWrap {

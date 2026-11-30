@@ -261,7 +261,7 @@ struct PairedQuietNumberBox<Label: View>: View {
     }
 
     var body: some View {
-        let resolvedWidth: CGFloat? = dynamicTypeSize.isAccessibilitySize ? nil : fixedWidth
+        let resolvedWidth: CGFloat? = (dynamicTypeSize >= .xxxLarge) ? nil : fixedWidth
         label()
             .fixedSize(horizontal: !expandToFillWidth, vertical: false)
             .padding(.horizontal, horizontalPadding)
@@ -777,7 +777,7 @@ struct DiscoverPairedMetricCardView: View {
         let s1 = PairedMetricPresentation.formatStage1Display(entry: entry, set: metricSet)
         let s2 = PairedMetricPresentation.formatStage2Display(entry: entry, set: metricSet)
         let rowContent: some View = Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxxLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 10) {
                         PairedArtThumbnailView(
@@ -897,7 +897,7 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage1BarLine(entry: PairedSubjectEntry, s1: FormattedPairedStageDisplay) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxxLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(metricSet.stage1Label)
@@ -1069,7 +1069,7 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage2BarLine(entry: PairedSubjectEntry, s2: FormattedPairedStageDisplay) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxxLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(metricSet.stage2Label)
@@ -1198,7 +1198,7 @@ struct DiscoverPairedMetricCardView: View {
     private var podiumAndTiersBody: some View {
         if let partition = PairedMetricPresentation.podiumPartition(for: metricSet) {
             VStack(alignment: .leading, spacing: 0) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxxLarge {
                     VStack(spacing: 8) {
                         ForEach(partition.podiumSpots.sorted(by: { $0.rank < $1.rank }), id: \.entry.id) { spot in
                             podiumCard(spot: spot)
@@ -1541,7 +1541,7 @@ struct DiscoverPairedMetricCardView: View {
         let s1 = PairedMetricPresentation.formatStage1Display(entry: entry, set: metricSet)
         let s2 = PairedMetricPresentation.formatStage2Display(entry: entry, set: metricSet)
         let rowBody: some View = Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxxLarge {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .center, spacing: 8) {
                         PairedArtThumbnailView(

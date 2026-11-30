@@ -465,7 +465,7 @@ struct RelatedFuturesView: View {
     @ScaledMetric(relativeTo: .subheadline) private var icon14Size12312: CGFloat = 14
     @ScaledMetric(relativeTo: .subheadline) private var probColWidth12312: CGFloat = 32
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     init(eventId: Int,
          awayTeamColor: Color = .gray,
@@ -797,8 +797,8 @@ struct RelatedFuturesView: View {
 
                                 Text(formatProbabilityOrDash(future.probability))
                                     .font(.system(size: caption11Size12312, weight: .black, design: .monospaced))
-                                    .frame(minWidth: probColWidth12312, alignment: .trailing)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                    .frame(minWidth: isAX ? probColWidth12312 : 32, maxWidth: isAX ? nil : 32, alignment: .trailing)
+                                    .fixedSize(horizontal: isAX, vertical: false)
                             }
                         }
                         .padding(10)
@@ -992,7 +992,7 @@ struct RelatedFuturesView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: isAX ? .infinity : nil, alignment: .leading)
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 8)
@@ -1175,7 +1175,7 @@ private struct PlayoffPathPairView: View {
     let awayColor: Color
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     var body: some View {
         let homeStages = buildPlayoffStages(homeFutures)
@@ -1253,7 +1253,7 @@ private struct SeasonStatRowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var rankSize12312: CGFloat = 8
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var shortLabel: String {
         let label = future.cleanLabel ?? future.marketName
@@ -1310,7 +1310,7 @@ private struct WinTotalsPairView: View {
     @ScaledMetric(relativeTo: .caption2) private var badgeTextSize12312: CGFloat = 5
     @ScaledMetric(relativeTo: .caption2) private var teamLabelSize12312: CGFloat = 9
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     var body: some View {
         if !homeStats.isEmpty || !awayStats.isEmpty {
@@ -1382,7 +1382,7 @@ private struct AwardCompactRowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 9
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
     private var settled: Bool { isClinched(future) || isEliminated(future) }
 
     var body: some View {
@@ -1463,17 +1463,17 @@ private struct TradeWatchPairView: View {
     @ScaledMetric(relativeTo: .caption2) private var headerSize12312: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var markSize12312: CGFloat = 11
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: headerSize12312))
+                    .font(.system(size: isAX ? headerSize12312 : 10))
                 Text("TRADE WATCH")
-                    .font(.system(size: headerSize12312, weight: .semibold))
+                    .font(.system(size: isAX ? headerSize12312 : 10, weight: .semibold))
                     .tracking(0.8)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .fixedSize(horizontal: false, vertical: isAX)
             }
             .foregroundStyle(DS.textSecondaryReadable)
 
@@ -1532,8 +1532,8 @@ private struct TradeWatchPairView: View {
                                 detailsLayout {
                                     Text(playerName)
                                         .font(.caption2)
-                                        .lineLimit(isAX ? nil : 2)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                        .lineLimit(isAX ? nil : 1)
+                                        .fixedSize(horizontal: false, vertical: isAX)
                                         .foregroundStyle(.primary)
                                     if !isAX {
                                         Spacer()
@@ -1559,7 +1559,7 @@ private struct TradeWatchPairView: View {
                                future.sourceMark,
                                number: future.sourceMark?.state == .settled ? nil : markProb,
                                subject: future.outcomeName,
-                               numberSize: markSize12312,
+                               numberSize: isAX ? markSize12312 : 11,
                                compactRow: true
                            ) {
                             mark.buttonStyle(.borderless)
@@ -1568,7 +1568,7 @@ private struct TradeWatchPairView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: isAX ? .infinity : nil, alignment: .leading)
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 8)
@@ -1589,7 +1589,7 @@ private struct GameMarketsPairView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var arrowSize12312: CGFloat = 7
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     var body: some View {
         // Filter out resolved/boring markets (>90% or <10%)
@@ -1722,7 +1722,7 @@ private struct NoveltyCardView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let maxLegs = 3
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var gradient: (Color, Color) {
         noveltyGradients[index % noveltyGradients.count]
@@ -1842,7 +1842,7 @@ private struct ChampionshipCard: View {
     @ScaledMetric(relativeTo: .caption2) private var rankLabelSize12312: CGFloat = 8
     @ScaledMetric(relativeTo: .title3) private var rankValueSize12312: CGFloat = 20
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var shortTeam: String {
         TeamShortName.short(teamName)
@@ -1931,7 +1931,7 @@ private struct AwardCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var starSize12312: CGFloat = 9
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     var body: some View {
         NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
@@ -2016,7 +2016,7 @@ private struct GameGrid: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let columns = dynamicTypeSize.isAccessibilitySize
+        let columns = dynamicTypeSize >= .xxxLarge
             ? [GridItem(.flexible(), spacing: 8)]
             : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
         LazyVGrid(columns: columns, spacing: 8) {
@@ -2036,7 +2036,7 @@ private struct GameCell: View {
     @ScaledMetric(relativeTo: .caption2) private var arrowSize12312: CGFloat = 7
     @ScaledMetric(relativeTo: .footnote) private var cellProb13Size12312: CGFloat = 13
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     /// Geometry and colour only — a priceless row draws an empty bar and reads as
     /// not-favoured, which is honest. The percent TEXT uses the optional directly.
@@ -2211,7 +2211,7 @@ private struct StatTrackerRow: View {
     @ScaledMetric(relativeTo: .caption2) private var smallSize12312: CGFloat = 9
     @ScaledMetric(relativeTo: .caption2) private var lineTextSize12312: CGFloat = 10
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var playerName: String {
         let name = future.outcomeName
@@ -2390,7 +2390,7 @@ private struct StatPropCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var lineSize12312: CGFloat = 10
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     private var parsed: (player: String?, line: String?) {
         let name = future.outcomeName
@@ -2625,7 +2625,7 @@ private struct SeriesMarketsSection: View {
     @ScaledMetric(relativeTo: .caption2) private var arrow7Size12312: CGFloat = 7
     @ScaledMetric(relativeTo: .caption2) private var pct9Size12312: CGFloat = 9
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     /// Resolve "Yes"/"No" outcome names for series winner markets.
     private func resolvedName(_ outcome: SeriesMarketOutcome, marketName: String) -> String {

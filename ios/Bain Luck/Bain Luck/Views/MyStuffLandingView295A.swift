@@ -327,18 +327,32 @@ private struct MyStuffLandingBody295A: View {
                         }
 
                         Button(action: onOpenDiscover) {
-                            HStack(spacing: 8) {
-                                Text("See all on Discover")
-                                    .font(.subheadline.weight(.semibold))
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 8)
-                                Image(systemName: "arrow.right")
-                                    .font(.subheadline.weight(.semibold))
+                            Group {
+                                if dynamicTypeSize >= .xxxLarge {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Spacer()
+                                            Image(systemName: "arrow.right")
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                        Text("See all on Discover")
+                                            .font(.subheadline.weight(.semibold))
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Text("See all on Discover")
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                }
                             }
                             .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                             .padding(.horizontal, 16)
-                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : 10)
+                            .padding(.vertical, dynamicTypeSize >= .xxxLarge ? 14 : 0)
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                             .overlay(
@@ -353,18 +367,33 @@ private struct MyStuffLandingBody295A: View {
                     }
                 } else {
                     Button(action: onOpenDiscover) {
-                        HStack(spacing: 8) {
-                            Label("See all on Discover", systemImage: "safari")
-                                .font(.subheadline.weight(.semibold))
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Image(systemName: "arrow.right")
-                                .font(.subheadline.weight(.semibold))
+                        Group {
+                            if dynamicTypeSize >= .xxxLarge {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "safari")
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    Text("See all on Discover")
+                                        .font(.subheadline.weight(.semibold))
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                HStack(spacing: 8) {
+                                    Label("See all on Discover", systemImage: "safari")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "arrow.right")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
                         }
                         .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : 10)
+                        .padding(.vertical, dynamicTypeSize >= .xxxLarge ? 14 : 0)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                         .overlay(
@@ -640,7 +669,7 @@ private struct MyStuffLandingBody295A: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxxLarge {
                     HStack(alignment: .top, spacing: 10) {
                         if market.logoUrl != nil || market.subjectName != nil {
                             TeamLogoView(

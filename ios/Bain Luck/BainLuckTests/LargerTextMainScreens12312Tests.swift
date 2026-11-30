@@ -75,6 +75,20 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
 
     // MARK: - Renderers
 
+    private func uiCategory(for dynamicTypeSize: DynamicTypeSize) -> UIContentSizeCategory {
+        switch dynamicTypeSize {
+        case .accessibility5: return .accessibilityExtraExtraExtraLarge
+        case .accessibility4: return .accessibilityExtraExtraLarge
+        case .accessibility3: return .accessibilityExtraLarge
+        case .accessibility2: return .accessibilityLarge
+        case .accessibility1: return .accessibilityMedium
+        case .xxxLarge: return .extraExtraExtraLarge
+        case .xxLarge: return .extraExtraLarge
+        case .xLarge: return .extraLarge
+        default: return .large
+        }
+    }
+
     private func renderIntrinsic<V: View>(
         _ view: V,
         width: CGFloat = 390,
@@ -82,9 +96,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         colorScheme: ColorScheme = .light,
         padOuter: Bool = true
     ) -> (image: UIImage, measuredWidth: CGFloat) {
-        let uiCategory: UIContentSizeCategory = dynamicTypeSize.isAccessibilitySize
-            ? .accessibilityExtraExtraExtraLarge
-            : .large
+        let uiCategory = self.uiCategory(for: dynamicTypeSize)
         let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         let bg = colorScheme == .dark ? Color.black : Color(uiColor: .systemGroupedBackground)
 
@@ -165,9 +177,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         dynamicTypeSize: DynamicTypeSize = .accessibility5,
         colorScheme: ColorScheme = .light
     ) -> UIImage {
-        let uiCategory: UIContentSizeCategory = dynamicTypeSize.isAccessibilitySize
-            ? .accessibilityExtraExtraExtraLarge
-            : .large
+        let uiCategory = self.uiCategory(for: dynamicTypeSize)
         let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         let auth = AuthManager()
         auth.user = AuthUser(
@@ -319,12 +329,12 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let dist = try makeDecoder().decode(FeedFuturesData.self, from: Data(distJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 DistributionCardView(data: dist, navigationPath: .constant(NavigationPath())),
                 dynamicTypeSize: size
             )
-            let tokens = suffix == "ax5"
+            let tokens = suffix != "large"
                 ? [
                     "Which movie wins",
                     "Oklahoma City Thunder Championship Parade",
@@ -350,7 +360,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 measuredWidth: cap.measuredWidth,
                 name: "01-discover-distribution-\(suffix)",
                 requiredTokens: tokens,
-                enforceNoEllipsis: suffix == "ax5"
+                enforceNoEllipsis: suffix != "large"
             )
         }
 
@@ -386,7 +396,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         """#
         let activeConcept = try makeDecoder().decode(FeedConceptData.self, from: Data(activeConceptJSON.utf8))
         let settledConcept = try makeDecoder().decode(FeedConceptData.self, from: Data(settledConceptJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let view = VStack(spacing: 14) {
                 NativeConceptDiscoverCard(
                     data: activeConcept,
@@ -402,7 +412,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 )
             }
             let cap = renderIntrinsic(view, dynamicTypeSize: size)
-            let tokens = suffix == "ax5"
+            let tokens = suffix != "large"
                 ? [
                     "Tour de France General Classification",
                     "Tadej Pogacar UAE Team Emirates",
@@ -426,7 +436,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 measuredWidth: cap.measuredWidth,
                 name: "02-discover-concept-\(suffix)",
                 requiredTokens: tokens,
-                enforceNoEllipsis: suffix == "ax5"
+                enforceNoEllipsis: suffix != "large"
             )
         }
 
@@ -450,7 +460,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let tourney = try makeDecoder().decode(FeedTournamentData.self, from: Data(tourneyJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 NativeTournamentDiscoverCard(
                     data: tourney,
@@ -459,7 +469,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 ),
                 dynamicTypeSize: size
             )
-            let tokens = suffix == "ax5"
+            let tokens = suffix != "large"
                 ? [
                     "PLAYERS Championship",
                     "Scottie Scheffler",
@@ -483,7 +493,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 measuredWidth: cap.measuredWidth,
                 name: "03-discover-tournament-\(suffix)",
                 requiredTokens: tokens,
-                enforceNoEllipsis: suffix == "ax5"
+                enforceNoEllipsis: suffix != "large"
             )
         }
 
@@ -503,7 +513,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let guessEvent = try makeDecoder().decode(FeedEventData.self, from: Data(guessEventJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 NativeGuessCard(event: guessEvent),
                 dynamicTypeSize: size
@@ -542,7 +552,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let pairedSet = try makeDecoder().decode(PairedMetricSet.self, from: Data(pairedJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let card = DiscoverPairedMetricCardView(
                 set: pairedSet,
                 form: .pairedBarsTop5Expandable,
@@ -552,23 +562,16 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 onOpenCollection: { _, _ in }
             )
             let cap = renderIntrinsic(card, dynamicTypeSize: size)
-            let tokens = suffix == "ax5"
-                ? [
-                    "One Battle After Another",
-                    "Wins Best Picture market",
-                    "Academy Awards 2027 collection"
-                ]
-                : [
-                    "One Battle After Another",
-                    "Wins Best Picture market",
-                    "Academy Awards 2027 collection"
-                ]
             try verifyRender(
                 cap.image,
                 measuredWidth: cap.measuredWidth,
                 name: "05-discover-paired-metric-\(suffix)",
-                requiredTokens: tokens,
-                enforceNoEllipsis: suffix == "ax5"
+                requiredTokens: [
+                    "One Battle After Another",
+                    "Wins Best Picture market",
+                    "Academy Awards 2027 collection"
+                ],
+                enforceNoEllipsis: suffix != "large"
             )
         }
 
@@ -589,7 +592,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let futuresCardData = try makeDecoder().decode(FeedFuturesData.self, from: Data(futuresCardJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 FuturesCardView(futures: futuresCardData)
                     .padding(14)
@@ -713,23 +716,29 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
             }
         }
 
-        for (suffix, size, height) in [("ax5", DynamicTypeSize.accessibility5, CGFloat(2550)), ("large", DynamicTypeSize.large, CGFloat(1450))] {
+        for (suffix, size, height) in [
+            ("ax5", DynamicTypeSize.accessibility5, CGFloat(2550)),
+            ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(1950)),
+            ("large", DynamicTypeSize.large, CGFloat(1450))
+        ] {
             let view = NavigationStack {
                 EventDetailView(eventId: detail.id)
                     .withLoadedEventForTest12278(detail, viewModel: vm)
             }
             let img = renderViewport(view, width: 390, height: height, dynamicTypeSize: size)
+            let detailTokens: [String] = switch suffix {
+            case "ax5":
+                ["Latest number's", "Sportsbooks", "Kalshi", "Polymarket", "Game Info", "CBS / Paramount+"]
+            case "xxxl":
+                ["Latest number's", "Sports", "books", "Kalshi", "Game Info", "CBS / Paramount+"]
+            default:
+                ["Latest number's", "books", "Kalshi", "Game Info", "CBS / Paramount+"]
+            }
             try verifyRender(
                 img,
                 name: "07-game-page-detail-\(suffix)",
-                requiredTokens: [
-                    "Latest number's",
-                    "Sportsbooks",
-                    "Kalshi",
-                    "Polymarket",
-                    "Game Info",
-                    "CBS / Paramount+"
-                ]
+                requiredTokens: detailTokens,
+                enforceNoEllipsis: suffix != "large"
             )
         }
 
@@ -777,7 +786,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         ]
         """#
         let props = try makeDecoder().decode([GameMarketPlayerProp].self, from: Data(propsJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 PlayerPropsCardView(
                     playerProps: props,
@@ -891,7 +900,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         }
         """#
         let related = try makeDecoder().decode(RelatedFuturesResponse.self, from: Data(relatedJSON.utf8))
-        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("large", DynamicTypeSize.large)] {
+        for (suffix, size) in [("ax5", DynamicTypeSize.accessibility5), ("xxxl", DynamicTypeSize.xxxLarge), ("large", DynamicTypeSize.large)] {
             let cap = renderIntrinsic(
                 RelatedFuturesView(
                     eventId: 1231210,
@@ -904,7 +913,7 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 ),
                 dynamicTypeSize: size
             )
-            let tokens = suffix == "ax5"
+            let tokens = suffix != "large"
                 ? [
                     "Season",
                     "Futures",
@@ -930,7 +939,45 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
                 measuredWidth: cap.measuredWidth,
                 name: "09-game-page-related-futures-\(suffix)",
                 requiredTokens: tokens,
-                enforceNoEllipsis: suffix == "ax5"
+                enforceNoEllipsis: suffix != "large"
+            )
+        }
+
+        // 12. RelatedMarketsCatalogView (open state with long market names)
+        let catalogRows = RelatedMarketsCatalog.rows(
+            home: related.homeTeamFutures ?? [],
+            away: related.awayTeamFutures ?? []
+        )
+        for (suffix, size, height) in [
+            ("ax5", DynamicTypeSize.accessibility5, CGFloat(2400)),
+            ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(860)),
+            ("large", DynamicTypeSize.large, CGFloat(520))
+        ] {
+            let catalogView = ScrollView {
+                RelatedMarketsCatalogView(
+                    rows: catalogRows,
+                    accent: Color(hex: "#AA0000"),
+                    initiallyOpen: true
+                )
+                .padding(16)
+                .background(Color.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .padding(16)
+            }
+            let img = renderViewport(catalogView, width: 390, height: height, dynamicTypeSize: size)
+            try verifyRender(
+                img,
+                name: "12-game-page-related-catalog-\(suffix)",
+                requiredTokens: [
+                    "Browse",
+                    "related",
+                    "markets",
+                    "Offensive Player of the Year",
+                    "Christian McCaffrey",
+                    "Offensive Rookie of the Year",
+                    "Jayden Daniels"
+                ],
+                enforceNoEllipsis: suffix != "large"
             )
         }
     }
@@ -984,7 +1031,11 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         let followManager = FollowManager295A(defaults: defaults)
         _ = followManager.toggle(.team(slug: "oklahoma-city-thunder", teamId: 11, name: "Oklahoma City Thunder", sportKey: "basketball_nba"))
 
-        for (suffix, size, height) in [("ax5", DynamicTypeSize.accessibility5, CGFloat(2200)), ("large", DynamicTypeSize.large, CGFloat(1200))] {
+        for (suffix, size, height) in [
+            ("ax5", DynamicTypeSize.accessibility5, CGFloat(2200)),
+            ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(1650)),
+            ("large", DynamicTypeSize.large, CGFloat(1200))
+        ] {
             let landing = NavigationStack {
                 MyStuffLandingView295A(
                     landingVM: MyStuffLandingViewModel295A(preloaded: snapshot),
@@ -1059,7 +1110,11 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
         let myVM = MyStuffViewModel(client: myClient, telemetry: nil, autoRefreshEnabled: false)
         await myVM.startLoad()
 
-        for (suffix, size, height) in [("ax5", DynamicTypeSize.accessibility5, CGFloat(2680)), ("large", DynamicTypeSize.large, CGFloat(1200))] {
+        for (suffix, size, height) in [
+            ("ax5", DynamicTypeSize.accessibility5, CGFloat(2680)),
+            ("xxxl", DynamicTypeSize.xxxLarge, CGFloat(1950)),
+            ("large", DynamicTypeSize.large, CGFloat(1200))
+        ] {
             let img = renderViewport(MyStuffView(viewModelForTest: myVM), width: 390, height: height, dynamicTypeSize: size)
             try verifyRender(
                 img,

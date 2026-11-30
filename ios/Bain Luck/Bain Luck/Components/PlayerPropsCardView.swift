@@ -333,20 +333,21 @@ struct PlayerPropsCardView: View {
                 if !allPlayerCards.isEmpty {
                     // Team filter — full width. #12578: away first, the page
                     // title's order ("NE vs DET" → All / Patriots / Lions).
-                    let filterLayout = typeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(spacing: 4))
-                        : AnyLayout(HStackLayout(spacing: 0))
-                    filterLayout {
-                        filterButton("All", value: "all")
-                            .frame(maxWidth: .infinity)
-                        filterButton(awayAbbr, value: "away")
-                            .frame(maxWidth: .infinity)
-                        filterButton(homeAbbr, value: "home")
-                            .frame(maxWidth: .infinity)
+                    if typeSize >= .xxxLarge {
+                        VStack(spacing: 4) {
+                            teamFilterButtons
+                        }
+                        .padding(2)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        HStack(spacing: 0) {
+                            teamFilterButtons
+                        }
+                        .padding(2)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
-                    .padding(2)
-                    .background(Color.secondary.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
 
                     // #10830 — every ladder, browsable by stat family in a
                     // bounded window (web #10809). Alex 10/10: the Stat
@@ -380,6 +381,16 @@ struct PlayerPropsCardView: View {
     /// a word-sized 11pt pill inside a full-width frame drawn OUTSIDE the
     /// button, so a tap beside the word landed on nothing. The frame, the
     /// 44pt height and the content shape are now all inside the label.
+    @ViewBuilder
+    private var teamFilterButtons: some View {
+        filterButton("All", value: "all")
+            .frame(maxWidth: .infinity)
+        filterButton(awayAbbr, value: "away")
+            .frame(maxWidth: .infinity)
+        filterButton(homeAbbr, value: "home")
+            .frame(maxWidth: .infinity)
+    }
+
     private func filterButton(_ label: String, value: String) -> some View {
         let isActive = teamFilter == value
         return Button {
@@ -388,13 +399,13 @@ struct PlayerPropsCardView: View {
         } label: {
             Text(label)
                 .font(.subheadline.weight(isActive ? .semibold : .medium))
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                .minimumScaleFactor(typeSize.isAccessibilitySize ? 1.0 : 0.85)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                .lineLimit(typeSize >= .xxxLarge ? nil : 1)
+                .minimumScaleFactor(typeSize >= .xxxLarge ? 1.0 : 0.85)
+                .multilineTextAlignment(typeSize >= .xxxLarge ? .center : .leading)
+                .fixedSize(horizontal: false, vertical: typeSize >= .xxxLarge)
                 .foregroundStyle(isActive ? .white : .secondary)
                 .padding(.horizontal, 10)
-                .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
+                .padding(.vertical, typeSize >= .xxxLarge ? 8 : 0)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(isActive ? Color.blue : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -459,13 +470,13 @@ struct PlayerPropsCardView: View {
                         color: item.card.color,
                         stat: spokenStat(item))
                 }
-                let ruleRowLayout = typeSize.isAccessibilitySize
+                let ruleRowLayout = typeSize >= .xxxLarge
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                     : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
                 ruleRowLayout {
                     targetRow(item, chosen: target?.index)
                     if item.protectedRule {
-                        participationRuleButton(item, compact: !typeSize.isAccessibilitySize)
+                        participationRuleButton(item, compact: typeSize < .xxxLarge)
                     }
                 }
             } else {
@@ -678,9 +689,9 @@ struct PlayerPropsCardView: View {
             Label(compact ? "Rule" : PlayerPropsFamily.participationRuleTitle, systemImage: "info.circle")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.blue)
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .lineLimit(typeSize >= .xxxLarge ? nil : 1)
                 .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                .fixedSize(horizontal: typeSize < .xxxLarge, vertical: true)
                 .padding(.horizontal, compact ? 6 : 0)
                 .padding(.trailing, compact ? 0 : 12)
                 .frame(minWidth: 44, minHeight: 44, alignment: compact ? .center : .leading)
@@ -898,7 +909,7 @@ struct PlayerPropsCardView: View {
             : []
 
         return VStack(alignment: .leading, spacing: 3) {
-            let unpricedHeaderLayout = typeSize.isAccessibilitySize
+            let unpricedHeaderLayout = typeSize >= .xxxLarge
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 4))
             unpricedHeaderLayout {
@@ -909,15 +920,15 @@ struct PlayerPropsCardView: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
                 if isDone, let final = group.finalValue {
-                    if !typeSize.isAccessibilitySize {
+                    if typeSize < .xxxLarge {
                         Spacer(minLength: 2)
                     }
                     Text("Final \(Self.formatStatValue(final))")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: typeSize.isAccessibilitySize)
+                        .lineLimit(typeSize >= .xxxLarge ? nil : 1)
+                        .fixedSize(horizontal: typeSize < .xxxLarge, vertical: typeSize >= .xxxLarge)
                         .layoutPriority(1)
                 }
             }
@@ -1038,7 +1049,7 @@ struct PlayerPropsCardView: View {
         .frame(height: 8)
 
         return Group {
-            if typeSize.isAccessibilitySize {
+            if typeSize >= .xxxLarge {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         threshold

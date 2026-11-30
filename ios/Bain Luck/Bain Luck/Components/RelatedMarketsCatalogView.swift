@@ -139,7 +139,7 @@ struct RelatedMarketsCatalogView: View {
 
     private func catalogRow(_ row: RelatedMarketsCatalog.Row) -> some View {
         let future = row.future
-        let isAX = dynamicTypeSize.isAccessibilitySize
+        let isAX = dynamicTypeSize >= .xxxLarge
         let rowLayout = isAX
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))

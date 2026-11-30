@@ -4372,14 +4372,6 @@ private struct NativeComparisonBundleRows: View {
 
 private struct NativeIPOComparisonRow: View {
     let data: FeedFuturesData
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 9
-
-    init(data: FeedFuturesData) {
-        self.data = data
-    }
-
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
 
     private var points: [FeedDiscoverThresholdPoint] {
         (data.discoverCard?.thresholdPoints ?? [])
@@ -4399,50 +4391,29 @@ private struct NativeIPOComparisonRow: View {
     }
 
     var body: some View {
-        if isAX {
-            VStack(alignment: .leading, spacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+            GridRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(compactMarketName(data.name, theme: "ipo_valuation"))
                         .font(.caption.weight(.heavy))
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                    // #4351: named, or not drawn. This used to be
+                    // `(data.source ?? "market").uppercased()`, which printed
+                    // `ODDS_API` for a key SourceLabels calls "Sportsbooks" and
+                    // invented a source named `MARKET` when there was none.
                     if let mark = SourceLabels.cardFaceLabel(
                         for: data.source,
                         sources: data.sources,
                         sourceCount: data.sourceCount
                     ) {
                         Text(mark)
-                            .font(.system(size: labelSize12312, weight: .bold))
+                            .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(DS.textSecondaryReadable)
                     }
                 }
                 comparisonSummary(title: "Likely", point: likely, emphasized: true)
                 comparisonSummary(title: "High end", point: highEnd, emphasized: false)
-            }
-        } else {
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
-                GridRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(compactMarketName(data.name, theme: "ipo_valuation"))
-                            .font(.caption.weight(.heavy))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.78)
-                        // #4351: named, or not drawn. This used to be
-                        // `(data.source ?? "market").uppercased()`, which printed
-                        // `ODDS_API` for a key SourceLabels calls "Sportsbooks" and
-                        // invented a source named `MARKET` when there was none.
-                        if let mark = SourceLabels.cardFaceLabel(
-                            for: data.source,
-                            sources: data.sources,
-                            sourceCount: data.sourceCount
-                        ) {
-                            Text(mark)
-                                .font(.system(size: labelSize12312, weight: .bold))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                    }
-                    comparisonSummary(title: "Likely", point: likely, emphasized: true)
-                    comparisonSummary(title: "High end", point: highEnd, emphasized: false)
-                }
             }
         }
     }
@@ -4450,15 +4421,14 @@ private struct NativeIPOComparisonRow: View {
     private func comparisonSummary(title: String, point: FeedDiscoverThresholdPoint?, emphasized: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: labelSize12312, weight: .bold))
+                .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(DS.textSecondaryReadable)
                 .textCase(.uppercase)
             Text(point.map { compactRangeLabel($0.label) } ?? "-")
                 .font(.caption2.weight(emphasized ? .heavy : .semibold))
                 .foregroundStyle(emphasized ? .primary : .secondary)
-                .lineLimit(isAX ? nil : 1)
-                .minimumScaleFactor(isAX ? 1.0 : 0.76)
-                .fixedSize(horizontal: false, vertical: isAX)
+                .lineLimit(1)
+                .minimumScaleFactor(0.76)
             Text(formatProbabilityOrDash(point?.probability))
                 .font(.subheadline.weight(.black).monospacedDigit())
         }
@@ -4467,14 +4437,6 @@ private struct NativeIPOComparisonRow: View {
 
 private struct NativeThresholdComparisonRow: View {
     let data: FeedFuturesData
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 9
-
-    init(data: FeedFuturesData) {
-        self.data = data
-    }
-
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
 
     private var points: [FeedDiscoverThresholdPoint] {
         (data.discoverCard?.thresholdPoints ?? [])
@@ -4484,56 +4446,33 @@ private struct NativeThresholdComparisonRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Group {
-                if isAX {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(compactMarketName(data.name, theme: data.discoverCard?.comparisonTheme))
-                            .font(.caption.weight(.heavy))
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let mark = SourceLabels.cardFaceLabel(
-                            for: data.source,
-                            sources: data.sources,
-                            sourceCount: data.sourceCount
-                        ) {
-                            Text(mark)
-                                .font(.system(size: labelSize12312, weight: .bold))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                    }
-                } else {
-                    HStack {
-                        Text(compactMarketName(data.name, theme: data.discoverCard?.comparisonTheme))
-                            .font(.caption.weight(.heavy))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.78)
-                        Spacer()
-                        // #4351: same rule as the threshold row above — the mark names
-                        // its source or is not drawn. Card faces omit Kalshi/Polymarket.
-                        if let mark = SourceLabels.cardFaceLabel(
-                            for: data.source,
-                            sources: data.sources,
-                            sourceCount: data.sourceCount
-                        ) {
-                            Text(mark)
-                                .font(.system(size: labelSize12312, weight: .bold))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                    }
+            HStack {
+                Text(compactMarketName(data.name, theme: data.discoverCard?.comparisonTheme))
+                    .font(.caption.weight(.heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                Spacer()
+                // #4351: same rule as the threshold row above — the mark names
+                // its source or is not drawn. Card faces omit Kalshi/Polymarket.
+                if let mark = SourceLabels.cardFaceLabel(
+                    for: data.source,
+                    sources: data.sources,
+                    sourceCount: data.sourceCount
+                ) {
+                    Text(mark)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
             }
 
-            let pointsLayout = isAX
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                : AnyLayout(HStackLayout(spacing: 8))
-            pointsLayout {
+            HStack(spacing: 8) {
                 ForEach(Array(points.prefix(3))) { point in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(compactRangeLabel(point.label))
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(DS.textSecondaryReadable)
-                            .lineLimit(isAX ? nil : 1)
-                            .minimumScaleFactor(isAX ? 1.0 : 0.75)
-                            .fixedSize(horizontal: false, vertical: isAX)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         Text(formatProbabilityOrDash(point.probability))
                             .font(.caption.weight(.black).monospacedDigit())
                     }
@@ -4911,7 +4850,7 @@ struct NativeGuessCard: View {
     @ScaledMetric(relativeTo: .largeTitle) private var thresholdNumeralSize12312: CGFloat = 46
     @ScaledMetric(relativeTo: .largeTitle) private var resultNumeralSize12312: CGFloat = 52
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var isAX: Bool { dynamicTypeSize >= .xxxLarge }
 
     init(
         data: FeedFuturesData,
@@ -5133,7 +5072,7 @@ struct NativeGuessCard: View {
                         .font(.caption.weight(.black).monospacedDigit())
                 }
             }
-            .frame(width: isAX ? nil : statusColumnWidth12312, alignment: isAX ? .leading : .center)
+            .frame(width: isAX ? nil : 42, alignment: isAX ? .leading : .center)
 
             teamBadge(
                 label: sides.home,

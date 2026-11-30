@@ -27,7 +27,7 @@ struct PropsStatGroupHeader: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxxLarge {
             VStack(alignment: .leading, spacing: 2) {
                 labelText(wraps: true)
                 if let finalText {
@@ -94,7 +94,7 @@ struct PropsStatGroupHeader: View {
             .font(.caption.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(.secondary)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-            .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: dynamicTypeSize.isAccessibilitySize)
+            .lineLimit(dynamicTypeSize >= .xxxLarge ? nil : 1)
+            .fixedSize(horizontal: !(dynamicTypeSize >= .xxxLarge), vertical: dynamicTypeSize >= .xxxLarge)
     }
 }

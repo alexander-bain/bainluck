@@ -175,8 +175,8 @@ struct StatusBadge: View {
                     Text(gameCardLeadingDot ? "\u{00B7} \(when)" : when)
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                        .lineLimit(dynamicTypeSize >= .xxxLarge ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: dynamicTypeSize >= .xxxLarge)
                 } else {
                     EmptyView()
                 }

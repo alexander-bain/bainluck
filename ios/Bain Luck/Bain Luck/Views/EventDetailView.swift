@@ -652,19 +652,31 @@ struct EventDetailView: View {
                     // thing left in the card and read as stranded.
                     if Self.hasAnyProbabilityEvidence(event: event, history: vm.history) {
                         NavigationLink(value: Route.eventModels(id: event.id)) {
-                            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                Image(systemName: "function")
-                                    .font(.caption2.weight(.bold))
-                                Text("View Probability Models")
-                                    .font(.caption2.weight(.medium))
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
+                            Group {
+                                if dynamicTypeSize >= .xxxLarge {
+                                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                        Image(systemName: "function")
+                                            .font(.caption2.weight(.bold))
+                                        Text("View Probability Models")
+                                            .font(.caption2.weight(.medium))
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .foregroundStyle(DS.blueReadable)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    HStack {
+                                        Spacer()
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "function")
+                                                .font(.caption2.weight(.bold))
+                                            Text("View Probability Models")
+                                                .font(.caption2.weight(.medium))
+                                        }
+                                        .foregroundStyle(DS.blueReadable)
+                                    }
+                                }
                             }
-                            .foregroundStyle(DS.blueReadable)
-                            .frame(
-                                maxWidth: .infinity,
-                                alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing
-                            )
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
                         }
@@ -3021,7 +3033,7 @@ struct EventDetailView: View {
         let handedOver = heroHandedOver.isEmpty ? nflHandedOver : heroHandedOver
         let hasData = showsBroadcast || event.commenceTime != nil || !handedOver.isEmpty
         if hasData {
-            let isAX = dynamicTypeSize.isAccessibilitySize
+            let isAX = dynamicTypeSize >= .xxxLarge
             let metaPillShape = RoundedRectangle(cornerRadius: isAX ? 12 : 999)
             let metaLayout = isAX
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -3029,7 +3041,7 @@ struct EventDetailView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
-                        .font(.system(size: text12Size12312))
+                        .font(.system(size: isAX ? text12Size12312 : 12))
                         .foregroundStyle(DS.textSecondaryReadable)
                     Text("Game Info")
                         .font(.subheadline)
@@ -3039,7 +3051,7 @@ struct EventDetailView: View {
                     if let broadcast = event.espn?.broadcast, showsBroadcast {
                         HStack(spacing: 5) {
                             Image(systemName: "tv")
-                                .font(.system(size: text10Size12312))
+                                .font(.system(size: isAX ? text10Size12312 : 10))
                             Text(broadcast)
                                 .font(.caption)
                                 .fontWeight(.medium)
@@ -3196,7 +3208,7 @@ struct EventDetailView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(DS.textSecondaryReadable)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: glyph8Size12312, weight: .bold))
+                                .font(.system(size: dynamicTypeSize >= .xxxLarge ? glyph8Size12312 : 8, weight: .bold))
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .rotationEffect(.degrees(showSources ? 180 : 0))
                         }
@@ -3220,10 +3232,10 @@ struct EventDetailView: View {
                         // ones included and marked with their age, so its count
                         // is not the "Based on N sportsbooks" count above it.
                         Text(Self.bookmakerTableHeading(rowCount: bookmakers.count))
-                            .font(.system(size: text10Size12312, weight: .semibold))
+                            .font(.system(size: dynamicTypeSize >= .xxxLarge ? text10Size12312 : 10, weight: .semibold))
                             .foregroundStyle(DS.textSecondaryReadable)
                             .textCase(.uppercase)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .fixedSize(horizontal: false, vertical: dynamicTypeSize >= .xxxLarge)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, 8)
