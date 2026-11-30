@@ -5,7 +5,6 @@
 
 import { readFileSync } from "fs";
 import { join } from "path";
-import React from "react";
 
 type EffectEntry = {
   deps: unknown[] | undefined;
