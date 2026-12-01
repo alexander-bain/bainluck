@@ -14,7 +14,7 @@ import { headlineEchoesReason } from "@/lib/headlineEcho";
 // line, where there is no served value to prefer — the three `opening_odds`
 // serializers publish two floats and no rendered percent, so the local contract
 // fallback IS the decision there rather than a stand-in for one (UX-P166).
-import { renderedDuelPercents, renderedCardPercents, cardSumReason, renderedLeaderPercent, renderedPercent } from "@/lib/renderedPercent";
+import { renderedDuelPercents, renderedCardPercents, cardSumReason, renderedLeaderPercent, renderedPercent, renderedThreeWayPercents } from "@/lib/renderedPercent";
 import { cardSumExplanation } from "@/lib/cardSum";
 import { eventPath } from "@/lib/eventKey";
 import {
@@ -51,7 +51,7 @@ import {
   venueSettledSummary,
 } from "@/lib/eventState";
 import { PREMATCH_SAID, prematchReading } from "@/lib/prematchReading";
-import { awayIsTheComplement } from "@/lib/drawPricedWinner";
+import { awayIsTheComplement, sportPricesADraw } from "@/lib/drawPricedWinner";
 import { probabilityBarPair, SEGMENT_OPACITY } from "@/lib/probabilityBarPair";
 import { resolveMatchupTeamColors } from "@/lib/teamColors";
 import { teamCrestInitials, teamShortNames } from "@/lib/teamShortName";
@@ -551,7 +551,35 @@ function EventFeedCard({
   // to 0.68–0.94 — de-vigged across the whole board since #1011, with the draw
   // as the residual. That opening away figure is a REAL away price, and a
   // sport-keyed withhold deleted it. See `awayIsTheComplement`.
-  const awayWithheld = awayIsTheComplement(displayAwayProb, displayHomeProb, data.sport);
+  const threeWayForecast = forecastOdds as
+    | {
+        draw_probability?: number | null;
+        home_rendered_percent?: number | null;
+        draw_rendered_percent?: number | null;
+        away_rendered_percent?: number | null;
+      }
+    | undefined;
+  const rawCurrentDraw = threeWayForecast?.draw_probability ?? null;
+  const hasExplicitThreeWayCurrent =
+    sportPricesADraw(data.sport) &&
+    !isFinished &&
+    !isSuspended &&
+    displayHomeProb !== null &&
+    displayAwayProb !== null &&
+    rawCurrentDraw !== null &&
+    Number.isFinite(rawCurrentDraw) &&
+    rawCurrentDraw > 0 &&
+    rawCurrentDraw < 1 &&
+    displayHomeProb + displayAwayProb + rawCurrentDraw > 0.8 &&
+    displayHomeProb + displayAwayProb + rawCurrentDraw < 1.25;
+  const awayWithheld =
+    !hasExplicitThreeWayCurrent &&
+    awayIsTheComplement(displayAwayProb, displayHomeProb, data.sport);
+  const isDrawFinal =
+    isFinished &&
+    data.home_score != null &&
+    data.away_score != null &&
+    data.home_score === data.away_score;
   // UX-P114 — the chips below print BOTH sides of one question, and the feed
   // derives away as `1 - home`, so rounding them independently printed 101
   // whenever the blend landed on a half-percent (34 of 414 live/upcoming events,
@@ -566,12 +594,40 @@ function EventFeedCard({
   // carrying one field and not the other printed a served value beside a derived
   // one — the same 101 from the other direction, on a cached response or a
   // partial rollout.
-  const [awayPct, homePct] = servedDuelPercents(
-    displayAwayProb,
-    displayHomeProb,
-    forecastOdds?.away_rendered_percent,
-    forecastOdds?.home_rendered_percent,
-  );
+  let awayPct: number | null;
+  let homePct: number | null;
+  let drawPct: number | null = null;
+  if (hasExplicitThreeWayCurrent) {
+    const sh = threeWayForecast?.home_rendered_percent;
+    const sd = threeWayForecast?.draw_rendered_percent;
+    const sa = threeWayForecast?.away_rendered_percent;
+    if (
+      typeof sh === "number" &&
+      typeof sd === "number" &&
+      typeof sa === "number" &&
+      Number.isInteger(sh) &&
+      Number.isInteger(sd) &&
+      Number.isInteger(sa) &&
+      sh + sd + sa === 100
+    ) {
+      homePct = sh;
+      drawPct = sd;
+      awayPct = sa;
+    } else {
+      [homePct, drawPct, awayPct] = renderedThreeWayPercents(
+        displayHomeProb as number,
+        rawCurrentDraw as number,
+        displayAwayProb as number,
+      );
+    }
+  } else {
+    [awayPct, homePct] = servedDuelPercents(
+      displayAwayProb,
+      displayHomeProb,
+      forecastOdds?.away_rendered_percent,
+      forecastOdds?.home_rendered_percent,
+    );
+  }
 
   // Team colors for the probability bar and missing-logo badges. Decided as a
   // PAIR (#2962 + Ruling 197): when both teams share a hue family or are
@@ -793,6 +849,16 @@ function EventFeedCard({
   // `lib/prematchReading.ts` owns the fallback for a cached payload predating
   // `prematch_odds`, and the reason only the books rung carries a label.
   const prematch = isFinished ? prematchReading(data) : null;
+  const rawPrematchDraw = isFinished
+    ? ((data.prematch_odds as { draw_probability?: number | null } | undefined)?.draw_probability ?? null)
+    : null;
+  const prematchDrawPct =
+    rawPrematchDraw != null &&
+    Number.isFinite(rawPrematchDraw) &&
+    rawPrematchDraw > 0 &&
+    rawPrematchDraw < 1
+      ? renderedPercent(rawPrematchDraw)
+      : null;
   // THE SPOKEN SENTENCE NAMES NO VENUE (D65). It used to fork on the rung, so a
   // books median was read out as "sportsbooks opened" — a repair for the older
   // bug where "the market gave" was said over a sportsbook median. Alex ruled
@@ -1033,6 +1099,31 @@ function EventFeedCard({
                 </span>
               )}
             </div>
+            {hasExplicitThreeWayCurrent && (
+              <div className="flex items-center gap-1.5 mt-0.5" data-testid="feed-card-draw-row">
+                <span className="w-5 flex-shrink-0" aria-hidden="true" />
+                <span className="text-xs font-medium text-text-muted">Draw</span>
+              </div>
+            )}
+            {isFinished && sportPricesADraw(data.sport) && (prematchDrawPct !== null || isDrawFinal) && (
+              <div className="flex items-center gap-1.5 mt-0.5" data-testid="feed-card-draw-row">
+                <span className="w-5 flex-shrink-0" aria-hidden="true" />
+                <span className={`text-xs ${isDrawFinal ? "font-semibold text-text-primary" : "text-text-muted"}`}>
+                  Draw
+                </span>
+                {prematchDrawPct !== null && (
+                  <span
+                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
+                    data-testid="feed-card-prematch-draw"
+                    data-prematch={rawPrematchDraw ?? undefined}
+                    data-prematch-source={prematch?.source}
+                  >
+                    <span className="sr-only">{prematchSaid} Draw </span>
+                    {prematchDrawPct}%
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Live/pregame probability chips — dropped on FINAL for the settled
@@ -1051,16 +1142,10 @@ function EventFeedCard({
               withholding itself, and on a two-way sport `awayWithheld` is false
               and this reduces to exactly the condition it replaced.
 
-              WHY THE SLOT SURVIVES AS AN EM-DASH HERE WHEN THE HERO OMITS IT.
-              The hero omits the away numerals because at `text-[48px]` a dash
-              is a ~41px redaction bar (see `EventHeroProbabilityPair`), and it
-              can afford to: its crests sit either side of the number and name
-              it. This column is two stacked slots whose ORDER is the only thing
-              naming them — away above home, mirroring the rows to their left.
-              Drop the top slot and the surviving number no longer lines up with
-              the team it belongs to, which is a misattribution rather than a
-              cosmetic loss. At `text-sm` the dash is a dash, so the slot is
-              held open and the card keeps saying which number is whose. */}
+              WHY THE SLOT SURVIVES. This column stacks away above home mirroring
+              the rows to its left; #11344 prints plain-English availability
+              ("No recent probability" / "No probability yet") in place of a
+              bare dash when an outcome or the full live card has no reading. */}
           {!isFinished && !isSuspended && displayHomeProb !== null && (displayAwayProb !== null || awayWithheld) && (
             <div className="flex-shrink-0 text-right">
               {/* Away prob */}
@@ -1070,7 +1155,9 @@ function EventFeedCard({
                   data-testid="feed-card-away-withheld"
                 >
                   <span className="sr-only">No separate win probability for {data.away_team}. </span>
-                  <span aria-hidden="true">—</span>
+                  <span aria-hidden="true" className="font-sans text-[11px] font-normal text-text-muted">
+                    {isLive ? "No recent probability" : "No probability yet"}
+                  </span>
                 </div>
               ) : (
                 <div className={`font-mono text-sm font-bold mb-0.5 ${displayAwayProb! >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
@@ -1081,6 +1168,22 @@ function EventFeedCard({
               <div className={`font-mono text-sm font-bold ${displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
                 {formatProbability(displayHomeProb, { rendered: homePct })}
               </div>
+              {hasExplicitThreeWayCurrent && (
+                <div
+                  className="font-mono text-sm font-bold mt-0.5 text-text-muted"
+                  data-testid="feed-card-draw-prob"
+                >
+                  {formatProbability(rawCurrentDraw, { rendered: drawPct })}
+                </div>
+              )}
+            </div>
+          )}
+          {!isFinished && !isSuspended && sportPricesADraw(data.sport) && displayHomeProb === null && (
+            <div
+              className="flex-shrink-0 text-right text-xs text-text-muted"
+              data-testid="feed-card-prob-unavailable"
+            >
+              {isLive ? "No recent probability" : "No probability yet"}
             </div>
           )}
 
@@ -1095,6 +1198,11 @@ function EventFeedCard({
               <div className={`font-mono text-sm ${homeWon ? "font-bold text-text-primary" : "text-text-muted"}`}>
                 {data.home_score ?? "—"}
               </div>
+              {sportPricesADraw(data.sport) && (prematchDrawPct !== null || isDrawFinal) && (
+                <div className={`mt-0.5 text-[11px] ${isDrawFinal ? "font-semibold text-text-primary" : "text-text-muted"}`}>
+                  {isDrawFinal ? "Tie" : "—"}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1136,17 +1244,24 @@ function EventFeedCard({
               <div
                 className="h-full transition-all rounded-l-full"
                 style={{
-                  width: `${Math.round(barAwayProb! * 100)}%`,
+                  width: `${hasExplicitThreeWayCurrent && awayPct !== null ? awayPct : Math.round(barAwayProb! * 100)}%`,
                   backgroundColor: barPair.away,
                   opacity: SEGMENT_OPACITY,
                 }}
                 data-bar-segment="away"
               />
             )}
+            {hasExplicitThreeWayCurrent && drawPct !== null && (
+              <div
+                className="h-full transition-all bg-surface-border"
+                style={{ width: `${drawPct}%` }}
+                data-bar-segment="draw"
+              />
+            )}
             <div
               className={`h-full transition-all ${awayWithheld ? "rounded-full" : "rounded-r-full"}`}
               style={{
-                width: `${Math.round(barHomeProb * 100)}%`,
+                width: `${hasExplicitThreeWayCurrent && homePct !== null ? homePct : Math.round(barHomeProb * 100)}%`,
                 backgroundColor: barPair.home,
                 opacity: SEGMENT_OPACITY,
               }}

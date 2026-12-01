@@ -1,0 +1,254 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import FeedCard from "@/components/FeedCard";
+import type { FeedEventData, FeedItem } from "@/lib/types";
+
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+    <a href={href} {...props}>
+      {children}
+    </a>
+  ),
+}));
+
+jest.mock("@/components/Analytics", () => ({
+  useAnalyticsContext: () => ({ track: jest.fn() }),
+}));
+
+jest.mock("@/lib/gameCard183AFlag", () => ({
+  isWebGameCard183AEnabled: () => false,
+}));
+
+const KICKOFF = "2025-11-29T18:00:00+00:00";
+
+function stripText(html: string): string {
+  return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function makeItem(over: Record<string, unknown>): FeedItem {
+  return {
+    type: "event",
+    data: {
+      id: 15342172,
+      external_id: "feed-11344",
+      sport: "soccer_germany_dfb_pokal",
+      sport_name: "DFB-Pokal",
+      home_team: "VfB Stuttgart",
+      away_team: "Dynamo Dresden",
+      commence_time: KICKOFF,
+      status: "live",
+      home_score: 1,
+      away_score: 0,
+      ...over,
+    } as unknown as FeedEventData,
+  } as FeedItem;
+}
+
+describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () => {
+  it("live 3-way specimen 15342172 renders Home, Draw, and Away chances and 3-segment bar", () => {
+    const html = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15342172,
+          status: "live",
+          home_team: "VfB Stuttgart",
+          away_team: "Dynamo Dresden",
+          home_score: 1,
+          away_score: 0,
+          current_odds: {
+            home_probability: 0.885,
+            draw_probability: 0.082538,
+            away_probability: 0.032462,
+            home_rendered_percent: 89,
+            draw_rendered_percent: 8,
+            away_rendered_percent: 3,
+          },
+        })}
+      />,
+    );
+    expect(html).toContain('data-testid="feed-card-draw-row"');
+    expect(html).toContain('data-testid="feed-card-draw-prob"');
+    expect(html).not.toContain('data-testid="feed-card-away-withheld"');
+    expect(html).toContain('data-bar-segment="away"');
+    expect(html).toContain('data-bar-segment="draw"');
+    expect(html).toContain('data-bar-segment="home"');
+    const txt = stripText(html);
+    expect(txt).toContain("89%");
+    expect(txt).toContain("8%");
+    expect(txt).toContain("3%");
+    expect(txt).toContain("Draw");
+  });
+
+  it("live 3-way specimen 15342171 renders atomic 3-way percents summing to 100", () => {
+    const html = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15342171,
+          status: "live",
+          home_team: "Holstein Kiel",
+          away_team: "1. FC Köln",
+          home_score: 2,
+          away_score: 1,
+          current_odds: {
+            home_probability: 0.525,
+            draw_probability: 0.256782,
+            away_probability: 0.218218,
+          },
+        })}
+      />,
+    );
+    const txt = stripText(html);
+    expect(txt).toContain("52%");
+    expect(txt).toContain("26%");
+    expect(txt).toContain("22%");
+    expect(html).toContain('data-testid="feed-card-draw-row"');
+  });
+
+  it("draw-withheld live and scheduled soccer cards show plain-English unavailable reason, not bare em-dash", () => {
+    const liveHtml = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15330338,
+          sport: "soccer_uefa_europa_league",
+          home_team: "Porto",
+          away_team: "PSV Eindhoven",
+          status: "live",
+          current_odds: { home_probability: 0.61, away_probability: 0.39 },
+        })}
+      />,
+    );
+    expect(liveHtml).toContain('data-testid="feed-card-away-withheld"');
+    expect(stripText(liveHtml)).toContain("No recent probability");
+    expect(stripText(liveHtml)).toContain("61%");
+
+    const scheduledHtml = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15355125,
+          status: "scheduled",
+          home_score: null,
+          away_score: null,
+          current_odds: { home_probability: 0.72, away_probability: 0.28 },
+        })}
+      />,
+    );
+    expect(stripText(scheduledHtml)).toContain("No probability yet");
+  });
+
+  it("wholly unpriced live and scheduled soccer cards explain why no current probability is shown", () => {
+    const liveBlank = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15333512,
+          sport: "soccer_uefa_champs_league",
+          home_team: "PSG",
+          away_team: "Barcelona",
+          status: "live",
+          current_odds: null,
+        })}
+      />,
+    );
+    expect(liveBlank).toContain('data-testid="feed-card-prob-unavailable"');
+    expect(stripText(liveBlank)).toContain("No recent probability");
+
+    const schedBlank = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15333176,
+          status: "scheduled",
+          home_score: null,
+          away_score: null,
+          current_odds: null,
+        })}
+      />,
+    );
+    expect(schedBlank).toContain('data-testid="feed-card-prob-unavailable"');
+    expect(stripText(schedBlank)).toContain("No probability yet");
+  });
+
+  it("finished soccer cards render final result and Home, Away, and Draw pregame chances", () => {
+    const drawFinal = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15330334,
+          sport: "soccer_uefa_champs_league",
+          home_team: "VfB Stuttgart",
+          away_team: "Atlético Madrid",
+          status: "completed",
+          home_score: 1,
+          away_score: 1,
+          hero_probability_source: "settled",
+          prematch_odds: {
+            home_probability: 0.295,
+            away_probability: 0.46,
+            draw_probability: 0.245,
+            home_rendered_percent: 30,
+            away_rendered_percent: 46,
+            source: "polymarket",
+          },
+        })}
+      />,
+    );
+    expect(drawFinal).toContain('data-testid="feed-card-prematch-away"');
+    expect(drawFinal).toContain('data-testid="feed-card-prematch-home"');
+    expect(drawFinal).toContain('data-testid="feed-card-prematch-draw"');
+    const drawTxt = stripText(drawFinal);
+    expect(drawTxt).toContain("46%");
+    expect(drawTxt).toContain("30%");
+    expect(drawTxt).toContain("25%");
+    expect(drawTxt).toContain("Tie");
+
+    const winFinal = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15353402,
+          sport: "soccer_denmark_superliga",
+          home_team: "OB Odense BK",
+          away_team: "FC Nordsjaelland",
+          status: "completed",
+          home_score: 2,
+          away_score: 1,
+          hero_probability_source: "settled",
+          prematch_odds: {
+            home_probability: 0.245,
+            away_probability: 0.525,
+            draw_probability: 0.225,
+            home_rendered_percent: 25,
+            away_rendered_percent: 53,
+            source: "kalshi",
+          },
+        })}
+      />,
+    );
+    expect(winFinal).toContain('data-testid="feed-card-prematch-draw"');
+    expect(stripText(winFinal)).not.toContain("Tie");
+  });
+
+  it("two-way NBA control (15195693 Boston-Detroit) stays two-way with no Draw row", () => {
+    const html = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15195693,
+          sport: "basketball_nba",
+          sport_name: "NBA",
+          home_team: "Detroit Pistons",
+          away_team: "Boston Celtics",
+          status: "live",
+          home_score: 88,
+          away_score: 96,
+          current_odds: {
+            home_probability: 0.16,
+            away_probability: 0.84,
+            home_rendered_percent: 16,
+            away_rendered_percent: 84,
+          },
+        })}
+      />,
+    );
+    expect(html).not.toContain('data-testid="feed-card-draw-row"');
+    expect(html).not.toContain('data-testid="feed-card-prob-unavailable"');
+    expect(stripText(html)).toContain("84%");
+    expect(stripText(html)).toContain("16%");
+  });
+});
