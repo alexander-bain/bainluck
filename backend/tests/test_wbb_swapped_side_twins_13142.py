@@ -9,6 +9,7 @@ import pytest
 
 from app.utils import event_twin_fold
 from app.utils.event_twin_fold import fold_twin_events
+from app.utils.proven_duplicates import flip_probability_sources
 
 
 def _event(
@@ -498,4 +499,154 @@ def test_equal_rank_tie_refuses_to_fold(monkeypatch):
     monkeypatch.setattr(event_twin_fold, "twin_identity_rank", lambda _m: (1, 0, 0, 0, 0, 1, 0))
     res = fold_twin_events([espn_row, ext_row])
     assert {e.id for e in res.events} == {60, 61}
+    assert res.dropped_ids == []
+
+
+def test_suspended_espn_bookkeeping_stamps_do_not_block_or_leak_onto_completed_twin():
+    """#13142 LIVE 79 regression (15347926 / 15354013 + espn_stopped_at)."""
+    t_espn = datetime(2028, 2, 24, 23, 30, tzinfo=timezone.utc)
+    t_ext = datetime(2028, 2, 24, 23, 32, tzinfo=timezone.utc)
+
+    suspended_espn = _event(
+        15347926,
+        "High Point Panthers",
+        "Arkansas Razorbacks",
+        t_espn,
+        status="suspended",
+        espn_id="401915903",
+        sources={
+            "deep_straggler_asked_at": "2028-03-01T05:39:32.825589+00:00",
+            "unstarted_recovery_asked_at": "2028-03-01T05:39:34.563163+00:00",
+            "espn_stopped_at": "2028-03-01T05:40:00+00:00",
+        },
+    )
+    completed_ext = _event(
+        15354013,
+        "Arkansas Razorbacks",
+        "High Point Panthers",
+        t_ext,
+        status="completed",
+        away_score=72,
+        home_score=65,
+        external_id="645f4a78b2b7097faa9ca92029332dd1",
+        sources={
+            "stat_model": {"value": 0.2718, "updated_at": "2028-02-25T01:19:09+00:00"},
+            "betting_book_count": 1,
+            "live_state_changed_at": "2028-02-25T01:19:09+00:00",
+        },
+        opening_home=0.4808,
+        opening_away=0.5192,
+    )
+
+    res = fold_twin_events([suspended_espn, completed_ext])
+    assert [e.id for e in res.events] == [15354013]
+    assert res.dropped_ids == [15347926]
+    assert 15347926 in res.flipped_loser_ids
+    survivor_sources = res.merged_sources.get(15354013, res.events[0].win_probability_sources) or {}
+    assert "deep_straggler_asked_at" not in survivor_sources
+    assert "unstarted_recovery_asked_at" not in survivor_sources
+    assert "espn_stopped_at" not in survivor_sources
+    assert survivor_sources["stat_model"]["value"] == 0.2718
+
+    # Direct provenance-helper guard also handles those non-oriented timestamps.
+    ok, direct_flipped = flip_probability_sources(suspended_espn.win_probability_sources)
+    assert ok is True
+    assert direct_flipped == suspended_espn.win_probability_sources
+
+
+def test_espn_predictor_last_modified_flips_cleanly_in_disjoint_fold_and_helper():
+    """#13142 LIVE 79 regression (15348048 / 15355052)."""
+    t = datetime(2028, 2, 27, 21, 30, tzinfo=timezone.utc)
+
+    espn_completed = _event(
+        15348048,
+        "Villanova Wildcats",
+        "LSU Tigers",
+        t,
+        status="completed",
+        away_score=65,
+        home_score=84,
+        espn_id="401912971",
+        sources={"espn": {"value": 0.999, "updated_at": "2028-02-27T23:28:42+00:00"}},
+    )
+    ext_completed = _event(
+        15355052,
+        "LSU Tigers",
+        "Villanova Wildcats",
+        t,
+        status="completed",
+        away_score=84,
+        home_score=65,
+        external_id="3dad152f7034b7da174bfd96c926ab45",
+        sources={
+            "espn": {
+                "value": 0.0218,
+                "price_read": {"basis": None, "value": 0.0218, "observed_at": "2028-02-27T21:13:28+00:00"},
+                "updated_at": "2028-02-27T21:14:32+00:00",
+                "predictor_last_modified": "2028-02-25T08:22Z",
+            },
+            "polymarket": {
+                "value": 0.0005,
+                "updated_at": "2028-02-28T01:50:58+00:00",
+                "observed_value": 0.0005,
+                "observed_basis": {"264774452": 1795830658.29},
+                "eligibility": {"v": 1, "status": "verified"},
+            },
+            "stat_model": {"value": 0.001, "updated_at": "2028-02-27T23:25:16+00:00"},
+        },
+    )
+
+    res = fold_twin_events([ext_completed, espn_completed])
+    assert [e.id for e in res.events] == [15348048]
+    assert res.dropped_ids == [15355052]
+    assert 15355052 in res.flipped_loser_ids
+    survivor_sources = res.merged_sources[15348048]
+    # Survivor keeps its own ESPN reading; absorbed sources flip cleanly.
+    assert survivor_sources["espn"]["value"] == 0.999
+    assert survivor_sources["polymarket"]["value"] == pytest.approx(0.9995)
+    assert survivor_sources["polymarket"]["observed_value"] == pytest.approx(0.9995)
+    assert survivor_sources["stat_model"]["value"] == pytest.approx(0.999)
+
+    ok, flipped_ext = flip_probability_sources(ext_completed.win_probability_sources)
+    assert ok is True
+    assert flipped_ext["espn"]["value"] == pytest.approx(1 - 0.0218)
+    assert flipped_ext["espn"]["price_read"]["value"] == pytest.approx(1 - 0.0218)
+    assert flipped_ext["espn"]["predictor_last_modified"] == "2028-02-25T08:22Z"
+
+
+def test_unknown_top_level_key_or_subkey_still_fails_closed():
+    """Fail-closed contract preserved for unknown keys inside win_probability_sources."""
+    t = datetime(2028, 2, 27, 21, 30, tzinfo=timezone.utc)
+
+    ok_bad_top, res_bad_top = flip_probability_sources({"mystery_flag": "yes"})
+    assert ok_bad_top is False and res_bad_top is None
+
+    ok_bad_sub, res_bad_sub = flip_probability_sources(
+        {"espn": {"value": 0.3, "unknown_oriented_field": 0.7}}
+    )
+    assert ok_bad_sub is False and res_bad_sub is None
+
+    espn_row = _event(
+        15349001,
+        "Villanova Wildcats",
+        "LSU Tigers",
+        t,
+        status="completed",
+        away_score=65,
+        home_score=84,
+        espn_id="e-mystery",
+    )
+    ext_bad_top = _event(
+        15359001,
+        "LSU Tigers",
+        "Villanova Wildcats",
+        t,
+        status="completed",
+        away_score=84,
+        home_score=65,
+        external_id="x-mystery",
+        sources={"mystery_flag": "yes"},
+    )
+    res = fold_twin_events([espn_row, ext_bad_top])
+    assert {e.id for e in res.events} == {15349001, 15359001}
     assert res.dropped_ids == []
