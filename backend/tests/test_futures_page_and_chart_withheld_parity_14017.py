@@ -831,3 +831,185 @@ class TestUnscaledOneWinnerRenderedPercent14017:
         assert sum(r["rendered_percent"] for r in priced) == 99
         assert sorted(r["rendered_percent"] for r in priced) == [49, 50]
         assert not detail.get("outcome_prices_are_independent", False)
+
+
+class TestNoBidVerdictAndBoundMutants14017:
+    """Fable #14053 follow-up: pin remaining encode/resolved_ids/exempt/open-gate behavior."""
+
+    def test_encode_one_cent_kalshi_bounds_encodes_ungradeable_and_skips_verdict(self):
+        from math import nextafter
+        from app.utils.outcome_display import encode_one_cent_kalshi_bounds
+
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        ungradeable = _outcome(
+            1, "Ungradeable Ask", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now,
+            resolution_source="ungradeable_result", is_winner=False,
+        )
+        graded = _outcome(
+            2, "Graded Ask", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now,
+            resolution_source="api_settlement", is_winner=False,
+        )
+        market = _market([ungradeable, graded])
+        rows = [
+            {
+                "id": 1,
+                "probability": 0.01,
+                "kalshi_no_bid": True,
+                "source_mark": {"state": "single", "sources": [{"key": "kalshi"}]},
+            },
+            {
+                "id": 2,
+                "probability": 0.01,
+                "kalshi_no_bid": True,
+                "source_mark": {"state": "single", "sources": [{"key": "kalshi"}]},
+            },
+        ]
+        encode_one_cent_kalshi_bounds(market, rows, {1: ungradeable, 2: graded})
+        assert rows[0]["probability"] == nextafter(0.01, 0.0)
+        assert rows[0]["rendered_percent"] == 0
+        assert rows[1]["probability"] == 0.01
+        assert "rendered_percent" not in rows[1]
+
+    async def test_open_ungradeable_result_line_reaches_last_instant_while_verdict_does_not(
+        self, monkeypatch
+    ):
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        t1 = now - timedelta(hours=3)
+        t2 = now - timedelta(hours=1)
+        active = _outcome(
+            1, "Active", 0.65, yes_bid=0.64, yes_ask=0.66, last_updated=t2,
+        )
+        ungradeable_open = _outcome(
+            2, "UngradeableActive", 0.25, yes_bid=0.24, yes_ask=0.26, last_updated=t2,
+            resolution_source="ungradeable_result", is_winner=None,
+        )
+        settled_loser = _outcome(
+            3, "GradedLoser", 0.10, yes_bid=0.09, yes_ask=0.11, last_updated=t1,
+            resolution_source="api_settlement", is_winner=False,
+        )
+        market = _market([active, ungradeable_open, settled_loser])
+        snaps = [
+            _snap(1, t1, 0.55, yes_bid=0.54, yes_ask=0.56, last_price=0.55),
+            _snap(2, t1, 0.25, yes_bid=0.24, yes_ask=0.26, last_price=0.25),
+            _snap(3, t1, 0.20, yes_bid=0.19, yes_ask=0.21, last_price=0.20),
+            # Only Active prints at t2; UngradeableActive carries to t2, GradedLoser freezes to 0.
+            _snap(1, t2, 0.65, yes_bid=0.64, yes_ask=0.66, last_price=0.65),
+        ]
+        _, history = await _detail_and_chart(monkeypatch, market, snaps, top_n=10)
+        by_oid = {e["outcome_id"]: e["history"] for e in history["outcomes"]}
+        assert [pt["timestamp"] for pt in by_oid[2]] == [t1.isoformat(), t2.isoformat()]
+        assert by_oid[2][-1]["probability"] == pytest.approx(0.25 / 0.90, abs=1e-6)
+        assert by_oid[3][-1]["probability"] == pytest.approx(0.0, abs=1e-7)
+
+    async def test_open_market_with_graded_loser_keeps_journey_to_zero(self, monkeypatch):
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        t1 = now - timedelta(hours=2)
+        leader = _outcome(
+            1, "Leader", 0.70, yes_bid=0.69, yes_ask=0.71, last_updated=t1,
+        )
+        contender = _outcome(
+            2, "Contender", 0.30, yes_bid=0.29, yes_ask=0.31, last_updated=t1,
+        )
+        graded_loser = _outcome(
+            3, "GradedLoser", 0.0, yes_bid=0.0, yes_ask=0.01, last_updated=t1,
+            resolution_source="api_settlement", is_winner=False,
+        )
+        declared_winner_no_source = _outcome(
+            4, "DeclaredNoSource", 1.0, yes_bid=0.0, yes_ask=1.0, last_updated=t1,
+            resolution_source=None, is_winner=True,
+        )
+        market = _market([leader, contender, graded_loser, declared_winner_no_source])
+        snaps = [
+            _snap(1, t1, 0.70, yes_bid=0.69, yes_ask=0.71, last_price=0.70),
+            _snap(2, t1, 0.30, yes_bid=0.29, yes_ask=0.31, last_price=0.30),
+            _snap(3, t1, 0.0, yes_bid=0.0, yes_ask=0.01, last_price=0.0),
+            _snap(4, t1, 0.99, yes_bid=0.0, yes_ask=1.0, last_price=0.99),
+        ]
+        _, history = await _detail_and_chart(monkeypatch, market, snaps, top_n=10)
+        by_oid = {e["outcome_id"]: e["history"] for e in history["outcomes"]}
+        assert any(pt["timestamp"] == t1.isoformat() and pt["probability"] == pytest.approx(0.0, abs=1e-7) for pt in by_oid[3])
+        assert any(pt["timestamp"] == t1.isoformat() and pt.get("bookmaker") != "settlement" for pt in by_oid[4])
+
+    async def test_resolved_market_with_no_verdicts_keeps_zero_bid_points(self, monkeypatch):
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        t1 = now - timedelta(hours=2)
+        alpha = _outcome(
+            1, "Alpha", 0.60, yes_bid=0.59, yes_ask=0.61, last_updated=t1,
+            resolution_source=None, is_winner=None,
+        )
+        beta = _outcome(
+            2, "Beta", 0.39, yes_bid=0.38, yes_ask=0.40, last_updated=t1,
+            resolution_source=None, is_winner=None,
+        )
+        zero_bid_no_verdict = _outcome(
+            3, "ZeroBidNoVerdict", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=t1,
+            resolution_source=None, is_winner=None,
+        )
+        market = _market([alpha, beta, zero_bid_no_verdict])
+        market.status = "resolved"
+        snaps = [
+            _snap(1, t1, 0.60, yes_bid=0.59, yes_ask=0.61, last_price=0.60),
+            _snap(2, t1, 0.39, yes_bid=0.38, yes_ask=0.40, last_price=0.39),
+            _snap(3, t1, 0.01, yes_bid=0.0, yes_ask=0.01, last_price=0.01),
+        ]
+        _, history = await _detail_and_chart(monkeypatch, market, snaps, top_n=10)
+        by_oid = {e["outcome_id"]: e["history"] for e in history["outcomes"]}
+        assert [pt["timestamp"] for pt in by_oid[3]] == [t1.isoformat()]
+        assert by_oid[3][0]["probability"] == pytest.approx(0.01, abs=1e-7)
+
+
+class TestUnscaledGuardsPinned14017:
+    """Fable #14066 follow-up: pin incomplete, >160%, cumulative ladder, and 1-bid guards."""
+
+    def test_incomplete_field_guard_pins_unscaled_path(self):
+        from app.utils.outcome_display import normalize_display_probs
+
+        rows = [
+            {"id": 1, "name": "Alpha", "probability": 0.45, "kalshi_no_bid": False},
+            {"id": 2, "name": "Beta", "probability": 0.45, "kalshi_no_bid": False},
+            {"id": 3, "name": "Gamma", "probability": 0.01, "kalshi_no_bid": True},
+        ]
+        scaled = normalize_display_probs(rows, mutually_exclusive=True, field_complete=False)
+        assert scaled is False
+        assert all("rendered_percent" not in r for r in rows)
+
+    async def test_over_160_mass_refuses_scaling_and_rendered_percent(self, monkeypatch):
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        market = _market([
+            _outcome(1, "Alpha", 0.90, yes_bid=0.89, yes_ask=0.91, last_updated=now),
+            _outcome(2, "Beta", 0.80, yes_bid=0.79, yes_ask=0.81, last_updated=now),
+            _outcome(3, "Longshot", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now),
+        ])
+        market.market_type = "field"
+        detail = await TestUnscaledOneWinnerRenderedPercent14017._route_detail(monkeypatch, market)
+        by_name = {r["name"]: r for r in detail["outcomes"]}
+        assert by_name["Alpha"]["probability"] == pytest.approx(0.90, abs=1e-9)
+        assert by_name["Beta"]["probability"] == pytest.approx(0.80, abs=1e-9)
+        assert all("rendered_percent" not in r for r in detail["outcomes"])
+        assert detail["outcome_prices_are_independent"] is True
+
+    async def test_cumulative_ladder_refuses_unscaled_rendered_percent(self, monkeypatch):
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        market = _market([
+            _outcome(1, "Before 2027", 0.45, yes_bid=0.44, yes_ask=0.46, last_updated=now),
+            _outcome(2, "Before 2028", 0.45, yes_bid=0.44, yes_ask=0.46, last_updated=now),
+            _outcome(3, "Before 2029", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now),
+        ])
+        market.name = "When will Mars mission launch?"
+        market.question = "When will Mars mission launch?"
+        market.market_type = "field"
+        detail = await TestUnscaledOneWinnerRenderedPercent14017._route_detail(monkeypatch, market)
+        assert all("rendered_percent" not in r for r in detail["outcomes"])
+        assert detail["outcome_prices_are_independent"] is True
+
+    async def test_one_bid_backed_row_refuses_unscaled_rendered_percent(self, monkeypatch):
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        market = _market([
+            _outcome(1, "Alpha", 0.85, yes_bid=0.84, yes_ask=0.86, last_updated=now),
+            _outcome(2, "Beta", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now),
+            _outcome(3, "Gamma", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now),
+        ])
+        market.market_type = "field"
+        detail = await TestUnscaledOneWinnerRenderedPercent14017._route_detail(monkeypatch, market)
+        assert all("rendered_percent" not in r for r in detail["outcomes"])
+        assert detail["outcome_prices_are_independent"] is True
