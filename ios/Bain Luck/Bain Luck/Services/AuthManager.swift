@@ -110,6 +110,25 @@ final class AuthManager: ObservableObject {
     }
 
     init(restoreOnInit: Bool = true) {
+        #if DEBUG
+        if LaunchRig.isMyStuffColdOpenDemo14107Active {
+            LaunchRig.seedMyStuffColdOpenDemo14107IfAsked()
+            self.activeFeedUserId = "14107"
+            Task {
+                try? await Task.sleep(for: .milliseconds(350))
+                self.user = AuthUser(
+                    id: 14107,
+                    email: "reader@bainluck.com",
+                    displayName: "Demo Reader",
+                    photoUrl: nil,
+                    onboardingCompleted: true,
+                    createdAt: nil
+                )
+                self.isLoading = false
+            }
+            return
+        }
+        #endif
         guard restoreOnInit else {
             isLoading = false
             return
