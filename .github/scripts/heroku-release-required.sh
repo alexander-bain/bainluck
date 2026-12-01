@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # #4456 — does this master push need a HEROKU release?
 #
-# Usage:  heroku-release-required.sh <BEFORE_SHA> <AFTER_SHA>
+# Usage:  heroku-release-required.sh <BEFORE_SHA> <AFTER_SHA> [BASE_STATUS]
 # Prints: "true" or "false" on stdout (plus reasoning on stderr).
 #
 # WHY: every master merge cycled the dynos, and a dyno cycle kills whatever the
@@ -23,9 +23,19 @@ set -uo pipefail
 
 BEFORE="${1:-}"
 AFTER="${2:-}"
+BASE_STATUS="${3:-resolved}"
 
 say () { echo "$*" >&2; }
 emit () { echo "$1"; say "DECISION: $1 ($2)"; exit 0; }
+
+# #14175: when a master push's deploy base is unresolved (e.g., `/api/health`
+# timed out after an earlier superseded commit skipped its deploy), diffing from
+# `github.event.before` hides the overtaken server delta behind a docs/web/app
+# head. Fail closed toward releasing.
+case "$BASE_STATUS" in
+  resolved) ;;
+  *) emit true "release base status is '$BASE_STATUS' (unresolved) — failing closed to release" ;;
+esac
 
 # Paths that CANNOT change what the Heroku dynos serve.
 # Anything NOT matched here — backend/, Procfile, requirements*.txt, runtime.txt,

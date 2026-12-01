@@ -143,6 +143,10 @@ jobs:
           # `|| echo full` is the last fail-safe: if the script cannot run at
           # all, we run everything.
           SCOPE="$(bash .github/scripts/ci-change-scope.sh "$BASE" "$HEAD" || echo full)"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/master" ] && [ "${BASE_RESOLVED:-0}" != "1" ] && [ "$SCOPE" != "full" ]; then
+            echo "master push with unresolved deploy base (scope=$SCOPE) — defaulting to full"
+            SCOPE=full
+          fi
           NATIVE_TESTS=""
           case "$SCOPE" in
             full|frontend) ;;
@@ -5449,7 +5453,7 @@ jobs:
           # `|| echo true` is the last fail-safe: if the script itself cannot run,
           # we release.
           REQUIRED="$(bash .github/scripts/heroku-release-required.sh \
-                        "$BASE" '${{ github.sha }}' || echo true)"
+                        "$BASE" '${{ github.sha }}' "$BASE_STATUS" || echo true)"
           case "$REQUIRED" in
             true|false) ;;
             *) echo "unparseable decision '$REQUIRED' — defaulting to release"; REQUIRED=true ;;

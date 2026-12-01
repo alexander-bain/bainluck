@@ -11,6 +11,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+DEPLOY_BASE_SH = REPO_ROOT / ".github" / "scripts" / "ci-deploy-base.sh"
 SUPERSEDED_SH = REPO_ROOT / ".github" / "scripts" / "ci-master-superseded.sh"
 RELEASE_REQUIRED_SH = REPO_ROOT / ".github" / "scripts" / "heroku-release-required.sh"
 WAIT_FULL_SH = REPO_ROOT / ".github" / "scripts" / "heroku-release-wait-full.sh"
@@ -299,3 +300,146 @@ def test_three_pushes_ten_seconds_apart_complete_head_without_cancelling_or_leav
     )
     assert noop_states["deploy"] == "skipped"
     assert noop_states["deploy-after-full"] == "skipped"
+
+
+def test_ci_master_superseded_fails_safe_on_unreachable_remote_and_unfetchable_tip(tmp_path: Path):
+    _, work = _init_origin_and_work(tmp_path)
+    c1 = _commit_push(work, "backend/app/core.py", "V = 1\n", "c1", "2024-06-01T14:45:00Z")
+
+    # 1. Unreachable remote -> fail safe to "false" (never suppress head run on query error).
+    _git(work, "remote", "add", "unreachable", f"file://{tmp_path / 'does-not-exist.git'}")
+    proc_unreachable = subprocess.run(
+        ["bash", str(SUPERSEDED_SH), c1],
+        cwd=work,
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin", "CI_SUPERSEDED_REMOTE": "unreachable"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    assert proc_unreachable.stdout.strip() == "false"
+    assert "could not query unreachable master" in proc_unreachable.stderr
+
+    # 2. Remote returns a tip SHA that is absent locally and cannot be fetched -> fail safe "false".
+    real_git = shutil.which("git")
+    assert real_git is not None
+    shim_dir = tmp_path / "git-shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f"""#!/usr/bin/env sh
+case "${{1:-}}" in
+  ls-remote)
+    printf 'ffffffffffffffffffffffffffffffffffffffff\\trefs/heads/master\\n'
+    exit 0
+    ;;
+  fetch)
+    exit 1
+    ;;
+  *)
+    exec "{real_git}" "$@"
+    ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    proc_unfetchable = subprocess.run(
+        ["bash", str(SUPERSEDED_SH), c1],
+        cwd=work,
+        env={"PATH": f"{shim_dir}:/usr/bin:/bin:/usr/local/bin", "CI_SUPERSEDED_REMOTE": "origin"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    assert proc_unfetchable.stdout.strip() == "false"
+    assert "unavailable locally" in proc_unfetchable.stderr
+
+
+def test_unresolved_health_on_overtaken_server_commit_forces_full_and_release_required(tmp_path: Path):
+    _, work = _init_origin_and_work(tmp_path)
+    _commit_push(work, "backend/app/core.py", "V = 1\n", "base-c1", "2024-06-01T14:44:00Z")
+    c2 = _commit_push(work, "backend/app/core.py", "V = 2\n", "c2-server", "2024-06-01T14:45:00Z")
+    c3 = _commit_push(work, "docs/note.md", "v3\n", "c3-docs-head", "2024-06-01T14:45:10Z")
+
+    # C2 is superseded by C3, so C2's own CI skips deploying C2.
+    assert _superseded(work, c2) == "true"
+    assert _superseded(work, c3) == "false"
+
+    # C3's 10s `/api/health` check fails (`unresolved`), so `ci-deploy-base.sh` falls back to C2.
+    status_file = tmp_path / "deploy-base-status.txt"
+    base_proc = subprocess.run(
+        ["bash", str(DEPLOY_BASE_SH), c2, c3],
+        cwd=work,
+        env={
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "CI_DEPLOYED_SHA_URL": f"file://{tmp_path / 'missing-health.json'}",
+            "CI_DEPLOY_BASE_STATUS_FILE": str(status_file),
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    assert base_proc.stdout.strip() == c2
+    assert status_file.read_text(encoding="utf-8").strip() == "unresolved"
+
+    # Without `unresolved`, `c2..c3` (docs-only) answers `false`; with `unresolved`, BOTH gates fail closed.
+    rel_resolved = subprocess.run(
+        ["bash", str(RELEASE_REQUIRED_SH), c2, c3, "resolved"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    assert rel_resolved.stdout.strip() == "false"
+
+    rel_unresolved = subprocess.run(
+        ["bash", str(RELEASE_REQUIRED_SH), c2, c3, "unresolved"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    assert rel_unresolved.stdout.strip() == "true"
+
+    wait_unresolved = subprocess.run(
+        ["bash", str(WAIT_FULL_SH), c2, c3, "unresolved"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    assert wait_unresolved.stdout.strip() == "true"
+
+    # Workflow wiring guarantees master `change-scope` widens to `full` and `release-required`
+    # forwards `"$BASE_STATUS"`, so `deploy-after-full` and full shards carry C2 out.
+    wf = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
+    scope_run = next(s for s in wf["jobs"]["change-scope"]["steps"] if s.get("id") == "decide")["run"]
+    assert 'BASE_RESOLVED:-0}" != "1"' in scope_run and "SCOPE=full" in scope_run
+    rel_run = next(s for s in wf["jobs"]["release-required"]["steps"] if s.get("id") == "decide")["run"]
+    assert '"$BASE" \'${{ github.sha }}\' "$BASE_STATUS"' in rel_run
+
+    states = _evaluate_ci_graph(
+        wf,
+        sha=c3,
+        scope="full",
+        change_scope_superseded="false",
+        fast_gate_superseded="false",
+        release_required=rel_unresolved.stdout.strip(),
+        wait_full=wait_unresolved.stdout.strip(),
+    )
+    for job_name in (
+        "backend-tests",
+        "shard-completeness",
+        "database-integration",
+        "search-recall",
+        "frontend-build",
+        "deploy-after-full",
+    ):
+        assert states[job_name] == "success", (job_name, states)
+    assert states["deploy"] == "skipped"
