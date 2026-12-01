@@ -24,10 +24,12 @@ class _ZeroBudgetSpyHarness(_RunHarness):
         self.class_scan_calls = 0
         self.label_scan_calls = 0
         self.label_skip_calls = 0
+        self.executed_sql: list[str] = []
 
     class _Session(_RunHarness._Session):
         async def execute(self, statement, params=None):
             sql = str(statement)
+            self.outer.executed_sql.append(sql)
             if "fm.id = ANY(:market_ids)" in sql and "SELECT COUNT(*)" not in sql:
                 ids = set((params or {}).get("market_ids") or ())
                 if self.outer.signal.ids and ids & set(self.outer.signal.ids):
@@ -74,7 +76,11 @@ async def test_identity_only_zero_budget_skips_class_and_threshold_label_scans(
     assert harness.class_scan_calls == 0
     assert harness.label_scan_calls == 0
     assert harness.label_skip_calls == 0
+    assert not any("value_pool" in sql for sql in harness.executed_sql)
     assert stats["class_scan_skipped_zero_budget"] is True
+    assert stats["class_scan_failed"] is False
+    assert stats["remaining_stale"] is None
+    assert stats["remaining_stale_skipped_zero_budget"] is True
     assert stats["threshold_label_pool"] == 0
     assert stats["threshold_label_pool_capped"] is False
     assert stats["threshold_label_read_elsewhere"] == 0
@@ -96,7 +102,11 @@ async def test_positive_kalshi_budget_still_runs_class_scan(monkeypatch):
 
     assert harness.class_scan_calls == 1
     assert harness.label_scan_calls == 0
+    assert any(
+        "SELECT COUNT(*)" in sql and "value_pool" in sql for sql in harness.executed_sql
+    )
     assert stats["class_scan_skipped_zero_budget"] is False
+    assert stats["remaining_stale_skipped_zero_budget"] is False
 
 
 @pytest.mark.asyncio
@@ -129,4 +139,29 @@ async def test_zero_class_budgets_with_positive_threshold_label_budget_runs_labe
     assert harness.class_scan_calls == 0
     assert harness.label_scan_calls == 1
     assert harness.label_skip_calls == 1
+    assert not any("value_pool" in sql for sql in harness.executed_sql)
     assert stats["class_scan_skipped_zero_budget"] is True
+    assert stats["remaining_stale"] is None
+    assert stats["remaining_stale_skipped_zero_budget"] is True
+
+
+@pytest.mark.asyncio
+async def test_zero_budget_nothing_due_reports_shown_only_reason_and_unset_remaining_stale(
+    monkeypatch,
+):
+    harness = _ZeroBudgetSpyHarness(served_ids=())
+    stats = await harness.run_with_spies(
+        monkeypatch,
+        kalshi_budget=0,
+        polymarket_budget=0,
+        threshold_label_per_run=0,
+    )
+
+    assert stats["terminal"] == "complete"
+    assert stats["class_scan_failed"] is False
+    assert stats["class_scan_skipped_zero_budget"] is True
+    assert stats["remaining_stale"] is None
+    assert stats["remaining_stale_skipped_zero_budget"] is True
+    assert "valuable" not in stats["reason"]
+    assert "threshold" not in stats["reason"]
+    assert not any("value_pool" in sql for sql in harness.executed_sql)

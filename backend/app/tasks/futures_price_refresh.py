@@ -3798,6 +3798,7 @@ async def _refresh_stale_futures_prices(
         "errors": [],
         "by_source": {},
         "remaining_stale": None,
+        "remaining_stale_skipped_zero_budget": False,
         "budget_hit": False,
         "registered_candidates": 0,
         "registered_attempted": 0,
@@ -4105,12 +4106,21 @@ async def _refresh_stale_futures_prices(
             # "Nothing stale" and "everything stale was just attempted" are
             # opposite states, so they get different terminals.
             stats["terminal"] = "complete" if not scan else "no_work"
-            stats["reason"] = (
-                "no stale valuable, registered, served, in-play, series-card or category-page "
-                "markets and no unlabelled threshold rows"
-                if not scan
-                else "every stale market was attempted inside the current window"
-            )
+            if not scan:
+                if stats["class_scan_skipped_zero_budget"]:
+                    stats["reason"] = (
+                        "no stale registered, served, in-play, series-card or category-page "
+                        "markets and no unlabelled threshold rows"
+                        if threshold_label_per_run > 0
+                        else "no stale registered, served, in-play, series-card or category-page markets"
+                    )
+                else:
+                    stats["reason"] = (
+                        "no stale valuable, registered, served, in-play, series-card or category-page "
+                        "markets and no unlabelled threshold rows"
+                    )
+            else:
+                stats["reason"] = "every stale market was attempted inside the current window"
             # ...unless we could not see page one, in which case "nothing was
             # stale" is a claim about a population we were unable to enumerate.
             # Same rule as the main terminal below, applied on the path that
@@ -4127,7 +4137,10 @@ async def _refresh_stale_futures_prices(
             if stats["class_scan_failed"]:
                 stats["terminal"] = "failed"
                 stats["reason"] = "class scan raised before the class arm was read"
-            stats["remaining_stale"] = len(scan)
+            if stats["class_scan_skipped_zero_budget"]:
+                stats["remaining_stale_skipped_zero_budget"] = True
+            else:
+                stats["remaining_stale"] = len(scan)
             return stats
 
         attempted_ids: list[int] = []
@@ -4657,29 +4670,32 @@ async def _refresh_stale_futures_prices(
         # composes the SAME eligible pool the selector does — a census over a
         # narrower set than the sweep is a `remaining_stale` about nobody, which
         # is what it was while the tier fence was in it.
-        try:
-            remaining = (
-                await session.execute(
-                    text(
-                        f"""
-                        {ELIGIBLE_POOL_SQL}
-                        SELECT COUNT(*) FROM futures_markets fm
-                          JOIN pool ON pool.id = fm.id
-                         WHERE {price_refresh_due_sql("NOW() - make_interval(hours => :stale_hours)")}
-                        """
-                    ),
-                    {
-                        **pool_bind_params(),
-                        # the run's own floor wins over the module default, so a
-                        # manual invocation's census measures what it swept.
-                        "volume_floor": volume_floor,
-                        "stale_hours": stale_hours,
-                    },
-                )
-            ).scalar()
-            stats["remaining_stale"] = int(remaining or 0)
-        except Exception as exc:
-            stats["errors"].append(f"remaining_stale census: {exc}")
+        if kalshi_budget > 0 or polymarket_budget > 0:
+            try:
+                remaining = (
+                    await session.execute(
+                        text(
+                            f"""
+                            {ELIGIBLE_POOL_SQL}
+                            SELECT COUNT(*) FROM futures_markets fm
+                              JOIN pool ON pool.id = fm.id
+                             WHERE {price_refresh_due_sql("NOW() - make_interval(hours => :stale_hours)")}
+                            """
+                        ),
+                        {
+                            **pool_bind_params(),
+                            # the run's own floor wins over the module default, so a
+                            # manual invocation's census measures what it swept.
+                            "volume_floor": volume_floor,
+                            "stale_hours": stale_hours,
+                        },
+                    )
+                ).scalar()
+                stats["remaining_stale"] = int(remaining or 0)
+            except Exception as exc:
+                stats["errors"].append(f"remaining_stale census: {exc}")
+        else:
+            stats["remaining_stale_skipped_zero_budget"] = True
 
     stats["elapsed_s"] = round(time.monotonic() - started, 1)
     stats["terminal"] = _terminal(stats)
