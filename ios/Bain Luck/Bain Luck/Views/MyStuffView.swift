@@ -42,7 +42,19 @@ struct MyStuffView: View {
     init(macPlace: MacReadingPlace<MacReadingState10878.MyStuffModels>? = nil) {
         self.macPlace = macPlace
         self.forceTeamFeedForTest = false
+        #if DEBUG
+        if LaunchRig.isMyStuffColdOpenDemo14107Active {
+            _vm = StateObject(wrappedValue: MyStuffViewModel(
+                client: LaunchRig.DemoMyStuffFeedProvider14107(),
+                telemetry: nil,
+                autoRefreshEnabled: false
+            ))
+        } else {
+            _vm = StateObject(wrappedValue: macPlace?.models(orMake: { MacReadingState10878.MyStuffModels() }).feed ?? MyStuffViewModel())
+        }
+        #else
         _vm = StateObject(wrappedValue: macPlace?.models(orMake: { MacReadingState10878.MyStuffModels() }).feed ?? MyStuffViewModel())
+        #endif
         _pinContent = StateObject(wrappedValue: macPlace?.models(orMake: { MacReadingState10878.MyStuffModels() }).pins ?? SavedPinContentViewModel())
         _landingVM = StateObject(wrappedValue: MyStuffLandingViewModel295A())
         _path = State(initialValue: macPlace?.path ?? NavigationPath())
@@ -93,6 +105,14 @@ struct MyStuffView: View {
     }
     #endif
 
+    static func showsEarnedSignInCard(isLoading: Bool, isAuthenticated: Bool) -> Bool {
+        !isLoading && !isAuthenticated
+    }
+
+    static func signedInLoadTaskKey(isAuthenticated: Bool, activeFeedUserId: String?) -> String {
+        "\(isAuthenticated)|\(activeFeedUserId ?? "anon")"
+    }
+
     private var usesLandingView295A: Bool {
         guard !forceTeamFeedForTest else { return false }
         return !followManager.subjects.isEmpty
@@ -100,10 +120,23 @@ struct MyStuffView: View {
             || (authManager.isAuthenticated && authManager.user?.onboardingCompleted == true)
     }
 
+    private var isWaitingForInitialSessionOrFeed295A: Bool {
+        if authManager.isLoading { return true }
+        if authManager.isAuthenticated && vm.loading && vm.items.isEmpty && vm.error == nil {
+            return true
+        }
+        return false
+    }
+
     private var landingRefreshKey295A: String {
-        let subj = followManager.subjects.map(\.id).joined(separator: ",")
         let pins = pinManager.savedPins.map(\.id).joined(separator: ",")
-        return "\(subj)|\(pins)|\(pinContent.content.count)|\(vm.items.count)|\(vm.teamFutures?.items.count ?? 0)|\(vm.error != nil)|\(vm.teamFuturesFailed)|\(vm.teamFuturesLoading)"
+        let pinLoadedCount = landingVM.hasSettledInitialLoad ? pinManager.savedPins.count : pinContent.content.count
+        let authKey = "\(authManager.isLoading)|\(authManager.isAuthenticated)|\(authManager.activeFeedUserId ?? "anon")"
+        let feedReadyKey = authManager.isAuthenticated
+            ? "\(vm.loading)|\(vm.items.count)|\(vm.error != nil)"
+            : "anon"
+        let followKey = "\(followManager.userActionRevision)|\(followManager.subjects.isEmpty)"
+        return "\(followKey)|\(pins)|\(pinLoadedCount)|\(authKey)|\(feedReadyKey)"
     }
 
     @ViewBuilder
@@ -167,7 +200,11 @@ struct MyStuffView: View {
                                 signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
                                 signedInTeamFeedFailed: authManager.isAuthenticated && vm.error != nil,
                                 signedInTeamFuturesFailed: authManager.isAuthenticated && vm.teamFuturesFailed,
-                                signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading
+                                signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading,
+                                authLoading: authManager.isLoading,
+                                signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
+                                signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
+                                userInitiated: true
                             )
                         },
                         onRetryTeamFutures: {
@@ -183,22 +220,31 @@ struct MyStuffView: View {
                                     savedPins: pinManager.savedPins,
                                     pinContent: pinContent.content,
                                     signedInItems: [],
-                                    signedInTeamFutures: nil
+                                    signedInTeamFutures: nil,
+                                    userInitiated: true
                                 )
                             }
                         },
-                        showsEarnedSignIn212A: !authManager.isAuthenticated,
+                        showsEarnedSignIn212A: Self.showsEarnedSignInCard(
+                            isLoading: authManager.isLoading,
+                            isAuthenticated: authManager.isAuthenticated
+                        ),
+                        isWaitingForSessionOrFeed14107: isWaitingForInitialSessionOrFeed295A,
                         onAppleSignIn212A: { authManager.signInWithApple() },
                         onGoogleSignIn212A: { authManager.signInWithGoogle() },
                         showsChecklistBanner364A: true,
                         onOpenChecklistRow364A: { checklistStepToOpen364A = $0 }
                     )
-                    .task(id: authManager.activeFeedUserId) {
+                    .task(id: Self.signedInLoadTaskKey(
+                        isAuthenticated: authManager.isAuthenticated,
+                        activeFeedUserId: authManager.activeFeedUserId
+                    )) {
                         guard authManager.isAuthenticated else { return }
                         vm.viewDidStart()
                         await vm.startLoad()
                     }
                     .task(id: landingRefreshKey295A) {
+                        guard !isWaitingForInitialSessionOrFeed295A else { return }
                         await landingVM.refresh(
                             followedSubjects: followManager.subjects,
                             savedPins: pinManager.savedPins,
@@ -207,7 +253,35 @@ struct MyStuffView: View {
                             signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
                             signedInTeamFeedFailed: authManager.isAuthenticated && vm.error != nil,
                             signedInTeamFuturesFailed: authManager.isAuthenticated && vm.teamFuturesFailed,
-                            signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading
+                            signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading,
+                            authLoading: authManager.isLoading,
+                            signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
+                            signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
+                            userInitiated: landingVM.hasSettledInitialLoad
+                        )
+                    }
+                    .onChange(of: vm.teamFuturesFailed) { _, _ in
+                        guard authManager.isAuthenticated else { return }
+                        landingVM.applyTeamFuturesUpdate(
+                            teamFutures: vm.teamFutures,
+                            failed: vm.teamFuturesFailed,
+                            loading: vm.teamFuturesLoading
+                        )
+                    }
+                    .onChange(of: vm.teamFuturesLoading) { _, _ in
+                        guard authManager.isAuthenticated else { return }
+                        landingVM.applyTeamFuturesUpdate(
+                            teamFutures: vm.teamFutures,
+                            failed: vm.teamFuturesFailed,
+                            loading: vm.teamFuturesLoading
+                        )
+                    }
+                    .onChange(of: vm.teamFutures?.items.count ?? -1) { _, _ in
+                        guard authManager.isAuthenticated else { return }
+                        landingVM.applyTeamFuturesUpdate(
+                            teamFutures: vm.teamFutures,
+                            failed: vm.teamFuturesFailed,
+                            loading: vm.teamFuturesLoading
                         )
                     }
                 } else if authManager.isLoading {

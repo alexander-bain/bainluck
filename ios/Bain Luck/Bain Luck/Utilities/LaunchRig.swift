@@ -512,6 +512,112 @@ enum LaunchRig {
         } else { seed = false }
         return .success(.init(suite: suite, seed: seed, offline: phase == "offline"))
     }
+
+    /// #14107 — Simulator cold-open verification harness (launch argument only; inert in
+    /// release builds and normal simulator runs). Seeds returning-user defaults (3 colliding
+    /// "Stanford Cardinal" school teams + live NBA "Sacramento Kings") before first render.
+    static let mystuffColdOpenDemo14107Key = "mystuff_cold_open_demo_14107"
+
+    static var isMyStuffColdOpenDemo14107Active: Bool {
+        UserDefaults.standard.bool(forKey: mystuffColdOpenDemo14107Key)
+    }
+
+    static func seedMyStuffColdOpenDemo14107IfAsked(defaults: UserDefaults = .standard) {
+        guard defaults.bool(forKey: mystuffColdOpenDemo14107Key) else { return }
+        APIClient.setPersistedLastKnownUserId("14107")
+        defaults.set(true, forKey: FirstRunStorageKeys212A.onboardedKey)
+        defaults.set(false, forKey: SiriProbabilityTipRule12315.dismissedKey)
+        var checklistState = FirstRunChecklistState364A.untouched
+        checklistState.dismissedFromMyStuff = true
+        if let checklistData = try? JSONEncoder().encode(checklistState) {
+            defaults.set(checklistData, forKey: FirstRunStorageKeys364A.checklistStateKey)
+        }
+        let subjects: [FollowedSubject295A] = [
+            .team(
+                slug: "stanford-cardinal-ncaaf",
+                teamId: 15326,
+                name: "Stanford Cardinal",
+                sportKey: "americanfootball_ncaaf",
+                logoUrl: "https://a.espncdn.com/i/teamlogos/ncaa/500/24.png"
+            ),
+            .team(
+                slug: "stanford-cardinal",
+                teamId: 2394,
+                name: "Stanford Cardinal",
+                sportKey: "basketball_wncaab",
+                logoUrl: "https://a.espncdn.com/i/teamlogos/ncaa/500/24.png"
+            ),
+            .team(
+                slug: "stanford-cardinal-ncaab",
+                teamId: 15327,
+                name: "Stanford Cardinal",
+                sportKey: "basketball_ncaab",
+                logoUrl: "https://a.espncdn.com/i/teamlogos/ncaa/500/24.png"
+            ),
+            .team(
+                slug: "delaware-st-hornets-wncaab",
+                teamId: 8990,
+                name: "Delaware St Hornets",
+                sportKey: "basketball_wncaab",
+                logoUrl: "https://a.espncdn.com/i/teamlogos/ncaa/500/2169.png",
+                primaryColor: "#009cdb"
+            ),
+            .team(
+                slug: "sacramento-kings",
+                teamId: 155,
+                name: "Sacramento Kings",
+                sportKey: "basketball_nba",
+                logoUrl: "https://a.espncdn.com/i/teamlogos/nba/500/scoreboard/sac.png",
+                primaryColor: "#5A2D81"
+            ),
+        ]
+        if let data = try? JSONEncoder().encode(subjects) {
+            defaults.set(data, forKey: FollowManager295A.subjectsPrefName)
+        }
+    }
+
+    nonisolated struct DemoMyStuffFeedProvider14107: MyStuffFeedProviding {
+        nonisolated func fetchMyTeamsFeed() async throws -> FeedResponse {
+            let url = URL(string: "https://api.bainluck.com/api/feed?sport=basketball_nba&limit=20&mode=sports")!
+            let (data, _) = try await URLSession.shared.data(from: url)
+            if let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let items = root["items"] as? [[String: Any]] {
+                let filtered = items.filter { item in
+                    guard let event = item["data"] as? [String: Any] else { return false }
+                    let home = event["home_team"] as? String
+                    let away = event["away_team"] as? String
+                    return home == "Sacramento Kings" || away == "Sacramento Kings"
+                }
+                let payload: [String: Any] = [
+                    "items": filtered,
+                    "total": filtered.count,
+                    "limit": 20,
+                    "offset": 0,
+                    "has_more": false,
+                ]
+                let filteredData = try JSONSerialization.data(withJSONObject: payload)
+                let dec = JSONDecoder()
+                dec.keyDecodingStrategy = .convertFromSnakeCase
+                return try dec.decode(FeedResponse.self, from: filteredData)
+            }
+            let dec = JSONDecoder()
+            dec.keyDecodingStrategy = .convertFromSnakeCase
+            return try dec.decode(FeedResponse.self, from: data)
+        }
+
+        nonisolated func fetchMyTeamFuturesSection(limit: Int) async throws -> TeamFuturesResponse {
+            let dec = JSONDecoder()
+            dec.keyDecodingStrategy = .convertFromSnakeCase
+            return try dec.decode(
+                TeamFuturesResponse.self,
+                from: Data(#"{"items":[],"team_ids":[],"total_count":0}"#.utf8)
+            )
+        }
+
+        nonisolated func currentMyStuffPrincipal() async -> String {
+            "user:14107"
+        }
+    }
     #endif
 
 }

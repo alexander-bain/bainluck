@@ -440,6 +440,44 @@ enum EventState {
         return .upcoming
     }
 
+    /// How long past its listed start a `suspended` row without a final result
+    /// or venue closure can still plausibly be an active stoppage ("Live & Paused").
+    /// Beyond 6 hours (`21,600s`), a `suspended` row without an authority stoppage
+    /// word (`Postponed`/`Canceled`) is aged out and no longer filed under live/paused
+    /// (#14107, #14108; Alex ruling 509-followup A).
+    static let suspendedLiveBoundSeconds: TimeInterval = 6 * 3600
+
+    /// True when the authority reported `Postponed` or `Canceled` on a suspended row,
+    /// matching web's `#9265` rule so it files with finished outcomes instead of paused.
+    static func isSuspendedWithAuthorityStoppage(_ status: String?, authorityPeriod: String?) -> Bool {
+        isSuspended(status) && authorityStoppageLabel(authorityPeriod) != nil
+    }
+
+    /// Whether a `suspended` event has exceeded ``suspendedLiveBoundSeconds`` past its
+    /// listed start without a final result, venue closure (`Ended · no winner`), or an
+    /// explicit `Postponed`/`Canceled` authority stoppage word.
+    static func isAgedOutSuspendedWithoutResult(
+        _ status: String?,
+        commenceTime: Date?,
+        venueClosedNoWinner: Bool? = nil,
+        authorityPeriod: String? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        guard isSuspended(status) else { return false }
+        if authorityStoppageLabel(authorityPeriod) != nil { return false }
+        if showsVenueClosedNoWinner(
+            status,
+            venueSettled: nil,
+            venueClosedNoWinner: venueClosedNoWinner,
+            commenceTime: commenceTime,
+            now: now
+        ) {
+            return false
+        }
+        guard let commenceTime else { return true }
+        return now.timeIntervalSince(commenceTime) > suspendedLiveBoundSeconds
+    }
+
     /// What the live section calls itself, given what landed in it. "Live Now"
     /// over a rain-delayed match is the card branch's false claim told one size
     /// larger, and the header is read first.
