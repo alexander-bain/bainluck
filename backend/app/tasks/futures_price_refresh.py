@@ -3837,6 +3837,9 @@ async def _refresh_stale_futures_prices(
         "series_card_title_candidates": 0,
         # #1845: the class scan raised and only the identity arms were priced.
         "class_scan_failed": False,
+        # #14141 Cut #3: `refresh_shown_futures_prices` sets both class budgets
+        # to 0 and discards every class row; skip `ELIGIBLE_POOL_SQL` there.
+        "class_scan_skipped_zero_budget": False,
         # #10320: the markets the category pages last rendered. `known` is
         # reported even at zero, and `read_ok` beside it, because "the producer
         # has not run since this deployed" and "the read failed" both arrive as an
@@ -3957,18 +3960,22 @@ async def _refresh_stale_futures_prices(
         # behind it. The identity arms are plain dicts already in hand, so the
         # run rolls back the aborted statement and prices them; `errors` makes
         # the terminal `partial`, never `complete`.
-        try:
-            class_scan = await _scan_candidates(
-                session,
-                volume_floor=volume_floor,
-                stale_hours=stale_hours,
-                stats=stats,
-            )
-        except DBAPIError as exc:
-            await session.rollback()
+        if kalshi_budget > 0 or polymarket_budget > 0:
+            try:
+                class_scan = await _scan_candidates(
+                    session,
+                    volume_floor=volume_floor,
+                    stale_hours=stale_hours,
+                    stats=stats,
+                )
+            except DBAPIError as exc:
+                await session.rollback()
+                class_scan = []
+                stats["class_scan_failed"] = True
+                stats["errors"].append(f"class scan: {str(exc).splitlines()[0][:300]}")
+        else:
             class_scan = []
-            stats["class_scan_failed"] = True
-            stats["errors"].append(f"class scan: {str(exc).splitlines()[0][:300]}")
+            stats["class_scan_skipped_zero_budget"] = True
 
         # A market can qualify on more than one arm — every US Open winner field
         # is registered AND tier-1 high-volume, and a page-one card is routinely
@@ -4011,33 +4018,40 @@ async def _refresh_stale_futures_prices(
         # fetched by the class pass, which writes the label off the same read,
         # and taking it here would swap its 6h marker for a rotation slot. What
         # is left is rotated through the arm's own marker and capped per run.
-        threshold_label_pool = await _scan_threshold_label_candidates(session)
-        stats["threshold_label_pool"] = len(threshold_label_pool)
-        stats["threshold_label_pool_capped"] = (
-            len(threshold_label_pool) >= THRESHOLD_LABEL_SCAN_LIMIT
-        )
-        class_ids = {m["id"] for m in class_scan}
-        threshold_label_pool = [
-            m
-            for m in threshold_label_pool
-            if m["id"] not in priority_ids and m["id"] not in class_ids
-        ]
-        # The price-attempt marker is applied HERE as well as to `scan` below,
-        # and before the cap. A row another arm read inside its window is
-        # dropped from `eligible` after the slice, without ever taking this
-        # arm's 20h marker — so on 10/01 the same id-ordered head took 56 of
-        # the 60 slots on every beat (55 of the first 60 had been read by the
-        # class arm in the last 6h), the run attempted 4, and the rotation
-        # never reached rank 729 (/futures/60481264, settled unlabelled).
-        label_pool_ids = [m["id"] for m in threshold_label_pool]
-        label_skips = _load_label_attempt_skips(label_pool_ids)
-        label_read_elsewhere = _load_attempt_skips(label_pool_ids) - label_skips
-        stats["threshold_label_read_elsewhere"] = len(label_read_elsewhere)
-        threshold_label_scan = [
-            m
-            for m in threshold_label_pool
-            if m["id"] not in label_skips and m["id"] not in label_read_elsewhere
-        ][: max(0, threshold_label_per_run)]
+        if threshold_label_per_run > 0:
+            threshold_label_pool = await _scan_threshold_label_candidates(session)
+            stats["threshold_label_pool"] = len(threshold_label_pool)
+            stats["threshold_label_pool_capped"] = (
+                len(threshold_label_pool) >= THRESHOLD_LABEL_SCAN_LIMIT
+            )
+            class_ids = {m["id"] for m in class_scan}
+            threshold_label_pool = [
+                m
+                for m in threshold_label_pool
+                if m["id"] not in priority_ids and m["id"] not in class_ids
+            ]
+            # The price-attempt marker is applied HERE as well as to `scan` below,
+            # and before the cap. A row another arm read inside its window is
+            # dropped from `eligible` after the slice, without ever taking this
+            # arm's 20h marker — so on 10/01 the same id-ordered head took 56 of
+            # the 60 slots on every beat (55 of the first 60 had been read by the
+            # class arm in the last 6h), the run attempted 4, and the rotation
+            # never reached rank 729 (/futures/60481264, settled unlabelled).
+            label_pool_ids = [m["id"] for m in threshold_label_pool]
+            label_skips = _load_label_attempt_skips(label_pool_ids)
+            label_read_elsewhere = _load_attempt_skips(label_pool_ids) - label_skips
+            stats["threshold_label_read_elsewhere"] = len(label_read_elsewhere)
+            threshold_label_scan = [
+                m
+                for m in threshold_label_pool
+                if m["id"] not in label_skips and m["id"] not in label_read_elsewhere
+            ][: max(0, threshold_label_per_run)]
+        else:
+            threshold_label_pool = []
+            threshold_label_scan = []
+            stats["threshold_label_pool"] = 0
+            stats["threshold_label_pool_capped"] = False
+            stats["threshold_label_read_elsewhere"] = 0
         priority_ids |= {m["id"] for m in threshold_label_scan}
         scan = (
             served_scan
