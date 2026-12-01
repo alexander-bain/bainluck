@@ -4596,7 +4596,10 @@ def _drop_unsupported_snapshot_points(
 
 
 async def _unsupported_price_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    exclude_ids: set[int] | frozenset[int] = frozenset(),
 ) -> set[int]:
     """Which of this market's outcomes serve a price no book and no trade supports.
 
@@ -4631,15 +4634,21 @@ async def _unsupported_price_outcome_ids(
     The legs keep their names, exactly as the 33 never-priced legs on the
     specimen market already render.
     """
-    candidates = _unsupported_price_candidates(market)
+    candidates = [o for o in _unsupported_price_candidates(market) if o.id not in exclude_ids]
     if not candidates:
         return set()
     latest_trade = await _newest_kalshi_trades(db, [o.id for o in candidates])
     return _unsupported_price_verdicts(market, candidates, latest_trade)
 
 
+_CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS = _unsupported_price_outcome_ids
+
+
 async def _refuted_midpoint_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    exclude_ids: set[int] | frozenset[int] = frozenset(),
 ) -> set[int]:
     """Which of this market's outcomes serve a midpoint the newest trade refutes.
 
@@ -4674,12 +4683,15 @@ async def _refuted_midpoint_outcome_ids(
     if venue not in MIDPOINT_TRADE_SOURCES:
         return set()
 
-    candidates = _refuted_midpoint_candidates(market)
+    candidates = [o for o in _refuted_midpoint_candidates(market) if o.id not in exclude_ids]
     if not candidates:
         return set()
     rows = await _newest_venue_trade_rows(db, venue, [o.id for o in candidates])
     latest_trade = _closest_trade_by_outcome(candidates, rows)
     return _refuted_midpoint_verdicts(market, candidates, latest_trade)
+
+
+_CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS = _refuted_midpoint_outcome_ids
 
 
 async def _game_container_leg_sides(
@@ -4850,11 +4862,19 @@ async def _withheld_price_outcome_ids(
     arm here reaches every caller, which is the property the in-line union did not
     have.
     """
-    ids = await _unsupported_price_outcome_ids(db, market)
-    ids |= await _refuted_midpoint_outcome_ids(db, market)
-    ids |= _book_refuted_outcome_ids(market)
+    # Evaluate the three zero-DB per-leg arms first so snapshot lookups skip legs
+    # already guaranteed withheld before field-level survivor checks run.
+    ids = _book_refuted_outcome_ids(market)
     ids |= _empty_book_outcome_ids(market)
     ids |= futures_price_screen.zero_bid_outcome_ids(market)
+    if _unsupported_price_outcome_ids is _CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS:
+        ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
+    else:
+        ids |= await _unsupported_price_outcome_ids(db, market)
+    if _refuted_midpoint_outcome_ids is _CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS:
+        ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids)
+    else:
+        ids |= await _refuted_midpoint_outcome_ids(db, market)
     # Read the remaining outcomes rather than the stored rows: the gate is a
     # fact about the column a reader is actually shown. See the arm's docstring.
     ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
@@ -7250,6 +7270,31 @@ def _venue_scale_refusal(
     if hole:
         return hole
     if field_complete and _venue_field_squeezable(market, charted_outcomes, field_complete=field_complete):
+        if columns:
+            from app.utils.outcome_display import display_probability_divisor
+
+            names = {o.id: getattr(o, "name", "") for o in charted_outcomes}
+            question = getattr(market, "name", None)
+            mutually_exclusive = getattr(market, "mutually_exclusive", True)
+            if any(
+                display_probability_divisor(
+                    [
+                        {"name": names.get(oid, ""), "probability": p}
+                        for oid, p in column.items()
+                    ],
+                    mutually_exclusive=mutually_exclusive,
+                    field_complete=field_complete,
+                    question=question,
+                )
+                is None
+                for column in columns.values()
+            ) and any(
+                abs(float(devigged[captured_at][oid]) - mean(raw_values)) > 5e-5
+                for oid in venue_by_outcome
+                for captured_at, raw_values in (outcome_time_groups.get(oid) or {}).items()
+                if captured_at in devigged and oid in devigged[captured_at] and raw_values
+            ):
+                return "printed_scale_is_not_the_venue_raw_scale"
         return None
     if columns:
         # An incomplete field cannot adopt a book's separate vig conversion.
@@ -8939,6 +8984,65 @@ async def get_futures_history_cached(
     )
 
 
+_SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS = 1500
+_SINGLE_OUTCOME_TIMING_FIELDS = (
+    "mode_dense",
+    "instants_ms",
+    "instants_rows",
+    "max_field_ts_ms",
+    "dense_ms",
+    "dense_rows",
+    "field_ms",
+    "field_rows",
+)
+
+
+def _format_single_outcome_history_timings(
+    meta: dict[str, int],
+    *,
+    market_id: int,
+    outcome_id: int,
+    hours: int,
+    n_outcomes: int,
+    points: int,
+    total_ms: int,
+    pre_fetch_ms: int,
+    venue_archive_ms: int,
+    carry_ms: int,
+    devig_ms: int,
+    build_ms: int,
+    python_ms: int,
+    ext_meta: dict[str, int] | None = None,
+) -> str:
+    """Render strictly numeric/allowlisted stage timings for slow single-outcome calls (#14002)."""
+    parts = [
+        f"market_id={int(market_id)}",
+        f"outcome_id={int(outcome_id)}",
+        f"hours={int(hours)}",
+        f"n_outcomes={int(n_outcomes)}",
+        f"points={int(points)}",
+        f"total_ms={int(total_ms)}",
+        f"pre_fetch_ms={int(pre_fetch_ms)}",
+    ]
+    for key in _SINGLE_OUTCOME_TIMING_FIELDS:
+        if key in meta:
+            parts.append(f"{key}={int(meta[key])}")
+    parts.append(f"venue_archive_ms={int(venue_archive_ms)}")
+    if ext_meta is not None:
+        for key in _SINGLE_OUTCOME_TIMING_FIELDS:
+            if key in ext_meta:
+                parts.append(f"ext_{key}={int(ext_meta[key])}")
+    parts.extend(
+        [
+            f"carry_ms={int(carry_ms)}",
+            f"devig_ms={int(devig_ms)}",
+            f"build_ms={int(build_ms)}",
+            f"python_ms={int(python_ms)}",
+        ]
+    )
+    return " ".join(parts)
+
+
 async def get_futures_history(
     market_id: int,
     outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
@@ -8967,6 +9071,7 @@ async def get_futures_history(
         champion = None
     # #683 — the same resolution for `range`, so a direct call's sentinel is today's read.
     full_range = wants_full_range(history_range)
+    _so_req_t0 = perf_counter()
 
     # Verify market exists
     result = await db.execute(
@@ -9040,14 +9145,29 @@ async def get_futures_history(
     # two-scale defect above, re-entering through four doors the comment above
     # said were closed. The union is composed in one place so this route cannot
     # disagree with the page about which rows are refused.
+    from app.utils.outcome_display import (
+        display_field_is_complete,
+        fresh_kalshi_no_bid_outcome_ids,
+    )
+
     _withheld_ids = await _withheld_price_outcome_ids(db, market)
+    _stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
         from app.utils.market_staleness import stale_observation_keys
 
-        _withheld_ids = _withheld_ids | stale_observation_keys(
-            (o.id, o.last_updated) for o in market.outcomes
+        _stale_outcome_ids = stale_observation_keys(
+            (o.id, o.last_updated) for o in charted_outcomes
         )
-    _field_complete = not _withheld_ids
+        _withheld_ids = _withheld_ids | _stale_outcome_ids
+    _no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
+        market, charted_outcomes, stale_outcome_ids=_stale_outcome_ids
+    )
+    _field_complete = display_field_is_complete(
+        market,
+        charted_outcomes,
+        withheld_ids=_withheld_ids,
+        stale_outcome_ids=_stale_outcome_ids,
+    )
 
     # #7546 — THE SELECTION IS MADE BELOW, AFTER THE FIELD READ, AND NOT HERE.
     # It has no business being here any more: #4992 widened the snapshot query to
@@ -9083,18 +9203,25 @@ async def get_futures_history(
     # Fetch snapshots for the initial window
     _single_outcome_target_ts: set[datetime] | None = None
     _all_field_outcome_ids = [o.id for o in (market.outcomes or ())]
+    _so_timings: dict[str, int] | None = None
+    _so_ext_timings: dict[str, int] | None = None
+    _so_pre_fetch_ms = 0
+    _so_venue_archive_ms = 0
     if (
         outcome_id is not None
         and hours > 168
         and not full_range
         and _session_is_postgres(db)
     ):
+        _so_timings = {}
+        _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
         field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
             db,
             target_outcome_id=outcome_id,
             all_outcome_ids=_all_field_outcome_ids,
             cutoff=cutoff,
             hours=hours,
+            timings=_so_timings,
         )
     else:
         snapshot_query = (
@@ -9209,6 +9336,7 @@ async def get_futures_history(
     # #7351 — same seam, same rules, as `get_probability_timeline` above: the
     # identity-bound venue history for this market's own contracts, read from
     # cache, support-filtered, and never displacing a capture. `[]` when cold.
+    _so_t_va0 = perf_counter() if _so_timings is not None else 0.0
     venue = await _load_generic_venue_history(
         market, charted_outcomes, _history_field_ids, db
     )
@@ -9269,6 +9397,8 @@ async def get_futures_history(
         since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
         full_range=full_range,
     )
+    if _so_timings is not None:
+        _so_venue_archive_ms = round((perf_counter() - _so_t_va0) * 1000)
     # The live rows an archive interval must yield to: the field's supported
     # captures in the SERVED window (re-pointed if a wider window is adopted).
     _archive_claims = _supported_field
@@ -9328,12 +9458,14 @@ async def get_futures_history(
                 and not full_range
                 and _session_is_postgres(db)
             ):
+                _so_ext_timings = {}
                 extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
                     db,
                     target_outcome_id=outcome_id,
                     all_outcome_ids=_all_field_outcome_ids,
                     cutoff=extended_cutoff,
                     hours=extended_hours,
+                    timings=_so_ext_timings,
                 )
             else:
                 ext_query = (
@@ -9498,17 +9630,39 @@ async def get_futures_history(
     raw_by_time: dict[datetime, dict[str, dict[int, float]]] = defaultdict(
         lambda: defaultdict(dict)
     )
+    raw_kalshi_no_bid_by_time: dict[datetime, dict[str, dict[int, bool]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
     # #8296 — every instant each leg wrote a row, refused or not: the endpoint
     # arm below may not stand a carried price in for a row #5898 refused.
     observed_at: dict[int, set] = defaultdict(set)
     resolved_ids = {
-        o.id for o in charted_outcomes if getattr(o, "resolution_source", None)
+        o.id
+        for o in charted_outcomes
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
     }
+    _kalshi_no_bid_exempt_ids = {
+        o.id
+        for o in (market.outcomes or ())
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
+        or getattr(o, "is_winner", None) is True
+    }
+    _market_is_open = getattr(market, "status", None) in {"open", "active"}
     for row in field_rows:
         if row.probability is not None:
             raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
                 row.probability
             )
+            if (
+                _market_is_open
+                and row.bookmaker == "kalshi"
+                and row.outcome_id not in _kalshi_no_bid_exempt_ids
+            ):
+                _row_bid = getattr(row, "yes_bid", None)
+                if _row_bid is not None:
+                    raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
+                        row.outcome_id
+                    ] = (float(_row_bid) == 0.0)
             observed_at[row.outcome_id].add(row.captured_at)
 
     # #7935: read the grades ONCE for the whole board rather than per line — 74
@@ -9559,18 +9713,45 @@ async def get_futures_history(
     incomplete_history_times = {
         r.captured_at for r in field_rows
         if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
+        and not (
+            _market_is_open
+            and r.bookmaker == "kalshi"
+            and r.outcome_id not in _kalshi_no_bid_exempt_ids
+            and getattr(r, "yes_bid", None) is not None
+            and float(r.yes_bid) == 0.0
+        )
     }
+    _so_carry_ms = 0
+    _so_devig_ms = 0
+    _so_t_carry0 = perf_counter() if _so_timings is not None else 0.0
+    _carried_quotes = carry_forward_quotes(
+        raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
+    )
+    if _so_timings is not None:
+        _so_t_devig0 = perf_counter()
+        _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
+    else:
+        _so_t_devig0 = 0.0
     devigged = devigged_consensus_by_time(
-        carry_forward_quotes(
-            raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
-        ),
+        _carried_quotes,
         mutually_exclusive=getattr(market, "mutually_exclusive", True),
         field_complete=_field_complete,
         incomplete_times=incomplete_history_times,
         graded_outcome_ids=_settled_grades,
         outcome_names={o.id: o.name for o in charted_outcomes},
         question=market.name,
+        kalshi_no_bid_by_time=carry_forward_quotes(
+            raw_kalshi_no_bid_by_time,
+            do_not_carry=_never_carried,
+            carry_until=_cleared_until,
+        ),
+        no_bid_outcome_ids=_no_bid_ids,
     )
+    if _so_timings is not None:
+        _so_t_build0 = perf_counter()
+        _so_devig_ms = round((_so_t_build0 - _so_t_devig0) * 1000)
+    else:
+        _so_t_build0 = 0.0
 
     # Counted as the series is BUILT, not off `outcome_time_groups` above, and
     # #4992 is why it moved. This number is the only input to the `sparse` flag
@@ -9895,6 +10076,52 @@ async def get_futures_history(
             live_thinned=bool(older_live and older_live.thinned),
             venue_unresolved=field_venue_unknown,
         )
+
+    if _so_timings is not None and outcome_id is not None:
+        try:
+            _so_t_end = perf_counter()
+            _so_total_ms = round((_so_t_end - _so_req_t0) * 1000)
+            if _so_total_ms >= _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS:
+                _so_build_ms = round((_so_t_end - _so_t_build0) * 1000)
+                _so_db_ms = (
+                    _so_timings.get("instants_ms", 0)
+                    + _so_timings.get("max_field_ts_ms", 0)
+                    + _so_timings.get("dense_ms", 0)
+                    + _so_timings.get("field_ms", 0)
+                )
+                if _so_ext_timings is not None:
+                    _so_db_ms += (
+                        _so_ext_timings.get("instants_ms", 0)
+                        + _so_ext_timings.get("max_field_ts_ms", 0)
+                        + _so_ext_timings.get("dense_ms", 0)
+                        + _so_ext_timings.get("field_ms", 0)
+                    )
+                _so_python_ms = max(
+                    _so_carry_ms + _so_devig_ms + _so_build_ms,
+                    _so_total_ms - _so_pre_fetch_ms - _so_db_ms - _so_venue_archive_ms,
+                )
+                logger.warning(
+                    "futures_history_single_outcome slow: %s",
+                    _format_single_outcome_history_timings(
+                        _so_timings,
+                        market_id=market.id,
+                        outcome_id=outcome_id,
+                        hours=actual_hours,
+                        n_outcomes=len(charted_outcomes),
+                        points=total_data_points,
+                        total_ms=_so_total_ms,
+                        pre_fetch_ms=_so_pre_fetch_ms,
+                        venue_archive_ms=_so_venue_archive_ms,
+                        carry_ms=_so_carry_ms,
+                        devig_ms=_so_devig_ms,
+                        build_ms=_so_build_ms,
+                        python_ms=_so_python_ms,
+                        ext_meta=_so_ext_timings,
+                    ),
+                )
+        except Exception as exc:
+            # Diagnostic logging must never break a served history response.
+            logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
 
     return response
 
@@ -10353,6 +10580,7 @@ def _format_market_detail(
         drop_incoherent_near_certain,
         drop_unbacked_legs,
         encode_one_cent_kalshi_bounds,
+        display_field_is_complete,
         mark_kalshi_ask_ceilings,
     )
 
@@ -11158,7 +11386,12 @@ def _format_market_detail(
     mark_kalshi_ask_ceilings(
         market, outcomes, source_outcomes, stale_outcome_ids=stale_outcome_ids
     )
-    field_complete = not any(o["id"] in withheld and not o.get("kalshi_no_bid") for o in outcomes)
+    field_complete = display_field_is_complete(
+        market,
+        [source_outcomes[o["id"]] for o in outcomes if o["id"] in source_outcomes],
+        withheld_ids=withheld,
+        stale_outcome_ids=stale_outcome_ids,
+    )
     # Ruling21-A: each end uses its own complete, recorded field. A raw
     # historical delta or today's divisor cannot stand in for that comparison.
     comparisons = (

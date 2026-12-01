@@ -2022,3 +2022,23 @@ def test_practice_vermont_honest_date_unknown_and_boca_juniors_and_report_date_u
     )
     assert ag["event_date_disagreements_total"] == 2
     assert ag["event_date_unknown_disagreements"] == 1
+
+
+def test_practice_senators_shown_date_rejects_date_unknown_as_miss():
+    # Senators vs. Predators (70885527) carries its scheduled Nov 30 start date directly on the card,
+    # so answering EVENT_DATE_UNKNOWN MUST stay a miss (only cards without the date accept date_unknown).
+    senators_date_unknown = evaluate_practice_submission(
+        70885527,
+        _sample_label(
+            dataset_split="practice",
+            market_id=70885527,
+            role="helper",
+            subjects_answer={"selection_kind": "candidate", "selected": ["Predators", "Senators"]},
+            event_date=EVENT_DATE_UNKNOWN,
+            geography="us",
+        ),
+    )
+    assert senators_date_unknown is not None
+    assert senators_date_unknown["all_facts_matched"] is False
+    day_field = next(f for f in senators_date_unknown["fields"] if f["field"] == "event_date")
+    assert day_field["matched"] is False

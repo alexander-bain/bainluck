@@ -152,14 +152,15 @@ final class EventPropsMatrix10236Tests: XCTestCase {
         }
         let graded = try row(try props(dict), judge2)
         XCTAssertNil(graded.current.quotedProbability)
-        XCTAssertEqual(EventPropsMatrixLayout.cellText(graded, now: Self.routeNow), "Hit")
+        XCTAssertEqual(EventPropsMatrixLayout.cellText(graded, now: Self.routeNow), "✓")
+        XCTAssertEqual(EventPropsMatrixLayout.detailResultText(graded, now: Self.routeNow), "✓ Happened")
         XCTAssertNil(EventPropsMatrixLayout.changeText(graded, now: Self.routeNow))
         XCTAssertEqual(EventPropsMatrixLayout.grid(try props(dict), statKey: "hits", now: Self.routeNow)?.unavailableCount, 0)
         // #10877: the authoritative result keeps its own speech; an
         // actual-only row with no result claims neither a result nor a reason.
         let hits = try props(dict).stats.first
         XCTAssertEqual(EventPropsMatrixLayout.accessibilityLabel(graded, stat: hits, now: Self.routeNow),
-                       "Aaron Judge, 2 or more hits, result: hit")
+                       "Aaron Judge, 2 or more hits, happened")
         let ungraded = try row(try props(try editing(judge2) {
             $0["current"] = ["state": "actual_only", "probability": NSNull(), "basis": NSNull(), "observed_at": NSNull()]
             $0["result"] = NSNull()

@@ -139,7 +139,8 @@ describe("#9483 the deck under the chart", () => {
     expect(html).toContain("Chance before kickoff to reach each line");
     // The selected line (nearest even odds: 59.5+ at the 53% mark) reads its pregame mark and the grade.
     expect(html).toContain("59.5+ · 53%");
-    expect(html).toContain("HIT");
+    expect(html).toContain("✓ Happened");
+    expect(html).not.toContain("HIT");
     // A final never prints the terminal quote as the chance.
     expect(html).not.toContain("59.5+ · 58%");
   });
@@ -211,7 +212,8 @@ describe("#9483 a line's exact details", () => {
     expect(html).toContain("Kalshi");
     expect(html).toContain("Result");
     expect(html).toContain("Graded");
-    expect(html).toContain(">HIT<");
+    expect(html).toContain("✓ </span>Happened");
+    expect(html).not.toContain(">HIT<");
     const undated = renderToStaticMarkup(<LineDetails row={{ ...PROPS[2], observed_at: null }} onDone={noop} />);
     expect(undated).toContain("Time unknown");
   });
@@ -377,7 +379,8 @@ describe("#9483 NBA ladder cards", () => {
     expect(html).toContain('data-actual="3"');
     // Opens on the line nearest what happened, with the producer's verdict.
     expect(html).toContain("Over 204.5");
-    expect(html).toContain("HIT");
+    expect(html).toContain("✓ Happened");
+    expect(html).not.toContain("HIT");
   });
 
   it("a final with the producer's pregame_reading: one dot, its chance named apart from the verdict", () => {
@@ -391,15 +394,15 @@ describe("#9483 NBA ladder cards", () => {
     expect(html).toContain("Chance before tip-off of finishing above each line");
     expect((html.match(/<circle/g) ?? []).length).toBe(1);
     expect(html).toContain("Over 206.5 · 61%");
-    expect(html).toContain("Before tip-off · MISS");
+    expect(html).toContain("Before tip-off · ✗ Did not happen");
     expect(html).toContain('data-actual="205"');
     expect(html).not.toMatch(/>Pregame chance unavailable for these lines</);
     // A line beside it with no reading (Over 204.5, won) says so itself, and keeps its verdict.
     const selected = renderToStaticMarkup(
       <NFLEventCardDeck cards={[total]} teams={TEAMS} selection={{ total: "o:240505186" }} onSelect={noop} onOpen={noop} openerRef={noop} />,
     );
-    expect(selected).toContain("Pregame chance unavailable · HIT");
-    expect(selected).not.toContain("Before tip-off · MISS");
+    expect(selected).toContain("Pregame chance unavailable · ✓ Happened");
+    expect(selected).not.toContain("Before tip-off · ✗ Did not happen");
     // Details: the reading is the pregame baseline, dated; the result stays its own row.
     const line = total.points.find((x) => x.optionKey === "o:240505185")!;
     const details = renderToStaticMarkup(<LineDetails row={line.detail} onDone={noop} />);
@@ -420,7 +423,8 @@ describe("#9483 NBA ladder cards", () => {
       <NFLEventCardDeck cards={[total]} teams={TEAMS} selection={{ total: "o:240505186" }} onSelect={noop} onOpen={noop} openerRef={noop} />,
     );
     expect(selected).toContain(">Pregame chance unavailable for these lines<");
-    expect(selected).toContain("HIT");
+    expect(selected).toContain("✓ Happened");
+    expect(selected).not.toContain("HIT");
     expect(selected).not.toMatch(LINE_UNAVAILABLE);
   });
 

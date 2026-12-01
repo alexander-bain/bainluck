@@ -97,7 +97,8 @@ describe("settled props the backend DID grade", () => {
   const html = renderSettled(graded);
 
   it("still renders the verdict", () => {
-    expect(html).toContain("HIT");
+    expect(html).toContain("Happened");
+    expect(html).not.toContain("HIT");
   });
 
   it("flips the section subtitle back to graded", () => {
@@ -119,19 +120,21 @@ describe("settled props the backend DID grade", () => {
    * first place and could not have while the collapse existed.
    */
   it("grades the graded player and leaves the ungraded ones honest", () => {
-    expect(html).toContain("HIT");
+    expect(html).toContain("Happened");
     expect(html).toContain("grading unavailable");
   });
 });
 
-describe("a graded MISS is still a MISS", () => {
-  it("renders MISS when the backend published one", () => {
+describe("a graded Did not happen is still Did not happen", () => {
+  it("renders Did not happen when the backend published one", () => {
     const rows = NEVER_GRADED_ROWS.map((r, i) =>
       i === 0
         ? { ...r, actual: 0, hit: false, is_winner: false, resolution_source: "polymarket_api" }
         : r,
     );
-    expect(renderSettled(rows)).toContain("MISS");
+    const out = renderSettled(rows);
+    expect(out).toContain("Did not happen");
+    expect(out).not.toContain("MISS");
   });
 });
 
@@ -156,17 +159,19 @@ describe("a generic resolution source is not a verdict (#1642 P1)", () => {
     is_winner: false,
   }));
 
-  it("does not render MISS for a source plus a defaulted false", () => {
+  it("does not render Did not happen for a source plus a defaulted false", () => {
     const html = renderSettled(SOURCED_UNGRADED);
     expect(html).not.toContain("MISS");
+    expect(html).not.toContain("Did not happen");
     expect(html).toContain("grading unavailable");
   });
 
-  it("does not render HIT from a source plus is_winner: true either", () => {
+  it("does not render Happened from a source plus is_winner: true either", () => {
     const html = renderSettled(
       SOURCED_UNGRADED.map((r) => ({ ...r, is_winner: true })),
     );
     expect(html).not.toContain("HIT");
+    expect(html).not.toContain("Happened");
     expect(html).toContain("grading unavailable");
   });
 
@@ -175,6 +180,7 @@ describe("a generic resolution source is not a verdict (#1642 P1)", () => {
       SOURCED_UNGRADED.map((r) => ({ ...r, resolution_source: "void" })),
     );
     expect(html).not.toContain("MISS");
+    expect(html).not.toContain("Did not happen");
   });
 
   // Both directions (gotcha #43). This is the majority of the real cohort —
@@ -187,7 +193,8 @@ describe("a generic resolution source is not a verdict (#1642 P1)", () => {
           : r,
       ),
     );
-    expect(html).toContain("HIT");
+    expect(html).toContain("Happened");
+    expect(html).not.toContain("HIT");
   });
 });
 
@@ -213,8 +220,8 @@ describe("a ladder whose rungs disagree states no group verdict (#1642 P2)", () 
   it("states both typed rungs rather than picking one", () => {
     const html = renderSettled(CONFLICT);
     expect(html).toContain('data-settled-ladder="split"');
-    expect(html).toMatch(/HIT<\/span><span[^>]*>0\.5\+/);
-    expect(html).toMatch(/MISS<\/span><span[^>]*>1\.5\+/);
+    expect(html).toMatch(/aria-label="happened"[^>]*>✓<\/span><span[^>]*>0\.5\+/);
+    expect(html).toMatch(/aria-label="did not happen"[^>]*>✗<\/span><span[^>]*>1\.5\+/);
     expect(html).not.toContain("grading unavailable");
   });
 
@@ -224,7 +231,7 @@ describe("a ladder whose rungs disagree states no group verdict (#1642 P2)", () 
 
   it("agreeing rungs are not a conflict", () => {
     const agree = CONFLICT.map((r) => ({ ...r, hit: true }));
-    expect(renderSettled(agree)).toContain("HIT");
+    expect(renderSettled(agree)).toContain("Happened");
   });
 });
 
@@ -250,6 +257,7 @@ describe("a matchup bucket never borrows another row's grade (#1642 P1b)", () =>
   it("refuses the group verdict rather than attaching one row's grade to all", () => {
     const html = renderSettled(UNIDENTIFIED);
     expect(html).not.toContain("HIT");
+    expect(html).not.toContain("Happened");
     expect(html).toContain("grading unavailable");
   });
 
@@ -268,7 +276,7 @@ describe("a matchup bucket never borrows another row's grade (#1642 P1b)", () =>
       },
     ];
     const html = renderSettled(mixed);
-    expect(html).toContain("HIT");           // the identified player grades
+    expect(html).toContain("Happened");           // the identified player grades
     expect(html).toContain("grading unavailable"); // the matchup bucket does not
   });
 });

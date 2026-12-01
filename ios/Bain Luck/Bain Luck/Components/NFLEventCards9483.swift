@@ -628,9 +628,15 @@ struct NFLMilestoneCardView9483: View {
                 } ?? "\(PlayerPropsFamily.targetLabel(rung.threshold)) · \(noChance)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(rung.chance == nil ? Color.secondary : color)
-                Text(verdict(rung))
+                let verdictDisplay = verdict(rung)
+                let spokenVerdict = verdictDisplay
+                    .replacingOccurrences(of: "✓ Happened", with: "happened")
+                    .replacingOccurrences(of: "✗ Did not happen", with: "did not happen")
+                Text(verdictDisplay)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(spokenVerdict)
             }
         }
         .multilineTextAlignment(.center)

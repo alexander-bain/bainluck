@@ -95,19 +95,19 @@ final class EventAtlasStoryCardsE3_11666Tests: XCTestCase {
         )
         XCTAssertEqual(
             EventAtlasStoryCards11666.milestoneMarkKey(for: settledCard).map(\.label),
-            ["Pregame", "Actual", "✓ HIT / ✗ MISS"]
+            ["Pregame", "Actual", "✓ Happened / ✗ Did not happen"]
         )
         XCTAssertEqual(
             EventAtlasStoryCards11666.milestoneVerdict(rungs[0], basis: .pregameMark, expanded: false),
-            "✓ HIT"
+            "✓ Happened"
         )
         XCTAssertEqual(
             EventAtlasStoryCards11666.milestoneVerdict(rungs[0], basis: .pregameMark, expanded: true),
-            "✓ HIT · details"
+            "✓ Happened · details"
         )
         XCTAssertEqual(
             EventAtlasStoryCards11666.milestoneVerdict(rungs[1], basis: .pregameMark, expanded: false),
-            "✗ MISS"
+            "✗ Did not happen"
         )
         XCTAssertEqual(
             EventAtlasStoryCards11666.milestoneNoChanceLabel(basis: .pregamePrice),
@@ -175,15 +175,15 @@ final class EventAtlasStoryCardsE3_11666Tests: XCTestCase {
         )
         XCTAssertEqual(
             EventAtlasStoryCards11666.ladderMarkKey(for: afterCard).map(\.label),
-            ["Pregame", "Recorded", "Change", "Actual", "Projected", "✓ HIT / ✗ MISS"]
+            ["Pregame", "Recorded", "Change", "Actual", "Projected", "✓ Happened / ✗ Did not happen"]
         )
         let r1 = EventAtlasStoryCards11666.ladderReadout(afterCard, p1)
         XCTAssertEqual(r1.main, "Over 218.5 · 56%")
-        XCTAssertEqual(r1.sub, "Before tip-off · ✓ HIT · now 78%")
+        XCTAssertEqual(r1.sub, "Before tip-off · ✓ Happened · now 78%")
 
         let r2 = EventAtlasStoryCards11666.ladderReadout(afterCard, p2)
         XCTAssertEqual(r2.main, "Over 228.5")
-        XCTAssertEqual(r2.sub, "Pregame chance unavailable · ✗ MISS")
+        XCTAssertEqual(r2.sub, "Pregame chance unavailable · ✗ Did not happen")
 
         let beforeCard = NBALadderCard9483(
             family: .total,
@@ -240,7 +240,7 @@ final class EventAtlasStoryCardsE3_11666Tests: XCTestCase {
         )
         XCTAssertEqual(propSheet.outcomeTitle, "CeeDee Lamb: 75+")
         XCTAssertEqual(propSheet.primaryReadingLabel, "Result")
-        XCTAssertEqual(propSheet.primaryReadingValue, "✓ HIT · Final 88")
+        XCTAssertEqual(propSheet.primaryReadingValue, "✓ Happened · Final 88")
         XCTAssertEqual(propSheet.pregameBaseline, "42%")
         XCTAssertEqual(propSheet.sourceLabel, "DraftKings")
 

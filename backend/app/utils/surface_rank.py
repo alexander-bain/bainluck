@@ -307,3 +307,30 @@ def order_my_stuff_team_buckets(
             break
         depth += 1
     return items
+
+
+from app.utils.size_score import (  # noqa: E402
+    GameSizeSignals,
+    MarketSizeSignals,
+    TeamSizeSignals,
+    how_big_is_this,
+    size_band_from_score,
+)
+
+__all__ = [
+    "DISCOVER_SURFACE_PROFILE",
+    "GameSizeSignals",
+    "MY_STUFF_SURFACE_PROFILE",
+    "MarketSizeSignals",
+    "RankingSurfaceProfile",
+    "SPORTS_SURFACE_PROFILE",
+    "SurfaceId",
+    "TeamSizeSignals",
+    "get_surface_profile",
+    "how_big_is_this",
+    "order_my_stuff_team_buckets",
+    "rank_candidates_for_surface",
+    "resolve_surface_profile",
+    "score_candidate_for_surface",
+    "size_band_from_score",
+]

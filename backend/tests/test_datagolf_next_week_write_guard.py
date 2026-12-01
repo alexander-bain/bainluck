@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -911,3 +912,172 @@ def test_live_poll_warns_once_per_tournament_on_all_skipped_and_stays_silent_whe
             r for r in caplog.records
             if r.levelno == logging.WARNING and "DataGolf live wrote 0/" in r.getMessage()
         ]
+
+
+def test_pre_tournament_defers_overnight_and_post_last_day_when_owner_key_absent(
+    monkeypatch,
+):
+    """#13426 Item 3 writer guard: overnight between rounds and Monday/Tuesday
+    after the final day, Redis owner key expires; hourly poll must still not
+    overwrite live/settled DataGolf odds with pre-tournament numbers."""
+    now = datetime.now(timezone.utc)
+    # Use a date-only midnight UTC start/end spanning [now - 2d .. now + 1d]
+    start_d = (now - timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0)
+    end_d = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    sched_live = DataGolfTournament(
+        event_id="14",
+        event_name="Masters Tournament",
+        course="Augusta National",
+        start_date=start_d.strftime("%Y-%m-%d"),
+        end_date=end_d.strftime("%Y-%m-%d"),
+        status="in_progress",
+        tour="pga",
+    )
+
+    # Case 1: Overnight pause (`leaderboard_updated_at` set post-commence, empty Redis).
+    mkts_lb, outs_lb, snaps_lb = _seed_tour_markets(
+        "pga", "14", "Masters Tournament", commence_time=start_d, resolution_date=end_d
+    )
+    win_mkt_lb = mkts_lb["datagolf:pga:14:win"]
+    win_mkt_lb.market_metadata = {
+        "leaderboard_updated_at": (now - timedelta(hours=3)).isoformat(),
+    }
+    stats_lb, sess_lb = _run_markets(
+        monkeypatch,
+        schedules={"pga": [sched_live]},
+        players={"pga": [_win_player(28237, "Rory McIlroy", 0.06)]},
+        infos={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets=mkts_lb,
+        outcomes=outs_lb,
+        snapshots=snaps_lb,
+    )
+    assert stats_lb["inplay_price_writes_deferred"] >= 1
+    assert stats_lb["snapshots_written"] == 0
+    assert outs_lb[(10, "dg_28237")].current_probability == 1.0
+    assert outs_lb[(10, "dg_28237")].last_updated == OLD
+    assert [o for o in sess_lb.added if isinstance(o, FuturesOddsSnapshot)] == []
+
+    # Case 2: Overnight pause detected via `round_history` alone.
+    mkts_rh, outs_rh, snaps_rh = _seed_tour_markets(
+        "pga", "14", "Masters Tournament", commence_time=start_d, resolution_date=end_d
+    )
+    mkts_rh["datagolf:pga:14:win"].market_metadata = {
+        "round_history": [{"round": 3, "timestamp": (now - timedelta(hours=6)).isoformat()}],
+    }
+    stats_rh, sess_rh = _run_markets(
+        monkeypatch,
+        schedules={"pga": [sched_live]},
+        players={"pga": [_win_player(28237, "Rory McIlroy", 0.06)]},
+        infos={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets=mkts_rh,
+        outcomes=outs_rh,
+        snapshots=snaps_rh,
+    )
+    assert stats_rh["inplay_price_writes_deferred"] >= 1
+    assert outs_rh[(10, "dg_28237")].current_probability == 1.0
+    assert [o for o in sess_rh.added if isinstance(o, FuturesOddsSnapshot)] == []
+
+    # Case 3 (Control): Before any live play has occurred (empty market_metadata, empty Redis),
+    # hourly poll STILL writes pre-tournament probabilities.
+    mkts_pre, outs_pre, snaps_pre = _seed_tour_markets(
+        "pga", "14", "Masters Tournament", commence_time=start_d, resolution_date=end_d
+    )
+    stats_pre, sess_pre = _run_markets(
+        monkeypatch,
+        schedules={"pga": [sched_live]},
+        players={"pga": [_win_player(28237, "Rory McIlroy", 0.06)]},
+        infos={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets=mkts_pre,
+        outcomes=outs_pre,
+        snapshots=snaps_pre,
+    )
+    assert stats_pre["inplay_price_writes_deferred"] == 0
+    assert outs_pre[(10, "dg_28237")].current_probability == 0.06
+    assert stats_pre["snapshots_written"] == 1
+
+    # Case 4: Monday inside the +77h grace window (`now - 36h` on date-only resolution_date = yesterday)
+    # Hourly pre-tournament poll refuses ALL writes (including new legs & null-out), while live beat still runs.
+    mon_start = (now - timedelta(days=5)).replace(hour=0, minute=0, second=0, microsecond=0)
+    mon_end = (now - timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0)
+    sched_mon = DataGolfTournament(
+        event_id="14",
+        event_name="Masters Tournament",
+        course="Augusta National",
+        start_date=mon_start.strftime("%Y-%m-%d"),
+        end_date=mon_end.strftime("%Y-%m-%d"),
+        status="in_progress",
+        tour="pga",
+    )
+    mkts_mon, outs_mon, snaps_mon = _seed_tour_markets(
+        "pga", "14", "Masters Tournament", commence_time=mon_start, resolution_date=mon_end
+    )
+    stats_mon, sess_mon = _run_markets(
+        monkeypatch,
+        schedules={"pga": [sched_mon]},
+        players={"pga": [_win_player(99999, "Next Week Entrant", 0.15)]},
+        infos={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets=mkts_mon,
+        outcomes=outs_mon,
+        snapshots=snaps_mon,
+    )
+    assert stats_mon.get("post_end_pre_tournament_writes_refused") == len(datagolf.MARKET_TYPES)
+    assert stats_mon["snapshots_written"] == 0
+    assert outs_mon[(10, "dg_28237")].current_probability == 1.0
+    assert [o for o in sess_mon.added if isinstance(o, FuturesOutcome)] == []
+
+    # Live poll still allowed inside +77h Monday weather finish window.
+    live_stats, live_sess = _run_live(
+        monkeypatch,
+        players_by_tour={"pga": [_win_player(28237, "Rory McIlroy", 0.85)]},
+        info_by_tour={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets={"datagolf:pga:14:win": mkts_mon["datagolf:pga:14:win"]},
+        outcomes=outs_mon,
+        snapshots=snaps_mon,
+    )
+    assert live_stats["snapshots_written"] == 1
+    assert outs_mon[(10, "dg_28237")].current_probability == 0.85
+    assert [o for o in live_sess.added if isinstance(o, FuturesOddsSnapshot)] != []
+
+
+def test_pre_tournament_allows_sunday_midday_date_only_before_24h_grace(monkeypatch):
+    """PR #14026 Mutant 5 killer: date-only final day keeps +24h UTC grace through Sunday midday."""
+    # Direct helper check works regardless of wall-clock UTC time of day
+    sun_date_only = datetime(2026, 4, 12, 0, 0, 0, tzinfo=timezone.utc)
+    mkt_stub = SimpleNamespace(resolution_date=sun_date_only)
+    assert datagolf._is_market_past_last_day(mkt_stub, datetime(2026, 4, 12, 16, 0, tzinfo=timezone.utc)) is False
+    assert datagolf._is_market_past_last_day(mkt_stub, datetime(2026, 4, 13, 0, 0, 1, tzinfo=timezone.utc)) is True
+
+    # End-to-end _poll_datagolf_markets write on date-only final day before play begins
+    now = datetime.now(timezone.utc)
+    today_date_only = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    fut_start = now + timedelta(hours=2)
+    sched_today = DataGolfTournament(
+        event_id="14",
+        event_name="Masters Tournament",
+        course="Augusta National",
+        start_date=today_date_only.strftime("%Y-%m-%d"),
+        end_date=today_date_only.strftime("%Y-%m-%d"),
+        status="scheduled",
+        tour="pga",
+    )
+    mkts, outs, snaps = _seed_tour_markets(
+        "pga",
+        "14",
+        "Masters Tournament",
+        commence_time=fut_start,
+        resolution_date=today_date_only,
+    )
+    stats, _sess = _run_markets(
+        monkeypatch,
+        schedules={"pga": [sched_today]},
+        players={"pga": [_win_player(28237, "Rory McIlroy", 0.08)]},
+        infos={"pga": {"event_name": "Masters Tournament", "event_id": "14"}},
+        markets=mkts,
+        outcomes=outs,
+        snapshots=snaps,
+    )
+    assert stats.get("post_end_pre_tournament_writes_refused", 0) == 0
+    assert stats["snapshots_written"] == 1
+    assert outs[(10, "dg_28237")].current_probability == 0.08
+
+

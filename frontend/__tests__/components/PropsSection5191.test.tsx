@@ -85,7 +85,7 @@ describe("#5191 — a rung does not restate the header standing over it", () => 
 
   test("CONTROL: every row is still on the page", () => {
     const html = render(WINDOW_RUNGS, "graded");
-    expect(html.match(/7 runs — hit/g) ?? []).toHaveLength(3);
+    expect(html.match(/7 runs — Happened/g) ?? []).toHaveLength(3);
   });
 
   test("in THE SCRIPT too — the words are redundant in every state", () => {

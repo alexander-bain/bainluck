@@ -41,6 +41,8 @@ import {
 } from "./builderNames";
 import CrateJourney from "./CrateJourney";
 import ChecksQueue from "./ChecksQueue";
+import LiveToday from "./LiveToday";
+import ServerDock from "./ServerDock";
 import FactoryMascot, { MascotMove, mascotAction } from "./FactoryMascot";
 import InjurySign from "./InjurySign";
 import { explainedCheck, hasFailedCheck, lessonForFloor, testDefinition } from "./lesson";
@@ -53,7 +55,7 @@ import { validateSnapshot } from "./data";
 import { useReplayJournal } from "./replayJournal";
 import { remainingEvents, transfersSince } from "./liveTransfers";
 import { crossesSegment, eventText, WALK_PER_STATION_MS, useEventPlayer } from "./playback";
-import { factoryTabTitle, floorReadingState, floorVerdict, releaseStallText, type FloorVerdict } from "./verdict";
+import { appBuildWaitText, factoryTabTitle, floorReadingState, floorVerdict, releaseStallText, type FloorVerdict } from "./verdict";
 import {
   stations,
   stationNames,
@@ -162,6 +164,7 @@ function notice(stop: Stop, now: string, names: FactoryNames) {
 function StackLight({
   verdict,
   releaseWarning,
+  appBuildWait,
   hold,
   names,
   now,
@@ -169,6 +172,7 @@ function StackLight({
 }: {
   verdict: FloorVerdict;
   releaseWarning?: string;
+  appBuildWait?: string;
   hold?: Stop;
   names: FactoryNames;
   now: string;
@@ -191,6 +195,7 @@ function StackLight({
         <strong data-release-stall={releaseWarning ? true : undefined}>{releaseWarning ?? verdict.text}</strong>
         {waited && <small className={styles.stopOrigin}>{waited}</small>}
         {hold && <HoldOrigin stop={hold} names={names} />}
+        {appBuildWait && <p className={styles.sectionNote} data-app-build-wait>{appBuildWait}</p>}
       </div>
       {children}
     </div>
@@ -262,7 +267,8 @@ export default function FactoryFloor(initial: {
   const pauseBays = readingState === "failed" || readingState === "last-known";
   const motion = !behind && tabVisible && reducedMotion === false;
   const verdict = floorVerdict(data, readFailed, now, activity);
-  const releaseStall = data ? releaseStallText(data, now, activity) : undefined;
+  const releaseStall = data && readingState === "current" ? releaseStallText(data, now, activity) : undefined;
+  const appBuildWait = data ? appBuildWaitText(data) : undefined;
   const tabTitle = factoryTabTitle(verdict);
   const today = pacificDay(now);
   const light = workshopLight(now);
@@ -690,7 +696,14 @@ export default function FactoryFloor(initial: {
       </header>
 
       <div className={styles.statusBand}>
-        <StackLight verdict={verdict} releaseWarning={headlineRelease} hold={holds[0]} names={names} now={now}>
+        <StackLight
+          verdict={verdict}
+          releaseWarning={headlineRelease}
+          appBuildWait={appBuildWait}
+          hold={holds[0]}
+          names={names}
+          now={now}
+        >
           {!mascotMove && (
             <FactoryMascot
               level={headlineRelease ? "amber" : verdict.level}
@@ -946,6 +959,10 @@ export default function FactoryFloor(initial: {
                               <strong>{serverHold ? "HOLD" : "Server dock"}</strong>
                             </div>
                           )}
+                          {station === "Merge line" && line === "Server" && data.signals.server_dock && (
+                            <ServerDock dock={data.signals.server_dock} names={names}
+                              now={recordTime} lastRead={behind ? lastRead : undefined} />
+                          )}
                           <div className={styles.machineTop}>
                             {workerId ? (
                               <span className={styles.bayWorkerName}>{names[workerId]}</span>
@@ -1177,6 +1194,7 @@ export default function FactoryFloor(initial: {
         <span>{lesson.count}</span>
         {checkLesson && <p className={styles.checkLesson} data-check-lesson>{testDefinition} {checkLesson}</p>}
       </aside>
+      <LiveToday shipped={shipped} names={names} />
       <div className={styles.records}>
         <div className={styles.shelfGroup}>
           <section className={styles.shelf} aria-label="Side shelves">

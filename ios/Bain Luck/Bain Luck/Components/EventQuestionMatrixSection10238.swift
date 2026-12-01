@@ -225,8 +225,8 @@ struct EventQuestionMatrixSection10238: View {
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: true, vertical: true)
-                                .contentTransition(.numericText())
-                                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: option.value)
+                                .motionContentTransition(.numericText(), reduceMotion: reduceMotion)
+                                .motionAnimation(.easeOut(duration: 0.2), value: option.value, reduceMotion: reduceMotion)
                                 .frame(minWidth: valueColumn, alignment: .trailing)
                         }
                     }
@@ -243,8 +243,8 @@ struct EventQuestionMatrixSection10238: View {
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: true, vertical: true)
-                                .contentTransition(.numericText())
-                                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: option.value)
+                                .motionContentTransition(.numericText(), reduceMotion: reduceMotion)
+                                .motionAnimation(.easeOut(duration: 0.2), value: option.value, reduceMotion: reduceMotion)
                                 .frame(minWidth: valueColumn, alignment: .trailing)
                         }
                     }
@@ -595,8 +595,8 @@ struct EventQuestionMatrixSection10238: View {
                 Text(valueText(option.value))
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.primary)
-                    .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: option.value)
+                    .motionContentTransition(.numericText(), reduceMotion: reduceMotion)
+                    .motionAnimation(.easeOut(duration: 0.2), value: option.value, reduceMotion: reduceMotion)
                 tileBar(option.value)
             }
             .padding(.horizontal, 10)

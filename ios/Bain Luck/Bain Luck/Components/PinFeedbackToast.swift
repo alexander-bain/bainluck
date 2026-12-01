@@ -3,6 +3,7 @@ import SwiftUI
 struct PinFeedbackToast: View {
     @EnvironmentObject private var pinManager: PinManager
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     /// Distance from the bottom safe area. On iPhone the floating tab bar sits
     /// inside that area, and at 22pt the toast was drawn over the tab labels
@@ -75,7 +76,7 @@ struct PinFeedbackToast: View {
                 .shadow(color: .black.opacity(0.18), radius: 14, x: 0, y: 6)
                 .padding(.horizontal, 20)
                 .padding(.bottom, Self.bottomClearance(horizontalSizeClass: horizontalSizeClass))
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .motionTransition(.move(edge: .bottom).combined(with: .opacity), reduceMotion: accessibilityReduceMotion)
                 .allowsHitTesting(feedback.managementType != nil)
                 .id(feedback.id)
                 .task(id: feedback.id) {
@@ -83,7 +84,7 @@ struct PinFeedbackToast: View {
                     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                     await MainActor.run {
                         if pinManager.feedback?.id == feedback.id {
-                            withAnimation(.easeOut(duration: 0.18)) {
+                            ReduceMotionSupport.withMotion(.easeOut(duration: 0.18), reduceMotion: accessibilityReduceMotion) {
                                 pinManager.feedback = nil
                             }
                         }
@@ -109,6 +110,6 @@ struct PinFeedbackToast: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .animation(.spring(response: 0.24, dampingFraction: 0.88), value: pinManager.feedback?.id)
+        .motionAnimation(.spring(response: 0.24, dampingFraction: 0.88), value: pinManager.feedback?.id, reduceMotion: accessibilityReduceMotion)
     }
 }

@@ -518,16 +518,16 @@ async def test_the_suppressed_window_row_comes_back_as_a_verdict(finished_client
         "period group states the same pair, away–home, whoever the row names"
     )
 
-    assert script[WINNER]["graded_label"] == "0–1 — hit"  # #5086: away–home
-    assert script[LOSER]["graded_label"] == "0–1 — miss"
-    assert script[TIE]["graded_label"] == "0–1 — miss"
+    assert script[WINNER]["graded_label"] == "0–1 — Happened"  # #5086: away–home
+    assert script[LOSER]["graded_label"] == "0–1 — Did not happen"
+    assert script[TIE]["graded_label"] == "0–1 — Did not happen"
 
     # The first-five spread, over innings 1–5, on the same page and the same read.
     # Alex saw this block flip the same five innings under the winner block, so
     # it carries the same orientation: Tampa Bay 6, Atlanta 1.
     assert SPREAD in script
     assert script[SPREAD]["graded_result"] == "hit"
-    assert script[SPREAD]["graded_label"] == "6–1 — hit"
+    assert script[SPREAD]["graded_label"] == "6–1 — Happened"
 
 
 @pytest.mark.asyncio
@@ -601,7 +601,7 @@ async def test_a_settled_inning_row_comes_back_as_a_verdict(settled_price_client
     )
     # Graded on the SIXTH inning (1–0 Atlanta), not the 2–7 final.
     assert script[WINNER]["graded_result"] == "hit"
-    assert script[WINNER]["graded_label"] == "0–1 — hit"  # #5086: away–home
+    assert script[WINNER]["graded_label"] == "0–1 — Happened"  # #5086: away–home
 
     # The 0.01 legs are the same cohort at the other end of the band.
     assert script[LOSER]["graded_result"] == "miss"
@@ -679,7 +679,7 @@ async def test_mixed_source_prices_produce_one_price_free_verdict(mixed_source_c
         "does not span both price paths"
     )
     assert rows[0]["graded_result"] == "hit"
-    assert rows[0]["graded_label"] == "0–1 — hit"  # #5086: away–home
+    assert rows[0]["graded_label"] == "0–1 — Happened"  # #5086: away–home
 
     # And neither copy came back as a price, from either venue or either path.
     assert WINNER not in _all_served_outcome_names(payload)
@@ -787,7 +787,7 @@ async def test_the_mid_band_arm_is_unchanged_by_the_carve_out(finished_client):
     payload = (await finished_client.get(f"/api/events/{EVENT_ID}/game-markets")).json()
     rows = [r for r in (payload.get("props_script") or []) if r["label"] == WINNER]
     assert len(rows) == 1, f"the mid-band winner row appears {len(rows)}× in WHAT HIT"
-    assert rows[0]["graded_label"] == "0–1 — hit"  # #5086: away–home
+    assert rows[0]["graded_label"] == "0–1 — Happened"  # #5086: away–home
 
 
 # ---------------------------------------------------------------------------

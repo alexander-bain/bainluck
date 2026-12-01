@@ -242,10 +242,12 @@ class TestWithheldKalshiSingleQueryUnion:
         # 1c/99c Kalshi legs trigger BOTH `_unsupported_price_candidates` AND
         # `_refuted_midpoint_candidates`. Previously that ran 2 separate
         # `futures_odds_snapshots` joins for `bookmaker='kalshi'`.
+        # Non-midpoint wide/lone-ask legs avoid the zero-DB empty-book midpoint
+        # pre-filter so both DB arms still exercise the merged venue query.
         b1 = self._kalshi_board(
             1,
             [
-                self._leg(11, "NoTrade", 0.50, bid=0.01, ask=0.99),
+                self._leg(11, "NoTrade", 0.80, bid=0.0, ask=0.99),
                 self._leg(12, "TradedMid", 0.45, bid=0.05, ask=0.85),
                 self._leg(13, "TradedFar", 0.45, bid=0.05, ask=0.85),
                 self._leg(14, "CleanFav", 0.60, bid=0.59, ask=0.61),
@@ -254,13 +256,13 @@ class TestWithheldKalshiSingleQueryUnion:
         b2 = self._polymarket_board(
             2,
             [
-                self._leg(21, "PolyWide", 0.50, bid=0.01, ask=0.99),
+                self._leg(21, "PolyWide", 0.45, bid=0.05, ask=0.85),
                 self._leg(22, "PolyTight", 0.50, bid=0.49, ask=0.51),
             ],
         )
 
         kalshi_snapshot_rows = [
-            (11, None),
+            (11, Decimal("0")),
             (12, None),
             (12, Decimal("0.45")),
             (13, Decimal("0.04")),
@@ -313,9 +315,11 @@ class TestWithheldKalshiSingleQueryUnion:
     def test_kalshi_only_unsupported_without_midpoint_keeps_kalshi_max_path(
         self, monkeypatch
     ):
+        # Non-midpoint lone-ask leg avoids the zero-DB empty-book midpoint
+        # pre-filter so the kalshi_max single-arm path still executes.
         b = self._kalshi_board(
             3,
-            [self._leg(31, "ThinAsk", 0.50, bid=0.0, ask=0.99)],
+            [self._leg(31, "ThinAsk", 0.80, bid=0.0, ask=0.99)],
         )
         monkeypatch.setattr(
             futures_price_screen, "_refuted_midpoint_candidates", lambda _m: []
@@ -325,7 +329,7 @@ class TestWithheldKalshiSingleQueryUnion:
 
         async def fake_kalshi_trades(_db, oids):
             calls.append(("kalshi_max", list(oids)))
-            return {31: None}
+            return {31: Decimal("0")}
 
         async def fake_venue_rows(_db, venue, oids):
             calls.append((f"venue:{venue}", list(oids)))

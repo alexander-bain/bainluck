@@ -3,6 +3,7 @@ import SwiftUI
 // MARK: - View
 
 struct FuturesListView: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @StateObject private var viewModel = FuturesListViewModel()
 
     private var categoryOptions: [FuturesCategoryOption] {
@@ -230,7 +231,7 @@ struct FuturesListView: View {
 
     private func selectCategory(_ tag: String) {
         guard viewModel.selectedCategory != tag else { return }
-        withAnimation(.easeInOut(duration: 0.18)) {
+        ReduceMotionSupport.withMotion(.easeInOut(duration: 0.18), reduceMotion: accessibilityReduceMotion) {
             viewModel.selectedCategory = tag
         }
         viewModel.onCategoryChange()

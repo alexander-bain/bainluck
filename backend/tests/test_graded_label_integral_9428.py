@@ -35,13 +35,13 @@ def test_the_grader_really_returns_a_float():
 def test_an_integral_count_from_the_grader_prints_without_a_decimal():
     total = _sum_prop_stats({"passingTouchdowns": "2"}, ["passingTouchdowns"])
     row = _build_props_script([_row(total, False)])[0]
-    assert row["graded_label"] == "2 — miss"
+    assert row["graded_label"] == "2 — Did not happen"
 
 
 def test_a_zero_prints_as_zero():
     total = _sum_prop_stats({"receivingYards": 0}, ["receivingYards"])
     row = _build_props_script([_row(total, False)])[0]
-    assert row["graded_label"] == "0 — miss"
+    assert row["graded_label"] == "0 — Did not happen"
 
 
 def test_a_composite_sum_prints_without_a_decimal():
@@ -50,22 +50,22 @@ def test_a_composite_sum_prints_without_a_decimal():
         ["rushingYards", "receivingYards"],
     )
     row = _build_props_script([_row(total, True)])[0]
-    assert row["graded_label"] == "149 — hit"
+    assert row["graded_label"] == "149 — Happened"
 
 
 def test_a_real_fraction_keeps_its_decimals():
     # Nothing in the NFL vocabulary is fractional, but innings pitched is
     # (6.1). The rule strips a `.0`, never a digit.
     row = _build_props_script([_row(6.1, True)])[0]
-    assert row["graded_label"] == "6.1 — hit"
+    assert row["graded_label"] == "6.1 — Happened"
 
 
 def test_string_actuals_are_untouched():
     # Period-window verdicts publish their own prose ("6–1", "0 runs").
     row = _build_props_script([_row("6–1", True)])[0]
-    assert row["graded_label"] == "6–1 — hit"
+    assert row["graded_label"] == "6–1 — Happened"
 
 
 def test_an_int_actual_is_unchanged():
     row = _build_props_script([_row(2, True)])[0]
-    assert row["graded_label"] == "2 — hit"
+    assert row["graded_label"] == "2 — Happened"
