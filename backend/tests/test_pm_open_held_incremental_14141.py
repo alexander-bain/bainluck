@@ -13,6 +13,8 @@ from sqlalchemy.sql.dml import Update
 
 from app.tasks import polymarket_open_contracts as open_mod
 from app.tasks import polymarket_ws as task
+from app.tasks import ws_open_contracts
+from app.utils import ws_gc
 from tests.test_pm_open_scope_held_10090 import BOTH, Held
 from tests.test_pm_open_scope_slate_10090 import (
     OPEN_LEGS,
@@ -34,17 +36,67 @@ HELD_2_LEGS = [
     (HELD_2_NO, HELD_2, "0xh2_no", False),
 ]
 
+BRIDGED_EVENT = 9001
+BRIDGED_MARKET = 19
+BRIDGED_YES = 191
+BRIDGED_NO = 192
+BRIDGED_ROW = (
+    BRIDGED_MARKET,
+    ["bY", "bN"],
+    None,
+    None,
+    BRIDGED_EVENT,
+    "Cubs vs. Dodgers",
+    "0xbridge",
+)
+BRIDGED_LEGS = [
+    (BRIDGED_YES, BRIDGED_MARKET, "0xbridge_yes", False),
+    (BRIDGED_NO, BRIDGED_MARKET, "0xbridge_no", False),
+]
+
+NEW_LIVE_EVENT = 7777
+LIVE_PROP = 20
+LIVE_PROP_YES = 201
+LIVE_PROP_NO = 202
+LIVE_PROP_ROW = (LIVE_PROP, ["lpY", "lpN"], None, None, None, None, None)
+LIVE_PROP_LEGS = [
+    (LIVE_PROP_YES, LIVE_PROP, "0xlp_yes", False),
+    (LIVE_PROP_NO, LIVE_PROP, "0xlp_no", False),
+]
+
+
+class _ScalarResult:
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return list(self._rows)
+
 
 class _HeldScopeRig(ScopeRig):
-    """ScopeRig variant with configurable legs and optional error injection for held PK reads."""
+    """ScopeRig variant with configurable legs, bridge events, and error injection."""
 
-    def __init__(self, *, slate=None, eligible=(), open_rows=OPEN_ROWS, open_legs=OPEN_LEGS):
+    def __init__(
+        self,
+        *,
+        slate=None,
+        eligible=(),
+        open_rows=OPEN_ROWS,
+        open_legs=OPEN_LEGS,
+        bridge_events=(),
+        on_held_query=None,
+    ):
         kwargs = {"eligible": eligible, "open_rows": open_rows}
         if slate is not None:
             kwargs["slate"] = slate
         super().__init__(**kwargs)
         self.open_legs = list(open_legs)
         self.held_open_error: BaseException | None = None
+        self.bridge_events = set(bridge_events)
+        self.on_held_query = on_held_query
 
     def get_task_session(self, **kwargs):
         original, rig = super().get_task_session(**kwargs), self
@@ -53,11 +105,21 @@ class _HeldScopeRig(ScopeRig):
             async def __aenter__(self):
                 session = await original.__aenter__()
                 parent_route = session.execute
+                bridge_sql = str(ws_open_contracts.open_contract_bridge_event_stmt([1]))
 
                 async def route(stmt, params=None):
                     if isinstance(stmt, Update):
                         return await parent_route(stmt, params)
                     sql = str(stmt)
+                    if sql == str(open_mod.open_contract_held_markets_stmt()):
+                        if rig.on_held_query is not None:
+                            await rig.on_held_query(stmt)
+                        return await parent_route(stmt, params)
+                    if sql == bridge_sql:
+                        asked = set(stmt.compile().params.get("id_1") or ())
+                        return _ScalarResult(
+                            [eid for eid in sorted(rig.bridge_events) if eid in asked]
+                        )
                     if sql == str(open_mod.open_contract_markets_by_ids_stmt()):
                         rig.held_open_reads += 1
                         if rig.held_open_error is not None:
@@ -241,16 +303,29 @@ async def test_held_refresh_runs_incremental_without_full_catalog_scan(monkeypat
 
 @pytest.mark.asyncio
 async def test_full_refresh_runs_after_timer_despite_held_refreshes(monkeypatch):
-    """Intervening incremental held refreshes do not defer the full timer refresh."""
+    """Continuous quick held refreshes must never push the full-refresh timer back."""
+    stream_ids = list(range(100, 125))
+    stream_rows = [
+        (mid, [f"s{mid}Y", f"s{mid}N"], None, None, None, None, None)
+        for mid in stream_ids
+    ]
+    stream_legs = [
+        row
+        for mid in stream_ids
+        for row in (
+            (mid * 10 + 1, mid, f"0xs{mid}_yes", False),
+            (mid * 10 + 2, mid, f"0xs{mid}_no", False),
+        )
+    ]
     rig = _HeldScopeRig(
         eligible=[[], []],
-        open_rows=[OPEN_ROWS[0], HELD_2_ROW],
-        open_legs=OPEN_LEGS + HELD_2_LEGS,
+        open_rows=[OPEN_ROWS[0]] + stream_rows,
+        open_legs=OPEN_LEGS + stream_legs,
     )
-    rig.held_rows = [(OPEN_MARKET, None), (HELD_2, None)]
+    rig.held_rows = [(mid, None) for mid in stream_ids]
     held = Held()
     stop = asyncio.Event()
-    monkeypatch.setattr(open_mod, "OPEN_SCOPE_PRESENCE_CHECK_S", 0.01)
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_PRESENCE_CHECK_S", 0.005)
     monkeypatch.setattr(open_mod, "OPEN_SCOPE_EARLY_REFRESH_MIN_S", 0.01)
 
     async def run():
@@ -260,20 +335,180 @@ async def test_full_refresh_runs_after_timer_despite_held_refreshes(monkeypatch)
         consumer = asyncio.ensure_future(task._run_polymarket_ws_consumer(stop=stop))
         while rig.seed_reads < 1 or rig.open_reads < 1 or held.reads == 0:
             await asyncio.sleep(0.005)
-        await asyncio.sleep(0.03)
-        held.markets.add(OPEN_MARKET)
-        while rig.held_open_reads < 1:
-            await asyncio.sleep(0.005)
-        # Wait past SUBSCRIPTION_REFRESH_SECONDS without clearing held -> full timer must still run.
-        deadline = asyncio.get_running_loop().time() + 10.0
-        while rig.open_reads < 2 and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+        # Stream held pages well below SUBSCRIPTION_REFRESH_SECONDS (0.35s).
+        # If quick refreshes reset next_full_refresh_at, rig.open_reads stays 1.
+        for mid in stream_ids:
+            if rig.open_reads >= 2:
+                break
+            before = rig.held_open_reads
+            held.markets.add(mid)
+            while rig.held_open_reads == before and rig.open_reads < 2:
+                await asyncio.sleep(0.005)
+            if rig.open_reads >= 2:
+                break
+            await asyncio.sleep(0.025)
         stop.set()
         return await consumer
 
     await asyncio.wait_for(run(), 30)
-    assert rig.held_open_reads >= 1
+    assert rig.held_open_reads >= 2
     assert rig.open_reads >= 2
+
+
+@pytest.mark.asyncio
+async def test_incremental_held_refresh_preserves_event_bridge_matching_full_refresh(
+    monkeypatch,
+):
+    """Quick held refresh retains existing open-market event links matching full refresh."""
+    from tests.test_pm_open_scope_slate_10090 import _consumer_locals
+
+    rig = _HeldScopeRig(
+        eligible=[[BRIDGED_MARKET], [BRIDGED_MARKET]],
+        open_rows=[BRIDGED_ROW, HELD_2_ROW],
+        open_legs=BRIDGED_LEGS + HELD_2_LEGS,
+        bridge_events={BRIDGED_EVENT},
+    )
+    rig.held_rows = [(HELD_2, None)]
+    held = Held()
+    stop = asyncio.Event()
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_PRESENCE_CHECK_S", 0.01)
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_EARLY_REFRESH_MIN_S", 0.01)
+
+    snapshots = []
+    real_refreeze = ws_gc.refreeze_long_lived
+
+    def capture_refreeze(arm, *, full=True):
+        if not full:
+            local = _consumer_locals()
+            if local is not None:
+                snapshots.append(
+                    (
+                        rig.open_reads,
+                        rig.held_open_reads,
+                        dict(local["event_id_by_outcome"]),
+                        local["stats"]["open_contract_bridged_outcomes"],
+                        local["stats"]["open_contract_bridged_events"],
+                    )
+                )
+        return real_refreeze(arm, full=full)
+
+    monkeypatch.setattr(ws_gc, "refreeze_long_lived", capture_refreeze)
+
+    async def run():
+        _arm(monkeypatch, rig, "slate", presence=held)
+        monkeypatch.setattr("app.tasks.pm_hot_props.hot_market_ids", set)
+        monkeypatch.setattr(task, "SUBSCRIPTION_REFRESH_SECONDS", 0.25)
+        consumer = asyncio.ensure_future(task._run_polymarket_ws_consumer(stop=stop))
+        while rig.seed_reads < 1 or rig.open_reads < 1 or held.reads == 0:
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.02)
+        held.markets.add(HELD_2)
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while rig.open_reads < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
+        while len(snapshots) < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.005)
+        stop.set()
+        return await consumer
+
+    await asyncio.wait_for(run(), 30)
+    quick = [s for s in snapshots if s[0] == 1 and s[1] >= 1]
+    full = [s for s in snapshots if s[0] >= 2]
+    assert quick, f"expected quick held handover snapshot, got {snapshots}"
+    assert full, f"expected full refresh handover snapshot, got {snapshots}"
+    _, _, quick_links, quick_bridged_outcomes, quick_bridged_events = quick[-1]
+    _, _, full_links, full_bridged_outcomes, full_bridged_events = full[0]
+    assert quick_links == full_links
+    assert quick_links[BRIDGED_YES] == BRIDGED_EVENT
+    assert quick_links[BRIDGED_NO] == BRIDGED_EVENT
+    assert quick_bridged_outcomes == full_bridged_outcomes == 2
+    assert quick_bridged_events == full_bridged_events == 1
+
+
+@pytest.mark.asyncio
+async def test_live_game_admission_forces_full_refresh_even_with_held_market(
+    monkeypatch,
+):
+    """When live game admission wakes alongside a held market, run full catalog read."""
+    from tests.test_pm_open_scope_slate_10090 import _consumer_locals
+
+    gate = asyncio.Event()
+    watch_ready = asyncio.Event()
+    held_ready = asyncio.Event()
+    watch_calls = 0
+
+    async def synchronized_watch(*args, **kwargs):
+        nonlocal watch_calls
+        watch_calls += 1
+        if watch_calls == 1:
+            watch_ready.set()
+            await gate.wait()
+            return frozenset({NEW_LIVE_EVENT})
+        await asyncio.Event().wait()
+
+    held_query_gated = False
+
+    async def on_held_query(stmt):
+        nonlocal held_query_gated
+        markets = set(stmt.compile().params.get("id_1") or ())
+        if not held_query_gated and HELD_2 in markets:
+            held_query_gated = True
+            held_ready.set()
+            await gate.wait()
+
+    rig = _HeldScopeRig(
+        eligible=[[], [LIVE_PROP]],
+        open_rows=[OPEN_ROWS[0], HELD_2_ROW, LIVE_PROP_ROW],
+        open_legs=OPEN_LEGS + HELD_2_LEGS + LIVE_PROP_LEGS,
+        on_held_query=on_held_query,
+    )
+    rig.held_rows = [(HELD_2, None)]
+    held = Held()
+    stop = asyncio.Event()
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_PRESENCE_CHECK_S", 0.01)
+    monkeypatch.setattr(open_mod, "OPEN_SCOPE_EARLY_REFRESH_MIN_S", 0.0)
+    monkeypatch.setattr(
+        "app.tasks.ws_admission.watch_for_unadmitted_live_events",
+        synchronized_watch,
+    )
+
+    installed_open_maps = []
+    real_refreeze = ws_gc.refreeze_long_lived
+
+    def capture_refreeze(arm, *, full=True):
+        if not full:
+            local = _consumer_locals()
+            if local is not None:
+                installed_open_maps.append(dict(local["open_asset_to_outcome"]))
+        return real_refreeze(arm, full=full)
+
+    monkeypatch.setattr(ws_gc, "refreeze_long_lived", capture_refreeze)
+
+    async def run():
+        _arm(monkeypatch, rig, "slate", presence=held)
+        monkeypatch.setattr("app.tasks.pm_hot_props.hot_market_ids", set)
+        monkeypatch.setattr(task, "SUBSCRIPTION_REFRESH_SECONDS", 60)
+        consumer = asyncio.ensure_future(task._run_polymarket_ws_consumer(stop=stop))
+        while rig.seed_reads < 1 or rig.open_reads < 1 or held.reads == 0:
+            await asyncio.sleep(0.005)
+        held.markets.add(HELD_2)
+        await asyncio.wait_for(watch_ready.wait(), 10)
+        await asyncio.wait_for(held_ready.wait(), 10)
+        gate.set()
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while not installed_open_maps and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.02)
+        stop.set()
+        return await consumer
+
+    stats = await asyncio.wait_for(run(), 30)
+    assert stats["admitted_event_ids"] == [NEW_LIVE_EVENT]
+    assert stats["recycle_reason"] == "held"
+    assert rig.open_reads == 2
+    assert rig.held_open_reads == 0
+    assert installed_open_maps and {"lpY", "lpN"} <= set(installed_open_maps[-1])
 
 
 @pytest.mark.asyncio

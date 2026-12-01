@@ -8416,6 +8416,10 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             # #10663: drop the previous refresh's source copies before the next
             # read builds one, so a read never overlaps two catalogs plus the maps.
             fresh_slate = fresh_open = None
+            # The last three guards are defensive: startup installs a full
+            # catalog before `watch_held_presence` wakes (`open_scope_installed`),
+            # `held_task` runs only under `slate`, and once past
+            # `cycle_full_deadline` any quick wake would immediately hit `wait_timeout=0`.
             use_incremental_held = (
                 bool(held)
                 and not admitted
