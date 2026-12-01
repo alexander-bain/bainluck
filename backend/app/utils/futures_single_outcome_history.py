@@ -7,7 +7,8 @@ endpoint handlers.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 
 from sqlalchemy import DateTime, cast, func, literal, select, text
@@ -17,7 +18,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import FuturesOddsSnapshot
 
 _SINGLE_OUTCOME_DENSE_THRESHOLD = 360
-_SINGLE_OUTCOME_TARGET_BUCKETS = 180
+_SINGLE_OUTCOME_TARGET_BUCKETS = 120
+
+
+@dataclass(slots=True)
+class _SingleOutcomeSnapshotRow:
+    """Lightweight projection carrying only the snapshot fields read by history."""
+
+    id: int
+    outcome_id: int
+    bookmaker: str
+    probability: float
+    captured_at: datetime
+    yes_bid: float | None = None
+    yes_ask: float | None = None
+    last_price: float | None = None
+
+
+def _to_float_or_none(value: object) -> float | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+def _row_from_tuple(raw: tuple) -> _SingleOutcomeSnapshotRow:
+    return _SingleOutcomeSnapshotRow(
+        id=int(raw[0]),
+        outcome_id=int(raw[1]),
+        bookmaker=str(raw[2]) if raw[2] is not None else "",
+        probability=float(raw[3]),
+        captured_at=raw[4],
+        yes_bid=_to_float_or_none(raw[5]),
+        yes_ask=_to_float_or_none(raw[6]),
+        last_price=_to_float_or_none(raw[7]),
+    )
+
 
 _TARGET_INSTANTS_SQL = text(
     """
@@ -25,7 +60,9 @@ _TARGET_INSTANTS_SQL = text(
     FROM futures_odds_snapshots
     WHERE outcome_id = :target_oid
       AND captured_at >= :cutoff
+      AND captured_at <= :upper_bound
     ORDER BY captured_at ASC
+    LIMIT :dense_limit
     """
 )
 
@@ -35,62 +72,165 @@ _MAX_FIELD_TS_SQL = text(
     FROM futures_odds_snapshots
     WHERE outcome_id = ANY(:all_oids)
       AND captured_at >= :cutoff
+      AND captured_at <= :upper_bound
     """
 )
 
-_SINGLE_OUTCOME_DENSE_TIMESTAMPS_SQL = text(
+_LATEST_FIELD_ROW_SQL = text(
     """
-    WITH field_deltas AS (
+    SELECT
+        id,
+        outcome_id,
+        bookmaker,
+        probability::float8 AS probability,
+        captured_at,
+        yes_bid::float8 AS yes_bid,
+        yes_ask::float8 AS yes_ask,
+        last_price::float8 AS last_price
+    FROM futures_odds_snapshots
+    WHERE outcome_id = ANY(:all_oids)
+      AND captured_at = :max_ts
+      AND probability IS NOT NULL
+    ORDER BY id ASC
+    LIMIT 1
+    """
+)
+
+_NON_EXCLUSIVE_TARGET_SPARSE_SQL = text(
+    """
+    SELECT
+        id,
+        outcome_id,
+        bookmaker,
+        probability::float8 AS probability,
+        captured_at,
+        yes_bid::float8 AS yes_bid,
+        yes_ask::float8 AS yes_ask,
+        last_price::float8 AS last_price
+    FROM futures_odds_snapshots
+    WHERE outcome_id = :target_oid
+      AND captured_at >= :cutoff
+      AND captured_at <= :upper_bound
+      AND probability IS NOT NULL
+    ORDER BY captured_at ASC, id ASC
+    """
+)
+
+_NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
+    """
+    WITH raw_rows AS MATERIALIZED (
         SELECT
-            COALESCE(bookmaker, '') AS book,
+            id,
+            outcome_id,
+            bookmaker,
             captured_at,
-            probability - COALESCE(
-                LAG(probability) OVER (
-                    PARTITION BY outcome_id, COALESCE(bookmaker, '')
-                    ORDER BY captured_at ASC, id ASC
-                ),
-                0.0
-            ) AS delta_p,
-            CASE
-                WHEN LAG(probability) OVER (
-                    PARTITION BY outcome_id, COALESCE(bookmaker, '')
-                    ORDER BY captured_at ASC, id ASC
-                ) IS NULL
-                THEN 1
-                ELSE 0
-            END AS is_first_seen
+            probability::float8 AS probability,
+            yes_bid::float8 AS yes_bid,
+            yes_ask::float8 AS yes_ask,
+            last_price::float8 AS last_price
+        FROM futures_odds_snapshots
+        WHERE outcome_id = :target_oid
+          AND captured_at >= :cutoff
+          AND captured_at <= :upper_bound
+          AND probability IS NOT NULL
+    ),
+    per_instant AS MATERIALIZED (
+        SELECT
+            captured_at,
+            floor(extract(epoch FROM captured_at) / :bucket_sec)::bigint AS bucket,
+            avg(probability) AS avg_p,
+            avg(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_avg_p,
+            max(probability) AS max_p,
+            min(probability) AS min_p,
+            max(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_max_p,
+            min(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_min_p
+        FROM raw_rows
+        GROUP BY captured_at
+    ),
+    kept_ts AS MATERIALIZED (
+        SELECT ts FROM (
+            SELECT unnest(ARRAY[
+                min(captured_at),
+                max(captured_at),
+                (array_agg(captured_at ORDER BY avg_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY avg_p ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_avg_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_avg_p ASC NULLS LAST, captured_at ASC))[1]
+            ]) AS ts
+            FROM per_instant
+            GROUP BY bucket
+            UNION
+            SELECT unnest(ARRAY[
+                (array_agg(captured_at ORDER BY max_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY min_p ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_max_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_min_p ASC NULLS LAST, captured_at ASC))[1]
+            ]) AS ts
+            FROM per_instant
+        ) u
+        WHERE ts IS NOT NULL
+    )
+    SELECT
+        r.id,
+        r.outcome_id,
+        r.bookmaker,
+        r.probability,
+        r.captured_at,
+        r.yes_bid,
+        r.yes_ask,
+        r.last_price,
+        TRUE AS is_target_ts
+    FROM raw_rows r
+    WHERE r.captured_at = ANY(SELECT ts FROM kept_ts)
+    ORDER BY r.captured_at ASC, r.id ASC
+    """
+)
+
+_SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
+    """
+    WITH raw_rows AS MATERIALIZED (
+        SELECT
+            id,
+            outcome_id,
+            bookmaker,
+            captured_at,
+            probability::float8 AS probability,
+            yes_bid::float8 AS yes_bid,
+            yes_ask::float8 AS yes_ask,
+            last_price::float8 AS last_price
         FROM futures_odds_snapshots
         WHERE outcome_id = ANY(:all_oids)
           AND captured_at >= :cutoff
+          AND captured_at <= :upper_bound
           AND probability IS NOT NULL
+    ),
+    lagged AS (
+        SELECT
+            COALESCE(bookmaker, '') AS book,
+            captured_at,
+            probability,
+            LAG(probability) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev_p
+        FROM raw_rows
     ),
     book_delta_by_ts AS (
         SELECT
             book,
             captured_at,
-            sum(delta_p) AS ts_delta_p,
-            sum(is_first_seen) AS ts_new_outcomes
-        FROM field_deltas
+            sum(probability - COALESCE(prev_p, 0.0)) AS ts_delta_p,
+            count(*) FILTER (WHERE prev_p IS NULL) AS ts_new_outcomes
+        FROM lagged
         GROUP BY book, captured_at
     ),
-    book_field_sum AS MATERIALIZED (
+    book_field_sum AS (
         SELECT
             book,
             captured_at,
             sum(ts_delta_p) OVER (PARTITION BY book ORDER BY captured_at ASC) AS field_sum,
             sum(ts_new_outcomes) OVER (PARTITION BY book ORDER BY captured_at ASC) AS seen_outcomes
         FROM book_delta_by_ts
-    ),
-    target_snaps AS (
-        SELECT
-            captured_at,
-            COALESCE(bookmaker, '') AS book,
-            probability,
-            yes_bid
-        FROM futures_odds_snapshots
-        WHERE outcome_id = :target_oid
-          AND captured_at >= :cutoff
-          AND probability IS NOT NULL
     ),
     target_with_field AS (
         SELECT
@@ -106,22 +246,21 @@ _SINGLE_OUTCOME_DENSE_TIMESTAMPS_SQL = text(
                 THEN t.probability / f.field_sum
                 ELSE t.probability
             END AS est_printed
-        FROM target_snaps t
+        FROM raw_rows t
         INNER JOIN book_field_sum f
-           ON f.book = t.book
+           ON f.book = COALESCE(t.bookmaker, '')
           AND f.captured_at = t.captured_at
+        WHERE t.outcome_id = :target_oid
     ),
     per_instant AS MATERIALIZED (
         SELECT
             captured_at,
             floor(extract(epoch FROM captured_at) / :bucket_sec)::bigint AS bucket,
-            avg(probability) AS avg_p,
             max(probability) AS max_p,
             min(probability) AS min_p,
             max(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_max_p,
             min(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_min_p,
             avg(ratio) AS avg_ratio,
-            avg(ratio) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_avg_ratio,
             avg(est_printed) AS avg_est_printed,
             avg(est_printed) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_avg_est_printed,
             max(field_sum) AS max_field_sum,
@@ -129,123 +268,64 @@ _SINGLE_OUTCOME_DENSE_TIMESTAMPS_SQL = text(
         FROM target_with_field
         GROUP BY captured_at
     ),
-    selected_instants AS (
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
+    kept_ts AS MATERIALIZED (
+        SELECT ts FROM (
+            SELECT unnest(ARRAY[
+                min(captured_at),
+                max(captured_at),
+                (array_agg(captured_at ORDER BY avg_est_printed DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY avg_est_printed ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_avg_est_printed DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_avg_est_printed ASC NULLS LAST, captured_at ASC))[1]
+            ]) AS ts
             FROM per_instant
-            ORDER BY bucket, captured_at ASC
-        ) b_first
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
+            GROUP BY bucket
+            UNION
+            SELECT unnest(ARRAY[
+                (array_agg(captured_at ORDER BY max_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY min_p ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_max_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_min_p ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY avg_ratio DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY avg_ratio ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY max_field_sum DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY min_field_sum ASC NULLS LAST, captured_at ASC))[1]
+            ]) AS ts
             FROM per_instant
-            ORDER BY bucket, captured_at DESC
-        ) b_last
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, avg_p DESC NULLS LAST, captured_at ASC
-        ) b_avg_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, avg_p ASC NULLS LAST, captured_at ASC
-        ) b_avg_min
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, max_p DESC NULLS LAST, captured_at ASC
-        ) b_max_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, min_p ASC NULLS LAST, captured_at ASC
-        ) b_min_min
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, sup_max_p DESC NULLS LAST, captured_at ASC
-        ) b_sup_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, sup_min_p ASC NULLS LAST, captured_at ASC
-        ) b_sup_min
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, avg_ratio DESC NULLS LAST, captured_at ASC
-        ) b_ratio_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, avg_ratio ASC NULLS LAST, captured_at ASC
-        ) b_ratio_min
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, sup_avg_ratio DESC NULLS LAST, captured_at ASC
-        ) b_sup_ratio_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, sup_avg_ratio ASC NULLS LAST, captured_at ASC
-        ) b_sup_ratio_min
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, avg_est_printed DESC NULLS LAST, captured_at ASC
-        ) b_est_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, avg_est_printed ASC NULLS LAST, captured_at ASC
-        ) b_est_min
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, sup_avg_est_printed DESC NULLS LAST, captured_at ASC
-        ) b_sup_est_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, sup_avg_est_printed ASC NULLS LAST, captured_at ASC
-        ) b_sup_est_min
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, max_field_sum DESC NULLS LAST, captured_at ASC
-        ) b_field_max
-        UNION ALL
-        SELECT captured_at FROM (
-            SELECT DISTINCT ON (bucket) captured_at
-            FROM per_instant
-            ORDER BY bucket, min_field_sum ASC NULLS LAST, captured_at ASC
-        ) b_field_min
-        UNION ALL
-        SELECT max(captured_at) AS captured_at
-        FROM book_delta_by_ts
-        WHERE EXISTS (SELECT 1 FROM per_instant)
+            UNION
+            SELECT max(captured_at) AS ts
+            FROM raw_rows
+            WHERE EXISTS (SELECT 1 FROM per_instant)
+        ) u
+        WHERE ts IS NOT NULL
+    ),
+    thresholds AS MATERIALIZED (
+        SELECT
+            array_agg(ts + interval '1 microsecond' ORDER BY ts ASC) AS arr,
+            array_agg(ts ORDER BY ts ASC) AS ts_arr,
+            max(ts) AS max_ts
+        FROM kept_ts
     )
-    SELECT DISTINCT captured_at
-    FROM selected_instants
-    WHERE captured_at IS NOT NULL
-    ORDER BY captured_at ASC
+    SELECT DISTINCT ON (r.outcome_id, width_bucket(r.captured_at, th.arr), r.bookmaker)
+        r.id,
+        r.outcome_id,
+        r.bookmaker,
+        r.probability,
+        r.captured_at,
+        r.yes_bid,
+        r.yes_ask,
+        r.last_price,
+        (r.captured_at = ANY(th.ts_arr)) AS is_target_ts
+    FROM raw_rows r
+    CROSS JOIN thresholds th
+    WHERE th.max_ts IS NOT NULL
+      AND r.captured_at <= th.max_ts
+    ORDER BY
+        r.outcome_id,
+        width_bucket(r.captured_at, th.arr),
+        r.bookmaker,
+        r.captured_at DESC,
+        r.id DESC
     """
 )
 
@@ -267,27 +347,39 @@ async def fetch_single_outcome_window_snapshots(
     all_outcome_ids: list[int],
     cutoff: datetime,
     hours: int,
+    mutually_exclusive: bool | None = True,
     timings: dict[str, int] | None = None,
-) -> tuple[list[FuturesOddsSnapshot], set[datetime]]:
-    """Fetch bounded full-field snapshot context for a single-outcome long chart (#14002).
+) -> tuple[list[_SingleOutcomeSnapshotRow], set[datetime]]:
+    """Fetch bounded snapshot context for a single-outcome long chart (#14002).
 
-    Keeps the target outcome's own sparse series verbatim (<= 360 instants) and,
-    on dense long windows (> 360 instants), retains per-bucket first, last, and
-    intra-bucket min/max instants for the contender alongside each book's latest
-    standing sibling quote per interval via PostgreSQL ``width_bucket`` +
-    ``DISTINCT ON``. When ``outcome_id`` is ``None``, callers never use this path.
+    Non-exclusive markets read only the target outcome's series (plus a single
+    latest-timestamp row when needed for carried_endpoint parity). Exclusive
+    markets preserve sparse series verbatim (<= 360 instants) and, on dense long
+    windows, run one single-pass PostgreSQL query that selects per-bucket and
+    global normalized extrema while aligning field carries via ``width_bucket``.
     """
     if not all_outcome_ids or target_outcome_id not in all_outcome_ids:
         return [], set()
 
+    upper_bound = max(datetime.now(timezone.utc), cutoff) + timedelta(days=1)
+
     t_inst = perf_counter()
-    sparse_res = await db.execute(
-        _TARGET_INSTANTS_SQL,
-        {"target_oid": target_outcome_id, "cutoff": cutoff},
-    )
-    target_instants = [row[0] for row in sparse_res.all() if row and row[0] is not None]
+    try:
+        sparse_res = await db.execute(
+            _TARGET_INSTANTS_SQL,
+            {
+                "target_oid": target_outcome_id,
+                "cutoff": cutoff,
+                "upper_bound": upper_bound,
+                "dense_limit": _SINGLE_OUTCOME_DENSE_THRESHOLD + 1,
+            },
+        )
+        target_instants = [row[0] for row in sparse_res.all() if row and row[0] is not None]
+    finally:
+        if timings is not None:
+            timings["instants_ms"] = round((perf_counter() - t_inst) * 1000)
+
     if timings is not None:
-        timings["instants_ms"] = round((perf_counter() - t_inst) * 1000)
         timings["instants_rows"] = len(target_instants)
     if not target_instants:
         if timings is not None:
@@ -298,79 +390,179 @@ async def fetch_single_outcome_window_snapshots(
             timings["field_rows"] = 0
         return [], set()
 
-    if len(target_instants) <= _SINGLE_OUTCOME_DENSE_THRESHOLD:
+    is_dense = len(target_instants) > _SINGLE_OUTCOME_DENSE_THRESHOLD
+
+    if mutually_exclusive is False:
         t_max = perf_counter()
-        max_field_res = await db.execute(
-            _MAX_FIELD_TS_SQL,
-            {"all_oids": all_outcome_ids, "cutoff": cutoff},
-        )
-        max_field_ts = max_field_res.scalar_one_or_none()
+        try:
+            max_field_res = await db.execute(
+                _MAX_FIELD_TS_SQL,
+                {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
+            )
+            max_field_ts = max_field_res.scalar_one_or_none()
+        finally:
+            if timings is not None:
+                timings["max_field_ts_ms"] = round((perf_counter() - t_max) * 1000)
+
+        t_field = perf_counter()
+        try:
+            if not is_dense:
+                res = await db.execute(
+                    _NON_EXCLUSIVE_TARGET_SPARSE_SQL,
+                    {
+                        "target_oid": target_outcome_id,
+                        "cutoff": cutoff,
+                        "upper_bound": upper_bound,
+                    },
+                )
+                field_rows = [_row_from_tuple(r) for r in res.all()]
+                target_ts = {row.captured_at for row in field_rows}
+                if timings is not None:
+                    timings["mode_dense"] = 0
+                    timings["dense_ms"] = 0
+                    timings["dense_rows"] = 0
+            else:
+                bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
+                res = await db.execute(
+                    _NON_EXCLUSIVE_TARGET_DENSE_SQL,
+                    {
+                        "target_oid": target_outcome_id,
+                        "cutoff": cutoff,
+                        "upper_bound": upper_bound,
+                        "bucket_sec": bucket_sec,
+                    },
+                )
+                raw_tuples = res.all()
+                field_rows = [_row_from_tuple(r) for r in raw_tuples]
+                target_ts = {row.captured_at for row in field_rows}
+                if timings is not None:
+                    timings["mode_dense"] = 1
+                    timings["dense_ms"] = 0
+                    timings["dense_rows"] = len(target_ts)
+
+            if max_field_ts is not None and (not target_ts or max_field_ts > max(target_ts)):
+                latest_res = await db.execute(
+                    _LATEST_FIELD_ROW_SQL,
+                    {"all_oids": all_outcome_ids, "max_ts": max_field_ts},
+                )
+                latest_raw = latest_res.first()
+                if latest_raw is not None:
+                    field_rows.append(_row_from_tuple(latest_raw))
+                target_ts.add(max_field_ts)
+        finally:
+            if timings is not None:
+                timings["field_ms"] = round((perf_counter() - t_field) * 1000)
+
+        field_rows.sort(key=lambda row: (row.captured_at, row.id))
+        if timings is not None:
+            timings["field_rows"] = len(field_rows)
+        return field_rows, target_ts
+
+    if not is_dense:
+        t_max = perf_counter()
+        try:
+            max_field_res = await db.execute(
+                _MAX_FIELD_TS_SQL,
+                {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
+            )
+            max_field_ts = max_field_res.scalar_one_or_none()
+        finally:
+            if timings is not None:
+                timings["max_field_ts_ms"] = round((perf_counter() - t_max) * 1000)
+
         target_ts_set = set(target_instants)
         if max_field_ts is not None:
             target_ts_set.add(max_field_ts)
         target_ts = sorted(target_ts_set)
         if timings is not None:
             timings["mode_dense"] = 0
-            timings["max_field_ts_ms"] = round((perf_counter() - t_max) * 1000)
             timings["dense_ms"] = 0
             timings["dense_rows"] = 0
-    else:
-        bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
-        t_dense = perf_counter()
-        ts_result = await db.execute(
-            _SINGLE_OUTCOME_DENSE_TIMESTAMPS_SQL,
+
+        thresholds = [ts + timedelta(microseconds=1) for ts in target_ts]
+        max_target_ts = target_ts[-1]
+        bucket_expr = func.width_bucket(
+            FuturesOddsSnapshot.captured_at,
+            cast(literal(thresholds), ARRAY(DateTime(timezone=True))),
+        )
+        field_stmt = (
+            select(
+                FuturesOddsSnapshot.id,
+                FuturesOddsSnapshot.outcome_id,
+                FuturesOddsSnapshot.bookmaker,
+                FuturesOddsSnapshot.probability,
+                FuturesOddsSnapshot.captured_at,
+                FuturesOddsSnapshot.yes_bid,
+                FuturesOddsSnapshot.yes_ask,
+                FuturesOddsSnapshot.last_price,
+            )
+            .distinct(
+                FuturesOddsSnapshot.outcome_id,
+                bucket_expr,
+                FuturesOddsSnapshot.bookmaker,
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                FuturesOddsSnapshot.captured_at >= cutoff,
+                FuturesOddsSnapshot.captured_at <= max_target_ts,
+                FuturesOddsSnapshot.probability.is_not(None),
+            )
+            .order_by(
+                FuturesOddsSnapshot.outcome_id,
+                bucket_expr,
+                FuturesOddsSnapshot.bookmaker,
+                FuturesOddsSnapshot.captured_at.desc(),
+                FuturesOddsSnapshot.id.desc(),
+            )
+        )
+        t_field = perf_counter()
+        try:
+            field_result = await db.execute(field_stmt)
+            raw_tuples = field_result.all()
+        finally:
+            if timings is not None:
+                timings["field_ms"] = round((perf_counter() - t_field) * 1000)
+
+        field_rows = sorted(
+            (_row_from_tuple(r) for r in raw_tuples),
+            key=lambda row: (row.captured_at, row.id),
+        )
+        if timings is not None:
+            timings["field_rows"] = len(field_rows)
+        return field_rows, set(target_ts)
+
+    bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
+    if timings is not None:
+        timings["mode_dense"] = 1
+        timings["dense_ms"] = 0
+
+    t_field = perf_counter()
+    try:
+        res = await db.execute(
+            _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL,
             {
                 "target_oid": target_outcome_id,
                 "all_oids": all_outcome_ids,
                 "cutoff": cutoff,
+                "upper_bound": upper_bound,
                 "bucket_sec": bucket_sec,
                 "n_outcomes": len(all_outcome_ids),
             },
         )
-        target_ts = sorted({row[0] for row in ts_result.all() if row and row[0] is not None})
+        raw_tuples = res.all()
+    finally:
         if timings is not None:
-            timings["mode_dense"] = 1
-            timings["dense_ms"] = round((perf_counter() - t_dense) * 1000)
-            timings["dense_rows"] = len(target_ts)
-        if not target_ts:
-            if timings is not None:
-                timings["field_ms"] = 0
-                timings["field_rows"] = 0
-            return [], set()
+            timings["field_ms"] = round((perf_counter() - t_field) * 1000)
 
-    thresholds = [ts + timedelta(microseconds=1) for ts in target_ts]
-    max_target_ts = target_ts[-1]
-    bucket_expr = func.width_bucket(
-        FuturesOddsSnapshot.captured_at,
-        cast(literal(thresholds), ARRAY(DateTime(timezone=True))),
-    )
-    field_stmt = (
-        select(FuturesOddsSnapshot)
-        .distinct(
-            FuturesOddsSnapshot.outcome_id,
-            bucket_expr,
-            FuturesOddsSnapshot.bookmaker,
-        )
-        .where(
-            FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
-            FuturesOddsSnapshot.captured_at >= cutoff,
-            FuturesOddsSnapshot.captured_at <= max_target_ts,
-        )
-        .order_by(
-            FuturesOddsSnapshot.outcome_id,
-            bucket_expr,
-            FuturesOddsSnapshot.bookmaker,
-            FuturesOddsSnapshot.captured_at.desc(),
-            FuturesOddsSnapshot.id.desc(),
-        )
-    )
-    t_field = perf_counter()
-    field_result = await db.execute(field_stmt)
-    field_rows = sorted(
-        field_result.scalars().all(),
-        key=lambda row: (row.captured_at, getattr(row, "id", 0)),
-    )
+    field_rows: list[_SingleOutcomeSnapshotRow] = []
+    target_ts_set: set[datetime] = set()
+    for r in raw_tuples:
+        row = _row_from_tuple(r)
+        field_rows.append(row)
+        if bool(r[8]):
+            target_ts_set.add(row.captured_at)
+    field_rows.sort(key=lambda row: (row.captured_at, row.id))
     if timings is not None:
-        timings["field_ms"] = round((perf_counter() - t_field) * 1000)
+        timings["dense_rows"] = len(target_ts_set)
         timings["field_rows"] = len(field_rows)
-    return field_rows, set(target_ts)
+    return field_rows, target_ts_set

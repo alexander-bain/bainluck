@@ -506,3 +506,234 @@ async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
             assert min(single_series.values()) == pytest.approx(full_min, abs=1e-9)
             # Converse continuous shift peak (0.385 / 1.245 = 0.309237) must also be retained.
             assert any(abs(p - (0.385 / 1.245)) < 1e-4 for p in single_series.values())
+
+
+async def test_non_exclusive_50_outcome_single_outcome_parity_real_pg():
+    """Non-exclusive (me=False, e.g. 58420055) skips sibling rows while keeping tail parity."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+
+        async with Session() as s:
+            market = FuturesMarket(
+                id=94001,
+                source="polymarket",
+                external_id="non-me-50-outcome",
+                name="Team to Make Championship",
+                category="football",
+                status="open",
+                mutually_exclusive=False,
+                volume=900000,
+            )
+            s.add(market)
+            await s.flush()
+
+            outcomes = []
+            for idx in range(50):
+                o = FuturesOutcome(
+                    id=94100 + idx,
+                    market_id=market.id,
+                    external_id=f"make-cfp-{idx}",
+                    name=f"Contender {idx}",
+                    current_probability=0.45 if idx == 0 else 0.12,
+                    current_yes_bid=0.45 if idx == 0 else 0.12,
+                    current_yes_ask=0.45 if idx == 0 else 0.12,
+                    last_updated=now,
+                )
+                s.add(o)
+                outcomes.append(o)
+            await s.flush()
+
+            target_id = outcomes[0].id
+            start = now - timedelta(days=170)
+            rows = []
+            for step in range(900):
+                ts = start + timedelta(hours=4 * step)
+                for o_idx, o in enumerate(outcomes):
+                    p = (0.78 if step == 420 else (0.14 if step == 421 else 0.45)) if o_idx == 0 else 0.12
+                    rows.append(
+                        {
+                            "outcome_id": o.id,
+                            "bookmaker": "polymarket",
+                            "probability": p,
+                            "yes_bid": p,
+                            "yes_ask": p,
+                            "last_price": p,
+                            "captured_at": ts,
+                            "reading_count": 1,
+                        }
+                    )
+            # Sibling prints one extra observation after target's last snapshot -> carried_endpoint parity.
+            trailing_ts = start + timedelta(hours=4 * 900)
+            rows.append(
+                {
+                    "outcome_id": outcomes[1].id,
+                    "bookmaker": "polymarket",
+                    "probability": 0.13,
+                    "yes_bid": 0.13,
+                    "yes_ask": 0.13,
+                    "last_price": 0.13,
+                    "captured_at": trailing_ts,
+                    "reading_count": 1,
+                }
+            )
+            await s.execute(
+                text(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, last_price, captured_at, reading_count)
+                    VALUES
+                        (:outcome_id, :bookmaker, :probability, :yes_bid, :yes_ask, :last_price, :captured_at, :reading_count)
+                    """
+                ),
+                rows,
+            )
+            await s.commit()
+
+        async with Session() as s:
+            full_payload = await _run_history(s, 94001, hours=4320, outcome_id=None)
+            full_series = _series_map(full_payload, target_id)
+            assert len(full_series) == 900
+            assert trailing_ts.isoformat() not in full_series
+
+            t0 = perf_counter()
+            single_payload = await _run_history(s, 94001, hours=4320, outcome_id=target_id)
+            single_ms = (perf_counter() - t0) * 1000.0
+            single_series = _series_map(single_payload, target_id)
+            print(
+                f"[14002-pg non_me 50x900] single_pts={len(single_series)} elapsed_ms={single_ms:.1f}"
+            )
+            assert 0 < len(single_series) < len(full_series)
+            assert trailing_ts.isoformat() not in single_series
+            for ts_iso, single_p in single_series.items():
+                assert single_p == pytest.approx(full_series[ts_iso], abs=1e-9)
+            assert max(single_series.values()) == pytest.approx(0.78, abs=1e-4)
+            assert min(single_series.values()) == pytest.approx(0.14, abs=1e-4)
+            assert single_ms < 1000.0
+
+
+async def test_single_outcome_dense_query_uses_outcome_captured_index_real_pg():
+    """Verify PG picks idx_fos_outcome_captured rather than scanning global captured_at."""
+    from app.utils.futures_single_outcome_history import (
+        _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL,
+        _TARGET_INSTANTS_SQL,
+    )
+
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+
+        async with Session() as s:
+            # Create the remaining production indexes on futures_odds_snapshots in this temp schema.
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_futures_odds_snapshots_captured_at "
+                    "ON futures_odds_snapshots (captured_at)"
+                )
+            )
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_futures_odds_snapshots_outcome_id "
+                    "ON futures_odds_snapshots (outcome_id)"
+                )
+            )
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_fos_outcome_bookmaker "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker)"
+                )
+            )
+
+            target_mkt = FuturesMarket(
+                id=95001, source="kalshi", external_id="idx-target", name="Target Mkt", status="open"
+            )
+            other_mkt = FuturesMarket(
+                id=95002, source="kalshi", external_id="idx-other", name="Other Mkt", status="open"
+            )
+            s.add_all([target_mkt, other_mkt])
+            await s.flush()
+
+            target_oids = [95100 + i for i in range(10)]
+            other_oids = [95200 + i for i in range(40)]
+            for oid in target_oids:
+                s.add(
+                    FuturesOutcome(
+                        id=oid, market_id=95001, external_id=f"t-{oid}", name=f"T {oid}", current_probability=0.1
+                    )
+                )
+            for oid in other_oids:
+                s.add(
+                    FuturesOutcome(
+                        id=oid, market_id=95002, external_id=f"o-{oid}", name=f"O {oid}", current_probability=0.02
+                    )
+                )
+            await s.flush()
+
+            # Insert 25k target rows + 120k background rows across 360 days so global captured_at is much wider.
+            rows = []
+            start = now - timedelta(days=360)
+            for step in range(2500):
+                ts = start + timedelta(hours=3 * step)
+                for oid in target_oids:
+                    rows.append((oid, "kalshi", 0.1, ts))
+            for step in range(3000):
+                ts = start + timedelta(hours=3 * step)
+                for oid in other_oids:
+                    rows.append((oid, "kalshi", 0.025, ts))
+
+            await s.execute(
+                text(
+                    "INSERT INTO futures_odds_snapshots "
+                    "(outcome_id, bookmaker, probability, captured_at, reading_count) "
+                    "SELECT *, 1 FROM unnest("
+                    "CAST(:oids AS int[]), "
+                    "CAST(:books AS text[]), "
+                    "CAST(:probs AS float8[]), "
+                    "CAST(:caps AS timestamptz[])"
+                    ")"
+                ),
+                {
+                    "oids": [r[0] for r in rows],
+                    "books": [r[1] for r in rows],
+                    "probs": [r[2] for r in rows],
+                    "caps": [r[3] for r in rows],
+                },
+            )
+            await s.commit()
+
+        async with Session() as s:
+            await s.execute(text("ANALYZE futures_odds_snapshots"))
+            cutoff = now - timedelta(days=180)
+            upper_bound = now + timedelta(days=1)
+
+            inst_plan_rows = (
+                await s.execute(
+                    text(f"EXPLAIN {_TARGET_INSTANTS_SQL.text}"),
+                    {
+                        "target_oid": target_oids[0],
+                        "cutoff": cutoff,
+                        "upper_bound": upper_bound,
+                        "dense_limit": 361,
+                    },
+                )
+            ).all()
+            inst_plan = "\n".join(r[0] for r in inst_plan_rows)
+            assert "idx_fos_outcome_captured" in inst_plan, inst_plan
+            assert "ix_futures_odds_snapshots_captured_at" not in inst_plan, inst_plan
+            assert "ix_futures_odds_snapshots_outcome_id" not in inst_plan, inst_plan
+
+            dense_plan_rows = (
+                await s.execute(
+                    text(f"EXPLAIN {_SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL.text}"),
+                    {
+                        "target_oid": target_oids[0],
+                        "all_oids": target_oids,
+                        "cutoff": cutoff,
+                        "upper_bound": upper_bound,
+                        "bucket_sec": (4320 * 3600) // 120,
+                        "n_outcomes": len(target_oids),
+                    },
+                )
+            ).all()
+            dense_plan = "\n".join(r[0] for r in dense_plan_rows)
+            assert "idx_fos_outcome_captured" in dense_plan, dense_plan
+            assert "ix_futures_odds_snapshots_captured_at" not in dense_plan, dense_plan
+            assert "ix_futures_odds_snapshots_outcome_id" not in dense_plan, dense_plan
