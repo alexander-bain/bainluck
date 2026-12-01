@@ -5079,6 +5079,10 @@ jobs:
         id: db_14002_futures_history_single_outcome_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh hist14002 tests/integration/test_route_futures_history_single_outcome_14002_pg.py
+      - name: "#14164 watermarked snapshot collapse parity and index walk (real Postgres)"
+        id: db_14164_retention_collapse_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh ret14164 tests/integration/test_retention_collapse_14164_pg.py
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.

@@ -3630,7 +3630,10 @@ def precompute_bookmaker_calibration(self):
 def collapse_snapshots(self, min_age_hours: int = 48, table: str = "odds", limit: int = 200):
     """Collapse consecutive identical snapshot rows for one table at a time."""
     from app.tasks.retention import _collapse_snapshots_impl
-    return run_async(_collapse_snapshots_impl(min_age_hours, table, limit))
+    return _tracked_run(
+        f"collapse_snapshots:{table}",
+        _collapse_snapshots_impl(min_age_hours, table, limit),
+    )
 
 
 # --- Matching Audits ---

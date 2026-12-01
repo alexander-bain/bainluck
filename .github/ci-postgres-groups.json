@@ -244,7 +244,8 @@
     "#13573 team futures Q1 rewrite equivalence (real Postgres)",
     "#12818 search untraded 60-row window guard (real Postgres)",
     "#13426 golf blended timeline SQL pushdown and index plans (real Postgres)",
-    "#14002 single-outcome futures history parity and extrema (real Postgres)"
+    "#14002 single-outcome futures history parity and extrema (real Postgres)",
+    "#14164 watermarked snapshot collapse parity and index walk (real Postgres)"
   ],
   "shared-suffix": [
     "#10024 'dodgers world series' reaches the World Series board, not No results (real Postgres)",

@@ -118,71 +118,15 @@ _TABLE_CONFIG = {
 
 async def _collapse_snapshots_impl(min_age_hours: int = 48, table: str = "odds", limit: int = 200):
     if table not in _TABLE_CONFIG:
-        return {"error": f"Unknown table: {table}. Use 'odds', 'winprob', or 'futures'."}
+        return {
+            "terminal": "failed",
+            "alert_reason": "unknown_table",
+            "error": f"Unknown table: {table}. Use 'odds', 'winprob', or 'futures'.",
+        }
 
     cfg = _TABLE_CONFIG[table]
     cutoff = datetime.now(timezone.utc) - timedelta(hours=min_age_hours)
-    if cfg.get("evidence_contract"):
-        # #7878: win-probability partitions are chosen by a progress-safe
-        # watermark, not the unordered DISTINCT below.
-        return await _collapse_winprob_progress(cfg, cutoff, limit)
-    total_deleted = 0
-    total_updated = 0
-    partitions_processed = 0
-
-    # Step 1: Find partition IDs with old snapshots (constant memory — just IDs).
-    # For futures, prioritize resolved markets (they'll never get new data).
-    async with get_task_session() as session:
-        if table == "futures":
-            # Resolved markets first, then open markets
-            result = await session.execute(
-                text("""
-                    SELECT outcome_id FROM (
-                        SELECT DISTINCT fos.outcome_id,
-                            MIN(CASE WHEN fm.status = 'resolved' THEN 0 ELSE 1 END) AS priority
-                        FROM futures_odds_snapshots fos
-                        JOIN futures_outcomes fo ON fo.id = fos.outcome_id
-                        JOIN futures_markets fm ON fm.id = fo.market_id
-                        WHERE fos.captured_at < :cutoff
-                        GROUP BY fos.outcome_id
-                    ) sub
-                    ORDER BY priority
-                    LIMIT :lim
-                """),
-                {"cutoff": cutoff, "lim": limit},
-            )
-        else:
-            result = await session.execute(
-                text(f"""
-                    SELECT DISTINCT {cfg['partition_col']}
-                    FROM {cfg['table']}
-                    WHERE captured_at < :cutoff
-                    LIMIT :lim
-                """),
-                {"cutoff": cutoff, "lim": limit},
-            )
-        partition_ids = [r[0] for r in result.fetchall()]
-
-    # Step 2: Process each partition entirely in SQL
-    for part_id in partition_ids:
-        async with get_task_session() as session:
-            deleted, updated = await _collapse_partition_sql(
-                session, cfg, part_id, cutoff
-            )
-            total_deleted += deleted
-            total_updated += updated
-        partitions_processed += 1
-
-    logger.info(
-        f"Snapshot collapse [{table}]: {total_deleted} rows deleted, "
-        f"{total_updated} keepers updated across {partitions_processed} partitions"
-    )
-    return {
-        "table": table,
-        "rows_deleted": total_deleted,
-        "keepers_updated": total_updated,
-        "partitions_processed": partitions_processed,
-    }
+    return await _collapse_table_progress(table, cfg, cutoff, limit)
 
 
 def _run_boundary_sql(cfg: dict) -> tuple[str, str]:
@@ -361,7 +305,7 @@ async def _collapse_partition_sql(session, cfg: dict, partition_id: int, cutoff:
 
     await _bridge_valid_until(session, cfg, partition_id, cutoff)
 
-    if rows_deleted or keepers_updated:
+    if (rows_deleted or keepers_updated) and cfg["partition_col"] == "event_id":
         from app.services.finished_event_history import invalidate_finished_event_history
 
         await invalidate_finished_event_history(session, [partition_id])
@@ -620,59 +564,107 @@ async def _collapse_winprob_partition_sql(
 
 WINPROB_WATERMARK_KEY = "retention:winprob:selector_watermark"
 WINPROB_SELECTOR_FLOOR_HOURS = 168
+ODDS_WATERMARK_KEY = "retention:odds:selector_watermark"
+ODDS_SELECTOR_FLOOR_HOURS = 24 * 180
+ODDS_SELECTOR_SLICE_HOURS = 24
+FUTURES_WATERMARK_KEY = "retention:futures:selector_watermark"
+FUTURES_SELECTOR_FLOOR_HOURS = 24 * 180
+FUTURES_SELECTOR_SLICE_HOURS = 6
+_MAX_SELECTOR_SLICES = 48
+_SELECTOR_STMT_TIMEOUT_MS = 30_000
+_PARTITION_STMT_TIMEOUT_MS = 60_000
 _MAX_CONSECUTIVE_FAILURES = 3
 
+_PROGRESS_CONFIG: dict[str, dict] = {
+    "winprob": {
+        "watermark_key": WINPROB_WATERMARK_KEY,
+        "floor_hours": WINPROB_SELECTOR_FLOOR_HOURS,
+        "slice_hours": None,
+        "id_field": "event_id",
+        "heartbeat_env": "HEARTBEAT_URL_COLLAPSE_SNAPSHOTS_WINPROB",
+    },
+    "odds": {
+        "watermark_key": ODDS_WATERMARK_KEY,
+        "floor_hours": ODDS_SELECTOR_FLOOR_HOURS,
+        "slice_hours": ODDS_SELECTOR_SLICE_HOURS,
+        "id_field": "event_id",
+        "heartbeat_env": "HEARTBEAT_URL_COLLAPSE_SNAPSHOTS_ODDS",
+    },
+    "futures": {
+        "watermark_key": FUTURES_WATERMARK_KEY,
+        "floor_hours": FUTURES_SELECTOR_FLOOR_HOURS,
+        "slice_hours": FUTURES_SELECTOR_SLICE_HOURS,
+        "id_field": "outcome_id",
+        "heartbeat_env": "HEARTBEAT_URL_COLLAPSE_SNAPSHOTS_FUTURES",
+    },
+}
 
-def _read_winprob_watermark(floor: datetime) -> tuple[datetime, int, str]:
-    """Where the walk resumes: `(last_aged, event_id, source)`.
+
+def _read_table_watermark(
+    table: str, key: str, id_field: str, floor: datetime
+) -> tuple[datetime, int, str]:
+    """Where the walk resumes: ``(last_aged, part_id, source)``.
 
     Anything unusable — no key, Redis down, a malformed value, or a watermark
-    behind the floor — resumes at the floor, and `source` says which.
+    behind the floor — resumes at the floor, and ``source`` says which.
     """
     try:
         from app.tasks.redis_state import get_redis_client
 
-        raw = get_redis_client().get(WINPROB_WATERMARK_KEY)
+        raw = get_redis_client().get(key)
     except Exception as exc:  # noqa: BLE001 — a cursor read must not fail the pass
-        logger.warning("winprob collapse: watermark read failed (%s); resuming at the floor", exc)
+        logger.warning("%s collapse: watermark read failed (%s); resuming at the floor", table, exc)
         return floor, 0, "floor:redis-error"
     if not raw:
         return floor, 0, "floor:absent"
     try:
         data = json.loads(raw)
         last_aged = datetime.fromisoformat(data["last_aged"])
-        event_id = int(data["event_id"])
+        part_id = int(data[id_field])
         if last_aged.tzinfo is None:
             raise ValueError("naive last_aged")
     except (ValueError, KeyError, TypeError) as exc:
-        logger.warning("winprob collapse: malformed watermark %r (%s); resuming at the floor", raw, exc)
+        logger.warning("%s collapse: malformed watermark %r (%s); resuming at the floor", table, raw, exc)
         return floor, 0, "floor:malformed"
     if last_aged < floor:
         logger.warning(
-            "winprob collapse: watermark %s is behind the floor %s — partitions that "
+            "%s collapse: watermark %s is behind the floor %s — partitions that "
             "aged between them are not selected",
+            table,
             last_aged.isoformat(),
             floor.isoformat(),
         )
         return floor, 0, "floor:behind"
-    return last_aged, event_id, "redis"
+    return last_aged, part_id, "redis"
 
 
-def _write_winprob_watermark(last_aged: datetime, event_id: int) -> bool:
+def _write_table_watermark(
+    table: str, key: str, id_field: str, last_aged: datetime, part_id: int
+) -> bool:
     try:
         from app.tasks.redis_state import get_redis_client
 
         get_redis_client().set(
-            WINPROB_WATERMARK_KEY,
-            json.dumps({"last_aged": last_aged.isoformat(), "event_id": int(event_id)}),
+            key,
+            json.dumps({"last_aged": last_aged.isoformat(), id_field: int(part_id)}),
         )  # ← load-bearing: a bare `        )` above this handler is the exact
         # replacement text of `typeahead_outcome_arm_mutations:M2-NO-LIMIT`, and
         # `scan_mutation_residue` Pass B reds it as residue in any changed file.
         # Same fix as `generic_market_history_fill.py` and its siblings.
     except Exception as exc:  # noqa: BLE001 — the collapse already committed
-        logger.warning("winprob collapse: watermark write failed (%s)", exc)
+        logger.warning("%s collapse: watermark write failed (%s)", table, exc)
         return False
     return True
+
+
+def _read_winprob_watermark(floor: datetime) -> tuple[datetime, int, str]:
+    """Backwards-compatible wrapper for win-probability watermark reads."""
+    return _read_table_watermark("winprob", WINPROB_WATERMARK_KEY, "event_id", floor)
+
+
+def _write_winprob_watermark(last_aged: datetime, event_id: int) -> bool:
+    """Backwards-compatible wrapper for win-probability watermark writes."""
+    return _write_table_watermark("winprob", WINPROB_WATERMARK_KEY, "event_id", last_aged, event_id)
 
 
 async def _select_winprob_partitions(
@@ -702,13 +694,142 @@ async def _select_winprob_partitions(
     return [(int(r[0]), r[1]) for r in result.fetchall()]
 
 
-async def _collapse_winprob_progress(cfg: dict, cutoff: datetime, limit: int) -> dict:
-    """One bounded, resumable win-probability collapse pass. See the section notes."""
-    floor = cutoff - timedelta(hours=WINPROB_SELECTOR_FLOOR_HOURS)
-    after_ts, after_id, source = _read_winprob_watermark(floor)
+async def _select_sliced_partitions(
+    session,
+    cfg: dict,
+    cutoff: datetime,
+    after_ts: datetime,
+    after_id: int,
+    limit: int,
+    *,
+    slice_hours: int,
+) -> tuple[list[tuple[int, datetime]], bool, datetime | None]:
+    """Select the next `limit` partitions via bounded ``captured_at`` slices (#14164).
 
-    async with get_task_session() as session:
-        selected = await _select_winprob_partitions(session, cfg, cutoff, after_ts, after_id, limit)
+    Instead of scanning and grouping all rows in ``[after_ts, cutoff)`` across a
+    210 GB table before ``LIMIT``, walk forward in bounded time windows seeded
+    from an ``ORDER BY captured_at ASC LIMIT 1`` B-tree probe. Returns
+    ``(selected, exhausted, empty_cursor_advance)``.
+    """
+    tbl = cfg["table"]
+    pcol = cfg["partition_col"]
+    probe_sql = text(
+        f"""
+        SELECT captured_at
+        FROM {tbl}
+        WHERE captured_at >= :cursor_ts
+          AND captured_at < :cutoff
+        ORDER BY captured_at ASC
+        LIMIT 1
+        """
+    )
+    slice_sql = text(
+        f"""
+        SELECT {pcol}, MAX(captured_at) AS last_aged
+        FROM {tbl}
+        WHERE captured_at >= :slice_start
+          AND captured_at < :slice_end
+        GROUP BY {pcol}
+        HAVING (MAX(captured_at), {pcol})
+               > (CAST(:after_ts AS timestamptz), CAST(:after_id AS bigint))
+        ORDER BY last_aged, {pcol}
+        LIMIT :lim
+        """
+    )
+
+    by_id: dict[int, datetime] = {}
+    cursor_ts = after_ts
+    exhausted = False
+    empty_advance: datetime | None = None
+    slice_delta = timedelta(hours=slice_hours)
+
+    for _ in range(_MAX_SELECTOR_SLICES):
+        if cursor_ts >= cutoff:
+            exhausted = True
+            break
+        probe_row = (
+            await session.execute(probe_sql, {"cursor_ts": cursor_ts, "cutoff": cutoff})
+        ).first()
+        if probe_row is None or probe_row[0] is None:
+            exhausted = True
+            break
+        first_ts = probe_row[0]
+        if first_ts.tzinfo is None:
+            first_ts = first_ts.replace(tzinfo=timezone.utc)
+        slice_start = max(cursor_ts, first_ts)
+        slice_end = min(slice_start + slice_delta, cutoff)
+
+        rows = (
+            await session.execute(
+                slice_sql,
+                {
+                    "slice_start": slice_start,
+                    "slice_end": slice_end,
+                    "after_ts": after_ts,
+                    "after_id": after_id,
+                    "lim": limit,
+                },
+            )
+        ).fetchall()
+        for r in rows:
+            pid = int(r[0])
+            ts = r[1]
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            prev_ts = by_id.get(pid)
+            if prev_ts is None or ts > prev_ts:
+                by_id[pid] = ts
+
+        if not by_id and slice_end > after_ts:
+            empty_advance = slice_end
+        cursor_ts = slice_end
+        if len(by_id) >= limit:
+            break
+        if slice_end >= cutoff:
+            exhausted = True
+            break
+
+    ordered = sorted(by_id.items(), key=lambda item: (item[1], item[0]))[:limit]
+    return ordered, exhausted, (empty_advance if not ordered else None)
+
+
+async def _collapse_table_progress(
+    table: str, cfg: dict, cutoff: datetime, limit: int
+) -> dict:
+    """One bounded, resumable collapse pass for ``table``."""
+    from app.utils.heartbeat import ping_heartbeat_async
+
+    pconf = _PROGRESS_CONFIG[table]
+    wkey = pconf["watermark_key"]
+    id_field = pconf["id_field"]
+    floor = cutoff - timedelta(hours=pconf["floor_hours"])
+    if table == "winprob":
+        after_ts, after_id, source = _read_winprob_watermark(floor)
+    else:
+        after_ts, after_id, source = _read_table_watermark(table, wkey, id_field, floor)
+
+    exhausted = False
+    empty_advance: datetime | None = None
+    slice_hours = pconf["slice_hours"]
+    if slice_hours is None:
+        async with get_task_session() as session:
+            selected = await _select_winprob_partitions(
+                session, cfg, cutoff, after_ts, after_id, limit
+            )
+            exhausted = len(selected) < limit
+    else:
+        async with get_task_session(
+            statement_timeout_ms=_SELECTOR_STMT_TIMEOUT_MS
+        ) as session:
+            selected, exhausted, empty_advance = await _select_sliced_partitions(
+                session,
+                cfg,
+                cutoff,
+                after_ts,
+                after_id,
+                limit,
+                slice_hours=slice_hours,
+            )
 
     total_deleted = 0
     total_updated = 0
@@ -717,14 +838,34 @@ async def _collapse_winprob_progress(cfg: dict, cutoff: datetime, limit: int) ->
     streak = 0
     stopped = False
     watermark = (after_ts, after_id)
+
     for part_id, last_aged in selected:
         try:
-            async with get_task_session() as session:
-                deleted, updated = await _collapse_partition_sql(session, cfg, part_id, cutoff)
+            session_kw = (
+                {}
+                if slice_hours is None
+                else {"statement_timeout_ms": _PARTITION_STMT_TIMEOUT_MS}
+            )
+            async with get_task_session(**session_kw) as session:
+                deleted, updated = await _collapse_partition_sql(
+                    session, cfg, part_id, cutoff
+                )
         except SoftTimeLimitExceeded:
+            logger.warning(
+                "collapse_snapshots_alert table=%s reason=soft_time_limit "
+                "processed=%d selected=%d rows_deleted=%d keepers_updated=%d "
+                "watermark_ts=%s watermark_id=%d",
+                table,
+                processed,
+                len(selected),
+                total_deleted,
+                total_updated,
+                watermark[0].isoformat(),
+                watermark[1],
+            )
             raise
         except Exception:  # noqa: BLE001 — one bad partition must not end the pass (gotcha #42)
-            logger.exception("winprob collapse: partition %s failed", part_id)
+            logger.exception("%s collapse: partition %s failed", table, part_id)
             failed.append(part_id)
             streak += 1
             if streak >= _MAX_CONSECUTIVE_FAILURES:
@@ -736,28 +877,80 @@ async def _collapse_winprob_progress(cfg: dict, cutoff: datetime, limit: int) ->
         total_updated += updated
         processed += 1
         watermark = (last_aged, part_id)
-        _write_winprob_watermark(last_aged, part_id)
+        if table == "winprob":
+            _write_winprob_watermark(last_aged, part_id)
+        else:
+            _write_table_watermark(table, wkey, id_field, last_aged, part_id)
 
-    caught_up = len(selected) < limit and not failed
+    if not selected and empty_advance is not None and empty_advance > watermark[0]:
+        watermark = (empty_advance, 0)
+        _write_table_watermark(table, wkey, id_field, empty_advance, 0)
+
+    caught_up = exhausted and len(selected) < limit and not failed and not stopped
+    if stopped or (len(selected) > 0 and processed == 0 and failed):
+        terminal = "failed"
+    elif failed:
+        terminal = "partial"
+    else:
+        terminal = "complete"
+
+    alert_reason: str | None = None
+    if stopped:
+        alert_reason = "stopped_on_failures"
+    elif failed:
+        alert_reason = "partial_failures"
+    elif len(selected) > 0 and processed > 0 and total_deleted == 0:
+        alert_reason = "zero_rows_collapsed"
+
+    if alert_reason is not None:
+        logger.warning(
+            "collapse_snapshots_alert table=%s reason=%s terminal=%s "
+            "rows_deleted=%d keepers_updated=%d processed=%d selected=%d failed=%d",
+            table,
+            alert_reason,
+            terminal,
+            total_deleted,
+            total_updated,
+            processed,
+            len(selected),
+            len(failed),
+        )
+
+    if terminal == "complete" and not stopped and not failed:
+        await ping_heartbeat_async(
+            pconf["heartbeat_env"],
+            fallback_env_var="HEARTBEAT_URL_COLLAPSE_SNAPSHOTS",
+        )
+
     logger.info(
-        f"Snapshot collapse [winprob]: {total_deleted} rows deleted, {total_updated} keepers "
+        f"Snapshot collapse [{table}]: {total_deleted} rows deleted, {total_updated} keepers "
         f"updated across {processed}/{len(selected)} partitions; resumed from {source}, "
         f"watermark now ({watermark[0].isoformat()}, {watermark[1]}), "
-        f"failed={len(failed)} stopped={stopped} caught_up={caught_up}"
+        f"failed={len(failed)} stopped={stopped} caught_up={caught_up} terminal={terminal}"
     )
-    return {
-        "table": "winprob",
+    summary: dict = {
+        "table": table,
+        "terminal": terminal,
+        "alert_reason": alert_reason,
         "rows_deleted": total_deleted,
         "keepers_updated": total_updated,
         "partitions_processed": processed,
         "partitions_selected": len(selected),
         "partitions_failed": len(failed),
-        "failed_event_ids": failed[:20],
+        "failed_partition_ids": failed[:20],
         "stopped_on_failures": stopped,
         "caught_up": caught_up,
         "resumed_from": source,
-        "watermark": {"last_aged": watermark[0].isoformat(), "event_id": watermark[1]},
+        "watermark": {"last_aged": watermark[0].isoformat(), id_field: watermark[1]},
     }
+    if id_field == "event_id":
+        summary["failed_event_ids"] = failed[:20]
+    return summary
+
+
+async def _collapse_winprob_progress(cfg: dict, cutoff: datetime, limit: int) -> dict:
+    """One bounded, resumable win-probability collapse pass. See the section notes."""
+    return await _collapse_table_progress("winprob", cfg, cutoff, limit)
 
 
 # ---------------------------------------------------------------------------
