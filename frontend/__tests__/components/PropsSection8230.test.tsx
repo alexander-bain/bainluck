@@ -99,12 +99,12 @@ describe("#8230 WHAT HIT: one row per two-sided question", () => {
   const html = render(SPECIMEN, "graded");
 
   it("prints the side the script favoured, with its pregame number, graded", () => {
-    expect(familyRows(html, FRY)).toEqual(["Under | 94% | 0.0 — hit"]);
-    expect(familyRows(html, TOLLE_55)).toEqual(["Under | 56% | 5.0 — hit"]);
+    expect(familyRows(html, FRY)).toEqual(["Under | 94% | ✓ 0.0 — Happened"]);
+    expect(familyRows(html, TOLLE_55)).toEqual(["Under | 56% | ✓ 5.0 — Happened"]);
   });
 
   it("with no pregame number on either side, prints the side that happened and no number", () => {
-    expect(familyRows(html, TOLLE_35)).toEqual(["Over | 5.0 — hit"]);
+    expect(familyRows(html, TOLLE_35)).toEqual(["Over | ✓ 5.0 — Happened"]);
   });
 
   it("an ungraded question says 'grading unavailable' once, not twice", () => {
@@ -125,7 +125,7 @@ describe("#8230 WHAT HIT: one row per two-sided question", () => {
       leg(TOLLE_55, "Over", 0.6, "miss", "5.0 — miss"),
     ];
     const out = render(upset, "graded");
-    expect(familyRows(out, TOLLE_55)).toEqual(["Over | 60% | 5.0 — miss"]);
+    expect(familyRows(out, TOLLE_55)).toEqual(["Over | 60% | ✗ 5.0 — Did not happen"]);
     expect(chips(out)).toEqual({ green: 0, red: 1 });
   });
 
@@ -140,7 +140,7 @@ describe("#8230 WHAT HIT: one row per two-sided question", () => {
     const script = familyRows(render(pair, "script"), TOLLE_55);
     const graded = familyRows(render(pair, "graded"), TOLLE_55);
     const underPregame = script.find((r) => r.startsWith("Under"))!.split(" | ")[1];
-    expect(graded).toEqual([`Under | ${underPregame} | 5.0 — hit`]);
+    expect(graded).toEqual([`Under | ${underPregame} | ✓ 5.0 — Happened`]);
     expect(underPregame).toBe("92%");
   });
 });

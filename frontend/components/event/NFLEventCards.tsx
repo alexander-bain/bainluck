@@ -10,7 +10,7 @@
 
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { formatProbability } from "@/lib/api";
-import { propVerdictLabel } from "@/lib/propGrade";
+import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
 import { teamTextColor } from "@/lib/teamColors";
 import AtlasDetailsSheet, { type AtlasDetailsSheetProps } from "@/components/atlas/AtlasDetailsSheet";
 import { ATLAS_STATE_COPY } from "@/components/atlas/atlasStateCopy";
@@ -377,8 +377,7 @@ function verdictText(card: MilestoneCard, rung: MilestoneRung, expanded: boolean
   const more = expanded || (atlasMode && hasDetails) ? " · details" : "";
   // The site's one settled vocabulary (UX-P106), not the phone's wording.
   if (rung.hit !== null) {
-    const prefix = atlasMode ? `${rung.hit ? "✓ " : "✗ "}` : "";
-    return `${prefix}${propVerdictLabel(rung.hit)}${more}`;
+    return `${propVerdictMark(rung.hit)} ${propVerdictLabel(rung.hit)}${more}`;
   }
   if (rung.chance === null) {
     if (!expanded && !(atlasMode && hasDetails)) return "";
@@ -661,8 +660,7 @@ function ladderReadout(card: LadderCard, p: LadderPoint, atlasMode = false): { m
   if (p.chance !== null) parts.push(card.phase === "before" ? "Pregame chance" : "Before tip-off");
   else if (card.phase === "after" && card.points.some((q) => q.chance !== null)) parts.push("Pregame chance unavailable");
   if (p.result !== null) {
-    const prefix = atlasMode ? (p.result ? "✓ " : "✗ ") : "";
-    parts.push(`${prefix}${propVerdictLabel(p.result)}`);
+    parts.push(`${propVerdictMark(p.result)} ${propVerdictLabel(p.result)}`);
   }
   if (p.now !== null) parts.push(`now ${formatProbability(p.now)}`);
   return { main, sub: parts.join(" · ") };

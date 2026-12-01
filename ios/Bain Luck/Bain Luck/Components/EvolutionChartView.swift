@@ -440,6 +440,11 @@ struct EvolutionChartView: View {
     @Environment(\.timeZone) private var timeZone
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     init(
         marketId: Int,
@@ -1777,6 +1782,23 @@ struct EvolutionChartView: View {
             // Data lines — one solid series per RUN (#11184), so the stroke
             // touches only real observations and never crosses a gap.
             ForEach(entries) { point in
+                let seriesIndex = displayedNames.firstIndex(of: point.name) ?? 0
+                let lineDash: [CGFloat] = {
+                    if point.isCombined { return [7, 4] }
+                    return DifferentiateWithoutColorSupport.seriesDash(
+                        index: seriesIndex,
+                        enabled: differentiateWithoutColor
+                    )
+                }()
+                let symbolShape: BasicChartSymbolShape = (differentiateWithoutColor && !point.isCombined)
+                    ? DifferentiateWithoutColorSupport.seriesSymbol(index: seriesIndex)
+                    : .circle
+                let markerArea: CGFloat = {
+                    if showsObservationMarks || point.standsAlone {
+                        return differentiateWithoutColor ? 26 : 14
+                    }
+                    return 0
+                }()
                 LineMark(
                     x: .value("Time", point.date),
                     y: .value("Probability", point.probability),
@@ -1788,12 +1810,12 @@ struct EvolutionChartView: View {
                 // is a second code path for the same series, and this is one
                 // property of one mark. #11184: a point alone in its run is
                 // always marked, or no segment would show it at all.
-                .symbol(.circle)
-                .symbolSize(showsObservationMarks || point.standsAlone ? 14 : 0)
+                .symbol(symbolShape)
+                .symbolSize(markerArea)
                 .lineStyle(StrokeStyle(
                     lineWidth: lineWidth(for: point.name, isCombined: point.isCombined),
-                    lineCap: .round,
-                    dash: point.isCombined ? [7, 4] : []
+                    lineCap: differentiateWithoutColor ? .butt : .round,
+                    dash: lineDash
                 ))
                 .opacity(lineOpacity(for: point.name, isCombined: point.isCombined))
             }
@@ -2389,16 +2411,30 @@ struct EvolutionLeaderboardRow: View {
 
     /// #8429 — which arrangement the participant gets; see `stacksParticipant`.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     /// `grows`: the 24pt cell is sized for `caption2` at default size; at
     /// accessibility sizes "•2" overran it into the logo, so there it is a minimum.
     @ViewBuilder
     private func positionCell(grows: Bool) -> some View {
         let cell = HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-                .opacity(isSelected ? 1 : 0.3)
+            if differentiateWithoutColor {
+                DifferentiateWithoutColorSupport.SeriesShapeMark(
+                    index: max(0, position - 1),
+                    color: color,
+                    size: 7
+                )
+                .opacity(isSelected ? 1 : 0.35)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+                    .opacity(isSelected ? 1 : 0.3)
+            }
             Text("\(position)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)

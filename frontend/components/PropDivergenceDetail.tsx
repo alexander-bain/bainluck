@@ -95,7 +95,7 @@ function Row({ row, settled }: { row: DivergenceRow; settled: boolean }) {
               // unlabelled column Alex ruled out — a screen reader hears
               // "93 pts from the mark", never a bare number in a grey column.
               `Script said ${markPct(row)}; it ${
-                row.resolution === 1 ? "hit" : "missed"
+                row.resolution === 1 ? "happened" : "did not happen"
               }${points ? ` — ${points} from the mark` : ""}.`
             : `Script said ${markPct(row)}, now ${nowPct(row)}.`}
         </p>

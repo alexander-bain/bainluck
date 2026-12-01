@@ -500,12 +500,21 @@ enum SoccerThreeLineChart211A {
         homeColor: Color,
         drawColor: Color = HeadlineStyleTable199.drawInk,
         awayColor: Color,
-        lineWidth: CGFloat = 2.4
+        lineWidth: CGFloat = 2.4,
+        differentiateWithoutColor: Bool = false
     ) -> some ChartContent {
         // Draw in lighter grey first so both named club lines cross cleanly over it.
-        roleLineMarks(role: .draw, segments: segments, color: drawColor, lineWidth: max(1.9, lineWidth - 0.35))
-        roleLineMarks(role: .away, segments: segments, color: awayColor, lineWidth: lineWidth)
-        roleLineMarks(role: .home, segments: segments, color: homeColor, lineWidth: lineWidth)
+        roleLineMarks(role: .draw, segments: segments, color: drawColor, lineWidth: max(1.9, lineWidth - 0.35), differentiateWithoutColor: differentiateWithoutColor)
+        roleLineMarks(role: .away, segments: segments, color: awayColor, lineWidth: lineWidth, differentiateWithoutColor: differentiateWithoutColor)
+        roleLineMarks(role: .home, segments: segments, color: homeColor, lineWidth: lineWidth, differentiateWithoutColor: differentiateWithoutColor)
+    }
+
+    private static func dwcRole(for role: OutcomeRole) -> DifferentiateWithoutColorSupport.TeamRole {
+        switch role {
+        case .home: return .home
+        case .draw: return .draw
+        case .away: return .away
+        }
     }
 
     @ChartContentBuilder
@@ -513,9 +522,20 @@ enum SoccerThreeLineChart211A {
         role: OutcomeRole,
         segments: [[Point]],
         color: Color,
-        lineWidth: CGFloat
+        lineWidth: CGFloat,
+        differentiateWithoutColor: Bool
     ) -> some ChartContent {
-        let stroke = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+        let dwcTeamRole = dwcRole(for: role)
+        let stroke = DifferentiateWithoutColorSupport.strokeStyle(
+            for: dwcTeamRole,
+            lineWidth: lineWidth,
+            enabled: differentiateWithoutColor,
+            lineCap: differentiateWithoutColor ? .butt : .round,
+            lineJoin: .round
+        )
+        let symbolShape = differentiateWithoutColor
+            ? DifferentiateWithoutColorSupport.symbol(for: dwcTeamRole)
+            : .circle
         ForEach(Array(segments.enumerated()), id: \.offset) { segIdx, segment in
             ForEach(segment) { pt in
                 LineMark(
@@ -534,32 +554,32 @@ enum SoccerThreeLineChart211A {
                         x: .value("Time", pt.date),
                         y: .value("Win probability", pt.probability(for: role))
                     )
-                    .symbol(.circle)
-                    .symbolSize(24)
+                    .symbol(symbolShape)
+                    .symbolSize(differentiateWithoutColor ? 32 : 24)
                     .foregroundStyle(Color.cardBackground)
 
                     PointMark(
                         x: .value("Time", pt.date),
                         y: .value("Win probability", pt.probability(for: role))
                     )
-                    .symbol(.circle.strokeBorder(lineWidth: 1.6))
-                    .symbolSize(24)
+                    .symbol(symbolShape.strokeBorder(lineWidth: 1.6))
+                    .symbolSize(differentiateWithoutColor ? 32 : 24)
                     .foregroundStyle(color)
                 } else if pt.isEndpoint {
                     PointMark(
                         x: .value("Time", pt.date),
                         y: .value("Win probability", pt.probability(for: role))
                     )
-                    .symbol(.circle)
-                    .symbolSize(58)
+                    .symbol(symbolShape)
+                    .symbolSize(differentiateWithoutColor ? 84 : 58)
                     .foregroundStyle(color.opacity(0.18))
 
                     PointMark(
                         x: .value("Time", pt.date),
                         y: .value("Win probability", pt.probability(for: role))
                     )
-                    .symbol(.circle)
-                    .symbolSize(26)
+                    .symbol(symbolShape)
+                    .symbolSize(differentiateWithoutColor ? 68 : 26)
                     .foregroundStyle(color)
                 }
             }
@@ -572,9 +592,14 @@ enum SoccerThreeLineChart211A {
 struct SoccerThreeLineHeaderView211A: View {
     @ObservedObject var selection: OddsChartSelection
     @Environment(\.timeZone) private var timeZone
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     let series: SoccerThreeLineChart211A.Series
     let homeColor: Color
     let awayColor: Color
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     var body: some View {
         // #9517 / #12628: quiet at rest; appears on scrub with non-truncating
@@ -582,9 +607,9 @@ struct SoccerThreeLineHeaderView211A: View {
         if let active = series.reading(at: selection.date), active.isScrubbed {
             let formatted = series.formattedTriple(for: active.point)
             HStack(spacing: 8) {
-                outcomePill(label: series.homeCode, pct: formatted.home, color: homeColor)
-                outcomePill(label: SoccerThreeLineChart211A.Series.drawLabel, pct: formatted.draw, color: HeadlineStyleTable199.drawInk)
-                outcomePill(label: series.awayCode, pct: formatted.away, color: awayColor)
+                outcomePill(label: series.homeCode, pct: formatted.home, color: homeColor, role: .home)
+                outcomePill(label: SoccerThreeLineChart211A.Series.drawLabel, pct: formatted.draw, color: HeadlineStyleTable199.drawInk, role: .draw)
+                outcomePill(label: series.awayCode, pct: formatted.away, color: awayColor, role: .away)
                 Spacer(minLength: 2)
                 Text(EventAtlasChartMarks11666.formatMinuteTimestamp(active.point.date, timeZone: timeZone))
                     .font(.caption2.monospacedDigit())
@@ -603,11 +628,20 @@ struct SoccerThreeLineHeaderView211A: View {
         }
     }
 
-    private func outcomePill(label: String, pct: String, color: Color) -> some View {
+    private func outcomePill(
+        label: String,
+        pct: String,
+        color: Color,
+        role: DifferentiateWithoutColorSupport.TeamRole
+    ) -> some View {
         HStack(spacing: 3) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
+            if differentiateWithoutColor {
+                DifferentiateWithoutColorSupport.RoleShapeMark(role: role, color: color, size: 7)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+            }
             Text(label)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -624,11 +658,16 @@ struct SoccerThreeLineHeaderView211A: View {
 
 struct SoccerThreeLineScrubOverlay211A: View {
     @ObservedObject var selection: OddsChartSelection
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     let series: SoccerThreeLineChart211A.Series
     let proxy: ChartProxy
     let plotFrame: CGRect
     let homeColor: Color
     let awayColor: Color
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     var body: some View {
         if selection.date != nil,
@@ -644,9 +683,9 @@ struct SoccerThreeLineScrubOverlay211A: View {
                 }
                 .stroke(Color.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-                scrubDot(yProb: active.point.draw, x: chartX, color: HeadlineStyleTable199.drawInk)
-                scrubDot(yProb: active.point.away, x: chartX, color: awayColor)
-                scrubDot(yProb: active.point.home, x: chartX, color: homeColor)
+                scrubDot(yProb: active.point.draw, x: chartX, color: HeadlineStyleTable199.drawInk, role: .draw)
+                scrubDot(yProb: active.point.away, x: chartX, color: awayColor, role: .away)
+                scrubDot(yProb: active.point.home, x: chartX, color: homeColor, role: .home)
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -654,29 +693,47 @@ struct SoccerThreeLineScrubOverlay211A: View {
     }
 
     @ViewBuilder
-    private func scrubDot(yProb: Double, x: CGFloat, color: Color) -> some View {
+    private func scrubDot(
+        yProb: Double,
+        x: CGFloat,
+        color: Color,
+        role: DifferentiateWithoutColorSupport.TeamRole
+    ) -> some View {
         if let y = proxy.position(forY: yProb), y >= 0, y <= plotFrame.height {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-                .overlay(Circle().stroke(Color.cardBackground, lineWidth: 1.5))
-                .position(x: x, y: plotFrame.minY + y)
+            Group {
+                if differentiateWithoutColor {
+                    DifferentiateWithoutColorSupport.RoleShapeMark(role: role, color: color, size: 9)
+                        .padding(2)
+                        .background(Circle().fill(Color.cardBackground))
+                } else {
+                    Circle()
+                        .fill(color)
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().stroke(Color.cardBackground, lineWidth: 1.5))
+                }
+            }
+            .position(x: x, y: plotFrame.minY + y)
         }
     }
 }
 
 struct SoccerThreeLineLegendView211A: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     let homeLabel: String
     let awayLabel: String
     let homeColor: Color
     let awayColor: Color
     let rail: Bool
 
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
+
     var body: some View {
         HStack(spacing: 14) {
-            swatchItem(label: homeLabel, color: homeColor)
-            swatchItem(label: SoccerThreeLineChart211A.Series.drawLabel, color: HeadlineStyleTable199.drawInk)
-            swatchItem(label: awayLabel, color: awayColor)
+            swatchItem(label: homeLabel, color: homeColor, role: .home)
+            swatchItem(label: SoccerThreeLineChart211A.Series.drawLabel, color: HeadlineStyleTable199.drawInk, role: .draw)
+            swatchItem(label: awayLabel, color: awayColor, role: .away)
             Spacer(minLength: 0)
         }
         .padding(.leading, rail ? 0 : chartTeamGutterWidth)
@@ -685,11 +742,35 @@ struct SoccerThreeLineLegendView211A: View {
         .accessibilityIdentifier("soccer-211a-three-line-legend")
     }
 
-    private func swatchItem(label: String, color: Color) -> some View {
+    private func swatchItem(
+        label: String,
+        color: Color,
+        role: DifferentiateWithoutColorSupport.TeamRole
+    ) -> some View {
         HStack(spacing: 5) {
-            Capsule()
-                .fill(color)
-                .frame(width: 14, height: 3)
+            if differentiateWithoutColor {
+                HStack(spacing: 3) {
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: 1.5))
+                        path.addLine(to: CGPoint(x: 14, y: 1.5))
+                    }
+                    .stroke(
+                        color,
+                        style: DifferentiateWithoutColorSupport.strokeStyle(
+                            for: role,
+                            lineWidth: 2.5,
+                            enabled: true,
+                            lineCap: .butt
+                        )
+                    )
+                    .frame(width: 14, height: 3)
+                    DifferentiateWithoutColorSupport.RoleShapeMark(role: role, color: color, size: 7)
+                }
+            } else {
+                Capsule()
+                    .fill(color)
+                    .frame(width: 14, height: 3)
+            }
             Text(label)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.primary)

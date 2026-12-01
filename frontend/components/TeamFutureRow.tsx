@@ -55,7 +55,7 @@ export function TeamFutureRow({ item }: { item: TeamFutureItem }) {
     >
       <div className="min-w-0 flex-1">
         <div className={`text-xs mb-0.5 ${settledWon ? "text-text-muted" : "text-accent-brand"}`}>
-          {settledWon ? "What hit" : tierLabel}
+          {settledWon ? "What happened" : tierLabel}
         </div>
         <div className="flex items-center gap-1.5 min-w-0">
           <div className="text-sm font-medium text-text-primary truncate">

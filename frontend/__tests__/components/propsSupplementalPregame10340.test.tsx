@@ -73,7 +73,7 @@ describe("#10340 — the pregame supplemental section is headed as what it is", 
       <PropsSection items={graded} eventStatus="completed" supplemental />
     );
     expect(header(html)).toEqual({
-      eyebrow: "What hit",
+      eyebrow: "What happened",
       title: "Props",
       blurb: "The pregame script, graded.",
     });

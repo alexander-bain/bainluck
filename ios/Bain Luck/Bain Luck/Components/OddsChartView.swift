@@ -516,14 +516,22 @@ final class OddsChartViewModel: ObservableObject {
 // MARK: - View
 
 struct OddsChartView: View {
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     @ScaledMetric(relativeTo: .caption2) private var scaledAxisFontSize: CGFloat = 12
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
     /// #12312 — the expand glyph and key chevrons scale with the reader's text size.
     @ScaledMetric(relativeTo: .caption) private var expandGlyphSize12312: CGFloat = 12
     @ScaledMetric(relativeTo: .caption2) private var chevronSize12312: CGFloat = 8
     /// #9483 R4 V2 — the full-size key's names rail is never chosen narrower
     /// than one readable source key, scaled with the key's text.
     @ScaledMetric(relativeTo: .caption2) private var railReadableWidth9483: CGFloat = OddsChartView.railReadableKeyWidth9483
-    private var axisFontSize: CGFloat { EventChartTypography.labelSize(scaled: scaledAxisFontSize) }
+    private var axisFontSize: CGFloat {
+        let base = EventChartTypography.labelSize(scaled: scaledAxisFontSize)
+        return dynamicTypeSize.isAccessibilitySize ? min(max(scaledAxisFontSize, base), 19) : base
+    }
     let eventId: Int
     var teamColors: (away: Color, home: Color)?
     var commenceTime: String?
@@ -1264,6 +1272,13 @@ struct OddsChartView: View {
                             // that edge of the window actually drawn.
                             ChartGutterLabel(run: run) {
                                 HStack(spacing: 3) {
+                                    if differentiateWithoutColor {
+                                        DifferentiateWithoutColorSupport.RoleShapeMark(
+                                            role: .home,
+                                            color: teamColors?.home ?? .blue,
+                                            size: max(6, gutterFont * 0.6)
+                                        )
+                                    }
                                     if let url = ChartGutterCrest.resolvedURL(
                                         servedURL: homeTeamLogo, teamName: homeTeamName, sportKey: sportKey) {
                                         ChartGutterCrest(url: url)
@@ -1288,6 +1303,13 @@ struct OddsChartView: View {
                                     HStack(spacing: 3) {
                                         ChartGutterDirection9483(rising: false, size: gutterFont,
                                                                  color: teamColors?.away ?? .red)
+                                        if differentiateWithoutColor {
+                                            DifferentiateWithoutColorSupport.RoleShapeMark(
+                                                role: .away,
+                                                color: teamColors?.away ?? .red,
+                                                size: max(6, gutterFont * 0.6)
+                                            )
+                                        }
                                         if let url = ChartGutterCrest.resolvedURL(
                                             servedURL: awayTeamLogo, teamName: awayTeamName, sportKey: sportKey) {
                                             ChartGutterCrest(url: url)
@@ -1463,6 +1485,13 @@ struct OddsChartView: View {
                                         // #11356 — the same poles as the inline gutter.
                                         ChartGutterLabel(run: run) {
                                             HStack(spacing: 3) {
+                                                if differentiateWithoutColor {
+                                                    DifferentiateWithoutColorSupport.RoleShapeMark(
+                                                        role: .home,
+                                                        color: teamColors?.home ?? .blue,
+                                                        size: max(6, gutterFont * 0.6)
+                                                    )
+                                                }
                                                 if let url = ChartGutterCrest.resolvedURL(
                                                     servedURL: homeTeamLogo, teamName: homeTeamName, sportKey: sportKey) {
                                                     ChartGutterCrest(url: url)
@@ -1484,6 +1513,13 @@ struct OddsChartView: View {
                                                 HStack(spacing: 3) {
                                                     ChartGutterDirection9483(rising: false, size: gutterFont,
                                                                              color: teamColors?.away ?? .red)
+                                                    if differentiateWithoutColor {
+                                                        DifferentiateWithoutColorSupport.RoleShapeMark(
+                                                            role: .away,
+                                                            color: teamColors?.away ?? .red,
+                                                            size: max(6, gutterFont * 0.6)
+                                                        )
+                                                    }
                                                     if let url = ChartGutterCrest.resolvedURL(
                                                         servedURL: awayTeamLogo, teamName: awayTeamName, sportKey: sportKey) {
                                                         ChartGutterCrest(url: url)
@@ -1648,7 +1684,7 @@ struct OddsChartView: View {
     }
 
     private var timeRangePicker: some View {
-        HStack(spacing: 0) {
+        let pill = HStack(spacing: 0) {
             ForEach(OddsTimeRange.allCases) { range in
                 Button {
                     selectedRange = range
@@ -1657,6 +1693,8 @@ struct OddsChartView: View {
                     Text(range.label)
                         .font(.caption2)
                         .fontWeight(selectedRange == range ? .semibold : .regular)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize, vertical: false)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         // #12364 / #12317 — both chips read at >= 4.5:1 across Light and Dark surfaces.
@@ -1673,6 +1711,16 @@ struct OddsChartView: View {
         // hairline beside an 11 pt label as the label's colour.
         .background(DS.trackBg)
         .clipShape(Capsule())
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    pill
+                }
+            } else {
+                pill
+            }
+        }
     }
 
     // MARK: - Data Filtering
@@ -2264,7 +2312,8 @@ struct OddsChartView: View {
                 segments: soccerThreeLine.segments,
                 homeColor: teamColors?.home ?? .blue,
                 drawColor: HeadlineStyleTable199.drawInk,
-                awayColor: teamColors?.away ?? .red
+                awayColor: teamColors?.away ?? .red,
+                differentiateWithoutColor: differentiateWithoutColor
             )
         } else if let checkpoints {
             PublicationCheckpointLayer4974(
@@ -2407,20 +2456,30 @@ struct OddsChartView: View {
         let drawnDates = dataPoints.map(\.date) + extraDomainDates
         let domain = xAxisDomain(for: dataPoints, checkpointDates: extraDomainDates)
         let drawnDateRange = Self.dataDateRange(of: drawnDates)
-        let plan = Self.xAxisPlan(
+        let effectivePlotWidth = Self.axisPlanWidth(
+            own: plotWidth.wrappedValue,
+            pageNarrowest: sharesPageAxis ? pageAxisPlotWidth : 0)
+        let basePlan = Self.xAxisPlan(
             for: domain,
-            plotWidth: Self.axisPlanWidth(
-                own: plotWidth.wrappedValue,
-                pageNarrowest: sharesPageAxis ? pageAxisPlotWidth : 0),
+            plotWidth: effectivePlotWidth,
             calendar: chartCalendar,
             labelScale: axisFontSize / 9)
-        let ticks = Self.xAxisContextTicks(
-            for: domain, plan: plan,
+        let baseRawTicks = Self.xAxisContextTicks(
+            for: domain, plan: basePlan,
             plotWidth: Self.axisPlanWidth(own: plotWidth.wrappedValue,
                 pageNarrowest: sharesPageAxis ? pageAxisPlotWidth : 0),
             labelScale: axisFontSize / 9,
             calendar: chartCalendar,
             dataRange: drawnDateRange)
+        let (plan, ticks) = Self.accessibilityResolvedXAxis(
+            domain: domain,
+            basePlan: basePlan,
+            baseTicks: baseRawTicks,
+            plotWidth: effectivePlotWidth,
+            calendar: chartCalendar,
+            dataRange: drawnDateRange,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
         // #4974 — neither runs under a checkpoint mount. The balance ink would
         // draw the blend a second time, uncut, and color a crossing of 50% that
         // nothing recorded; the live split is a live page's, and a mount is a
@@ -2495,7 +2554,13 @@ struct OddsChartView: View {
                     .preference(key: PlotWidthPreferenceKey.self, value: plotFrame.width)
                     .preference(key: PageAxisPlotWidthPreferenceKey.self,
                                 value: sharesPageAxis ? plotFrame.width : 0)
-                ChartTimeAxisLabels(ticks: ticks, plan: plan, proxy: proxy, plotFrame: plotFrame)
+                ChartTimeAxisLabels(
+                    ticks: ticks,
+                    plan: plan,
+                    proxy: proxy,
+                    plotFrame: plotFrame,
+                    fontSizeOverride: dynamicTypeSize.isAccessibilitySize ? axisFontSize : nil
+                )
                 let atlasSettledResult: EventAtlasSettledResult11666? = (soccerThreeLine == nil && ReleaseSurfaces.isEventPageAtlasEnabled())
                     ? EventAtlasChartMarks11666.settledResult(
                         dataPoints: dataPoints,
@@ -2914,14 +2979,22 @@ struct OddsChartView: View {
     private func legendKey(_ source: String, sources: [String: WinProbSourceInfo], isPrimary: Bool,
                            reading: (text: String, ink: Color)? = nil) -> some View {
         let stroke = strokeStyleForSource(source, sources: sources)
+        let color = colorForSource(source, sources: sources)
         return HStack(spacing: 4) {
             Path { path in
                 path.move(to: CGPoint(x: 0, y: 2))
                 path.addLine(to: CGPoint(x: 14, y: 2))
             }
-            .stroke(colorForSource(source, sources: sources),
+            .stroke(color,
                     style: StrokeStyle(lineWidth: min(stroke.lineWidth, 3), lineCap: .butt, dash: stroke.dash))
             .frame(width: 14, height: 4)
+            if differentiateWithoutColor {
+                DifferentiateWithoutColorSupport.SeriesShapeMark(
+                    index: DifferentiateWithoutColorSupport.sourceIndex(for: source),
+                    color: color,
+                    size: 7
+                )
+            }
             // #9483 R4 — wraps when its row is narrower than the name (inline
             // key at accessibility sizes), never cut at the edge; one line in
             // the full-size rail, which lays it out at its own width.
@@ -4328,7 +4401,8 @@ struct OddsChartView: View {
     private func strokeStyleForSource(_ source: String, sources: [String: WinProbSourceInfo]) -> StrokeStyle {
         Self.strokeStyle(source: source,
                          isModel: sources[source]?.type == "model",
-                         hasAggregate: vm.history?.aggregateLine != nil && isMultiSource(vm.history!))
+                         hasAggregate: vm.history?.aggregateLine != nil && isMultiSource(vm.history!),
+                         differentiateWithoutColor: differentiateWithoutColor)
     }
 
     /// #10090 / #11105 — every line joins its segments ROUND. The default
@@ -4339,7 +4413,12 @@ struct OddsChartView: View {
     /// BUTT cap: a round cap pushes each run half a line width past its end,
     /// closing short capture holes (#7878) and starting the line before its
     /// first observation; the live tail already rounds its own end.
-    static func strokeStyle(source: String, isModel: Bool, hasAggregate: Bool) -> StrokeStyle {
+    static func strokeStyle(
+        source: String,
+        isModel: Bool,
+        hasAggregate: Bool,
+        differentiateWithoutColor: Bool = false
+    ) -> StrokeStyle {
         if source == "aggregate" {
             // Meta-aggregate across all sources — boldest line
             return StrokeStyle(lineWidth: 3.0, lineJoin: .round)
@@ -4348,11 +4427,30 @@ struct OddsChartView: View {
             // If aggregate exists, consensus is secondary: regular weight,
             // same as other sources. Sportsbooks-only: consensus is the
             // primary line.
-            return StrokeStyle(lineWidth: hasAggregate ? 1.5 : 2.5, lineJoin: .round)
+            let dash: [CGFloat] = (differentiateWithoutColor && hasAggregate) ? [10, 3] : []
+            return StrokeStyle(lineWidth: hasAggregate ? 1.5 : 2.5, lineJoin: .round, dash: dash)
         }
         // Model sources get dashed lines, thinner
         if isModel {
             return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [5, 3])
+        }
+        if differentiateWithoutColor {
+            switch source.lowercased() {
+            case "kalshi":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [6, 3])
+            case "polymarket":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [2, 2])
+            case "espn":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [8, 3, 2, 3])
+            case "mlb":
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [4, 2])
+            default:
+                let dash = DifferentiateWithoutColorSupport.seriesDash(
+                    index: DifferentiateWithoutColorSupport.sourceIndex(for: source),
+                    enabled: true
+                )
+                return StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: dash)
+            }
         }
         // Market sources (Kalshi, Polymarket) — thin solid
         return StrokeStyle(lineWidth: 1.5, lineJoin: .round)
@@ -4780,6 +4878,59 @@ struct OddsChartView: View {
         }
         result.append(effectiveClose)
         return result
+    }
+
+    /// #12312 Ruling 494: B — at accessibility text sizes, keep hourly/sub-hourly
+    /// clock ticks at every-other-hour spacing (~2 hours) rather than collapsing a
+    /// half-day chart down to four hours, while still thinning crowded 1h/minute ticks.
+    static func accessibilityResolvedXAxis(
+        domain: ClosedRange<Date>,
+        basePlan: XAxisPlan,
+        baseTicks: [Date],
+        plotWidth: CGFloat,
+        calendar: Calendar,
+        dataRange: ClosedRange<Date>?,
+        isAccessibilitySize: Bool
+    ) -> (plan: XAxisPlan, ticks: [Date]) {
+        guard isAccessibilitySize else { return (basePlan, baseTicks) }
+        if basePlan.component == .hour,
+           basePlan.count >= 3,
+           basePlan.labelStyle == .hourOfDay {
+            let twoHourPlan = XAxisPlan(
+                component: .hour,
+                count: 2,
+                labelStyle: .hourOfDay,
+                timeZone: calendar.timeZone
+            )
+            let candidateTicks = xAxisTicks(for: domain, plan: twoHourPlan, calendar: calendar)
+            let bounded = dataRange.map { r in
+                candidateTicks.filter { $0 >= r.lowerBound && $0 <= r.upperBound }
+            } ?? candidateTicks
+            let resolvedWidth = plotWidth > 0 ? plotWidth : 280
+            if bounded.count >= 3 && resolvedWidth / CGFloat(max(bounded.count - 1, 1)) >= 76 {
+                return (twoHourPlan, bounded)
+            }
+        }
+        return (basePlan, accessibilityThinnedTicks(baseTicks, plan: basePlan, isAccessibilitySize: true))
+    }
+
+    static func accessibilityThinnedTicks(
+        _ ticks: [Date],
+        plan: XAxisPlan,
+        isAccessibilitySize: Bool
+    ) -> [Date] {
+        guard isAccessibilitySize, ticks.count >= 4 else { return ticks }
+        let shouldThin: Bool
+        switch plan.component {
+        case .hour:
+            shouldThin = plan.count == 1
+        case .minute:
+            shouldThin = true
+        default:
+            shouldThin = false
+        }
+        guard shouldThin else { return ticks }
+        return stride(from: 0, to: ticks.count, by: 2).map { ticks[$0] }
     }
 
     /// Where each time label's CENTRE sits, in plot points, given where its tick

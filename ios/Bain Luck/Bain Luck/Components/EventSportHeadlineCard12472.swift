@@ -81,7 +81,8 @@ struct EventSportHeadlineCard12472: View {
     }
 
     private var effectiveHeaderSize: CGFloat {
-        min(headerScaledSize, 15) * cellLayout.fontScale
+        let base = dynamicTypeSize.isAccessibilitySize ? headerScaledSize : min(headerScaledSize, 15)
+        return base * cellLayout.fontScale
     }
 
     private func resolvedColumnWidth(for column: EventSportHeadlines12472.ColumnSpec, at index: Int) -> CGFloat {
@@ -133,7 +134,9 @@ struct EventSportHeadlineCard12472: View {
     }
 
     private var sharedTeamNameFontSize: CGFloat {
-        let cappedBase = min(baseNameSize, stacksRowsVertically ? 30 : 20)
+        let cappedBase = dynamicTypeSize.isAccessibilitySize
+            ? baseNameSize
+            : min(baseNameSize, stacksRowsVertically ? 30 : 20)
         let availableWidth: CGFloat = stacksRowsVertically
             ? max(measuredInnerWidth - crestSize - 8, 100)
             : max(measuredInnerWidth - crestSize - 16 - totalColumnsWidth, 64)
@@ -474,7 +477,7 @@ struct EventSportHeadlineCard12472: View {
                 let colWidth = resolvedColumnWidth(for: col, at: idx)
                 if colWidth > 0 {
                     Text(col.header)
-                        .font(HeadlineStyleTable199.headers(.page, scaledSize: effectiveHeaderSize))
+                        .font(HeadlineStyleTable199.headers(.page, scaledSize: effectiveHeaderSize, uncapped: dynamicTypeSize.isAccessibilitySize))
                         .foregroundStyle(HeadlineStyleTable199.quietInk)
                         .lineLimit(1)
                         .minimumScaleFactor(0.45)

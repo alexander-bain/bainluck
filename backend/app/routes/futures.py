@@ -8984,6 +8984,65 @@ async def get_futures_history_cached(
     )
 
 
+_SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS = 1500
+_SINGLE_OUTCOME_TIMING_FIELDS = (
+    "mode_dense",
+    "instants_ms",
+    "instants_rows",
+    "max_field_ts_ms",
+    "dense_ms",
+    "dense_rows",
+    "field_ms",
+    "field_rows",
+)
+
+
+def _format_single_outcome_history_timings(
+    meta: dict[str, int],
+    *,
+    market_id: int,
+    outcome_id: int,
+    hours: int,
+    n_outcomes: int,
+    points: int,
+    total_ms: int,
+    pre_fetch_ms: int,
+    venue_archive_ms: int,
+    carry_ms: int,
+    devig_ms: int,
+    build_ms: int,
+    python_ms: int,
+    ext_meta: dict[str, int] | None = None,
+) -> str:
+    """Render strictly numeric/allowlisted stage timings for slow single-outcome calls (#14002)."""
+    parts = [
+        f"market_id={int(market_id)}",
+        f"outcome_id={int(outcome_id)}",
+        f"hours={int(hours)}",
+        f"n_outcomes={int(n_outcomes)}",
+        f"points={int(points)}",
+        f"total_ms={int(total_ms)}",
+        f"pre_fetch_ms={int(pre_fetch_ms)}",
+    ]
+    for key in _SINGLE_OUTCOME_TIMING_FIELDS:
+        if key in meta:
+            parts.append(f"{key}={int(meta[key])}")
+    parts.append(f"venue_archive_ms={int(venue_archive_ms)}")
+    if ext_meta is not None:
+        for key in _SINGLE_OUTCOME_TIMING_FIELDS:
+            if key in ext_meta:
+                parts.append(f"ext_{key}={int(ext_meta[key])}")
+    parts.extend(
+        [
+            f"carry_ms={int(carry_ms)}",
+            f"devig_ms={int(devig_ms)}",
+            f"build_ms={int(build_ms)}",
+            f"python_ms={int(python_ms)}",
+        ]
+    )
+    return " ".join(parts)
+
+
 async def get_futures_history(
     market_id: int,
     outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
@@ -9012,6 +9071,7 @@ async def get_futures_history(
         champion = None
     # #683 — the same resolution for `range`, so a direct call's sentinel is today's read.
     full_range = wants_full_range(history_range)
+    _so_req_t0 = perf_counter()
 
     # Verify market exists
     result = await db.execute(
@@ -9143,18 +9203,25 @@ async def get_futures_history(
     # Fetch snapshots for the initial window
     _single_outcome_target_ts: set[datetime] | None = None
     _all_field_outcome_ids = [o.id for o in (market.outcomes or ())]
+    _so_timings: dict[str, int] | None = None
+    _so_ext_timings: dict[str, int] | None = None
+    _so_pre_fetch_ms = 0
+    _so_venue_archive_ms = 0
     if (
         outcome_id is not None
         and hours > 168
         and not full_range
         and _session_is_postgres(db)
     ):
+        _so_timings = {}
+        _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
         field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
             db,
             target_outcome_id=outcome_id,
             all_outcome_ids=_all_field_outcome_ids,
             cutoff=cutoff,
             hours=hours,
+            timings=_so_timings,
         )
     else:
         snapshot_query = (
@@ -9269,6 +9336,7 @@ async def get_futures_history(
     # #7351 — same seam, same rules, as `get_probability_timeline` above: the
     # identity-bound venue history for this market's own contracts, read from
     # cache, support-filtered, and never displacing a capture. `[]` when cold.
+    _so_t_va0 = perf_counter() if _so_timings is not None else 0.0
     venue = await _load_generic_venue_history(
         market, charted_outcomes, _history_field_ids, db
     )
@@ -9329,6 +9397,8 @@ async def get_futures_history(
         since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
         full_range=full_range,
     )
+    if _so_timings is not None:
+        _so_venue_archive_ms = round((perf_counter() - _so_t_va0) * 1000)
     # The live rows an archive interval must yield to: the field's supported
     # captures in the SERVED window (re-pointed if a wider window is adopted).
     _archive_claims = _supported_field
@@ -9388,12 +9458,14 @@ async def get_futures_history(
                 and not full_range
                 and _session_is_postgres(db)
             ):
+                _so_ext_timings = {}
                 extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
                     db,
                     target_outcome_id=outcome_id,
                     all_outcome_ids=_all_field_outcome_ids,
                     cutoff=extended_cutoff,
                     hours=extended_hours,
+                    timings=_so_ext_timings,
                 )
             else:
                 ext_query = (
@@ -9565,14 +9637,27 @@ async def get_futures_history(
     # arm below may not stand a carried price in for a row #5898 refused.
     observed_at: dict[int, set] = defaultdict(set)
     resolved_ids = {
-        o.id for o in charted_outcomes if getattr(o, "resolution_source", None)
+        o.id
+        for o in charted_outcomes
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
     }
+    _kalshi_no_bid_exempt_ids = {
+        o.id
+        for o in (market.outcomes or ())
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
+        or getattr(o, "is_winner", None) is True
+    }
+    _market_is_open = getattr(market, "status", None) in {"open", "active"}
     for row in field_rows:
         if row.probability is not None:
             raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
                 row.probability
             )
-            if row.bookmaker == "kalshi":
+            if (
+                _market_is_open
+                and row.bookmaker == "kalshi"
+                and row.outcome_id not in _kalshi_no_bid_exempt_ids
+            ):
                 _row_bid = getattr(row, "yes_bid", None)
                 if _row_bid is not None:
                     raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
@@ -9629,15 +9714,26 @@ async def get_futures_history(
         r.captured_at for r in field_rows
         if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
         and not (
-            r.bookmaker == "kalshi"
+            _market_is_open
+            and r.bookmaker == "kalshi"
+            and r.outcome_id not in _kalshi_no_bid_exempt_ids
             and getattr(r, "yes_bid", None) is not None
             and float(r.yes_bid) == 0.0
         )
     }
+    _so_carry_ms = 0
+    _so_devig_ms = 0
+    _so_t_carry0 = perf_counter() if _so_timings is not None else 0.0
+    _carried_quotes = carry_forward_quotes(
+        raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
+    )
+    if _so_timings is not None:
+        _so_t_devig0 = perf_counter()
+        _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
+    else:
+        _so_t_devig0 = 0.0
     devigged = devigged_consensus_by_time(
-        carry_forward_quotes(
-            raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
-        ),
+        _carried_quotes,
         mutually_exclusive=getattr(market, "mutually_exclusive", True),
         field_complete=_field_complete,
         incomplete_times=incomplete_history_times,
@@ -9651,6 +9747,11 @@ async def get_futures_history(
         ),
         no_bid_outcome_ids=_no_bid_ids,
     )
+    if _so_timings is not None:
+        _so_t_build0 = perf_counter()
+        _so_devig_ms = round((_so_t_build0 - _so_t_devig0) * 1000)
+    else:
+        _so_t_build0 = 0.0
 
     # Counted as the series is BUILT, not off `outcome_time_groups` above, and
     # #4992 is why it moved. This number is the only input to the `sparse` flag
@@ -9975,6 +10076,52 @@ async def get_futures_history(
             live_thinned=bool(older_live and older_live.thinned),
             venue_unresolved=field_venue_unknown,
         )
+
+    if _so_timings is not None and outcome_id is not None:
+        try:
+            _so_t_end = perf_counter()
+            _so_total_ms = round((_so_t_end - _so_req_t0) * 1000)
+            if _so_total_ms >= _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS:
+                _so_build_ms = round((_so_t_end - _so_t_build0) * 1000)
+                _so_db_ms = (
+                    _so_timings.get("instants_ms", 0)
+                    + _so_timings.get("max_field_ts_ms", 0)
+                    + _so_timings.get("dense_ms", 0)
+                    + _so_timings.get("field_ms", 0)
+                )
+                if _so_ext_timings is not None:
+                    _so_db_ms += (
+                        _so_ext_timings.get("instants_ms", 0)
+                        + _so_ext_timings.get("max_field_ts_ms", 0)
+                        + _so_ext_timings.get("dense_ms", 0)
+                        + _so_ext_timings.get("field_ms", 0)
+                    )
+                _so_python_ms = max(
+                    _so_carry_ms + _so_devig_ms + _so_build_ms,
+                    _so_total_ms - _so_pre_fetch_ms - _so_db_ms - _so_venue_archive_ms,
+                )
+                logger.warning(
+                    "futures_history_single_outcome slow: %s",
+                    _format_single_outcome_history_timings(
+                        _so_timings,
+                        market_id=market.id,
+                        outcome_id=outcome_id,
+                        hours=actual_hours,
+                        n_outcomes=len(charted_outcomes),
+                        points=total_data_points,
+                        total_ms=_so_total_ms,
+                        pre_fetch_ms=_so_pre_fetch_ms,
+                        venue_archive_ms=_so_venue_archive_ms,
+                        carry_ms=_so_carry_ms,
+                        devig_ms=_so_devig_ms,
+                        build_ms=_so_build_ms,
+                        python_ms=_so_python_ms,
+                        ext_meta=_so_ext_timings,
+                    ),
+                )
+        except Exception as exc:
+            # Diagnostic logging must never break a served history response.
+            logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
 
     return response
 

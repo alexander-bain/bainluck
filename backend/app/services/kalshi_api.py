@@ -997,7 +997,12 @@ _ALWAYS_FETCH_SERIES = {
 #
 # Never short-circuited and upserted with the floor (`tasks/kalshi.py
 # _floor_series_first`): they turn over nightly exactly like the winner series.
+OPEN_NBA_PLAYER_SERIES = ("KXNBAPTS", "KXNBAREB", "KXNBAAST")
+
 _OPEN_DERIVATIVE_SERIES_TICKERS = [
+    # #14049: the standard NBA stats the game page can read today. The Nov 30
+    # slate returned seven open events per series, 980 markets in three pages.
+    *OPEN_NBA_PLAYER_SERIES,
     # MLB game-level and player series (#10719)
     "KXMLBSPREAD", "KXMLBTOTAL", "KXMLBTEAMTOTAL", "KXMLBF5", "KXMLBRFI",
     "KXMLBHIT", "KXMLBHR", "KXMLBTB", "KXMLBKS", "KXMLBRBI", "KXMLBHRR",
@@ -1010,9 +1015,8 @@ _OPEN_DERIVATIVE_SERIES_TICKERS = [
     "KXNHLPTS", "KXNHLGOAL", "KXNHLAST", "KXNHLSAVES",
 ]
 #: Seconds the open pass may spend, carved from the main scan like every other
-#: rescue reserve (its cursor is resumable). 22 requests at ~0.15s plus the 0.3s
-#: politeness sleep is ~10s; the pass stops at this bound regardless, so it can
-#: never eat into the floor's own 60s.
+#: rescue reserve (its cursor is resumable). The three NBA pages took 0.88s
+#: plus pacing and share the existing open-pass window.
 _OPEN_DERIVATIVE_RESERVE_S = 15.0
 
 # #995 attempt-8 (targeted): game-level series (GAME/SPREAD/TOTAL/1H/2H/
@@ -2873,7 +2877,7 @@ class KalshiAPIService(BaseAPIClient):
             _progress(f"fetch:open:{st}")
             try:
                 await asyncio.sleep(0.3)
-                events_page, _ = await asyncio.wait_for(
+                events_page, next_cursor = await asyncio.wait_for(
                     self.get_events(
                         status="open",
                         series_ticker=st,
@@ -2891,6 +2895,13 @@ class KalshiAPIService(BaseAPIClient):
                 logger.debug("Open derivative fetch for %s failed: %s", st, e)
                 continue
             _open_series_fetched += 1
+            if st in OPEN_NBA_PLAYER_SERIES:
+                logger.info(
+                    "Kalshi NBA player lines requested for %s: %s (more_pages=%s)",
+                    st,
+                    {e.event_ticker: len(e.markets) for e in parsed_page if e},
+                    bool(next_cursor),
+                )
             for parsed_event in parsed_page:
                 if not parsed_event:
                     continue
