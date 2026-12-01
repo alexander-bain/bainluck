@@ -426,3 +426,56 @@ async def test_non_exclusive_single_outcome_skips_sibling_scan():
     series_call = db.execute.await_args_list[2]
     assert series_call.args[1]["target_oid"] == 1
     assert "all_oids" not in series_call.args[1]
+
+
+@pytest.mark.asyncio
+async def test_route_forwards_mutually_exclusive_false_on_initial_and_extend():
+    base = datetime.now(UTC) - timedelta(days=5)
+    outcomes = [_outcome(1, "Team A", 0.55), _outcome(2, "Team B", 0.35)]
+    market = _market(outcomes)
+    market.mutually_exclusive = False
+    ext_snaps = [
+        _snapshot(1, base + timedelta(hours=i), 0.55 if i % 2 == 0 else 0.50)
+        for i in range(6)
+    ]
+
+    recorded: list[bool | None] = []
+
+    async def _fake_fetch(_db, **kwargs):
+        recorded.append(kwargs.get("mutually_exclusive"))
+        batch = ext_snaps[:1] if len(recorded) == 1 else ext_snaps
+        return batch, {s.captured_at for s in batch}
+
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=_FakeResult(scalar=market))
+
+    with (
+        patch.object(futures_route, "_session_is_postgres", return_value=True),
+        patch.object(
+            futures_route,
+            "_fetch_single_outcome_window_snapshots",
+            side_effect=_fake_fetch,
+        ),
+        patch.object(futures_route, "grammy_nominee_fields", new=AsyncMock(return_value={})),
+        patch.object(futures_route, "_withheld_price_outcome_ids", new=AsyncMock(return_value=set())),
+        patch.object(futures_route, "out_legs_by_market", new=AsyncMock(return_value={})),
+        patch.object(
+            futures_route,
+            "_load_generic_venue_history",
+            new=AsyncMock(return_value=futures_route._GenericVenueHistory()),
+        ),
+        patch.object(futures_route, "load_archive_history", new=AsyncMock(return_value=ArchiveHistory())),
+        patch.object(futures_route, "_consider_generic_history_fill", new=AsyncMock(return_value=None)),
+        patch.object(futures_route, "_game_container_leg_sides", new=AsyncMock(return_value={})),
+        patch.object(futures_route, "add_history_steps", new=AsyncMock(return_value=None)),
+    ):
+        payload = await futures_route.get_futures_history(
+            market_id=23502,
+            outcome_id=1,
+            hours=720,
+            db=db,
+        )
+
+    assert payload["auto_extended"] is True
+    assert recorded == [False, False]
+

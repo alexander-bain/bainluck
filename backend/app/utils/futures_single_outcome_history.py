@@ -206,51 +206,49 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
     ),
     lagged AS (
         SELECT
+            outcome_id,
             COALESCE(bookmaker, '') AS book,
             captured_at,
             probability,
+            yes_bid,
             LAG(probability) OVER (
                 PARTITION BY outcome_id, COALESCE(bookmaker, '')
                 ORDER BY captured_at ASC, id ASC
             ) AS prev_p
         FROM raw_rows
     ),
-    book_delta_by_ts AS (
+    running_field AS (
         SELECT
-            book,
+            outcome_id,
             captured_at,
-            sum(probability - COALESCE(prev_p, 0.0)) AS ts_delta_p,
-            count(*) FILTER (WHERE prev_p IS NULL) AS ts_new_outcomes
+            probability,
+            yes_bid,
+            sum(probability - COALESCE(prev_p, 0.0)) OVER (
+                PARTITION BY book
+                ORDER BY captured_at ASC
+            ) AS field_sum,
+            sum(CASE WHEN prev_p IS NULL THEN 1 ELSE 0 END) OVER (
+                PARTITION BY book
+                ORDER BY captured_at ASC
+            ) AS seen_outcomes
         FROM lagged
-        GROUP BY book, captured_at
-    ),
-    book_field_sum AS (
-        SELECT
-            book,
-            captured_at,
-            sum(ts_delta_p) OVER (PARTITION BY book ORDER BY captured_at ASC) AS field_sum,
-            sum(ts_new_outcomes) OVER (PARTITION BY book ORDER BY captured_at ASC) AS seen_outcomes
-        FROM book_delta_by_ts
     ),
     target_with_field AS (
         SELECT
-            t.captured_at,
-            t.probability,
-            t.yes_bid,
-            f.field_sum,
-            t.probability / NULLIF(f.field_sum, 0.0) AS ratio,
+            captured_at,
+            probability,
+            yes_bid,
+            field_sum,
+            probability / NULLIF(field_sum, 0.0) AS ratio,
             CASE
-                WHEN f.field_sum > 0.0
-                 AND f.field_sum <= 1.6
-                 AND f.seen_outcomes >= :n_outcomes
-                THEN t.probability / f.field_sum
-                ELSE t.probability
+                WHEN field_sum > 0.0
+                 AND field_sum <= 1.6
+                 AND seen_outcomes >= :n_outcomes
+                THEN probability / field_sum
+                ELSE probability
             END AS est_printed
-        FROM raw_rows t
-        INNER JOIN book_field_sum f
-           ON f.book = COALESCE(t.bookmaker, '')
-          AND f.captured_at = t.captured_at
-        WHERE t.outcome_id = :target_oid
+        FROM running_field
+        WHERE outcome_id = :target_oid
     ),
     per_instant AS MATERIALIZED (
         SELECT
