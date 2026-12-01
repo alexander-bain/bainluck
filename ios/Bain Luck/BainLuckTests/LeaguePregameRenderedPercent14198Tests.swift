@@ -2,6 +2,7 @@ import XCTest
 import SwiftUI
 #if os(iOS)
 import UIKit
+import Vision
 #endif
 @testable import Bain_Luck
 
@@ -120,41 +121,41 @@ final class LeaguePregameRenderedPercent14198Tests: XCTestCase {
         XCTAssertEqual(customReading.percents, [59, 41])
     }
 
-    func testEventCardWithheldAwayLivePregameLineUsesServedHomeRenderedPercent() throws {
-        // 3-way soccer live card whose away side is withheld (draw-priced):
-        // home = 0.425 with served home_rendered_percent = 42 must print 42%, not 43%.
+    func testFirstRunChecklistExtractorHonorsServedPrematchRenderedPercentWhenCurrentOddsNil() throws {
+        // When a search event carries no current_odds and falls back to prematch_odds
+        // (0.575 / 0.425 with served 58 / 42), FirstRunChecklistExtractor364A must print
+        // 58%, never re-rounding 0.575 -> 57%.
         let json = """
         {
-          "id": 9914198,
-          "sport": "soccer_epl",
-          "home_team": "Arsenal",
-          "away_team": "Chelsea",
-          "status": "live",
-          "commence_time": "2026-12-01T18:00:00Z",
-          "prematch_odds": {
-            "home_probability": 0.425,
-            "home_rendered_percent": 42,
-            "away_rendered_percent": 58,
-            "source": "kalshi"
-          }
+          "query": "Celtics",
+          "results": [
+            {
+              "id": 15356451,
+              "sport": "basketball_nba",
+              "home_team": "Dallas Mavericks",
+              "away_team": "Boston Celtics",
+              "status": "completed",
+              "commence_time": "2026-12-01T01:00:00Z",
+              "completed_at": "2026-12-01T03:29:41Z",
+              "home_score": 101,
+              "away_score": 125,
+              "prematch_odds": {
+                "home_probability": 0.425,
+                "away_probability": 0.575,
+                "home_rendered_percent": 42,
+                "away_rendered_percent": 58,
+                "source": "kalshi"
+              }
+            }
+          ],
+          "futures": []
         }
         """
-        let event = try appDecoder().decode(FeedEventData.self, from: Data(json.utf8))
-        let view = EventCardView(
-            event: event,
-            reason: nil,
-            personalizationReasons: nil,
-            headline: nil
-        )
-        let context = try XCTUnwrap(view.livePregameContext12616)
-        XCTAssertTrue(
-            context.visible.contains("42%"),
-            "Expected served 42% for 0.425, got \(context.visible)"
-        )
-        XCTAssertFalse(
-            context.visible.contains("43%"),
-            "Must not re-round 0.425 to 43%: \(context.visible)"
-        )
+        let response = try appDecoder().decode(SearchResponse.self, from: Data(json.utf8))
+        let rows = FirstRunChecklistExtractor364A.extractLookupResults(from: response)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.percent, 58)
+        XCTAssertNotEqual(row.percent, 57)
     }
 
     func testDuelPercentsAcceptsServed58And42WhenPrematchFallbackRuns() {
@@ -177,12 +178,43 @@ final class LeaguePregameRenderedPercent14198Tests: XCTestCase {
                 personalizationReasons: nil,
                 headline: nil
             )
-            .frame(width: 358),
+            .frame(width: 358)
+            .padding(16)
+            .background(Color(.systemBackground))
+            .environmentObject(NavigationCoordinator())
+            .environmentObject(PinManager(defaults: .standard, allowLegacyGuestPins: false))
+            .environmentObject(AuthManager(restoreOnInit: false)),
             at: .large
         )
-        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 240)
-        host.view.layoutIfNeeded()
-        XCTAssertNotNil(host.view)
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
+        let window = UIWindow(frame: host.view.frame)
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let until = Date().addingTimeInterval(0.2)
+        repeat {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: min(until, Date().addingTimeInterval(0.01)))
+        } while Date() < until
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        let img = UIGraphicsImageRenderer(size: host.view.bounds.size, format: format).image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        let cg = try XCTUnwrap(img.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+
+        XCTAssertTrue(joined.contains("58%"), "Expected rendered 58% on finished league card:\n\(joined)")
+        XCTAssertTrue(joined.contains("42%"), "Expected rendered 42% on finished league card:\n\(joined)")
+        XCTAssertFalse(joined.contains("57%"), "Must not print 57% on finished league card:\n\(joined)")
+        XCTAssertFalse(joined.contains("43%"), "Must not print 43% on finished league card:\n\(joined)")
     }
     #endif
 }
