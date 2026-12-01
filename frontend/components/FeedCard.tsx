@@ -594,8 +594,14 @@ function EventFeedCard({
   // carrying one field and not the other printed a served value beside a derived
   // one — the same 101 from the other direction, on a cached response or a
   // partial rollout.
-  let awayPct: number | null;
-  let homePct: number | null;
+  const [awayPct, homePct] = servedDuelPercents(
+    displayAwayProb,
+    displayHomeProb,
+    forecastOdds?.away_rendered_percent,
+    forecastOdds?.home_rendered_percent,
+  );
+  let chipAwayPct = awayPct;
+  let chipHomePct = homePct;
   let drawPct: number | null = null;
   if (hasExplicitThreeWayCurrent) {
     const sh = threeWayForecast?.home_rendered_percent;
@@ -610,23 +616,16 @@ function EventFeedCard({
       Number.isInteger(sa) &&
       sh + sd + sa === 100
     ) {
-      homePct = sh;
+      chipHomePct = sh;
       drawPct = sd;
-      awayPct = sa;
+      chipAwayPct = sa;
     } else {
-      [homePct, drawPct, awayPct] = renderedThreeWayPercents(
+      [chipHomePct, drawPct, chipAwayPct] = renderedThreeWayPercents(
         displayHomeProb as number,
         rawCurrentDraw as number,
         displayAwayProb as number,
       );
     }
-  } else {
-    [awayPct, homePct] = servedDuelPercents(
-      displayAwayProb,
-      displayHomeProb,
-      forecastOdds?.away_rendered_percent,
-      forecastOdds?.home_rendered_percent,
-    );
   }
 
   // Team colors for the probability bar and missing-logo badges. Decided as a
@@ -1161,12 +1160,12 @@ function EventFeedCard({
                 </div>
               ) : (
                 <div className={`font-mono text-sm font-bold mb-0.5 ${displayAwayProb! >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
-                  {formatProbability(displayAwayProb, { rendered: awayPct })}
+                  {formatProbability(displayAwayProb, { rendered: chipAwayPct })}
                 </div>
               )}
               {/* Home prob */}
               <div className={`font-mono text-sm font-bold ${displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
-                {formatProbability(displayHomeProb, { rendered: homePct })}
+                {formatProbability(displayHomeProb, { rendered: chipHomePct })}
               </div>
               {hasExplicitThreeWayCurrent && (
                 <div
@@ -1244,7 +1243,7 @@ function EventFeedCard({
               <div
                 className="h-full transition-all rounded-l-full"
                 style={{
-                  width: `${hasExplicitThreeWayCurrent && awayPct !== null ? awayPct : Math.round(barAwayProb! * 100)}%`,
+                  width: `${hasExplicitThreeWayCurrent && chipAwayPct !== null ? chipAwayPct : Math.round(barAwayProb! * 100)}%`,
                   backgroundColor: barPair.away,
                   opacity: SEGMENT_OPACITY,
                 }}
@@ -1261,7 +1260,7 @@ function EventFeedCard({
             <div
               className={`h-full transition-all ${awayWithheld ? "rounded-full" : "rounded-r-full"}`}
               style={{
-                width: `${hasExplicitThreeWayCurrent && homePct !== null ? homePct : Math.round(barHomeProb * 100)}%`,
+                width: `${hasExplicitThreeWayCurrent && chipHomePct !== null ? chipHomePct : Math.round(barHomeProb * 100)}%`,
                 backgroundColor: barPair.home,
                 opacity: SEGMENT_OPACITY,
               }}
