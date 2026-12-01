@@ -32,6 +32,7 @@ extension EventState {
         return isAgedOutSuspendedWithoutResult(
             event.status,
             commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
             venueClosedNoWinner: event.venueClosedNoWinner,
             authorityPeriod: event.espn?.period,
             now: now

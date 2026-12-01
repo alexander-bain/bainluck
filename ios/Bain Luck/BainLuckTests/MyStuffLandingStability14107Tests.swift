@@ -240,7 +240,138 @@ final class MyStuffLandingStability14107Tests: XCTestCase {
             if case .event(let ev, _) = entry.payload { return ev.id }
             return nil
         }
-        XCTAssertEqual(movedIds, [9141073], "Aged-out result-less suspended rows stay off Moved/Finished on My Stuff landing (Alex ruling A)")
+        XCTAssertEqual(movedIds, [9141073], "Aged-out result-less suspended rows stay off Moved/Finished on My Stuff landing (Decision 515: A)")
+        XCTAssertTrue(vm.nextEvents.isEmpty)
+    }
+
+    func testPerSportSuspendedBoundKeepsOvernightAndMultiDayMatchesInLiveHeader() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-03T01:42:00Z")!
+
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "basketball_wncaab"), 6 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "cricket_test_match"), 132 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "cricket_odi"), 12 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "golf_pga"), 108 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "tennis_atp_us_open"), 30 * 3600)
+
+        // Two-day-old basketball game (48h) leaves Live & Paused and is omitted from My Stuff landing.
+        let twoDayOldBasketball = try decodeEvent("""
+        {
+          "id": 9141081,
+          "sport": "basketball_wncaab",
+          "home_team": "Team Basketball Home",
+          "away_team": "Team Basketball Away",
+          "commence_time": "2026-12-01T01:42:00Z",
+          "status": "suspended"
+        }
+        """)
+        // Day-3 cricket Test match (72h past start, paused overnight at stumps) stays in Live & Paused.
+        let dayThreeTestMatch = try decodeEvent("""
+        {
+          "id": 9141082,
+          "sport": "cricket_test_match",
+          "home_team": "Australia",
+          "away_team": "India",
+          "commence_time": "2026-11-30T01:42:00Z",
+          "status": "suspended"
+        }
+        """)
+        // Past 5.5-day bound (144h / 6 days) cricket Test match ages out.
+        let weekOldTestMatch = try decodeEvent("""
+        {
+          "id": 9141083,
+          "sport": "cricket_test_match",
+          "home_team": "England",
+          "away_team": "New Zealand",
+          "commence_time": "2026-11-27T01:42:00Z",
+          "status": "suspended"
+        }
+        """)
+        // Overnight paused golf event (20h) stays; 5-day-old (120h) leaves.
+        let overnightGolf = try decodeEvent("""
+        {
+          "id": 9141084,
+          "sport": "golf_pga",
+          "home_team": "Player One",
+          "away_team": "Player Two",
+          "commence_time": "2026-12-02T05:42:00Z",
+          "status": "suspended"
+        }
+        """)
+        let fiveDayOldGolf = try decodeEvent("""
+        {
+          "id": 9141085,
+          "sport": "golf_pga",
+          "home_team": "Player Three",
+          "away_team": "Player Four",
+          "commence_time": "2026-11-28T01:42:00Z",
+          "status": "suspended"
+        }
+        """)
+        // Overnight held-over tennis match (18h) stays; 2-day-old (48h) leaves.
+        let heldOverTennis = try decodeEvent("""
+        {
+          "id": 9141086,
+          "sport": "tennis_atp_us_open",
+          "home_team": "Alcaraz",
+          "away_team": "Sinner",
+          "commence_time": "2026-12-02T07:42:00Z",
+          "status": "suspended"
+        }
+        """)
+        let twoDayOldTennis = try decodeEvent("""
+        {
+          "id": 9141087,
+          "sport": "tennis_atp_us_open",
+          "home_team": "Player A",
+          "away_team": "Player B",
+          "commence_time": "2026-12-01T01:42:00Z",
+          "status": "suspended"
+        }
+        """)
+
+        XCTAssertTrue(EventState.isAgedOutSuspendedWithoutResult(of: twoDayOldBasketball, now: now))
+        XCTAssertFalse(EventState.isAgedOutSuspendedWithoutResult(of: dayThreeTestMatch, now: now))
+        XCTAssertTrue(EventState.isAgedOutSuspendedWithoutResult(of: weekOldTestMatch, now: now))
+        XCTAssertFalse(EventState.isAgedOutSuspendedWithoutResult(of: overnightGolf, now: now))
+        XCTAssertTrue(EventState.isAgedOutSuspendedWithoutResult(of: fiveDayOldGolf, now: now))
+        XCTAssertFalse(EventState.isAgedOutSuspendedWithoutResult(of: heldOverTennis, now: now))
+        XCTAssertTrue(EventState.isAgedOutSuspendedWithoutResult(of: twoDayOldTennis, now: now))
+
+        let defaults = makeIsolatedDefaults()
+        let emptyDiscover = try Self.decodeFeedResponse(#"{"items":[],"total":0,"limit":12,"offset":0,"has_more":false}"#)
+        let followedCricket = FollowedSubject295A.team(slug: "australia-test", teamId: 99001, name: "Australia", sportKey: "cricket_test_match")
+
+        let vm = MyStuffLandingViewModel295A(
+            defaults: defaults,
+            subjectHydrator: { _ in
+                [MyStuffLandingViewModel295A.HydratedSubjectPack(events: [
+                    (twoDayOldBasketball, false),
+                    (dayThreeTestMatch, false),
+                    (weekOldTestMatch, false),
+                    (overnightGolf, false),
+                    (fiveDayOldGolf, false),
+                    (heldOverTennis, false),
+                    (twoDayOldTennis, false),
+                ])]
+            },
+            discoverFetcher: { emptyDiscover },
+            nowProvider: { now }
+        )
+
+        await vm.refresh(
+            followedSubjects: [followedCricket],
+            savedPins: [],
+            pinContent: [:],
+            signedInItems: [],
+            signedInTeamFutures: nil
+        )
+
+        XCTAssertEqual(
+            Set(vm.liveEvents.map(\.event.id)),
+            Set([9141082, 9141084, 9141086]),
+            "Day-3 cricket Test match, overnight golf, and overnight held-over tennis remain in Live & Paused; 2-day basketball and expired multi-day rows leave"
+        )
+        XCTAssertTrue(vm.movedEntries.isEmpty)
         XCTAssertTrue(vm.nextEvents.isEmpty)
     }
 

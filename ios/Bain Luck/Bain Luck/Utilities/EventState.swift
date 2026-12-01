@@ -440,12 +440,41 @@ enum EventState {
         return .upcoming
     }
 
-    /// How long past its listed start a `suspended` row without a final result
+    /// How long past its listed start a single-day `suspended` row without a final result
     /// or venue closure can still plausibly be an active stoppage ("Live & Paused").
-    /// Beyond 6 hours (`21,600s`), a `suspended` row without an authority stoppage
-    /// word (`Postponed`/`Canceled`) is aged out and no longer filed under live/paused
-    /// (#14107, #14108; Alex ruling 509-followup A).
+    /// Grounded in `SPORT_MAX_DURATIONS` (`backend/app/tasks/config.py`, covering single-day
+    /// sports `3.0h–5.0h` with stoppage margin); multi-day/overnight formats (`cricket_test_match`,
+    /// `golf`, held-over `tennis`) receive sport-appropriate bounds via
+    /// ``suspendedLiveBoundSeconds(for:)`` (#14107, #14108; Decision 515: A).
     static let suspendedLiveBoundSeconds: TimeInterval = 6 * 3600
+
+    /// Per-sport active-stoppage horizon for `suspended` rows without a reported result,
+    /// derived from `SPORT_MAX_DURATIONS` in `backend/app/tasks/config.py` plus overnight /
+    /// multi-day continuation margins where play is suspended overnight by design:
+    /// - `cricket_test_match` (5-day Test matches): 132h (5.5 days, stays live across days 1–5)
+    /// - other `cricket_*` (ODI / T20): 12h
+    /// - `golf*` (`SPORT_MAX_DURATIONS["golf"] = 8.0h`/round across multi-day events): 108h (4.5 days)
+    /// - `tennis*` (`SPORT_MAX_DURATIONS["tennis"] = 6.0h` + 24h overnight rain/darkness carryover): 30h
+    /// - single-day sports (`basketball` 3.5h, `icehockey` 3.5h, `boxing`/`lacrosse` 3.0h,
+    ///   `mma`/soccer/default 4.0h, `americanfootball` 4.5h, `baseball` 5.0h): `suspendedLiveBoundSeconds` (6h).
+    static func suspendedLiveBoundSeconds(for sportKey: String?) -> TimeInterval {
+        let normalized = (sportKey ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if normalized.hasPrefix("cricket") {
+            if normalized.contains("test") {
+                return 132 * 3600
+            }
+            return 12 * 3600
+        }
+        if normalized.hasPrefix("golf") {
+            return 108 * 3600
+        }
+        if normalized.hasPrefix("tennis") {
+            return 30 * 3600
+        }
+        return suspendedLiveBoundSeconds
+    }
 
     /// True when the authority reported `Postponed` or `Canceled` on a suspended row,
     /// matching web's `#9265` rule so it files with finished outcomes instead of paused.
@@ -453,12 +482,13 @@ enum EventState {
         isSuspended(status) && authorityStoppageLabel(authorityPeriod) != nil
     }
 
-    /// Whether a `suspended` event has exceeded ``suspendedLiveBoundSeconds`` past its
+    /// Whether a `suspended` event has exceeded ``suspendedLiveBoundSeconds(for:)`` past its
     /// listed start without a final result, venue closure (`Ended · no winner`), or an
     /// explicit `Postponed`/`Canceled` authority stoppage word.
     static func isAgedOutSuspendedWithoutResult(
         _ status: String?,
         commenceTime: Date?,
+        sportKey: String? = nil,
         venueClosedNoWinner: Bool? = nil,
         authorityPeriod: String? = nil,
         now: Date = Date()
@@ -475,7 +505,7 @@ enum EventState {
             return false
         }
         guard let commenceTime else { return true }
-        return now.timeIntervalSince(commenceTime) > suspendedLiveBoundSeconds
+        return now.timeIntervalSince(commenceTime) > suspendedLiveBoundSeconds(for: sportKey)
     }
 
     /// What the live section calls itself, given what landed in it. "Live Now"
