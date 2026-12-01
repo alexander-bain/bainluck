@@ -52,8 +52,11 @@ async function fetchMarket(id: string): Promise<MarketLookup> {
   }
 
   try {
+    // #14065: never serve a stale previous-visit Data Cache entry on a quiet
+    // market; `cache: "no-store"` reads live on first visit while still
+    // deduplicating `generateMetadata` + `FuturesDetailLayout` in one render.
     const response = await fetch(`${API_URL}/api/futures/${marketId}?representation=${VERIFIED_TITLE}`, {
-      next: { revalidate: 60 },
+      cache: "no-store",
     });
     if (response.status === 404) return { ok: false, failure: "not-found" };
     if (!response.ok) return { ok: false, failure: "unavailable" };

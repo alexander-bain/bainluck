@@ -49,8 +49,9 @@ async function fetchEvent(id: string): Promise<EventLookup> {
   }
 
   try {
+    // #14065: read live game on first visit instead of stale-while-revalidate.
     const response = await fetch(`${API_URL}/api/events/${eventId}`, {
-      next: { revalidate: 60 },
+      cache: "no-store",
     });
     if (response.status === 404) return { ok: false, failure: "not-found" };
     if (!response.ok) return { ok: false, failure: "unavailable" };

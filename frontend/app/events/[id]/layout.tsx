@@ -43,8 +43,10 @@ async function fetchEvent(id: string): Promise<EventLookup> {
   }
 
   try {
+    // #14065: never serve a stale previous-visit Data Cache entry on a quiet
+    // game; `cache: "no-store"` reads live on first visit.
     const response = await fetch(`${API_URL}/api/events/${eventId}`, {
-      next: { revalidate: 60 },
+      cache: "no-store",
     });
     if (response.status === 404) return { ok: false, failure: "not-found" };
     if (!response.ok) return { ok: false, failure: "unavailable" };
@@ -75,7 +77,7 @@ async function fetchTournamentResult(
   try {
     const response = await fetch(
       `${API_URL}/api/tournaments/by-event/${event.id}`,
-      { next: { revalidate: 300 } },
+      { cache: "no-store" },
     );
     if (!response.ok) return null;
     const payload: EventTournamentResponse = await response.json();
