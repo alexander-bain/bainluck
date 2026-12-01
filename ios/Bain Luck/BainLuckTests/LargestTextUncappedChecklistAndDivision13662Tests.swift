@@ -960,5 +960,166 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
         }
     }
 
+    func testFirstRunChecklistAndStepTitleNeverTruncateAcrossSizes14199() throws {
+        let suiteName = "size-14199-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let authManager = AuthManager(restoreOnInit: false)
+        authManager.user = nil
+
+        let realisticContent = FirstRunChecklistContent364A(
+            lookupExamples: [],
+            startWithTonight: [],
+            discoverSets: [],
+            rowPreviews: [
+                .lookUp: FirstRunChecklistRowPreview364A(
+                    subtitle: "No account needed \u{00B7} Celtics tonight 62%",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "magnifyingglass",
+                    accentHex: "#005CC2"
+                ),
+                .follow: FirstRunChecklistRowPreview364A(
+                    subtitle: "76ers tonight 62% \u{00B7} teams, cities & topics",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "star.fill",
+                    accentHex: "#047857"
+                ),
+                .exploreSets: FirstRunChecklistRowPreview364A(
+                    subtitle: "The Odyssey 53% for Best Picture \u{00B7} Oscars & more",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "square.grid.2x2.fill",
+                    accentHex: "#7C3AED"
+                ),
+                .syncDevices: FirstRunChecklistRowPreview364A(
+                    subtitle: "Sign in to sync across devices",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "laptopcomputer.and.iphone",
+                    accentHex: "#005CC2"
+                ),
+                .alerts: FirstRunChecklistRowPreview364A(
+                    subtitle: "Reus FC Reddis 71% now \u{00B7} starting, close late & final",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "bell.badge.fill",
+                    accentHex: "#D97706"
+                ),
+            ],
+            subjectArtByCategory: [:]
+        )
+
+        let checklistState = FirstRunChecklistState364A(
+            completedRows: [.lookUp, .follow],
+            selectedSetSlugs: [],
+            followedCount: 2,
+            dismissedFromMyStuff: false
+        )
+
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14199_RENDER_DIR"]
+            ?? env["TEST_RUNNER_EXPORT_14199_RENDER_DIR"]
+            ?? env["SIMCTL_CHILD_EXPORT_14199_RENDER_DIR"]
+            ?? ""
+        if !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+        }
+
+        let sizes: [(dt: DynamicTypeSize, tag: String, checklistH: CGFloat, stepH: CGFloat)] = [
+            (.large, "large", 720, 420),
+            (.xxxLarge, "xxxl", 1040, 520),
+            (.accessibility5, "ax5", 2680, 960),
+        ]
+        let bad = ["\u{2026}", "..."]
+
+        for s in sizes {
+            for (scheme, schemeTag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+                let checklistImg = renderFixedViewport(
+                    NavigationStack {
+                        FirstRunChecklistView364A(
+                            content: realisticContent,
+                            state: .constant(checklistState)
+                        )
+                    }.environmentObject(authManager),
+                    width: 390,
+                    height: s.checklistH,
+                    colorScheme: scheme,
+                    dynamicTypeSize: s.dt
+                )
+                if !exportDir.isEmpty {
+                    let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                        .appendingPathComponent("14199-first-run-\(s.tag)-\(schemeTag)-390.png")
+                    try XCTUnwrap(checklistImg.pngData()).write(to: url, options: .atomic)
+                }
+                let cOCR = try ocrLinesInPoints(in: checklistImg)
+                assertCleanText(
+                    cOCR,
+                    label: "first_run_\(s.tag)_\(schemeTag)_390",
+                    requiredTokens: [
+                        "Bain Luck",
+                        "Start anywhere",
+                        "Skip",
+                        "Look anything up",
+                        "Follow what you care about",
+                        "See what the world expects",
+                        "Keep it on all your devices",
+                        "Get a heads-up",
+                        "No account needed",
+                        "Celtics tonight 62%",
+                        "76ers tonight 62%",
+                        "topics",
+                        "The Odyssey 53%",
+                        "Oscars & more",
+                        "Sign in to sync across devices",
+                        "2 followed",
+                        "Reus FC Reddis 71%",
+                        "final",
+                    ],
+                    forbiddenSubstrings: bad
+                )
+                if s.dt == .xxxLarge || s.dt == .accessibility5 {
+                    XCTAssertFalse(
+                        cOCR.contains(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == "Follow what you care about" }),
+                        "first_run_\(s.tag)_\(schemeTag)_390: 'Follow what you care about' must wrap onto multiple lines rather than shrinking/clamping onto 1 line"
+                    )
+                    XCTAssertFalse(
+                        cOCR.contains(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == "See what the world expects" }),
+                        "first_run_\(s.tag)_\(schemeTag)_390: 'See what the world expects' must wrap onto multiple lines rather than shrinking/clamping onto 1 line"
+                    )
+                }
+
+                let stepImg = renderFixedViewport(
+                    FirstRunLookupStepView364A(
+                        examples: [],
+                        query: .constant(""),
+                        results: []
+                    ),
+                    width: 390,
+                    height: s.stepH,
+                    colorScheme: scheme,
+                    dynamicTypeSize: s.dt
+                )
+                if !exportDir.isEmpty {
+                    let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                        .appendingPathComponent("14199-step-lookup-\(s.tag)-\(schemeTag)-390.png")
+                    try XCTUnwrap(stepImg.pngData()).write(to: url, options: .atomic)
+                }
+                let sOCR = try ocrLinesInPoints(in: stepImg)
+                assertCleanText(
+                    sOCR,
+                    label: "step_lookup_\(s.tag)_\(schemeTag)_390",
+                    requiredTokens: [
+                        "Look anything up",
+                        "Skip",
+                        "Search anything",
+                    ],
+                    forbiddenSubstrings: bad
+                )
+            }
+        }
+    }
+
     #endif
 }

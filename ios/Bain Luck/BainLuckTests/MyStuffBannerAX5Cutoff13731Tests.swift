@@ -79,11 +79,102 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
         }
     }
 
+    func testMyStuffChecklistBannerNeverTruncatesAcrossSizes14199() async throws {
+        let checklistState = FirstRunChecklistState364A(
+            completedRows: [.lookUp],
+            selectedSetSlugs: [],
+            followedCount: 1,
+            dismissedFromMyStuff: false
+        )
+
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14199_RENDER_DIR"]
+            ?? env["TEST_RUNNER_EXPORT_14199_RENDER_DIR"]
+            ?? env["SIMCTL_CHILD_EXPORT_14199_RENDER_DIR"]
+            ?? ""
+        if !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+        }
+
+        let sizes: [(dt: DynamicTypeSize, tag: String, height: CGFloat)] = [
+            (.large, "large", 360),
+            (.xxxLarge, "xxxl", 540),
+            (.accessibility5, "ax5", 1180),
+        ]
+
+        for s in sizes {
+            for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+                let image = await renderBanner(
+                    state: checklistState,
+                    width: 390,
+                    height: s.height,
+                    scheme: scheme,
+                    dynamicTypeSize: s.dt
+                )
+                if !exportDir.isEmpty {
+                    let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                        .appendingPathComponent("14199-getting-started-\(s.tag)-\(tag)-390.png")
+                    if let png = image.pngData() {
+                        try png.write(to: url, options: .atomic)
+                    }
+                }
+
+                let lines = try ocrLines(image)
+                let ellipses = lines.filter { $0.contains("...") || $0.contains("\u{2026}") }
+                XCTAssertTrue(
+                    ellipses.isEmpty,
+                    "Unexpected ellipsis at 390 \(s.tag) \(tag): \(ellipses) (all lines: \(lines))"
+                )
+                let rawJoined = lines
+                    .joined(separator: " ")
+                    .lowercased()
+                    .replacingOccurrences(of: "›", with: " ")
+                    .replacingOccurrences(of: "- ", with: "")
+                    .replacingOccurrences(of: "getaheads", with: "get a heads")
+                    .replacingOccurrences(of: "heads-up", with: "headsup")
+                    .replacingOccurrences(of: "geta heads", with: "get a heads")
+                let joined = rawJoined
+                    .components(separatedBy: .whitespacesAndNewlines)
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                for token in [
+                    "getting started",
+                    "1 of 5 done",
+                    "look anything up",
+                    "follow what you care about",
+                    "see what the world expects",
+                    "keep it on all your devices",
+                    "get a headsup",
+                ] {
+                    XCTAssertTrue(
+                        joined.contains(token),
+                        "Missing wrapped token '\(token)' at 390 \(s.tag) \(tag) in \(lines)"
+                    )
+                }
+            }
+        }
+    }
+
+    private func uiCategory(for dynamicTypeSize: DynamicTypeSize) -> UIContentSizeCategory {
+        switch dynamicTypeSize {
+        case .accessibility5: return .accessibilityExtraExtraExtraLarge
+        case .accessibility4: return .accessibilityExtraExtraLarge
+        case .accessibility3: return .accessibilityExtraLarge
+        case .accessibility2: return .accessibilityLarge
+        case .accessibility1: return .accessibilityMedium
+        case .xxxLarge: return .extraExtraExtraLarge
+        case .xxLarge: return .extraExtraLarge
+        case .xLarge: return .extraLarge
+        default: return .large
+        }
+    }
+
     private func renderBanner(
         state: FirstRunChecklistState364A,
         width: CGFloat,
         height: CGFloat,
-        scheme: ColorScheme
+        scheme: ColorScheme,
+        dynamicTypeSize: DynamicTypeSize = .accessibility5
     ) async -> UIImage {
         let bg = scheme == .dark ? Color.black : Color(UIColor.systemGroupedBackground)
         let view = VStack(alignment: .leading, spacing: 12) {
@@ -94,13 +185,13 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
         .background(bg)
         .environment(\.horizontalSizeClass, .compact)
         .environment(\.colorScheme, scheme)
-        .environment(\.dynamicTypeSize, .accessibility5)
+        .environment(\.dynamicTypeSize, dynamicTypeSize)
 
-        let host = hostForMeasurement(view, at: .accessibility5)
+        let host = hostForMeasurement(view, at: dynamicTypeSize)
         let traits = UITraitCollection(traitsFrom: [
             UITraitCollection(horizontalSizeClass: .compact),
             UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light),
-            UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+            UITraitCollection(preferredContentSizeCategory: uiCategory(for: dynamicTypeSize))
         ])
         let container = BannerTraitContainer(child: host, traits: traits)
         let frame = CGRect(x: 0, y: 0, width: width, height: height)
