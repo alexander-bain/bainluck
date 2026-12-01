@@ -30,6 +30,7 @@ import inspect
 import logging
 import multiprocessing.process
 import os
+from pathlib import Path
 import pickle
 import sys
 import time
@@ -133,6 +134,8 @@ class StaggeredClockMultiprocess(Multiprocess):
         min_stagger_seconds: float | None = None,
         shutdown_join_timeout_seconds: float | None = None,
         startup_timeout_seconds: float | None = None,
+        memory_sample_interval_seconds: float | None = None,
+        proc_root: Path = Path("/proc"),
         monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self.target = target
@@ -176,6 +179,65 @@ class StaggeredClockMultiprocess(Multiprocess):
         self._next_recycle_at: list[float | None] = []
         self._last_event_at: float | None = None
         self._retiring_processes: list[Process] = []
+        self._proc_root = proc_root
+        self._memory_sample_interval_s = (
+            None if memory_sample_interval_seconds is None else max(0.0, float(memory_sample_interval_seconds))
+        )
+        self._last_memory_sample_at: float = self._monotonic()
+
+    def _log_memory_snapshot(self, event: str, *, extra_proc: Process | None = None) -> bool:
+        """Log per-process RSS/swap/HWM across supervisor and workers (fail-open)."""
+        try:
+            from app.utils.web_memory_obs import read_proc_mem_mb, web_memory_obs_enabled
+
+            if not web_memory_obs_enabled():
+                return False
+            sup_pid = os.getpid()
+            sup_mem = read_proc_mem_mb(sup_pid, proc_root=self._proc_root)
+            parts: list[str] = []
+            total_rss = 0.0
+            total_swap = 0.0
+            worker_count = 0
+
+            if sup_mem is not None:
+                total_rss += sup_mem.rss_mb
+                total_swap += sup_mem.swap_mb
+                parts.append(f"sup:{sup_pid}={sup_mem.rss_mb:.1f}MB(swap={sup_mem.swap_mb:.1f})")
+
+            candidates: list[tuple[str, Process]] = [
+                (f"w{idx}", proc) for idx, proc in enumerate(self.processes)
+            ]
+            if extra_proc is not None:
+                candidates.append(("new", extra_proc))
+
+            for label, proc in candidates:
+                pid = getattr(proc, "pid", None)
+                if pid is None:
+                    continue
+                mem = read_proc_mem_mb(int(pid), proc_root=self._proc_root)
+                if mem is None:
+                    continue
+                worker_count += 1
+                total_rss += mem.rss_mb
+                total_swap += mem.swap_mb
+                parts.append(
+                    f"{label}:{int(pid)}={mem.rss_mb:.1f}MB(swap={mem.swap_mb:.1f},hwm={mem.hwm_mb:.1f})"
+                )
+
+            if not parts:
+                return False
+            logger.info(
+                "web_memory_supervisor event=%s workers=%d supervisor_rss_mb=%s total_rss_mb=%.1f total_swap_mb=%.1f procs=[%s]",
+                event,
+                worker_count,
+                f"{sup_mem.rss_mb:.1f}" if sup_mem is not None else "unknown",
+                total_rss,
+                total_swap,
+                " ".join(parts),
+            )
+            return True
+        except Exception:  # noqa: BLE001 — observability must never disturb supervision
+            return False
 
     def _spawn_process(self) -> Process:
         if not _PROCESS_HAS_IS_READY and Process is _UVICORN_PROCESS:
@@ -348,6 +410,17 @@ class StaggeredClockMultiprocess(Multiprocess):
             self._next_recycle_at[idx] = self._next_non_overlapping_slot(idx, respawn_now)
             self._push_siblings_past_stagger(idx, respawn_now)
 
+        from app.utils.web_memory_obs import web_memory_interval_seconds
+
+        interval_s = (
+            web_memory_interval_seconds()
+            if self._memory_sample_interval_s is None
+            else self._memory_sample_interval_s
+        )
+        if interval_s > 0 and (now - self._last_memory_sample_at) >= interval_s:
+            self._last_memory_sample_at = now
+            self._log_memory_snapshot("periodic")
+
         self.recycle_aged_worker_if_due()
 
     def recycle_aged_worker_if_due(self) -> int | None:
@@ -396,6 +469,7 @@ class StaggeredClockMultiprocess(Multiprocess):
             old_pid,
             age_s,
         )
+        self._log_memory_snapshot("before_spawn")
         # Start the replacement first and wait until it answers ready before
         # adding it to self.processes or retiring old_proc. A failed startup
         # must never stop the parent or leave fewer workers serving.
@@ -422,12 +496,14 @@ class StaggeredClockMultiprocess(Multiprocess):
             )
             return None
 
+        self._log_memory_snapshot("overlap_ready", extra_proc=new_proc)
         self.processes[target_idx] = new_proc
         self._terminate_and_join_worker(old_proc)
 
         if self.should_exit.is_set():
             return None
 
+        self._log_memory_snapshot("after_retire")
         done_now = self._monotonic()
         self._started_at[target_idx] = done_now
         self._last_event_at = done_now
