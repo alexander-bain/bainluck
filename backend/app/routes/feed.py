@@ -4316,8 +4316,6 @@ async def _load_live_sports_size_scores(
     nested = None
     scores: dict[int, float] = {}
     new_pregame_to_cache: dict[int, tuple[int, int]] = {}
-    cache_hits = 0
-    cache_misses = len(live_ids)
     lookup_succeeded = False
 
     try:
