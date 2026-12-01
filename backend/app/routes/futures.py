@@ -4,6 +4,8 @@ import asyncio
 import logging
 import os
 import re
+from contextvars import ContextVar
+from functools import wraps
 from time import perf_counter
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -9013,6 +9015,7 @@ def _format_single_outcome_history_timings(
     build_ms: int,
     python_ms: int,
     ext_meta: dict[str, int] | None = None,
+    error_name: str | None = None,
 ) -> str:
     """Render strictly numeric/allowlisted stage timings for slow single-outcome calls (#14002)."""
     parts = [
@@ -9040,9 +9043,115 @@ def _format_single_outcome_history_timings(
             f"python_ms={int(python_ms)}",
         ]
     )
+    if error_name:
+        safe_error = "".join(ch for ch in error_name if ch.isalnum() or ch == "_")[:64]
+        if safe_error:
+            parts.append(f"error={safe_error}")
     return " ".join(parts)
 
 
+def _emit_single_outcome_slow_log(
+    so_state: dict, *, error_name: str | None = None
+) -> None:
+    """Emit stage timings for slow or interrupted single-outcome history calls (#14002)."""
+    timings = so_state.get("timings")
+    outcome_id = so_state.get("outcome_id")
+    if timings is None or outcome_id is None:
+        return
+    try:
+        t_end = perf_counter()
+        total_ms = round((t_end - so_state["req_t0"]) * 1000)
+        if total_ms < _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS and error_name is None:
+            return
+        t_build0 = so_state.get("t_build0", 0.0)
+        build_ms = round((t_end - t_build0) * 1000) if t_build0 > 0 else 0
+        ext_timings = so_state.get("ext_timings")
+        db_ms = (
+            timings.get("instants_ms", 0)
+            + timings.get("max_field_ts_ms", 0)
+            + timings.get("dense_ms", 0)
+            + timings.get("field_ms", 0)
+        )
+        if ext_timings is not None:
+            db_ms += (
+                ext_timings.get("instants_ms", 0)
+                + ext_timings.get("max_field_ts_ms", 0)
+                + ext_timings.get("dense_ms", 0)
+                + ext_timings.get("field_ms", 0)
+            )
+        carry_ms = so_state.get("carry_ms", 0)
+        devig_ms = so_state.get("devig_ms", 0)
+        pre_fetch_ms = so_state.get("pre_fetch_ms", 0)
+        venue_archive_ms = so_state.get("venue_archive_ms", 0)
+        python_ms = max(
+            carry_ms + devig_ms + build_ms,
+            max(0, total_ms - pre_fetch_ms - db_ms - venue_archive_ms),
+        )
+        logger.warning(
+            "futures_history_single_outcome slow: %s",
+            _format_single_outcome_history_timings(
+                timings,
+                market_id=so_state["market_id"],
+                outcome_id=outcome_id,
+                hours=so_state["hours"],
+                n_outcomes=so_state.get("n_outcomes", 0),
+                points=so_state.get("points", 0),
+                total_ms=total_ms,
+                pre_fetch_ms=pre_fetch_ms,
+                venue_archive_ms=venue_archive_ms,
+                carry_ms=carry_ms,
+                devig_ms=devig_ms,
+                build_ms=build_ms,
+                python_ms=python_ms,
+                ext_meta=ext_timings,
+                error_name=error_name,
+            ),
+        )
+    except Exception as exc:
+        # Diagnostic logging must never break a served history response.
+        logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
+
+
+_CURRENT_SO_TIMING_STATE: ContextVar[Optional[dict]] = ContextVar(
+    "_CURRENT_SO_TIMING_STATE", default=None
+)
+
+
+def _with_single_outcome_timing_log(fn):
+    """Wrap ``get_futures_history`` with try/finally timing capture without re-indenting."""
+
+    @wraps(fn)
+    async def _wrapped(*args, **kwargs):
+        so_state: dict = {
+            "req_t0": perf_counter(),
+            "outcome_id": kwargs.get("outcome_id"),
+            "hours": kwargs.get("hours", 168),
+            "market_id": kwargs.get("market_id", args[0] if args else 0),
+            "n_outcomes": 0,
+            "points": 0,
+            "timings": None,
+            "ext_timings": None,
+            "pre_fetch_ms": 0,
+            "venue_archive_ms": 0,
+            "carry_ms": 0,
+            "devig_ms": 0,
+            "t_build0": 0.0,
+        }
+        token = _CURRENT_SO_TIMING_STATE.set(so_state)
+        so_error: str | None = None
+        try:
+            return await fn(*args, **kwargs)
+        except BaseException as exc:
+            so_error = type(exc).__name__
+            raise
+        finally:
+            _CURRENT_SO_TIMING_STATE.reset(token)
+            _emit_single_outcome_slow_log(so_state, error_name=so_error)
+
+    return _wrapped
+
+
+@_with_single_outcome_timing_log
 async def get_futures_history(
     market_id: int,
     outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
@@ -9071,7 +9180,12 @@ async def get_futures_history(
         champion = None
     # #683 — the same resolution for `range`, so a direct call's sentinel is today's read.
     full_range = wants_full_range(history_range)
-    _so_req_t0 = perf_counter()
+    _so_state = _CURRENT_SO_TIMING_STATE.get()
+    if _so_state is not None:
+        _so_state["outcome_id"] = outcome_id
+        _so_state["hours"] = hours
+        _so_state["market_id"] = market_id
+    _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
     # Verify market exists
     result = await db.execute(
@@ -9098,6 +9212,9 @@ async def get_futures_history(
     charted_outcomes = drop_duplicate_legs(
         market.outcomes, lambda o: o.external_id
     )
+    if _so_state is not None:
+        _so_state["market_id"] = market.id
+        _so_state["n_outcomes"] = len(charted_outcomes)
 
     # #7747 — #7103'S GATE, WHICH THIS SIDE OF THE PAGE NEVER GOT. The detail
     # serializer passes `field_complete=prices_withheld == 0` into the same two
@@ -9215,12 +9332,16 @@ async def get_futures_history(
     ):
         _so_timings = {}
         _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
+        if _so_state is not None:
+            _so_state["timings"] = _so_timings
+            _so_state["pre_fetch_ms"] = _so_pre_fetch_ms
         field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
             db,
             target_outcome_id=outcome_id,
             all_outcome_ids=_all_field_outcome_ids,
             cutoff=cutoff,
             hours=hours,
+            mutually_exclusive=getattr(market, "mutually_exclusive", True),
             timings=_so_timings,
         )
     else:
@@ -9399,6 +9520,8 @@ async def get_futures_history(
     )
     if _so_timings is not None:
         _so_venue_archive_ms = round((perf_counter() - _so_t_va0) * 1000)
+        if _so_state is not None:
+            _so_state["venue_archive_ms"] = _so_venue_archive_ms
     # The live rows an archive interval must yield to: the field's supported
     # captures in the SERVED window (re-pointed if a wider window is adopted).
     _archive_claims = _supported_field
@@ -9459,12 +9582,15 @@ async def get_futures_history(
                 and _session_is_postgres(db)
             ):
                 _so_ext_timings = {}
+                if _so_state is not None:
+                    _so_state["ext_timings"] = _so_ext_timings
                 extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
                     db,
                     target_outcome_id=outcome_id,
                     all_outcome_ids=_all_field_outcome_ids,
                     cutoff=extended_cutoff,
                     hours=extended_hours,
+                    mutually_exclusive=getattr(market, "mutually_exclusive", True),
                     timings=_so_ext_timings,
                 )
             else:
@@ -9543,6 +9669,8 @@ async def get_futures_history(
                 venue_density = extended_venue_density
                 field_rows = extended_field
                 actual_hours = extended_hours
+                if _so_state is not None:
+                    _so_state["hours"] = actual_hours
                 auto_extended = True
                 _archive_claims = extended_supported
                 _archive_window = extended_cutoff
@@ -9730,6 +9858,8 @@ async def get_futures_history(
     if _so_timings is not None:
         _so_t_devig0 = perf_counter()
         _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
+        if _so_state is not None:
+            _so_state["carry_ms"] = _so_carry_ms
     else:
         _so_t_devig0 = 0.0
     devigged = devigged_consensus_by_time(
@@ -9750,6 +9880,9 @@ async def get_futures_history(
     if _so_timings is not None:
         _so_t_build0 = perf_counter()
         _so_devig_ms = round((_so_t_build0 - _so_t_devig0) * 1000)
+        if _so_state is not None:
+            _so_state["t_build0"] = _so_t_build0
+            _so_state["devig_ms"] = _so_devig_ms
     else:
         _so_t_build0 = 0.0
 
@@ -9967,6 +10100,8 @@ async def get_futures_history(
             "eliminated": elim["eliminated"],
             "eliminated_at": elim["eliminated_at"],
         }
+    if _so_state is not None:
+        _so_state["points"] = total_data_points
 
     # Round boundaries: prefer DataGolf round_history, fall back to
     # inferring rounds from simultaneous elimination patterns
@@ -10076,52 +10211,6 @@ async def get_futures_history(
             live_thinned=bool(older_live and older_live.thinned),
             venue_unresolved=field_venue_unknown,
         )
-
-    if _so_timings is not None and outcome_id is not None:
-        try:
-            _so_t_end = perf_counter()
-            _so_total_ms = round((_so_t_end - _so_req_t0) * 1000)
-            if _so_total_ms >= _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS:
-                _so_build_ms = round((_so_t_end - _so_t_build0) * 1000)
-                _so_db_ms = (
-                    _so_timings.get("instants_ms", 0)
-                    + _so_timings.get("max_field_ts_ms", 0)
-                    + _so_timings.get("dense_ms", 0)
-                    + _so_timings.get("field_ms", 0)
-                )
-                if _so_ext_timings is not None:
-                    _so_db_ms += (
-                        _so_ext_timings.get("instants_ms", 0)
-                        + _so_ext_timings.get("max_field_ts_ms", 0)
-                        + _so_ext_timings.get("dense_ms", 0)
-                        + _so_ext_timings.get("field_ms", 0)
-                    )
-                _so_python_ms = max(
-                    _so_carry_ms + _so_devig_ms + _so_build_ms,
-                    _so_total_ms - _so_pre_fetch_ms - _so_db_ms - _so_venue_archive_ms,
-                )
-                logger.warning(
-                    "futures_history_single_outcome slow: %s",
-                    _format_single_outcome_history_timings(
-                        _so_timings,
-                        market_id=market.id,
-                        outcome_id=outcome_id,
-                        hours=actual_hours,
-                        n_outcomes=len(charted_outcomes),
-                        points=total_data_points,
-                        total_ms=_so_total_ms,
-                        pre_fetch_ms=_so_pre_fetch_ms,
-                        venue_archive_ms=_so_venue_archive_ms,
-                        carry_ms=_so_carry_ms,
-                        devig_ms=_so_devig_ms,
-                        build_ms=_so_build_ms,
-                        python_ms=_so_python_ms,
-                        ext_meta=_so_ext_timings,
-                    ),
-                )
-        except Exception as exc:
-            # Diagnostic logging must never break a served history response.
-            logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
 
     return response
 
