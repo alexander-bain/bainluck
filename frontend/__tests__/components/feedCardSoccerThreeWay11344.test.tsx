@@ -1,6 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import FeedCard from "@/components/FeedCard";
+import { NO_PROBABILITY_YET_250A, NO_RECENT_PROBABILITY_250A } from "@/lib/headlineModel199";
 import type { FeedEventData, FeedItem } from "@/lib/types";
 
 jest.mock("next/link", () => ({
@@ -46,7 +47,7 @@ function makeItem(over: Record<string, unknown>): FeedItem {
 }
 
 describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () => {
-  it("live 3-way specimen 15342172 renders Home, Draw, and Away chances and 3-segment bar", () => {
+  it("live 3-way specimen 15342172 renders Home, Draw, and Away chances and 3-segment bar adding to 100", () => {
     const html = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
@@ -70,9 +71,13 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
     expect(html).toContain('data-testid="feed-card-draw-row"');
     expect(html).toContain('data-testid="feed-card-draw-prob"');
     expect(html).not.toContain('data-testid="feed-card-away-withheld"');
-    expect(html).toContain('data-bar-segment="away"');
-    expect(html).toContain('data-bar-segment="draw"');
-    expect(html).toContain('data-bar-segment="home"');
+    const awayW = html.match(/width:(\d+)%[^>]*data-bar-segment="away"/);
+    const drawW = html.match(/width:(\d+)%[^>]*data-bar-segment="draw"/);
+    const homeW = html.match(/width:(\d+)%[^>]*data-bar-segment="home"/);
+    expect(awayW?.[1]).toBe("3");
+    expect(drawW?.[1]).toBe("8");
+    expect(homeW?.[1]).toBe("89");
+    expect(Number(awayW?.[1]) + Number(drawW?.[1]) + Number(homeW?.[1])).toBe(100);
     const txt = stripText(html);
     expect(txt).toContain("89%");
     expect(txt).toContain("8%");
@@ -80,7 +85,35 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
     expect(txt).toContain("Draw");
   });
 
-  it("live 3-way specimen 15342171 renders atomic 3-way percents summing to 100", () => {
+  it("served three-way integers win over local rounding when they differ, and drive bar widths to 100", () => {
+    const html = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15390001,
+          status: "live",
+          current_odds: {
+            home_probability: 0.50,
+            draw_probability: 0.25,
+            away_probability: 0.25,
+            home_rendered_percent: 51,
+            draw_rendered_percent: 25,
+            away_rendered_percent: 24,
+          },
+        })}
+      />,
+    );
+    const txt = stripText(html);
+    expect(txt).toContain("51%");
+    expect(txt).toContain("25%");
+    expect(txt).toContain("24%");
+    const awayW = Number(html.match(/width:(\d+)%[^>]*data-bar-segment="away"/)?.[1]);
+    const drawW = Number(html.match(/width:(\d+)%[^>]*data-bar-segment="draw"/)?.[1]);
+    const homeW = Number(html.match(/width:(\d+)%[^>]*data-bar-segment="home"/)?.[1]);
+    expect([awayW, drawW, homeW]).toEqual([24, 25, 51]);
+    expect(awayW + drawW + homeW).toBe(100);
+  });
+
+  it("live 3-way specimen 15342171 falls back to atomic renderedThreeWayPercents summing to 100", () => {
     const html = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
@@ -102,16 +135,39 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
     expect(txt).toContain("52%");
     expect(txt).toContain("26%");
     expect(txt).toContain("22%");
-    expect(html).toContain('data-testid="feed-card-draw-row"');
+    const awayW = Number(html.match(/width:(\d+)%[^>]*data-bar-segment="away"/)?.[1]);
+    const drawW = Number(html.match(/width:(\d+)%[^>]*data-bar-segment="draw"/)?.[1]);
+    const homeW = Number(html.match(/width:(\d+)%[^>]*data-bar-segment="home"/)?.[1]);
+    expect([awayW, drawW, homeW]).toEqual([22, 26, 52]);
+    expect(awayW + drawW + homeW).toBe(100);
   });
 
-  it("draw-withheld live and scheduled soccer cards show plain-English unavailable reason, not bare em-dash", () => {
+  it("refuses three-way layout when served three-way probabilities fall outside the sum band (0.5 / 0.4 / 0.4)", () => {
+    const html = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15390002,
+          status: "live",
+          current_odds: {
+            home_probability: 0.5,
+            draw_probability: 0.4,
+            away_probability: 0.4,
+          },
+        })}
+      />,
+    );
+    expect(html).not.toContain('data-testid="feed-card-draw-row"');
+    expect(html).not.toContain('data-testid="feed-card-draw-prob"');
+    expect(html).not.toContain('data-bar-segment="draw"');
+  });
+
+  it("draw-withheld live and scheduled cards follow Ruling 250: A start-time rule on their own line without bare dash", () => {
     const liveHtml = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
           id: 15330338,
           sport: "soccer_uefa_europa_league",
-          home_team: "Porto",
+          home_team: "Wolverhampton Wanderers",
           away_team: "PSV Eindhoven",
           status: "live",
           current_odds: { home_probability: 0.61, away_probability: 0.39 },
@@ -119,30 +175,51 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
       />,
     );
     expect(liveHtml).toContain('data-testid="feed-card-away-withheld"');
-    expect(stripText(liveHtml)).toContain("No recent probability");
+    expect(liveHtml).toContain('data-testid="feed-card-away-withheld-note"');
+    const withheldSlot = liveHtml.match(/data-testid="feed-card-away-withheld"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "";
+    expect(withheldSlot).not.toContain("—");
+    expect(stripText(liveHtml)).toContain(NO_RECENT_PROBABILITY_250A);
     expect(stripText(liveHtml)).toContain("61%");
 
-    const scheduledHtml = renderToStaticMarkup(
+    // Scheduled game whose kickoff already passed -> "No recent probability"
+    const pastStartScheduled = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
-          id: 15355125,
+          id: 15355124,
           status: "scheduled",
+          commence_time: KICKOFF,
           home_score: null,
           away_score: null,
           current_odds: { home_probability: 0.72, away_probability: 0.28 },
         })}
       />,
     );
-    expect(stripText(scheduledHtml)).toContain("No probability yet");
+    expect(stripText(pastStartScheduled)).toContain(NO_RECENT_PROBABILITY_250A);
+
+    // Scheduled game whose kickoff is in the future -> "No probability yet"
+    const futureStartIso = new Date(Date.now() + 86_400_000).toISOString();
+    const futureScheduled = renderToStaticMarkup(
+      <FeedCard
+        item={makeItem({
+          id: 15355125,
+          status: "scheduled",
+          commence_time: futureStartIso,
+          home_score: null,
+          away_score: null,
+          current_odds: { home_probability: 0.72, away_probability: 0.28 },
+        })}
+      />,
+    );
+    expect(stripText(futureScheduled)).toContain(NO_PROBABILITY_YET_250A);
   });
 
-  it("wholly unpriced live and scheduled soccer cards explain why no current probability is shown", () => {
+  it("wholly unpriced live and scheduled soccer cards follow Ruling 250: A on their own line below teams", () => {
     const liveBlank = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
           id: 15333512,
           sport: "soccer_uefa_champs_league",
-          home_team: "PSG",
+          home_team: "Wolverhampton Wanderers",
           away_team: "Barcelona",
           status: "live",
           current_odds: null,
@@ -150,13 +227,15 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
       />,
     );
     expect(liveBlank).toContain('data-testid="feed-card-prob-unavailable"');
-    expect(stripText(liveBlank)).toContain("No recent probability");
+    expect(stripText(liveBlank)).toContain(NO_RECENT_PROBABILITY_250A);
 
+    const futureStartIso = new Date(Date.now() + 86_400_000).toISOString();
     const schedBlank = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
           id: 15333176,
           status: "scheduled",
+          commence_time: futureStartIso,
           home_score: null,
           away_score: null,
           current_odds: null,
@@ -164,10 +243,10 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
       />,
     );
     expect(schedBlank).toContain('data-testid="feed-card-prob-unavailable"');
-    expect(stripText(schedBlank)).toContain("No probability yet");
+    expect(stripText(schedBlank)).toContain(NO_PROBABILITY_YET_250A);
   });
 
-  it("finished soccer cards render final result and Home, Away, and Draw pregame chances", () => {
+  it("finished soccer cards print pregame Draw %, mark Draw bold on ties, and print neither Tie nor bare dash", () => {
     const drawFinal = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
@@ -197,7 +276,10 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
     expect(drawTxt).toContain("46%");
     expect(drawTxt).toContain("30%");
     expect(drawTxt).toContain("25%");
-    expect(drawTxt).toContain("Tie");
+    expect(drawTxt).not.toContain("Tie");
+    const drawScoreCol = drawFinal.match(/data-testid="feed-card-final-score"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/)?.[0] ?? "";
+    expect(drawScoreCol).not.toContain("Tie");
+    expect(drawScoreCol).not.toContain("—");
 
     const winFinal = renderToStaticMarkup(
       <FeedCard
@@ -222,10 +304,13 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
       />,
     );
     expect(winFinal).toContain('data-testid="feed-card-prematch-draw"');
-    expect(stripText(winFinal)).not.toContain("Tie");
+    const winTxt = stripText(winFinal);
+    expect(winTxt).not.toContain("Tie");
+    const winScoreCol = winFinal.match(/data-testid="feed-card-final-score"[\s\S]*$/)?.[0]?.split("feed-card-prematch-label")[0] ?? "";
+    expect(winScoreCol).not.toContain("—");
   });
 
-  it("two-way NBA control (15195693 Boston-Detroit) stays two-way with no Draw row", () => {
+  it("two-way NBA control ignores a draw_probability field and stays strictly two-way", () => {
     const html = renderToStaticMarkup(
       <FeedCard
         item={makeItem({
@@ -240,6 +325,7 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
           current_odds: {
             home_probability: 0.16,
             away_probability: 0.84,
+            draw_probability: 0.05,
             home_rendered_percent: 16,
             away_rendered_percent: 84,
           },
@@ -247,6 +333,8 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
       />,
     );
     expect(html).not.toContain('data-testid="feed-card-draw-row"');
+    expect(html).not.toContain('data-testid="feed-card-draw-prob"');
+    expect(html).not.toContain('data-bar-segment="draw"');
     expect(html).not.toContain('data-testid="feed-card-prob-unavailable"');
     expect(stripText(html)).toContain("84%");
     expect(stripText(html)).toContain("16%");

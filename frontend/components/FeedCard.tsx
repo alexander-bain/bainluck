@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import type { FeedItem, FeedBundleData, FeedEventData, FeedFuturesData, FeedTournamentData, FeedConceptData, GolfTournament } from "@/lib/types";
+import type { EventDetailResponse, FeedItem, FeedBundleData, FeedEventData, FeedFuturesData, FeedTournamentData, FeedConceptData, GolfTournament } from "@/lib/types";
 import { flattenFeedBundles } from "@/lib/feedSections";
 import { formatProbability } from "@/lib/api";
 import { servedDuelPercents } from "@/lib/servedDuelPercents";
@@ -52,6 +52,7 @@ import {
 } from "@/lib/eventState";
 import { PREMATCH_SAID, prematchReading } from "@/lib/prematchReading";
 import { awayIsTheComplement, sportPricesADraw } from "@/lib/drawPricedWinner";
+import { resolveWithheldAwayCellLabel250A } from "@/lib/eventPageHeadline199";
 import { probabilityBarPair, SEGMENT_OPACITY } from "@/lib/probabilityBarPair";
 import { resolveMatchupTeamColors } from "@/lib/teamColors";
 import { teamCrestInitials, teamShortNames } from "@/lib/teamShortName";
@@ -580,6 +581,11 @@ function EventFeedCard({
     data.home_score != null &&
     data.away_score != null &&
     data.home_score === data.away_score;
+  const unavailableLabel250A = resolveWithheldAwayCellLabel250A(
+    data as unknown as EventDetailResponse,
+    isLive ? "during" : "before",
+    Date.now(),
+  );
   // UX-P114 — the chips below print BOTH sides of one question, and the feed
   // derives away as `1 - home`, so rounding them independently printed 101
   // whenever the blend landed on a half-percent (34 of 414 live/upcoming events,
@@ -1154,9 +1160,7 @@ function EventFeedCard({
                   data-testid="feed-card-away-withheld"
                 >
                   <span className="sr-only">No separate win probability for {data.away_team}. </span>
-                  <span aria-hidden="true" className="font-sans text-[11px] font-normal text-text-muted">
-                    {isLive ? "No recent probability" : "No probability yet"}
-                  </span>
+                  <span aria-hidden="true">&nbsp;</span>
                 </div>
               ) : (
                 <div className={`font-mono text-sm font-bold mb-0.5 ${displayAwayProb! >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
@@ -1177,14 +1181,6 @@ function EventFeedCard({
               )}
             </div>
           )}
-          {!isFinished && !isSuspended && sportPricesADraw(data.sport) && displayHomeProb === null && (
-            <div
-              className="flex-shrink-0 text-right text-xs text-text-muted"
-              data-testid="feed-card-prob-unavailable"
-            >
-              {isLive ? "No recent probability" : "No probability yet"}
-            </div>
-          )}
 
           {/* The settled score, in the same column the live chips occupy. Bold
               on the winner, muted on the loser — unchanged from the treatment
@@ -1198,13 +1194,24 @@ function EventFeedCard({
                 {data.home_score ?? "—"}
               </div>
               {sportPricesADraw(data.sport) && (prematchDrawPct !== null || isDrawFinal) && (
-                <div className={`mt-0.5 text-[11px] ${isDrawFinal ? "font-semibold text-text-primary" : "text-text-muted"}`}>
-                  {isDrawFinal ? "Tie" : "—"}
+                <div className="mt-0.5 text-xs" aria-hidden="true">
+                  &nbsp;
                 </div>
               )}
             </div>
           )}
         </div>
+
+        {!isFinished && !isSuspended && awayWithheld && (
+          <p className="mt-1 text-[11px] text-text-muted" data-testid="feed-card-away-withheld-note">
+            {unavailableLabel250A}
+          </p>
+        )}
+        {!isFinished && !isSuspended && sportPricesADraw(data.sport) && displayHomeProb === null && (
+          <p className="mt-1.5 text-[11px] text-text-muted" data-testid="feed-card-prob-unavailable">
+            {unavailableLabel250A}
+          </p>
+        )}
 
 
         {/* Probability bar — current odds for live/scheduled; dropped on FINAL
