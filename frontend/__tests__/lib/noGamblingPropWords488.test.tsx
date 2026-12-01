@@ -11,6 +11,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import PlayerPropsDashboard from "@/components/PlayerPropsDashboard";
+import MarketMap from "@/components/MarketMap";
+import CompactMarketMap from "@/components/event/CompactMarketMap";
 import PropsSection, { type PropMark } from "@/components/event/PropsSection";
 import PropDivergenceDetail from "@/components/PropDivergenceDetail";
 import PropTravelBar from "@/components/PropTravelBar";
@@ -29,7 +31,7 @@ import type { GameMarketsResponse, TeamFutureItem } from "@/lib/api";
 import type { DivergenceRow } from "@/lib/propDivergence";
 import { renderedTokens } from "../helpers/renderedTokens";
 
-const FORBIDDEN_PROP_WORDS = /\b(?:hit|hits|miss|misses|missed|what hit)\b/i;
+const FORBIDDEN_PROP_WORDS = /\b(?:hit|hits|miss|misses|missed|what hit|cleared)\b/i;
 
 function assertNoGamblingWords(html: string, surfaceName: string): void {
   const tokens = renderedTokens(html);
@@ -320,5 +322,47 @@ describe("#12538 rulings 488 & 489: A — finished props never print HIT/MISS", 
     expect(() =>
       assertNoGamblingWords("<span>47 — hit</span>", "mutant-backend-label"),
     ).toThrow();
+    expect(() =>
+      assertNoGamblingWords("<span>cleared</span>", "mutant-cleared"),
+    ).toThrow();
+    expect(() =>
+      assertNoGamblingWords("<span>not cleared</span>", "mutant-not-cleared"),
+    ).toThrow();
+  });
+
+  it("489: A / #14095 — market maps use check/cross + Happened/Did not happen in game-page tokens", () => {
+    const mapProps = {
+      variant: "total" as const,
+      title: "Total points map",
+      subtitle: "46 points scored",
+      headline: "Final 46 points",
+      rangeMin: 30,
+      rangeMax: 60,
+      density: [1, 2, 1],
+      accentRgb: "16,185,129",
+      axisLabels: { left: "30", mid: "45", right: "60" },
+      markers: [],
+      status: "done" as const,
+      bandDrawsShape: true,
+      ladder: [
+        { label: "Over 44.5", probability: 100, side: "left" as const, outcome: "cleared" as const },
+        { label: "Over 47.5", probability: 0, side: "right" as const, outcome: "missed" as const },
+      ],
+    };
+
+    for (const [name, html] of [
+      ["MarketMap", renderToStaticMarkup(<MarketMap {...mapProps} />)],
+      ["CompactMarketMap", renderToStaticMarkup(<CompactMarketMap {...mapProps} />)],
+    ] as const) {
+      assertNoGamblingWords(html, name);
+      expect(html).not.toMatch(/not cleared/i);
+      expect(html).not.toMatch(/\bcleared\b/i);
+      expect(html).toContain(`${PROP_HIT_MARK}`);
+      expect(html).toContain(PROP_HIT_LABEL);
+      expect(html).toContain(`${PROP_MISS_MARK}`);
+      expect(html).toContain(PROP_MISS_LABEL);
+      expect(html).toContain("text-accent-brand bg-accent-brand/15");
+      expect(html).toContain("text-accent-danger bg-accent-danger/15");
+    }
   });
 });

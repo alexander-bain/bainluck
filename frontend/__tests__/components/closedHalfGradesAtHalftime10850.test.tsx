@@ -163,10 +163,10 @@ describe("#10850 the live page at halftime", () => {
     expect(body).toMatch(/Final\s+NEB by 7/);
   });
 
-  it("every rung is graded from the score — Indiana lost the half, so none cleared", () => {
+  it("every rung is graded from the score — Indiana lost the half, so none happened", () => {
     const body = cardBody(render(payload(closedAt(HALFTIME))), "1st half margin");
     for (const line of [2.5, 4.5, 5.5, 6.5, 7.5, 9.5]) {
-      expect(body).toMatch(new RegExp(`IU by ${line.toString().replace(".", "\\.")}\\+\\s+not cleared`));
+      expect(body).toMatch(new RegExp(`IU by ${line.toString().replace(".", "\\.")}\\+\\s+✗ Did not happen`));
     }
   });
 
@@ -185,15 +185,15 @@ describe("#10850 the live page at halftime", () => {
     // could not pass both this case and the one above.
     const body = cardBody(render(payload(closedAt({ home: 3, away: 10 }))), "1st half margin");
     expect(body).toMatch(/Final\s+IU by 7/);
-    expect(body).toMatch(/IU by 6\.5\+\s+cleared/);
-    expect(body).toMatch(/IU by 7\.5\+\s+not cleared/);
+    expect(body).toMatch(/IU by 6\.5\+\s+✓ Happened/);
+    expect(body).toMatch(/IU by 7\.5\+\s+✗ Did not happen/);
   });
 
   it("the 1st half points card is back too, graded from 13 points", () => {
     const body = cardBody(render(payload(closedAt(HALFTIME))), "1st half points");
     expect(body).toContain("1st half points");
     expect(body).toMatch(/Final\s+13/);
-    expect(body).toMatch(/Over 24\.5\s+not cleared/);
+    expect(body).toMatch(/Over 24\.5\s+✗ Did not happen/);
     expect(body).not.toMatch(/\d%/);
     expect(body).not.toContain("O/U");
   });
@@ -318,8 +318,8 @@ describe("#10850 a rung the venue already resolved is not quoting (MNF, 14780558
   it("the 1st half points card draws, graded from 20 points", () => {
     const body = cardBody(renderMnf(mnfHalftime), "1st half points");
     expect(body).toMatch(/Final\s+20/);
-    expect(body).toMatch(/Over 17\.5\s+cleared/);
-    expect(body).toMatch(/Over 20\.5\s+not cleared/);
+    expect(body).toMatch(/Over 17\.5\s+✓ Happened/);
+    expect(body).toMatch(/Over 20\.5\s+✗ Did not happen/);
     expect(body).not.toMatch(/\d%/);
   });
 
@@ -379,8 +379,8 @@ describe("#10850 a half the venue grades after the break keeps both cards (MNF, 
   it("the 1st half points card draws from the graded rows, against the closed rows' 20 points", () => {
     const body = cardBody(renderQ4(mnfFourth), "1st half points");
     expect(body).toMatch(/Final\s+20/);
-    expect(body).toMatch(/Over 17\.5\s+cleared/);
-    expect(body).toMatch(/Over 20\.5\s+not cleared/);
+    expect(body).toMatch(/Over 17\.5\s+✓ Happened/);
+    expect(body).toMatch(/Over 20\.5\s+✗ Did not happen/);
     expect(body).not.toMatch(/\d%/);
   });
 

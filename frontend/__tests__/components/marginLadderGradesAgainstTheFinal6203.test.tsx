@@ -304,13 +304,13 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
         [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5].map((t) => `NYG by ${t}+`)
       )
     ).toEqual([
-      "NYG by 1.5+:cleared",
-      "NYG by 2.5+:cleared",
-      "NYG by 3.5+:cleared",
-      "NYG by 4.5+:cleared",
-      "NYG by 5.5+:cleared",
-      "NYG by 6.5+:cleared",
-      "NYG by 7.5+:cleared",
+      "NYG by 1.5+:✓ Happened",
+      "NYG by 2.5+:✓ Happened",
+      "NYG by 3.5+:✓ Happened",
+      "NYG by 4.5+:✓ Happened",
+      "NYG by 5.5+:✓ Happened",
+      "NYG by 6.5+:✓ Happened",
+      "NYG by 7.5+:✓ Happened",
     ]);
   });
 
@@ -325,13 +325,13 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
         "NYG by 1.5+",
       ])
     ).toEqual([
-      "DAL by 6.5+:not cleared",
-      "DAL by 1.5+:not cleared",
-      "NYG by 1.5+:cleared",
+      "DAL by 6.5+:✗ Did not happen",
+      "DAL by 1.5+:✗ Did not happen",
+      "NYG by 1.5+:✓ Happened",
     ]);
   });
 
-  it("grades a rung sitting exactly on the final as cleared, matching its own label", () => {
+  it("grades a rung sitting exactly on the final as happened, matching its own label", () => {
     const text = visibleText(renderMap(ON_THE_NUMBER));
 
     expect(text).toContain("Each line vs the final");
@@ -342,11 +342,11 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
         "NYG by 9+",
       ])
     ).toEqual([
-      "NYG by 7+:cleared",
+      "NYG by 7+:✓ Happened",
       // `NYG by 8+` on an 8-point win. A `>` test would call this one "not
-      // cleared" while the rail's own FINAL marker reads NYG by 8.
-      "NYG by 8+:cleared",
-      "NYG by 9+:not cleared",
+      // happened" while the rail's own FINAL marker reads NYG by 8.
+      "NYG by 8+:✓ Happened",
+      "NYG by 9+:✗ Did not happen",
     ]);
   });
 
@@ -357,7 +357,7 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
     expect(text).toContain("Each line vs the final");
     expect(text).not.toContain("Last quote for winning by");
 
-    // 1H was 14-7. The Giants' 6.5 cleared and their 7.5 did not — and the
+    // 1H was 14-7. The Giants' 6.5 happened and their 7.5 did not — and the
     // grade is the HALF's +7, not the game's +8, which is what separates this
     // arm from a fix that grades every rail against the final score.
     const verdicts = verdictsOf(ladderOf(text, "1st half margin"), [
@@ -374,17 +374,17 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
       "NYG by 10.5+",
     ]);
     expect(verdicts).toEqual([
-      "DAL by 6.5+:not cleared",
-      "DAL by 4.5+:not cleared",
-      "DAL by 3.5+:not cleared",
-      "DAL by 2.5+:not cleared",
-      "NYG by 2.5+:cleared",
-      "NYG by 3.5+:cleared",
-      "NYG by 4.5+:cleared",
-      "NYG by 6.5+:cleared",
-      "NYG by 7.5+:not cleared",
-      "NYG by 9.5+:not cleared",
-      "NYG by 10.5+:not cleared",
+      "DAL by 6.5+:✗ Did not happen",
+      "DAL by 4.5+:✗ Did not happen",
+      "DAL by 3.5+:✗ Did not happen",
+      "DAL by 2.5+:✗ Did not happen",
+      "NYG by 2.5+:✓ Happened",
+      "NYG by 3.5+:✓ Happened",
+      "NYG by 4.5+:✓ Happened",
+      "NYG by 6.5+:✓ Happened",
+      "NYG by 7.5+:✗ Did not happen",
+      "NYG by 9.5+:✗ Did not happen",
+      "NYG by 10.5+:✗ Did not happen",
     ]);
   });
 
@@ -420,10 +420,10 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
         "DAL by 2.5+",
       ])
     ).toEqual([
-      "DAL by 6.5+:not cleared",
-      "DAL by 4.5+:not cleared",
-      "DAL by 3.5+:not cleared",
-      "DAL by 2.5+:not cleared",
+      "DAL by 6.5+:✗ Did not happen",
+      "DAL by 4.5+:✗ Did not happen",
+      "DAL by 3.5+:✗ Did not happen",
+      "DAL by 2.5+:✗ Did not happen",
     ]);
   });
 
@@ -437,7 +437,7 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
     expect(text).toContain("NYG by 1.5+");
     expect(text).toContain("Chance of winning by");
     expect(text).not.toContain("Each line vs the final");
-    expect(text).not.toContain("cleared");
+    expect(text).not.toContain("Happened");
   });
 
   it("keeps quoting a finished match whose scoreboard the page does not have", () => {
@@ -451,6 +451,6 @@ describe("#6203 the settled margin ladder grades instead of quoting", () => {
     expect(text).toContain("NYG by 1.5+");
     expect(text).toContain("Last quote for winning by");
     expect(text).not.toContain("Each line vs the final");
-    expect(text).not.toContain("cleared");
+    expect(text).not.toContain("Happened");
   });
 });
