@@ -144,6 +144,8 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
       venueSettled: data.venue_settled,
       venueSettledResult: data.venue_settled_result,
       venueClosedNoWinner: data.venue_closed_no_winner,
+      awayScore: data.away_score,
+      homeScore: data.home_score,
     },
   );
   const isLive = data.status === "live" || silentWithinLive;

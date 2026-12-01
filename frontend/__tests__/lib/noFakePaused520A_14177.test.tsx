@@ -290,8 +290,8 @@ describe("#14177 — Web cards & event headline never fabricate 'Paused' on sile
       away_team: "Fighter Beta",
       commence_time: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
       status: "suspended",
-      home_score: 1,
-      away_score: 0,
+      home_score: null,
+      away_score: null,
       current_odds: {
         home_probability: 0.62,
         away_probability: 0.38,

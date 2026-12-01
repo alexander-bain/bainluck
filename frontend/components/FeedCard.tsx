@@ -466,6 +466,8 @@ function EventFeedCard({
       venueSettled: data.venue_settled,
       venueSettledResult: data.venue_settled_result,
       venueClosedNoWinner: data.venue_closed_no_winner,
+      awayScore: data.away_score,
+      homeScore: data.home_score,
     },
   );
   const isLive = data.status === "live" || silentWithinLive;
@@ -905,6 +907,7 @@ function EventFeedCard({
               and — live/048 — the suspended line, which is FIRST in the chain
               because every later arm would tell a lie about this row. */}
           {(() => {
+            const stoppage = calledOffStoppage ?? sourceStoppage;
             const statusNode = isSuspended ? (
               <span
                 className={`text-[11px] text-text-muted font-medium text-right leading-tight ${
@@ -927,7 +930,7 @@ function EventFeedCard({
                     data.away_score,
                     data.home_score,
                     "away-home",
-                    calledOffStoppage ?? sourceStoppage,
+                    stoppage,
                   )}
                 {/* #6361 — the date, after the words and in the same slot, so the
                     card reads "…no result reported · Sep 13" rather than going

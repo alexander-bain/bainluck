@@ -430,6 +430,8 @@ export default function EventCard({
       venueSettled: event.venue_settled,
       venueSettledResult: event.venue_settled_result,
       venueClosedNoWinner: event.venue_closed_no_winner,
+      awayScore: event.away_score,
+      homeScore: event.home_score,
     },
   );
   const isLive = (event.status === "live" && hasStarted) || silentWithinLive;
@@ -836,21 +838,24 @@ export default function EventCard({
                   pair apart — and it is as true of a graded row as of a denied
                   one. `venueSettledSummary` is null on every other row, so the
                   fall-through below is unchanged for them. */}
-              {isSuspended && (
-                <span
-                  className="text-micro-xs text-text-muted"
-                  data-venue-settled={venueSettledSentence ? "true" : undefined}
-                >
-                  {venueSettledSentence ??
-                    suspendedSummary(
-                      event.away_score,
-                      event.home_score,
-                      "home-away",
-                      calledOffStoppage ?? sourceStoppage,
-                    )}
-                  {finishedDateStr && <> · {finishedDateStr}</>}
-                </span>
-              )}
+              {isSuspended && (() => {
+                const stoppage = calledOffStoppage ?? sourceStoppage;
+                return (
+                  <span
+                    className="text-micro-xs text-text-muted"
+                    data-venue-settled={venueSettledSentence ? "true" : undefined}
+                  >
+                    {venueSettledSentence ??
+                      suspendedSummary(
+                        event.away_score,
+                        event.home_score,
+                        "home-away",
+                        stoppage,
+                      )}
+                    {finishedDateStr && <> · {finishedDateStr}</>}
+                  </span>
+                );
+              })()}
               {!isLive && !isFinished && !isSuspended && hasGameTime && (
                 <span className="text-micro text-text-muted">{dateTimeStr}</span>
               )}

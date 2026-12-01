@@ -48,6 +48,7 @@ import {
   hasNoReportedResult,
   isFinishedStatus,
   isSilentGameWithinLiveWindow,
+  isSuspendedStatus,
   suspendedSummary,
   SUSPENDED_LABEL,
   venueSettledSummary,
@@ -1670,30 +1671,29 @@ export default function EventCard183A({
   onPinToggle,
   onCardClick,
 }: EventCard183AProps) {
-  const silentWithinLive = isSilentGameWithinLiveWindow(
-    card.status,
-    card.commence_time,
-    card.sport,
-    undefined,
-    {
-      servedStartedWithoutResult: card.started_without_result,
-      stoppage: card.stoppage_label,
-      sourceStoppage: card.source_stoppage_label,
-      venueSettled: card.venue_settled,
-      venueSettledResult: card.venue_settled_result,
-      venueClosedNoWinner: card.venue_closed_no_winner,
-    },
-  );
-  const isLive = card.status === "live" || silentWithinLive;
-  const isDone = isFinishedStatus(card.status);
-  const isSuspended =
-    !silentWithinLive &&
-    hasNoReportedResult(
+  const rawSuspended =
+    isSuspendedStatus(card.status) || card.started_without_result === true;
+  const silentWithinLive =
+    rawSuspended &&
+    isSilentGameWithinLiveWindow(
       card.status,
       card.commence_time,
+      card.sport,
       undefined,
-      card.started_without_result,
+      {
+        servedStartedWithoutResult: card.started_without_result,
+        stoppage: card.stoppage_label,
+        sourceStoppage: card.source_stoppage_label,
+        venueSettled: card.venue_settled,
+        venueSettledResult: card.venue_settled_result,
+        venueClosedNoWinner: card.venue_closed_no_winner,
+        awayScore: card.away_score,
+        homeScore: card.home_score,
+      },
     );
+  const isLive = card.status === "live" || silentWithinLive;
+  const isDone = isFinishedStatus(card.status);
+  const isSuspended = !silentWithinLive && rawSuspended;
   const venueSettledSentence = isSuspended
     ? venueSettledSummary(
         card.venue_settled,

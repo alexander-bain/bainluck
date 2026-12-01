@@ -808,6 +808,8 @@ export default function EventPage({ params }: EventPageProps) {
         venueSettled: event?.venue_settled,
         venueSettledResult: event?.venue_settled_result,
         venueClosedNoWinner: event?.venue_closed_no_winner,
+        awayScore: event?.away_score,
+        homeScore: event?.home_score,
       },
     );
   const isSuspended = !silentWithinLive && rawNoResult;
@@ -823,7 +825,7 @@ export default function EventPage({ params }: EventPageProps) {
   const venueVoided = isVenueVoided(event?.venue_settled, event?.venue_closed_no_winner);
 
   const stoppageLabel =
-    isSuspended && !venueSettledSentence ? calledOffStoppage : null;
+    isSuspended && !venueSettledSentence ? authorityStoppageLabel(event?.espn?.period) : null;
 
   // When the stream stops delivering, refetch ONCE. This does two jobs: it
   // settles the page on a number that came from the database rather than the

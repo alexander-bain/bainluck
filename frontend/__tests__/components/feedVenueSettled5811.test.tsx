@@ -50,6 +50,8 @@ jest.mock("@/components/Analytics", () => ({
 const SETTLED_ID = 15320966;
 const VOID_ID = 15320964;
 const CAPTURED_AT = new Date(corpus.captured_at_utc).getTime();
+// Inside MMA's 4h silent live window (bouts started 23:15Z / 23:40Z on Sep 29).
+const WITHIN_MMA_WINDOW = Date.parse("2026-09-30T02:30:00Z");
 
 type Detail = { venue_settled: boolean; venue_settled_result: string | null };
 const DETAIL = corpus.detail as Record<string, Detail>;
@@ -144,22 +146,27 @@ describe("B · FeedCard — the suspended arm prints the venue's sentence", () =
 
 describe("C · the section is the card's sentence — one reading (#7112's second half)", () => {
   test("feedEventSectionKey files the graded bout as finished, the void one as live inside sport length", () => {
-    expect(feedEventSectionKey(data(withGrade(SETTLED_ID)), CAPTURED_AT)).toBe("finished"); // RED on parent
-    expect(feedEventSectionKey(data(withGrade(VOID_ID)), CAPTURED_AT)).toBe("live");
-    expect(feedEventSectionKey(data(asServed(SETTLED_ID)), CAPTURED_AT)).toBe("live");
+    expect(feedEventSectionKey(data(withGrade(SETTLED_ID)), WITHIN_MMA_WINDOW)).toBe("finished"); // RED on parent
+    expect(feedEventSectionKey(data(withGrade(VOID_ID)), WITHIN_MMA_WINDOW)).toBe("live");
+    expect(feedEventSectionKey(data(asServed(SETTLED_ID)), WITHIN_MMA_WINDOW)).toBe("live");
+    // Past MMA's 4h silent window at CAPTURED_AT (6h12m), silent bouts age out to finished (#14177).
+    expect(feedEventSectionKey(data(withGrade(VOID_ID)), CAPTURED_AT)).toBe("finished");
   });
 
   test("a stray `venue_settled` cannot move a LIVE row or a scored one", () => {
     const live = withGrade(SETTLED_ID);
     data(live).status = "live";
-    expect(feedEventSectionKey(data(live), CAPTURED_AT)).toBe("live");
+    expect(feedEventSectionKey(data(live), WITHIN_MMA_WINDOW)).toBe("live");
     const scheduled = withGrade(SETTLED_ID);
     data(scheduled).status = "scheduled";
-    expect(feedEventSectionKey(data(scheduled), CAPTURED_AT)).toBe("upcoming");
+    expect(feedEventSectionKey(data(scheduled), WITHIN_MMA_WINDOW)).toBe("upcoming");
   });
 
   test("groupFeedIntoSections: graded bout under Just Happened, Live Now keeps only the void one (#14177)", () => {
-    const sections = groupFeedIntoSections([withGrade(SETTLED_ID), withGrade(VOID_ID)], CAPTURED_AT);
+    const sections = groupFeedIntoSections(
+      [withGrade(SETTLED_ID), withGrade(VOID_ID)],
+      WITHIN_MMA_WINDOW,
+    );
     const byKey = Object.fromEntries(sections.map((s) => [s.key, s]));
     expect(byKey.live.title).toBe("Live Now");
     expect(byKey.live.items.map((i) => data(i).id)).toEqual([VOID_ID]);
@@ -169,25 +176,30 @@ describe("C · the section is the card's sentence — one reading (#7112's secon
   test("/sports' Finished partition takes the graded bout and the section shows it", () => {
     const { finished, rest } = partitionFinishedGames(
       [withGrade(SETTLED_ID), withGrade(VOID_ID)],
-      CAPTURED_AT,
+      WITHIN_MMA_WINDOW,
     );
     expect(finished.map((i) => data(i).id)).toEqual([SETTLED_ID]); // RED on parent
     expect(rest.map((i) => data(i).id)).toEqual([VOID_ID]);
-    const section = buildFinishedSection(finished, CAPTURED_AT);
+    const section = buildFinishedSection(finished, WITHIN_MMA_WINDOW);
     expect(section.shown.map((i) => data(i).id)).toEqual([SETTLED_ID]);
     expect(section.dropped).toEqual([]);
   });
 
-  test("as served (keys absent) both bouts stay in live at capture time", () => {
+  test("as served (keys absent) both bouts stay in live inside MMA length and age out past 4h", () => {
     const { finished } = partitionFinishedGames(
       [asServed(SETTLED_ID), asServed(VOID_ID)],
-      CAPTURED_AT,
+      WITHIN_MMA_WINDOW,
     );
     expect(finished).toEqual([]);
     const sections = groupFeedIntoSections(
       [asServed(SETTLED_ID), asServed(VOID_ID)],
-      CAPTURED_AT,
+      WITHIN_MMA_WINDOW,
     );
     expect(sections.map((s) => s.key)).toEqual(["live"]);
+    expect(
+      partitionFinishedGames([asServed(SETTLED_ID), asServed(VOID_ID)], CAPTURED_AT).finished.map(
+        (i) => data(i).id,
+      ),
+    ).toEqual([SETTLED_ID, VOID_ID]);
   });
 });

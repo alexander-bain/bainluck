@@ -348,7 +348,7 @@ final class NoFakePaused520A14177Tests: XCTestCase {
                 .environmentObject(NavigationCoordinator())
                 .environmentObject(PinManager(defaults: .standard, allowLegacyGuestPins: false))
                 .environmentObject(AuthManager(restoreOnInit: false))
-            let hc = UIHostingController(rootView: wrapped)
+            let hc = hostForMeasurement(wrapped, at: typeSize)
             hc.sizingOptions = [.intrinsicContentSize]
             hc.view.insetsLayoutMarginsFromSafeArea = false
             let targetWidth: CGFloat = 390

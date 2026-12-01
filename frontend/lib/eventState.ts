@@ -762,12 +762,13 @@ export function isAgedOutWithoutResult(
     return false;
   }
   if (opts?.stoppage && isSuspendedStatus(status)) return false;
+  const venue_closed_no_winner = opts?.venueClosedNoWinner;
   if (
     opts &&
     venueSettledSummary(
       opts.venueSettled,
       opts.venueSettledResult,
-      opts.venueClosedNoWinner,
+      venue_closed_no_winner,
     ) !== null
   ) {
     return false;
@@ -799,18 +800,22 @@ export function isSilentGameWithinLiveWindow(
     venueSettled?: boolean | null;
     venueSettledResult?: string | null;
     venueClosedNoWinner?: boolean | null;
+    awayScore?: number | null;
+    homeScore?: number | null;
   } | null,
 ): boolean {
   if (!hasNoReportedResult(status, commenceTime, now, opts?.servedStartedWithoutResult)) {
     return false;
   }
+  if (scoresShowPlay(opts?.awayScore, opts?.homeScore)) return false;
   if (opts?.stoppage || opts?.sourceStoppage) return false;
+  const venue_closed_no_winner = opts?.venueClosedNoWinner;
   if (
     opts &&
     venueSettledSummary(
       opts.venueSettled,
       opts.venueSettledResult,
-      opts.venueClosedNoWinner,
+      venue_closed_no_winner,
     ) !== null
   ) {
     return false;
@@ -819,6 +824,7 @@ export function isSilentGameWithinLiveWindow(
   const startedMs = new Date(commenceTime).getTime();
   if (!Number.isFinite(startedMs)) return false;
   const elapsedMs = now - startedMs;
+  if (elapsedMs < 0) return false;
   return elapsedMs <= silentGameMaxDurationMs(sportKey);
 }
 
