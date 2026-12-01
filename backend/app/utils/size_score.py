@@ -467,10 +467,9 @@ async def load_pregame_bookmaker_counts(
 ) -> dict[int, int]:
     """Count distinct sportsbooks that listed each event before/at ``commence_time``.
 
-    On PostgreSQL, drives one ``LATERAL`` Index-Only Scan per event over the
-    ``(event_id, bookmaker, captured_at)`` composite index using pre-bound
-    ``commence_time`` values (no recursive CTE and no planner flip into a
-    full-table Hash Semi Join on ``odds_snapshots`` as live count grows).
+    On PostgreSQL, walks ``ix_odds_snap_evt_bk_time`` ``(event_id, bookmaker, captured_at)``
+    with a recursive loose-index-scan (one probe per distinct sportsbook per event)
+    so runtime depends on sportsbooks per event (~15) rather than snapshots per event.
     """
     clean_ids = sorted({int(eid) for eid in event_ids if eid is not None})
     if not clean_ids:
@@ -508,23 +507,28 @@ async def load_pregame_bookmaker_counts(
         ]
         pg_stmt = text(
             """
-            WITH bounds AS (
-                SELECT eid, ct
-                FROM unnest(:event_ids, :commence_times) AS t(eid, ct)
+            WITH RECURSIVE bounds AS (
+                SELECT eid, ct FROM unnest(:event_ids, :commence_times) AS t(eid, ct)
+            ), bk AS (
+                SELECT b.eid, b.ct,
+                       (SELECT o.bookmaker FROM odds_snapshots o
+                        WHERE o.event_id = b.eid AND o.bookmaker IS NOT NULL
+                        ORDER BY o.bookmaker LIMIT 1) AS bookmaker
+                FROM bounds b
+                UNION ALL
+                SELECT bk.eid, bk.ct,
+                       (SELECT o.bookmaker FROM odds_snapshots o
+                        WHERE o.event_id = bk.eid AND o.bookmaker > bk.bookmaker
+                        ORDER BY o.bookmaker LIMIT 1)
+                FROM bk WHERE bk.bookmaker IS NOT NULL
             )
-            SELECT b.eid, s.bk_count
-            FROM bounds b
-            CROSS JOIN LATERAL (
-                SELECT COUNT(*)::int AS bk_count
-                FROM (
-                    SELECT o.bookmaker
-                    FROM odds_snapshots o
-                    WHERE o.event_id = b.eid
-                      AND o.bookmaker IS NOT NULL
-                    GROUP BY o.bookmaker
-                    HAVING MIN(o.captured_at) <= b.ct
-                ) sub
-            ) s
+            SELECT bk.eid, COUNT(*)::int
+            FROM bk
+            WHERE bk.bookmaker IS NOT NULL
+              AND (SELECT o.captured_at FROM odds_snapshots o
+                   WHERE o.event_id = bk.eid AND o.bookmaker = bk.bookmaker
+                   ORDER BY o.captured_at LIMIT 1) <= bk.ct
+            GROUP BY bk.eid
             """
         ).bindparams(
             bindparam("event_ids", type_=ARRAY(Integer)),

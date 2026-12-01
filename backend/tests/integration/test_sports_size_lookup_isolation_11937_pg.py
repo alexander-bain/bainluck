@@ -71,6 +71,12 @@ async def pg_session():
     engine = create_async_engine(DB_URL)
     async with engine.begin() as conn:
         await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=_TABLES, checkfirst=True))
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_odds_snap_evt_bk_time "
+                "ON odds_snapshots (event_id, bookmaker, captured_at)"
+            )
+        )
 
     maker = async_sessionmaker(engine, expire_on_commit=False)
     created_event_ids: list[int] = []
@@ -196,7 +202,7 @@ async def test_timeout_inside_size_lookup_does_not_abort_pg_txn_or_break_settlem
     await pg_session.execute(text(f"SET LOCAL statement_timeout = '{OUTER_TIMEOUT}'"))
 
     async def _slow_compute(db, _events, **_kwargs):
-        await db.execute(text("SELECT pg_sleep(0.15)"))
+        await db.execute(text("SELECT pg_sleep(0.35)"))
         return {}
 
     monkeypatch.setattr(size_score, "compute_game_size_scores", _slow_compute)
@@ -239,9 +245,87 @@ async def test_sql_error_inside_size_lookup_does_not_abort_pg_txn_or_break_settl
     assert branch == VENUE_ATTACH_READ
 
 
+async def test_pg_pregame_count_excludes_post_start_books_and_includes_exact_start(pg_session):
+    """#14094 Point 3: PG statement counts exact-start books and rejects post-start-only books."""
+    sport_row = (
+        await pg_session.execute(select(Sport).where(Sport.key == UNIQUE_SPORT_KEY))
+    ).scalars().first()
+    if sport_row is None:
+        sport_row = Sport(key=UNIQUE_SPORT_KEY, name="NBA")
+        pg_session.add(sport_row)
+        await pg_session.flush()
+        pg_session._test_created_sport_holder[0] = sport_row.id
+
+    kickoff = NOW - timedelta(minutes=30)
+    ev = Event(
+        sport_id=sport_row.id,
+        home_team_name="Boston Celtics",
+        away_team_name="New York Knicks",
+        commence_time=kickoff,
+        status="live",
+        win_probability_sources={"betting": 0.62},
+    )
+    pg_session.add(ev)
+    await pg_session.flush()
+    pg_session._test_created_event_ids.append(ev.id)
+
+    pg_session.add_all(
+        [
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="pre_0",
+                captured_at=kickoff - timedelta(hours=1),
+                home_win_probability=0.60,
+                away_win_probability=0.40,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="pre_0",
+                captured_at=kickoff + timedelta(minutes=10),
+                home_win_probability=0.65,
+                away_win_probability=0.35,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="pre_1",
+                captured_at=kickoff - timedelta(minutes=5),
+                home_win_probability=0.61,
+                away_win_probability=0.39,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="exact_at_start",
+                captured_at=kickoff,
+                home_win_probability=0.62,
+                away_win_probability=0.38,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="post_only_0",
+                captured_at=kickoff + timedelta(seconds=1),
+                home_win_probability=0.70,
+                away_win_probability=0.30,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="post_only_1",
+                captured_at=kickoff + timedelta(minutes=12),
+                home_win_probability=0.72,
+                away_win_probability=0.28,
+            ),
+        ]
+    )
+    await pg_session.commit()
+
+    counts = await size_score.load_pregame_bookmaker_counts(pg_session, [ev.id])
+    assert counts == {ev.id: 3}
+
+
 async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
-    """Done When #1 (#14094): 100 cold live games finish cleanly inside 250ms on real Postgres."""
+    """Done When #1 (#14094): 100 cold live games with 2,500 unvacuumed rows each finish <250ms."""
     import time
+    from sqlalchemy import DateTime, Integer, bindparam
+    from sqlalchemy.dialects.postgresql import ARRAY
 
     sport_keys = [
         "basketball_nba",
@@ -262,6 +346,7 @@ async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
             pg_session._test_created_sport_ids.append(row.id)
         sport_ids[sk] = row.id
 
+    kickoff = NOW - timedelta(minutes=30)
     events: list[Event] = []
     for idx in range(100):
         sk = sport_keys[idx % len(sport_keys)]
@@ -269,35 +354,52 @@ async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
             sport_id=sport_ids[sk],
             home_team_name=f"Home Team {idx}",
             away_team_name=f"Away Team {idx}",
-            commence_time=NOW - timedelta(minutes=30),
+            commence_time=kickoff,
             status="live",
             win_probability_sources={"betting": 0.58},
         )
         pg_session.add(ev)
         events.append(ev)
     await pg_session.flush()
-    pg_session._test_created_event_ids.extend(ev.id for ev in events)
+    eids = [ev.id for ev in events]
+    pg_session._test_created_event_ids.extend(eids)
 
-    for ev in events:
-        for b in range(10):
-            pg_session.add(
-                OddsSnapshot(
-                    event_id=ev.id,
-                    bookmaker=f"bk_{b:02d}",
-                    captured_at=NOW - timedelta(hours=2),
-                    home_win_probability=0.58,
-                    away_win_probability=0.42,
-                )
+    # Seed 2,500 unvacuumed rows per game (250,000 rows, 12 pregame + 3 post-start-only books).
+    await pg_session.execute(
+        text(
+            """
+            INSERT INTO odds_snapshots (
+                event_id,
+                bookmaker,
+                captured_at,
+                home_win_probability,
+                away_win_probability,
+                reading_count
             )
-            pg_session.add(
-                OddsSnapshot(
-                    event_id=ev.id,
-                    bookmaker=f"bk_{b:02d}",
-                    captured_at=NOW - timedelta(minutes=10),
-                    home_win_probability=0.61,
-                    away_win_probability=0.39,
-                )
-            )
+            SELECT
+                e.eid,
+                'bk_' || to_char((r % 15), 'FM00'),
+                CASE
+                    WHEN (r % 15) < 12 THEN :pre_base + make_interval(secs => r)
+                    ELSE :post_base + make_interval(secs => r)
+                END,
+                0.58,
+                0.42,
+                1
+            FROM unnest(:eids) AS e(eid)
+            CROSS JOIN generate_series(0, 2499) AS r
+            """
+        ).bindparams(
+            bindparam("eids", type_=ARRAY(Integer)),
+            bindparam("pre_base", type_=DateTime(timezone=True)),
+            bindparam("post_base", type_=DateTime(timezone=True)),
+        ),
+        {
+            "eids": eids,
+            "pre_base": kickoff - timedelta(hours=2),
+            "post_base": kickoff + timedelta(minutes=5),
+        },
+    )
     await pg_session.commit()
 
     feed_items = [
@@ -323,3 +425,7 @@ async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
     assert len(scores) == 100
     assert elapsed_ms < 250.0, f"100 live games took {elapsed_ms:.1f}ms (>250ms budget)"
     assert await _timeout_now(pg_session) == OUTER_TIMEOUT
+
+    # Verify exact count (12 pregame, 3 post-start excluded) matches as well.
+    pregame_counts = await size_score.load_pregame_bookmaker_counts(pg_session, eids)
+    assert all(pregame_counts[eid] == 12 for eid in eids)

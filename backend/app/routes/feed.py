@@ -4122,17 +4122,60 @@ LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS = 250
 #: count (`captured_at <= commence_time`) is immutable, so repeat Sports builds
 #: read it in one Redis MGET instead of re-querying `odds_snapshots` (#14094).
 LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS = 43200
-_LIVE_SPORTS_PREGAME_CACHE_PREFIX = "sports_live_pregame_books:v1:"
+_LIVE_SPORTS_PREGAME_CACHE_PREFIX = "sports_live_pregame_books:v2:"
 _LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS = 50
 
 
-def _live_pregame_cache_key(event_id: int) -> str:
-    return f"{_LIVE_SPORTS_PREGAME_CACHE_PREFIX}{int(event_id)}"
+def _commence_timestamp(value: object) -> int | None:
+    """Normalize a datetime or ISO string to UTC epoch seconds, or ``None``."""
+    import datetime as _dt_mod
+
+    if value is None:
+        return None
+    if isinstance(value, _dt_mod.datetime):
+        dt = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            dt = _dt_mod.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return int(dt.timestamp())
 
 
-async def _read_cached_live_pregame_counts(event_ids: list[int]) -> dict[int, int]:
-    """Best-effort fail-open batch read of cached started-game pregame counts."""
-    if not event_ids:
+def _live_pregame_cache_key(event_id: int, commence_time: object) -> str | None:
+    """Cache key scoped by ``(event_id, commence_ts)`` so rescheduled starts miss (#14094)."""
+    if isinstance(commence_time, int) and not isinstance(commence_time, bool):
+        ts: int | None = commence_time
+    else:
+        ts = _commence_timestamp(commence_time)
+    if ts is None:
+        return None
+    return f"{_LIVE_SPORTS_PREGAME_CACHE_PREFIX}{int(event_id)}:{ts}"
+
+
+async def _read_cached_live_pregame_counts(
+    commence_ts_by_id: dict[int, int],
+) -> dict[int, int]:
+    """Best-effort fail-open batch read of cached started-game pregame counts.
+
+    Only positive counts (> 0) are accepted so negative/corrupt entries and zeros
+    are never trusted from cache.
+    """
+    keyed_ids: list[tuple[int, str]] = []
+    for eid, ts in commence_ts_by_id.items():
+        key = _live_pregame_cache_key(eid, ts)
+        if key is not None:
+            keyed_ids.append((int(eid), key))
+    if not keyed_ids:
         return {}
     from app.utils import request_cache as _rc
 
@@ -4143,7 +4186,7 @@ async def _read_cached_live_pregame_counts(event_ids: list[int]) -> dict[int, in
     if redis is None or not callable(getattr(redis, "mget", None)):
         return {}
 
-    keys = [_live_pregame_cache_key(eid) for eid in event_ids]
+    keys = [key for _eid, key in keyed_ids]
     result = await _rc.bounded_redis_call(
         lambda: redis.mget(keys),
         deadline_ms=_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS,
@@ -4151,7 +4194,7 @@ async def _read_cached_live_pregame_counts(event_ids: list[int]) -> dict[int, in
     if not result.is_ok or not isinstance(result.value, (list, tuple)):
         return {}
     cached: dict[int, int] = {}
-    for eid, raw in zip(event_ids, result.value):
+    for (eid, _key), raw in zip(keyed_ids, result.value):
         if raw is None:
             continue
         try:
@@ -4159,14 +4202,23 @@ async def _read_cached_live_pregame_counts(event_ids: list[int]) -> dict[int, in
             parsed = int(text_val)
         except (TypeError, ValueError, UnicodeDecodeError):
             continue
-        if parsed >= 0:
-            cached[int(eid)] = parsed
+        if parsed > 0:
+            cached[eid] = parsed
     return cached
 
 
-async def _write_cached_live_pregame_counts(counts: dict[int, int]) -> None:
-    """Best-effort fail-open write of immutable started-game pregame counts."""
-    if not counts:
+async def _write_cached_live_pregame_counts(
+    entries: dict[int, tuple[int, int]],
+) -> None:
+    """Best-effort fail-open write of positive started-game pregame counts."""
+    writable: list[tuple[str, str]] = []
+    for eid, (ts, cnt) in entries.items():
+        if int(cnt) <= 0:
+            continue
+        key = _live_pregame_cache_key(eid, ts)
+        if key is not None:
+            writable.append((key, str(int(cnt))))
+    if not writable:
         return
     from app.utils import request_cache as _rc
 
@@ -4180,19 +4232,19 @@ async def _write_cached_live_pregame_counts(counts: dict[int, int]) -> None:
     async def _store() -> None:
         if callable(getattr(redis, "pipeline", None)):
             pipe = redis.pipeline(transaction=False)
-            for eid, cnt in counts.items():
+            for key, val in writable:
                 pipe.set(
-                    _live_pregame_cache_key(eid),
-                    str(int(cnt)),
+                    key,
+                    val,
                     ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
                 )
             await pipe.execute()
             return
         if callable(getattr(redis, "set", None)):
-            for eid, cnt in counts.items():
+            for key, val in writable:
                 await redis.set(
-                    _live_pregame_cache_key(eid),
-                    str(int(cnt)),
+                    key,
+                    val,
                     ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
                 )
 
@@ -4220,7 +4272,10 @@ async def _load_live_sports_size_scores(
     from types import SimpleNamespace
     from sqlalchemy import text as sa_text
 
+    now_utc = datetime.now(timezone.utc)
+    now_ts = int(now_utc.timestamp())
     live_ids: list[int] = []
+    started_feed_commence_ts: dict[int, int] = {}
     seen: set[int] = set()
     for item in feed_items:
         if item.get("type") != "event":
@@ -4235,6 +4290,9 @@ async def _load_live_sports_size_scores(
         if isinstance(eid, int) and not isinstance(eid, bool) and eid not in seen:
             seen.add(eid)
             live_ids.append(eid)
+            feed_ts = _commence_timestamp(data.get("commence_time"))
+            if feed_ts is not None and feed_ts <= now_ts:
+                started_feed_commence_ts[eid] = feed_ts
     if db is None:
         return {}
     if not live_ids:
@@ -4249,11 +4307,15 @@ async def _load_live_sports_size_scores(
     started = time.monotonic()
     # Read immutable pregame bookmaker counts before opening the DB savepoint so
     # Redis round-trips never extend the Postgres savepoint lifetime (#14094).
-    raw_cached_pregame = await _read_cached_live_pregame_counts(live_ids)
+    raw_cached_pregame = (
+        await _read_cached_live_pregame_counts(started_feed_commence_ts)
+        if started_feed_commence_ts
+        else {}
+    )
 
     nested = None
     scores: dict[int, float] = {}
-    new_pregame_to_cache: dict[int, int] = {}
+    new_pregame_to_cache: dict[int, tuple[int, int]] = {}
     cache_hits = 0
     cache_misses = len(live_ids)
     lookup_succeeded = False
@@ -4291,9 +4353,9 @@ async def _load_live_sports_size_scores(
             )
             return {}
 
-        now_utc = datetime.now(timezone.utc)
+        db_now_utc = datetime.now(timezone.utc)
         sport_keys_by_id: dict[int, str] = {}
-        cache_eligible_ids: set[int] = set()
+        started_db_ts: dict[int, int] = {}
         events = []
         for r in rows:
             eid = int(r.id)
@@ -4302,8 +4364,10 @@ async def _load_live_sports_size_scores(
             ct = r.commence_time
             if ct is not None:
                 ct_utc = ct.replace(tzinfo=timezone.utc) if ct.tzinfo is None else ct
-                if ct_utc <= now_utc:
-                    cache_eligible_ids.add(eid)
+                if ct_utc <= db_now_utc:
+                    ts = _commence_timestamp(ct_utc)
+                    if ts is not None:
+                        started_db_ts[eid] = ts
             events.append(
                 SimpleNamespace(
                     id=eid,
@@ -4320,7 +4384,11 @@ async def _load_live_sports_size_scores(
         usable_cached = {
             eid: cnt
             for eid, cnt in raw_cached_pregame.items()
-            if eid in cache_eligible_ids
+            if (
+                cnt > 0
+                and eid in started_db_ts
+                and started_feed_commence_ts.get(eid) == started_db_ts[eid]
+            )
         }
         cache_hits = len(usable_cached)
         cache_misses = len(events) - cache_hits
@@ -4334,9 +4402,9 @@ async def _load_live_sports_size_scores(
             out_pregame_counts=resolved_pregame,
         )
         new_pregame_to_cache = {
-            eid: int(cnt)
+            eid: (started_db_ts[eid], int(cnt))
             for eid, cnt in resolved_pregame.items()
-            if eid in cache_eligible_ids and eid not in usable_cached and int(cnt) >= 0
+            if eid in started_db_ts and eid not in usable_cached and int(cnt) > 0
         }
         lookup_succeeded = True
     except Exception as exc:
