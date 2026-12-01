@@ -283,3 +283,47 @@ async def test_discover_candidate_base_heartbeat_only_when_published(monkeypatch
     out_err = await precompute_category_pages._precompute_discover_candidate_base()
     assert out_err["candidate_base"] == "error"
     assert pings == []
+
+
+def test_heartbeat_never_logs_address_on_exception_space_or_bad_scheme(monkeypatch, caplog):
+    import logging
+
+    # Case 1: Exception message embeds full URL / token -> only exception class name logged.
+    secret_token = "secret-token-xyz"
+    secret_url = f"https://uptime.betterstack.com/api/v1/heartbeat/{secret_token}"
+    with monkeypatch.context() as mp:
+        mp.setenv("HEARTBEAT_URL_REDACT_ERR", secret_url)
+        mp.setattr(
+            hb_mod.urllib.request,
+            "urlopen",
+            lambda *_a, **_kw: (_ for _ in ()).throw(
+                RuntimeError(f"GET {secret_url} timed out")
+            ),
+        )
+        with caplog.at_level(logging.WARNING):
+            assert hb_mod.ping_heartbeat("HEARTBEAT_URL_REDACT_ERR") is False
+    assert secret_token not in caplog.text
+    assert secret_url not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+    # Case 2: Address with spaces in path triggers real http.client InvalidURL -> zero URL text logged.
+    caplog.clear()
+    space_token = "secret-space-path-token"
+    space_url = f"https://uptime.betterstack.com/api/v1/heartbeat/{space_token} tail"
+    monkeypatch.setenv("HEARTBEAT_URL_REDACT_SPACE", space_url)
+    with caplog.at_level(logging.WARNING):
+        assert hb_mod.ping_heartbeat("HEARTBEAT_URL_REDACT_SPACE") is False
+    assert space_token not in caplog.text
+    assert "uptime.betterstack.com" not in caplog.text
+    assert "InvalidURL" in caplog.text or "ValueError" in caplog.text
+
+    # Case 3: Unsupported scheme -> logs env var name only, never scheme or secret token.
+    caplog.clear()
+    bad_scheme_token = "secret-ftp-scheme-token"
+    bad_scheme_url = f"ftp://uptime.betterstack.com/{bad_scheme_token}"
+    monkeypatch.setenv("HEARTBEAT_URL_REDACT_SCHEME", bad_scheme_url)
+    with caplog.at_level(logging.WARNING):
+        assert hb_mod.ping_heartbeat("HEARTBEAT_URL_REDACT_SCHEME") is False
+    assert bad_scheme_token not in caplog.text
+    assert "ftp" not in caplog.text
+    assert "HEARTBEAT_URL_REDACT_SCHEME" in caplog.text
