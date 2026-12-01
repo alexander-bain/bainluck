@@ -83,8 +83,10 @@ describe("sizePairSession (#11937)", () => {
     expect(pageSrc).toContain("/api/admin/ranking/size-pairs-picks/undo");
     expect(pageSrc).toContain("Where you and the score differed");
     expect(pageSrc).toContain("About the same");
+    expect(pageSrc).toContain("Gap {d.score_gap.toFixed(1)} points");
     expect(pageSrc).toContain("if (!deck || !allDone || !cleanGrader) return;");
     const withoutComments = pageSrc.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(withoutComments).not.toMatch(/\bpts\b/);
     expect(withoutComments).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(withoutComments).not.toMatch(/\bdark:/);
   });
