@@ -42,18 +42,17 @@ def ping_heartbeat(
     parsed = urlparse(raw)
     if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.netloc:
         logger.warning(
-            "heartbeat skipped: %s has unsupported URL scheme %r",
+            "heartbeat skipped: %s has invalid URL",
             active_var,
-            parsed.scheme,
         )
         return False
 
-    req = urllib.request.Request(
-        raw,
-        method="GET",
-        headers={"User-Agent": "bainluck-heartbeat/1.0"},
-    )
     try:
+        req = urllib.request.Request(
+            raw,
+            method="GET",
+            headers={"User-Agent": "bainluck-heartbeat/1.0"},
+        )
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # nosec B310 — scheme validated above
             status = getattr(resp, "status", 200)
             if 200 <= int(status) < 300:
@@ -68,7 +67,7 @@ def ping_heartbeat(
         logger.warning(
             "heartbeat failed for %s: %s",
             active_var,
-            exc,
+            type(exc).__name__,
         )
         return False
 

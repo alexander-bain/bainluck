@@ -274,3 +274,22 @@ async def test_invalidation_only_runs_for_event_partitioned_tables(monkeypatch):
         _DummySession(), retention._TABLE_CONFIG["odds"], 888, cutoff
     )
     assert inv_calls == [[888]]
+
+
+def test_ping_heartbeat_never_logs_address_on_error(monkeypatch, caplog):
+    import logging
+    from app.utils import heartbeat as hb_mod
+
+    secret_token = "secret-retention-token"
+    secret_url = f"https://uptime.betterstack.com/api/v1/heartbeat/{secret_token}"
+    monkeypatch.setenv("HEARTBEAT_URL_RETENTION_SECRET", secret_url)
+    monkeypatch.setattr(
+        hb_mod.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(f"failed {secret_url}")),
+    )
+    with caplog.at_level(logging.WARNING):
+        assert hb_mod.ping_heartbeat("HEARTBEAT_URL_RETENTION_SECRET") is False
+    assert secret_token not in caplog.text
+    assert secret_url not in caplog.text
+    assert "RuntimeError" in caplog.text
