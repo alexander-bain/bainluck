@@ -228,7 +228,7 @@ def _build_collapse_update_and_delete_sql(
             SELECT
                 {scol} AS sub_key,
                 run_group,
-                MIN(id) AS keeper_id,
+                (ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id,
                 MAX(COALESCE(valid_until, captured_at)) AS last_time,
                 SUM(COALESCE(reading_count, 1)) AS total_readings,
                 COUNT(*) AS run_len
@@ -271,7 +271,7 @@ def _build_collapse_update_and_delete_sql(
             SELECT
                 {scol} AS sub_key,
                 run_group,
-                MIN(id) AS keeper_id
+                (ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id
             FROM run_grouped
             GROUP BY {scol}, run_group
             HAVING COUNT(*) > 1

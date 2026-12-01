@@ -303,3 +303,16 @@ async def test_invalidation_only_runs_for_event_partitioned_tables(monkeypatch):
         _DummySession(), retention._TABLE_CONFIG["odds"], 888, cutoff
     )
     assert inv_calls == [[888]]
+
+
+def test_collapse_sql_keeps_earliest_captured_at_not_min_id():
+    """#14164 Done when #8: out-of-order backfills must keep earliest (captured_at, id), never MIN(id)."""
+    for table_key in ("futures", "odds"):
+        cfg = retention._TABLE_CONFIG[table_key]
+        for time_window in (False, True):
+            update_sql, delete_sql = retention._build_collapse_update_and_delete_sql(
+                cfg, time_window=time_window
+            )
+            for sql in (update_sql, delete_sql):
+                assert "(ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id" in sql
+                assert "MIN(id)" not in sql
