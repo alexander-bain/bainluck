@@ -563,7 +563,11 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertFalse(viewSrc.contains("savedCount)) saved"))
         XCTAssertTrue(viewSrc.contains("savedCount)) followed"))
         XCTAssertTrue(viewSrc.contains("picked ? \"Following\" : \"Follow\""))
-        XCTAssertTrue(viewSrc.contains("dynamicTypeSize < .accessibility4"))
+        XCTAssertFalse(viewSrc.contains("butlerQuote"))
+        XCTAssertFalse(viewSrc.contains("dynamicTypeSize < .accessibility4"))
+        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine1"))
+        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine2"))
+        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine3"))
 
         // Fix c: zero lab words
         XCTAssertFalse(viewSrc.contains("Live served"))
@@ -1008,8 +1012,17 @@ final class FirstRunChecklist364ATests: XCTestCase {
                     height: 844,
                     colorScheme: scheme
                 )
-                XCTAssertFalse(ocr01.joined(separator: " ").contains("..."))
-                XCTAssertTrue(ocr01.joined(separator: " ").contains("Butler"))
+                let ocr01Text = ocr01.joined(separator: " ").replacingOccurrences(
+                    of: "\\s+",
+                    with: " ",
+                    options: .regularExpression
+                )
+                XCTAssertFalse(ocr01Text.contains("..."))
+                XCTAssertFalse(ocr01Text.contains("Butler"))
+                XCTAssertFalse(ocr01Text.contains("1736"))
+                XCTAssertTrue(ocr01Text.contains("What the world thinks will happen, as one clear percentage."))
+                XCTAssertTrue(ocr01Text.contains("Probability, NOT betting."))
+                XCTAssertTrue(ocr01Text.contains("prediction markets."))
 
                 guard !exportDir.isEmpty else { continue }
 

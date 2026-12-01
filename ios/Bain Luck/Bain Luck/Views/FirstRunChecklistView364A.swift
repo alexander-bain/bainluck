@@ -249,20 +249,33 @@ struct FirstRunChecklistView364A: View {
     }
 
     private var headerBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("Start anywhere")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
 
-            if dynamicTypeSize < .accessibility4 {
-                Text(FirstRunChecklistContent364A.butlerQuote)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("checklist364A.butlerQuote")
-            }
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine1)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine1")
+
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine2")
+
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)
+                .font(.footnote)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine3")
         }
     }
 

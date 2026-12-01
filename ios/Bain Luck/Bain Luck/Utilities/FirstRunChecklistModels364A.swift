@@ -393,6 +393,10 @@ nonisolated struct FirstRunSetChoice364A: Identifiable, Sendable {
 nonisolated struct FirstRunChecklistContent364A: Sendable {
     static let butlerQuote = "\u{201C}Probability is the very guide of life.\u{201D} Joseph Butler, 1736"
 
+    static let firstScreenOwnerLine1 = "What the world thinks will happen, as one clear percentage."
+    static let firstScreenOwnerLine2 = "Probability, NOT betting."
+    static let firstScreenOwnerLine3 = "It's just fun to see blended probabilities from public algorithms, sportsbooks, and prediction markets."
+
     let lookupExamples: [FirstRunLookupExample364A]
     let startWithTonight: [FirstRunTonightCard364A]
     let discoverSets: [FirstRunSetChoice364A]
