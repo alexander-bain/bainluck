@@ -400,16 +400,20 @@ async def test_large_market_180d_cost_guard_and_sparse_retention_real_pg():
             assert min(single_series.values()) == pytest.approx(0.11, abs=1e-4)
 
 
-async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
-    """Fable's own_rival scenario + converse denominator-drop extrema must appear on one contender."""
+async def _run_rival_cap_flip_scenario(
+    *,
+    market_id: int,
+    current_probs: list[float],
+) -> tuple[dict[str, float], dict[str, float], datetime]:
+    """Seed Fable's rival-move scenario on Postgres and return ``(full, single, trailing_ts)``."""
     async with _isolated_pg_schema() as Session:
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
 
         async with Session() as s:
             market = FuturesMarket(
-                id=93001,
+                id=market_id,
                 source="kalshi",
-                external_id="rival-move-14002",
+                external_id=f"rival-move-{market_id}",
                 name="Rival Move Normalization Contract",
                 category="politics",
                 status="open",
@@ -419,14 +423,13 @@ async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
             s.add(market)
             await s.flush()
 
-            # Raw field sums to 1.38: leader 0.385 (0.279 normalized), rival 0.185, rest 0.81 across 4 siblings.
             init_probs = [0.385, 0.185, 0.25, 0.20, 0.18, 0.18]
             outcomes = []
-            for idx, p in enumerate(init_probs):
+            for idx, p in enumerate(current_probs):
                 o = FuturesOutcome(
-                    id=93100 + idx,
+                    id=market_id * 10 + idx,
                     market_id=market.id,
-                    external_id=f"kalshi-rival-{idx}",
+                    external_id=f"kalshi-rival-{market_id}-{idx}",
                     name=f"Rival Field Contender {idx}",
                     current_probability=p,
                     current_yes_bid=p,
@@ -442,7 +445,7 @@ async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
             start = now - timedelta(days=29, hours=22)
             bucket_sec = 720 * 3600 // 180
 
-            # Window A (day 20): rival jumps 0.185 -> 0.60 for 2h (field_sum = 1.795 > 1.60 -> raw 0.385).
+            # Window A (day 20): rival jumps 0.185 -> 0.60 for 2h (field_sum = 1.795 > 1.60).
             spike_bucket = int((start + timedelta(days=20)).timestamp() // bucket_sec)
             spike_start = spike_bucket * bucket_sec + 3600
             spike_end = spike_start + 7200
@@ -473,7 +476,6 @@ async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
                         "reading_count": 1,
                     }
                 )
-                # Write rival at baseline boundaries and during both 2h rival moves (write-dedup style).
                 is_spike_edge = abs(ts_epoch - spike_end) <= 1800
                 is_drop_edge = abs(ts_epoch - drop_end) <= 1800
                 if step == 0 or in_spike or in_drop or is_spike_edge or is_drop_edge:
@@ -505,7 +507,6 @@ async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
                             }
                         )
 
-            # Trailing sibling-only move after target's final snapshot -> keeps latest field instant.
             trailing_ts = start + timedelta(minutes=15 * 2870)
             rows.append(
                 {
@@ -534,37 +535,66 @@ async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
             await s.commit()
 
         async with Session() as s:
-            full_payload = await _run_history(s, 93001, hours=720, outcome_id=None)
+            full_payload = await _run_history(s, market_id, hours=720, outcome_id=None)
             full_series = _series_map(full_payload, leader_id)
-            assert len(full_series) >= 2860
 
             t0 = perf_counter()
-            single_payload = await _run_history(s, 93001, hours=720, outcome_id=leader_id)
+            single_payload = await _run_history(s, market_id, hours=720, outcome_id=leader_id)
             elapsed_ms = (perf_counter() - t0) * 1000.0
             single_series = _series_map(single_payload, leader_id)
             print(
-                f"[14002-pg own_rival] hours=720 full_pts={len(full_series)} "
+                f"[14002-pg own_rival:{market_id}] hours=720 full_pts={len(full_series)} "
                 f"single_pts={len(single_series)} elapsed_ms={elapsed_ms:.1f}"
             )
+            return full_series, single_series, trailing_ts
 
-            assert 0 < len(single_series) < len(full_series)
-            for ts_iso, single_p in single_series.items():
-                assert single_p == pytest.approx(full_series[ts_iso], abs=1e-9)
 
-            full_max = max(full_series.values())
-            full_min = min(full_series.values())
-            assert full_max == pytest.approx(0.385, abs=1e-5)
-            assert full_min == pytest.approx(0.385 / 1.38, abs=1e-4)
-            assert max(single_series.values()) == pytest.approx(full_max, abs=1e-9)
-            assert min(single_series.values()) == pytest.approx(full_min, abs=1e-9)
-            # Trailing sibling instant and converse continuous shift peak must be retained.
-            assert trailing_ts.isoformat() in full_series
-            assert trailing_ts.isoformat() in single_series
-            assert max(single_series.keys()) == trailing_ts.isoformat()
-            assert single_series[trailing_ts.isoformat()] == pytest.approx(
-                full_series[trailing_ts.isoformat()], abs=1e-9
-            )
-            assert any(abs(p - (0.385 / 1.245)) < 1e-4 for p in single_series.values())
+async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
+    """On a scaled 1.38 board (#14043), >1.60 spike instants omit cleanly and Window B extrema match."""
+    full_series, single_series, trailing_ts = await _run_rival_cap_flip_scenario(
+        market_id=93001,
+        current_probs=[0.385, 0.185, 0.25, 0.20, 0.18, 0.18],
+    )
+    assert len(full_series) >= 2860
+    assert 0 < len(single_series) < len(full_series)
+    for ts_iso, single_p in single_series.items():
+        assert single_p == pytest.approx(full_series[ts_iso], abs=1e-9)
+
+    assert all(p < 0.35 for p in full_series.values())
+    assert all(p < 0.35 for p in single_series.values())
+    full_max = max(full_series.values())
+    full_min = min(full_series.values())
+    assert full_max == pytest.approx(0.385 / 1.245, abs=1e-4)
+    assert full_min == pytest.approx(0.385 / 1.38, abs=1e-4)
+    assert max(single_series.values()) == pytest.approx(full_max, abs=1e-9)
+    assert min(single_series.values()) == pytest.approx(full_min, abs=1e-9)
+    assert trailing_ts.isoformat() in full_series
+    assert trailing_ts.isoformat() in single_series
+    assert max(single_series.keys()) == trailing_ts.isoformat()
+    assert single_series[trailing_ts.isoformat()] == pytest.approx(
+        full_series[trailing_ts.isoformat()], abs=1e-9
+    )
+
+
+async def test_rival_move_cap_flip_unscaled_board_keeps_raw_peak_real_pg():
+    """Gotcha 43 (#14043): an unscaled >1.60 current board retains >1.60 raw extrema on both arms."""
+    full_series, single_series, trailing_ts = await _run_rival_cap_flip_scenario(
+        market_id=93002,
+        current_probs=[0.385, 0.60, 0.25, 0.20, 0.18, 0.18],
+    )
+    assert len(full_series) >= 2868
+    assert 0 < len(single_series) < len(full_series)
+    for ts_iso, single_p in single_series.items():
+        assert single_p == pytest.approx(full_series[ts_iso], abs=1e-9)
+
+    full_max = max(full_series.values())
+    full_min = min(full_series.values())
+    assert full_max == pytest.approx(0.385, abs=1e-5)
+    assert full_min == pytest.approx(0.385 / 1.38, abs=1e-4)
+    assert max(single_series.values()) == pytest.approx(full_max, abs=1e-9)
+    assert min(single_series.values()) == pytest.approx(full_min, abs=1e-9)
+    assert trailing_ts.isoformat() in single_series
+    assert any(abs(p - (0.385 / 1.245)) < 1e-4 for p in single_series.values())
 
 
 async def test_non_exclusive_50_outcome_single_outcome_parity_real_pg():
@@ -1226,7 +1256,9 @@ async def test_14117_fault2_cap_160_percent_not_relaxed_to_1600_percent_real_pg(
                 market_id=98002,
                 source="kalshi",
                 mutually_exclusive=True,
-                outcome_probs=[0.30, 0.35, 0.35],
+                # Gotcha 43 (#14043): current board itself sums to 1.80 > 1.60,
+                # so history stays on raw scale and exercises field_sum <= 1.6.
+                outcome_probs=[0.60, 0.60, 0.60],
                 rows=rows,
                 now=now,
             )
@@ -1685,3 +1717,53 @@ async def test_14117_fault10_non_exclusive_window_raw_high_preserved_real_pg():
                 mutually_exclusive=False,
             )
             assert t_raw_hi in target_ts
+
+
+async def test_14043_scaled_board_omits_over_160_and_keeps_real_bucket_high_real_pg():
+    """#14043 on real Postgres: scaled board omits sum>1.60 instant on both arms and keeps bucket high."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9801100, 9801101, 9801102
+
+        # Bucket 2 (steps 12..17): +1h has sum=1.80 > 1.60 (raw=0.55) -> must be omitted,
+        # so real scaled bucket high +2h (0.42) survives cleanly in both full & single-outcome.
+        b2_specs = [
+            (0.38, 0.31, 0.31),
+            (0.55, 0.65, 0.60),  # t_over: field_sum = 1.80 > 1.60
+            (0.42, 0.30, 0.28),  # t_real_hi: valid scaled bucket high = 0.42
+            (0.15, 0.45, 0.40),
+            (0.32, 0.34, 0.34),
+            (0.38, 0.31, 0.31),
+        ]
+        t_over = start + timedelta(hours=13)
+        t_real_hi = start + timedelta(hours=14)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if 12 <= step < 18:
+                pa, pb, pc = b2_specs[step - 12]
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            rows.append(_row(a_id, "kalshi", pa, ts, yes_bid=pa, yes_ask=pa))
+            rows.append(_row(b_id, "kalshi", pb, ts, yes_bid=pb, yes_ask=pb))
+            rows.append(_row(c_id, "kalshi", pc, ts, yes_bid=pc, yes_ask=pc))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98011,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            full_s = _series_map(await _run_history(s, 98011, hours=720, outcome_id=None), a_id)
+            single_s = _series_map(await _run_history(s, 98011, hours=720, outcome_id=a_id), a_id)
+            assert t_over.isoformat() not in full_s
+            assert t_over.isoformat() not in single_s
+            assert t_real_hi.isoformat() in full_s
+            assert t_real_hi.isoformat() in single_s
+            assert single_s[t_real_hi.isoformat()] == pytest.approx(0.42, abs=1e-9)

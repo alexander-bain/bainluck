@@ -172,7 +172,15 @@ async def test_single_outcome_slow_log_emits_only_above_threshold_with_identical
     target_ts = {now - timedelta(hours=12), now - timedelta(hours=6)}
 
     async def _fake_fetch(
-        db, *, target_outcome_id, all_outcome_ids, cutoff, hours, mutually_exclusive=True, timings=None
+        db,
+        *,
+        target_outcome_id,
+        all_outcome_ids,
+        cutoff,
+        hours,
+        mutually_exclusive=True,
+        timings=None,
+        omit_over_sum_cap=False,
     ):
         if timings is not None:
             timings.update(
@@ -272,7 +280,15 @@ async def test_single_outcome_slow_log_includes_extended_window_timings(caplog):
     calls = {"n": 0}
 
     async def _fake_fetch(
-        db, *, target_outcome_id, all_outcome_ids, cutoff, hours, mutually_exclusive=True, timings=None
+        db,
+        *,
+        target_outcome_id,
+        all_outcome_ids,
+        cutoff,
+        hours,
+        mutually_exclusive=True,
+        timings=None,
+        omit_over_sum_cap=False,
     ):
         calls["n"] += 1
         if calls["n"] == 1:
