@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models import Event, OddsSnapshot, Sport, ScoreSnapshot, EIPercentile, FuturesMarket, FuturesOutcome, Team, User
+from app.models.models import OpenFuturesOutcome
 from app.dependencies.auth import get_optional_user
 from app.services import get_db, get_db_rw, OddsAPIService, fetch_current_odds
 from app.services.anchor_channel import (
@@ -286,6 +287,8 @@ from app.utils.search_cache import (
 )
 from app.utils.open_futures_outcomes import (
     market_ids_with_outcome,
+    on_open_outcomes,
+    open_outcomes_floor,
     outcome_ids_named,
     outcome_ids_named_for_markets,
 )
@@ -5560,11 +5563,15 @@ async def _fetch_futures_window(
     nested = await db.begin_nested()
     _arm_t0 = time.perf_counter()
     try:
-        outcome_rows = (
-            (await db.execute(window_query(candidates_in([outcome_arm]))))
-            .scalars()
-            .unique()
-            .all()
+        _outcome_stmt = window_query(candidates_in([outcome_arm]))
+        outcome_rows = await _search_sliced_window_rows(
+            db,
+            _outcome_stmt,
+            None if slice_query is None else slice_query([outcome_arm]),
+            lambda ids: window_query(
+                FuturesMarket.id == any_(literal(ids, ARRAY(Integer)))
+            ).limit(_SEARCH_FUTURES_WINDOW),
+            _SEARCH_FUTURES_WINDOW,
         )
     except Exception as exc:  # noqa: BLE001 — re-raised below unless it is the bound
         _arm_done("outcome")
@@ -7671,14 +7678,27 @@ def _multi_term_outcome_match(expanded: list[tuple[str, str | None]]):
     if not long_terms:
         return and_(*[_some_outcome(t, e) for t, e in expanded])
     if not short_terms:
-        # The substring arm still drives (two trigram arrays, unchanged), and the
-        # rule judges only the markets it returned, through correlated EXISTS by
-        # `market_id`. Under an OR Postgres cannot pull an EXISTS up into a
-        # semi-join, so each probe reads one candidate's own outcomes. A second
-        # trigram scan instead (all terms in one outcome, then each whole word)
-        # read 2-2.7x the substring arm on production 2026-10-02: `aaron rodgers`
-        # 435 ms median against 207 ms.
+        # Use open_futures_outcomes (+ tail above reader_floor) when servable so
+        # multi-word entity searches avoid probing the 8.8M-row futures_outcomes
+        # table below the floor. Fall back to FuturesOutcome when stale/absent.
+        floor = open_outcomes_floor()
+
         def _in_one_outcome(*where):
+            if floor is not None:
+                moved = [on_open_outcomes(w) for w in where]
+                if all(m is not None for m in moved):
+                    return or_(
+                        select(literal(1))
+                        .where(OpenFuturesOutcome.market_id == FuturesMarket.id, *moved)
+                        .exists(),
+                        select(literal(1))
+                        .where(
+                            FuturesOutcome.market_id == FuturesMarket.id,
+                            FuturesOutcome.id > floor,
+                            *where,
+                        )
+                        .exists(),
+                    )
             return (
                 select(FuturesOutcome.id)
                 .where(FuturesOutcome.market_id == FuturesMarket.id, *where)
@@ -7694,6 +7714,14 @@ def _multi_term_outcome_match(expanded: list[tuple[str, str | None]]):
                 )
                 for t, e in expanded
             ]
+        )
+        same_outcome_where = [
+            _build_expanded_ilike(FuturesOutcome.name, t, e) for t, e in expanded
+        ]
+        same_outcome_arm = (
+            _market_has_outcome(*same_outcome_where)
+            if floor is not None
+            else _in_one_outcome(*same_outcome_where)
         )
         # Aliased, or SQLAlchemy correlates it to the outer `futures_markets` and
         # it asks whether THIS market's name holds the phrase.
@@ -7713,12 +7741,7 @@ def _multi_term_outcome_match(expanded: list[tuple[str, str | None]]):
         return and_(
             *[_some_outcome(t, e) for t, e in expanded],
             or_(
-                _in_one_outcome(
-                    *[
-                        _build_expanded_ilike(FuturesOutcome.name, t, e)
-                        for t, e in expanded
-                    ]
-                ),
+                same_outcome_arm,
                 and_(~phrase_names_a_market, whole_words),
             ),
         )
@@ -10825,6 +10848,7 @@ async def _run_parallel_search_futures(
             1 for m in probe_admitted if not _is_teamless_sport(m, team_sport_categories)
         )
 
+        prefetch_targets = list(probe_admitted)
         if (
             probe_answers < _SEARCH_FUTURES_PAGE
             and len(res.futures_markets_raw) >= _SEARCH_FUTURES_WINDOW
@@ -10833,7 +10857,8 @@ async def _run_parallel_search_futures(
             in_hand = _futures_refill_in_hand(
                 res.futures_outcome_arm, res.futures_spare_rows, futures_row_is_traded
             )
-            if in_hand is None:
+            refill_rows = in_hand
+            if refill_rows is None:
                 t_r0 = time.perf_counter()
                 await _apply_search_statement_timeout(pf_db, deadline)
                 refill_sp = await pf_db.begin_nested()
@@ -10844,6 +10869,7 @@ async def _run_parallel_search_futures(
                         )
                     )
                     res.prefetched_refill_rows = refill_res.scalars().unique().all()
+                    refill_rows = res.prefetched_refill_rows
                 except Exception as exc:  # noqa: BLE001
                     await refill_sp.rollback()
                     if not _is_query_timeout(exc):
@@ -10855,13 +10881,25 @@ async def _run_parallel_search_futures(
                 res.stage_ms["futures_refill"] = round(
                     (time.perf_counter() - t_r0) * 1000
                 )
-        elif probe_admitted and time.monotonic() < deadline:
+            if refill_rows and not res.refill_degraded:
+                existing_mids = {m.id for m in reranked}
+                for m in _rerank_search_futures(
+                    refill_rows,
+                    expanded,
+                    resolved_sport_category,
+                    team_sport_categories,
+                ):
+                    if m.id not in existing_mids and _admit_search_future(
+                        m, probe_seen, probe_kept, probe_boards
+                    ):
+                        prefetch_targets.append(m)
+        if prefetch_targets and not res.refill_degraded and time.monotonic() < deadline:
             t_c0 = time.perf_counter()
             res.container_parent_ids = await _search_container_parent_ids(
-                pf_db, probe_admitted, deadline
+                pf_db, prefetch_targets, deadline
             )
             res.container_checked_ids = {
-                m.id for m in probe_admitted if getattr(m, "id", None) is not None
+                m.id for m in prefetch_targets if getattr(m, "id", None) is not None
             }
             res.stage_ms["futures_containers"] = round(
                 (time.perf_counter() - t_c0) * 1000
@@ -10869,7 +10907,7 @@ async def _run_parallel_search_futures(
             if _can_batch_search_withheld_prices() and time.monotonic() < deadline:
                 t_w0 = time.perf_counter()
                 res.withheld_by_market = await _batch_search_withheld_prices(
-                    pf_db, probe_admitted, res.withheld_shed
+                    pf_db, prefetch_targets, res.withheld_shed
                 )
                 res.stage_ms["withheld"] = round((time.perf_counter() - t_w0) * 1000)
 
