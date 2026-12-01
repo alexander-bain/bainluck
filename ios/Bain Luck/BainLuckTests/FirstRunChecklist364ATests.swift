@@ -1192,11 +1192,9 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 )
 
                 // 09: Row 5 step (Get a heads-up)
-                let previewMover = content.startWithTonight.first(where: { $0.slotLabel == "Biggest mover" })
                 let previewUpcomingGame = content.startWithTonight.first(where: { $0.slotLabel == "Biggest game" })
                 let ocr09 = try await renderAndOCR(
                     view: FirstRunAlertsStepView364A(
-                        previewMover: previewMover,
                         previewUpcomingGame: previewUpcomingGame
                     ),
                     filename: "364a-09-row5-alerts-\(sTag)-\(wTag).png",
@@ -1208,14 +1206,12 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 )
                 let joined09 = ocr09.joined(separator: " ")
                 XCTAssertFalse(joined09.contains("LIVE EXAMPLE"))
-                XCTAssertFalse(joined09.contains("down 2 points") || joined09.contains("Down 2 points"))
-                XCTAssertTrue(
-                    joined09.contains("since pregame")
-                        || joined09.contains("since your last visit")
-                        || joined09.contains("Tipoff")
-                        || joined09.contains("Starting soon"),
-                    "Fable Point 2: Row 5 example must obey big-move >=15 or game-start rule (\(joined09))"
-                )
+                XCTAssertFalse(joined09.contains("Big moves") || joined09.contains("15 points"))
+                XCTAssertFalse(joined09.contains("teams you follow") || joined09.contains("follow a team"))
+                XCTAssertTrue(joined09.contains("Starting now"), "Row 5 must list Starting now: \(joined09)")
+                XCTAssertTrue(joined09.contains("Close late"), "Row 5 must list Close late: \(joined09)")
+                XCTAssertTrue(joined09.contains("Final score"), "Row 5 must list Final score: \(joined09)")
+                XCTAssertTrue(joined09.contains("games you pin"), "Row 5 must state games you pin: \(joined09)")
                 XCTAssertTrue(joined09.contains("ask before any alert"))
 
                 // 10: What a person sees if they tap nothing and leave
@@ -1726,21 +1722,12 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertEqual(chip.percent, 52)
     }
 
-    func testAlertsStepExampleHonors15PointRuleAndFallsBackToGameStart() async throws {
-        let smallMove = FirstRunTonightCard364A(
-            id: "tonight-mover-2",
-            slotLabel: "Biggest mover",
-            title: "Wright St at St. Bonaventure",
-            subtitle: "College Basketball",
-            subjectLabel: "St. Bonaventure",
-            percent: 47,
-            deltaText: "\u{25BC} down 2 points since pregame",
-            deltaPoints: -2,
-            startTimeText: "7:00 PM",
-            imageUrl: nil,
-            sfSymbol: "basketball.fill",
-            accentHex: "#D97706"
+    func testFirstRunAlertsStepPromisesOnlyPinnedGameAlerts14188() async throws {
+        XCTAssertEqual(
+            FirstRunAlertTrigger364A.allCases.map(\.rawValue),
+            ["start", "close_late", "final"]
         )
+
         let tonightGame = FirstRunTonightCard364A(
             id: "tonight-game-nba",
             slotLabel: "Biggest game",
@@ -1756,52 +1743,31 @@ final class FirstRunChecklist364ATests: XCTestCase {
             accentHex: "#047857"
         )
 
-        let fallbackOCR = try await renderAndOCR(
-            view: FirstRunAlertsStepView364A(
-                previewMover: smallMove,
-                previewUpcomingGame: tonightGame
-            ),
-            filename: "",
-            exportDir: "",
-            preloaded: [:],
-            width: 390,
-            height: 844,
-            colorScheme: .light
-        ).joined(separator: " ")
-        XCTAssertFalse(fallbackOCR.contains("down 2 points"), "Moves under 15 pts must never appear as Heads-up example: \(fallbackOCR)")
-        XCTAssertTrue(fallbackOCR.contains("Pistons at Magic"), "Game-start fallback should show tonight's game: \(fallbackOCR)")
-        XCTAssertTrue(fallbackOCR.contains("Tipoff 4:00 PM"), "Game-start example must match Game starts rule: \(fallbackOCR)")
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14188_RENDER_DIR"] ?? env["TEST_RUNNER_EXPORT_14188_RENDER_DIR"] ?? env["SIMCTL_CHILD_EXPORT_14188_RENDER_DIR"] ?? ""
+        for (scheme, tag) in [(ColorScheme.light, "light"), (.dark, "dark")] {
+            let ocr = try await renderAndOCR(
+                view: FirstRunAlertsStepView364A(
+                    previewUpcomingGame: tonightGame
+                ),
+                filename: exportDir.isEmpty ? "" : "14188-heads-up-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 844,
+                colorScheme: scheme
+            ).joined(separator: " ")
 
-        let bigMove = FirstRunTonightCard364A(
-            id: "tonight-mover-18",
-            slotLabel: "Biggest mover",
-            title: "Celtics at Wizards",
-            subtitle: "NBA",
-            subjectLabel: "Celtics",
-            percent: 79,
-            deltaText: "\u{25B2} up 18 points since pregame",
-            deltaPoints: 18,
-            startTimeText: nil,
-            imageUrl: nil,
-            sfSymbol: "basketball.fill",
-            accentHex: "#D97706"
-        )
-        let bigOCR = try await renderAndOCR(
-            view: FirstRunAlertsStepView364A(
-                previewMover: bigMove,
-                previewUpcomingGame: tonightGame
-            ),
-            filename: "",
-            exportDir: "",
-            preloaded: [:],
-            width: 390,
-            height: 844,
-            colorScheme: .light
-        ).joined(separator: " ")
-        XCTAssertTrue(
-            bigOCR.localizedCaseInsensitiveContains("up 18 points since pregame"),
-            "18-pt mover satisfies >=15 rule: \(bigOCR)"
-        )
+            XCTAssertTrue(ocr.contains("Get a heads-up"), "Must keep 'Get a heads-up' title: \(ocr)")
+            XCTAssertTrue(ocr.contains("Pistons at Magic"), "Game example should render: \(ocr)")
+            XCTAssertTrue(ocr.contains("Starting now") && ocr.contains("Magic 55%"), "Example must match server Starting now alert wording: \(ocr)")
+            XCTAssertTrue(ocr.contains("Close late"), "Must list Close late alert: \(ocr)")
+            XCTAssertTrue(ocr.contains("Final score"), "Must list Final score alert: \(ocr)")
+            XCTAssertTrue(ocr.contains("games you pin"), "Must state alerts are for games you pin: \(ocr)")
+            for forbidden in ["Big moves", "15 points", "teams you follow", "follow a team", "Tipoff and kickoff", "Up 33 points"] {
+                XCTAssertFalse(ocr.localizedCaseInsensitiveContains(forbidden), "Unbacked copy '\(forbidden)' leaked into Step 5: \(ocr)")
+            }
+        }
     }
 
     func testMajorLeagueGameLeadsAheadOfCollegeGameForBiggestGame() throws {
@@ -1908,7 +1874,6 @@ final class FirstRunChecklist364ATests: XCTestCase {
 
         let step5OCR = try await renderAndOCR(
             view: FirstRunAlertsStepView364A(
-                previewMover: content.startWithTonight.first(where: { $0.slotLabel == "Biggest mover" }),
                 previewUpcomingGame: content.startWithTonight.first(where: { $0.slotLabel == "Biggest game" })
             ),
             filename: "",
@@ -1919,8 +1884,8 @@ final class FirstRunChecklist364ATests: XCTestCase {
             colorScheme: .light
         ).joined(separator: " ")
         XCTAssertFalse(step5OCR.contains("Cardiff"), "Finished game must never print on Step 5: \(step5OCR)")
-        XCTAssertTrue(step5OCR.contains("Magic"), "Step 5 must fall back to upcoming unfinished game: \(step5OCR)")
-        XCTAssertTrue(step5OCR.contains("Tipoff"), "Step 5 fallback must show game-start timing: \(step5OCR)")
+        XCTAssertTrue(step5OCR.contains("Magic"), "Step 5 must show upcoming unfinished game: \(step5OCR)")
+        XCTAssertTrue(step5OCR.contains("Starting now"), "Step 5 example must use Starting now alert copy: \(step5OCR)")
     }
 
     func testMajorLeaguesLeadRow1AndRow2AheadOfWoffordCollegeGame() throws {

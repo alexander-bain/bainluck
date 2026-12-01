@@ -1318,10 +1318,41 @@ struct FirstRunSignInStepView364A: View {
     }
 }
 
-struct FirstRunAlertsStepView364A: View {
-    static let bigMoveThresholdPoints = 15
+/// #14188: Matches `AlertTriggerKind` (`backend/app/services/apns_alert.py`) 1-to-1 so the
+/// first-run `"Get a heads-up"` sheet never promises an alert the server does not send.
+nonisolated enum FirstRunAlertTrigger364A: String, CaseIterable, Identifiable, Sendable {
+    case start = "start"
+    case closeLate = "close_late"
+    case final = "final"
 
-    var previewMover: FirstRunTonightCard364A? = nil
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .start: return "sportscourt.fill"
+        case .closeLate: return "flame.fill"
+        case .final: return "checkmark.seal.fill"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .start: return "Starting now"
+        case .closeLate: return "Close late"
+        case .final: return "Final score"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .start: return "When a game you pin tips off or kicks off."
+        case .closeLate: return "When a pinned game is close in the final period."
+        case .final: return "The result when a pinned game ends."
+        }
+    }
+}
+
+struct FirstRunAlertsStepView364A: View {
     var previewUpcomingGame: FirstRunTonightCard364A? = nil
     var alertsAlreadyOn: Bool = false
     var isBusy: Bool = false
@@ -1341,36 +1372,24 @@ struct FirstRunAlertsStepView364A: View {
         Color(hex: MyStuffTeamTextColour.probabilityHex("#D97706", colorScheme: colorScheme))
     }
 
-    private var qualifyingBigMover: FirstRunTonightCard364A? {
-        guard let mover = previewMover,
-              let pts = mover.deltaPoints,
-              abs(pts) >= Self.bigMoveThresholdPoints,
-              mover.deltaText != nil else {
-            return nil
-        }
-        return mover
-    }
-
-    private var displayedExampleCard: FirstRunTonightCard364A? {
-        qualifyingBigMover ?? previewUpcomingGame
-    }
-
     private var exampleTitle: String {
-        displayedExampleCard?.title ?? "Pistons at Magic"
+        previewUpcomingGame?.title ?? "Pistons at Magic"
     }
 
     private var exampleBody: String {
-        if let mover = qualifyingBigMover, let shift = mover.deltaText {
-            let subject = mover.subjectLabel.isEmpty ? mover.title : mover.subjectLabel
-            let capitalizedShift = shift.prefix(1).uppercased() + shift.dropFirst()
-            return "\(capitalizedShift) \u{00B7} \(subject) now \(mover.percent)%"
-        }
         if let game = previewUpcomingGame {
             let subject = game.subjectLabel.isEmpty ? game.title : game.subjectLabel
-            let timing = game.startTimeText.map { "Tipoff \($0)" } ?? "Starting soon"
-            return "\(timing) \u{00B7} \(subject) \(game.percent)%"
+            return "Starting now \u{00B7} \(subject) \(game.percent)%"
         }
-        return "Up 33 points since pregame \u{00B7} San Francisco now 60%"
+        return "Starting now \u{00B7} Magic 58%"
+    }
+
+    private func featureTint(for trigger: FirstRunAlertTrigger364A) -> Color {
+        switch trigger {
+        case .start: return DS.greenReadable
+        case .closeLate: return amberAccent
+        case .final: return DS.blueReadable
+        }
     }
 
     var body: some View {
@@ -1387,12 +1406,12 @@ struct FirstRunAlertsStepView364A: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Show, do not describe: lock-screen style heads-up preview (Fix b & c: zero lab words, explicit window + subject)
+                    // Show, do not describe: lock-screen style heads-up preview for a pinned game (`Starting now`).
                     HStack(spacing: 12) {
                         ChecklistThumbnail364A(
-                            urlString: displayedExampleCard?.imageUrl,
-                            sfSymbol: qualifyingBigMover != nil ? "bell.badge.fill" : "sportscourt.fill",
-                            accentHex: qualifyingBigMover != nil ? "#D97706" : "#047857",
+                            urlString: previewUpcomingGame?.imageUrl,
+                            sfSymbol: "sportscourt.fill",
+                            accentHex: "#047857",
                             size: 40
                         )
                         VStack(alignment: .leading, spacing: 2) {
@@ -1425,19 +1444,17 @@ struct FirstRunAlertsStepView364A: View {
                     )
 
                     VStack(alignment: .leading, spacing: 0) {
-                        headsUpFeatureRow(
-                            symbol: "sportscourt.fill",
-                            tint: DS.greenReadable,
-                            title: "Game starts",
-                            subtitle: "Tipoff and kickoff for teams you follow."
-                        )
-                        Divider().padding(.leading, 48)
-                        headsUpFeatureRow(
-                            symbol: "chart.line.uptrend.xyaxis",
-                            tint: amberAccent,
-                            title: "Big moves",
-                            subtitle: "Swings of 15 points or more."
-                        )
+                        ForEach(Array(FirstRunAlertTrigger364A.allCases.enumerated()), id: \.element.id) { idx, trigger in
+                            if idx > 0 {
+                                Divider().padding(.leading, 48)
+                            }
+                            headsUpFeatureRow(
+                                symbol: trigger.symbol,
+                                tint: featureTint(for: trigger),
+                                title: trigger.title,
+                                subtitle: trigger.subtitle
+                            )
+                        }
                     }
                     .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
@@ -1445,7 +1462,7 @@ struct FirstRunAlertsStepView364A: View {
                             .stroke(DS.border, lineWidth: 1)
                     )
 
-                    Text("We\u{2019}ll ask before any alert. Offered again when you follow a team with a game coming.")
+                    Text("For games you pin. We\u{2019}ll ask before any alert \u{2014} offered again when you pin a game.")
                         .font(.footnote)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)

@@ -851,18 +851,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
             accentHex: "#005CC2"
         )
 
-        if let mover = tonight.first(where: {
-            $0.slotLabel == "Biggest mover" && abs($0.deltaPoints ?? 0) >= FirstRunAlertsStepView364A.bigMoveThresholdPoints
-        }) {
-            let subj = mover.subjectLabel.isEmpty ? "" : "\(mover.subjectLabel) "
-            previews[.alerts] = FirstRunChecklistRowPreview364A(
-                subtitle: "\(subj)\(mover.percent)% now \u{00B7} game alerts",
-                percentText: nil,
-                imageUrl: mover.imageUrl,
-                sfSymbol: "bell.badge.fill",
-                accentHex: "#D97706"
-            )
-        } else if let thirdGame = rankedGames.first(where: { !usedGameEventIds.contains($0.event.id) })
+        if let thirdGame = rankedGames.first(where: { !usedGameEventIds.contains($0.event.id) })
             ?? rankedGames.dropFirst().last
             ?? rankedGames.first {
             usedGameEventIds.insert(thirdGame.event.id)
