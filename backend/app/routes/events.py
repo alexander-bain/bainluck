@@ -27375,6 +27375,10 @@ def _build_props_script(player_props):
             # another in the next is the shape #1650 exists to prevent.
             "settled": graded_result is not None,
         })
+        if pp.get("pregame_source_mark") is not None:
+            script[-1]["pregame_source_mark"] = source_mark_on_axis(
+                pp["pregame_source_mark"], inverted=inverted,
+            )
     return script
 
 

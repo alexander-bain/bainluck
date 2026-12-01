@@ -1,10 +1,13 @@
 """The served NBA prop and script agree on one count from two standard books."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from app.routes.events import _build_game_markets
+from app.utils.game_prop_sources import blend_nba_prop_rows
+from app.utils.source_mark import no_source_mark, quote_source_mark, settled_source_mark
 from tests.test_event_props_matrix_10236 import _db, _event, _market, _outcome
 
 
@@ -16,8 +19,10 @@ def page():
         series="KXNBAAST",
         poly_threshold=5.5,
         under_only=False,
-        missing_opening=False,
+        missing_opening=None,
+        missing_current=None,
         finished=False,
+        over_hit=True,
     ):
         now = datetime.now(timezone.utc).replace(microsecond=0)
         commence = now - timedelta(hours=4) if finished else now + timedelta(hours=1)
@@ -53,17 +58,25 @@ def page():
         poly_under = _outcome(
             id=522, market_id=52, name="Under", prob=0.97 - over_chance
         )
-        kalshi_leg.opening_probability = 0.46
-        poly_over.opening_probability = None if missing_opening else 0.50
-        poly_under.opening_probability = 0.48
+        kalshi_leg.opening_probability = None if missing_opening == "kalshi" else 0.46
+        poly_over.opening_probability = (
+            None if missing_opening in {"polymarket", "polymarket_over"} else 0.50
+        )
+        poly_under.opening_probability = (
+            None if missing_opening == "polymarket" else 0.48
+        )
+        if missing_current == "kalshi":
+            kalshi_leg.current_probability = None
+        elif missing_current == "polymarket":
+            poly_over.current_probability = poly_under.current_probability = None
         if finished:
             # Only Polymarket has an official result yet.
             poly.status = "resolved"
-            poly_over.current_probability = 0.99
-            poly_over.is_winner = True
+            poly_over.current_probability = 0.99 if over_hit else 0.01
+            poly_over.is_winner = over_hit
             poly_over.resolution_source = "api_settlement"
-            poly_under.current_probability = 0.01
-            poly_under.is_winner = False
+            poly_under.current_probability = 0.01 if over_hit else 0.99
+            poly_under.is_winner = not over_hit
             poly_under.resolution_source = "api_settlement"
         observations = {
             511: now - timedelta(minutes=3),
@@ -98,6 +111,10 @@ async def test_one_target_uses_one_reading_per_source(page, stat, series):
     assert row["pregame_mark"] == script["pregame_mark"] == 0.48
     assert row["opening_over_probability"] == 0.48
     assert row["pregame_mark_source"] == "opening"
+    assert row["all_sources"] == ["kalshi", "polymarket"]
+    assert row["source_count"] == 2
+    assert row["pregame_source_mark"] == script["pregame_source_mark"]
+    assert row["pregame_source_mark"]["state"] == "blend"
     assert row["observed_at"] == observations[511].isoformat()
     assert row["observed_at_by_source"] == {
         "kalshi": observations[511].isoformat(),
@@ -147,13 +164,49 @@ async def test_lone_under_has_one_vote_on_the_over_axis(page):
 
 
 @pytest.mark.asyncio
-async def test_no_blended_pregame_chance_without_both_readings(page):
-    payload, _ = await page(missing_opening=True)
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize(
+    ("missing", "available", "probability"),
+    [("kalshi", "polymarket", 0.50), ("polymarket", "kalshi", 0.46)],
+)
+async def test_one_pregame_reading_survives_with_its_source(
+    page, finished, missing, available, probability
+):
+    payload, _ = await page(missing_opening=missing, finished=finished)
     (row,) = payload["player_props"]
     (script,) = payload["props_script"]
-    assert row["over_probability"] == 0.54
-    assert row["pregame_mark"] is script["pregame_mark"] is None
+    assert row["opening_over_probability"] == probability
+    assert row["pregame_mark"] == script["pregame_mark"] == probability
+    assert row["pregame_mark_source"] == "opening"
     assert row["movement"] is None
+    assert row["pregame_source_mark"] == script["pregame_source_mark"]
+    assert row["pregame_source_mark"]["state"] == "single"
+    (reading,) = row["pregame_source_mark"]["sources"]
+    assert (reading["key"], reading["probability"]) == (available, probability)
+    if not finished:
+        assert row["over_probability"] == 0.54
+        assert row["source_mark"]["state"] == "blend"
+
+
+@pytest.mark.asyncio
+async def test_pregame_uses_the_same_market_under_when_over_has_no_reading(page):
+    payload, _ = await page(missing_opening="polymarket_over")
+    (row,) = payload["player_props"]
+    assert row["over_probability"] == 0.54
+    assert row["pregame_mark"] == row["opening_over_probability"] == 0.49
+    assert row["pregame_source_mark"]["state"] == "blend"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["kalshi", "polymarket"])
+async def test_one_current_source_reaches_the_page_by_itself(page, missing):
+    payload, _ = await page(missing_current=missing)
+    rows = payload["player_props"]
+    assert rows
+    assert {row["line"]["value"] for row in rows} == {6}
+    assert {row["source"] for row in rows} == ({"polymarket", "kalshi"} - {missing})
+    assert all(row["source_mark"]["state"] == "single" for row in rows)
+    assert len(payload["props_script"]) == len(rows)
 
 
 @pytest.mark.asyncio
@@ -163,5 +216,113 @@ async def test_authoritative_grade_survives_the_fold(page):
     (script,) = payload["props_script"]
     assert row["hit"] is True
     assert row["source_mark"]["state"] == "settled"
+    assert row["source_mark"]["settled"]["result"] == "Won"
     assert script["graded_result"] == "hit"
     assert script["pregame_mark"] == 0.48
+
+
+@pytest.mark.asyncio
+async def test_proved_under_win_grades_the_over_as_lost(page):
+    payload, _ = await page(finished=True, under_only=True, over_hit=False)
+    (row,) = payload["player_props"]
+    (script,) = payload["props_script"]
+    assert row["hit"] is False
+    assert row["source_mark"]["settled"]["result"] == "Lost"
+    assert script["graded_result"] == "miss"
+    assert script["source_mark"]["settled"]["result"] == "Lost"
+
+
+@pytest.fixture
+def quotes():
+    def quote(source, market_id, *, stat="assists", inverted=False):
+        return {
+            "player": {"key": "jordan taylor"},
+            "stat": {"key": stat},
+            "period": "full_game",
+            "line": {"kind": "count_at_least", "value": 6},
+            "source": source,
+            "_market_id": market_id,
+            "_inverted": inverted,
+            "over_probability": 0.55,
+            "source_mark": quote_source_mark([{"key": source, "probability": 0.55}]),
+        }
+
+    markets = {
+        51: SimpleNamespace(external_id="KXNBAAST-26NOV30NYKBOS"),
+        53: SimpleNamespace(external_id="KXNBAAST-26NOV30NYKBOS"),
+        54: SimpleNamespace(external_id="KXNBAREB-26NOV30NYKBOS"),
+    }
+    return quote, markets
+
+
+def test_same_player_and_count_on_different_stats_do_not_fold(quotes):
+    quote, markets = quotes
+    rows = [quote("kalshi", 54, stat="rebounds"), quote("polymarket", 52)]
+    assert (
+        blend_nba_prop_rows(rows, markets=markets, sport_key="basketball_nba") == rows
+    )
+
+
+def test_incomplete_current_evidence_does_not_make_a_blend(quotes):
+    quote, markets = quotes
+    rows = [quote("kalshi", 51), quote("polymarket", 52)]
+    rows[1]["source_mark"] = no_source_mark("source_evidence_incomplete")
+    assert (
+        blend_nba_prop_rows(rows, markets=markets, sport_key="basketball_nba") == rows
+    )
+
+
+def test_disagreeing_proved_results_do_not_fold(quotes):
+    quote, markets = quotes
+    rows = [quote("kalshi", 51), quote("polymarket", 52)]
+    rows[0].update(hit=True, source_mark=settled_source_mark("kalshi", "Won"))
+    rows[1].update(hit=False, source_mark=settled_source_mark("polymarket", "Lost"))
+    assert (
+        blend_nba_prop_rows(rows, markets=markets, sport_key="basketball_nba") == rows
+    )
+
+
+def test_two_kalshi_rows_are_ambiguous(quotes):
+    quote, markets = quotes
+    rows = [quote("kalshi", 51), quote("kalshi", 53), quote("polymarket", 52)]
+    assert (
+        blend_nba_prop_rows(rows, markets=markets, sport_key="basketball_nba") == rows
+    )
+
+
+def test_polymarket_legs_from_different_markets_are_ambiguous(quotes):
+    quote, markets = quotes
+    rows = [
+        quote("kalshi", 51),
+        quote("polymarket", 52),
+        quote("polymarket", 55, inverted=True),
+    ]
+    assert (
+        blend_nba_prop_rows(rows, markets=markets, sport_key="basketball_nba") == rows
+    )
+
+
+@pytest.mark.parametrize(
+    "unmatched_shape",
+    [
+        {"period": "first_half"},
+        {"line": {"kind": "over", "value": 6}},
+        {"line": {"kind": "count_at_least", "value": 6.5}},
+    ],
+)
+def test_count_fold_stays_inside_the_game_period_and_integer_predicate(
+    quotes, unmatched_shape
+):
+    quote, markets = quotes
+    rows = [quote("kalshi", 51), quote("polymarket", 52)]
+    for row in rows:
+        row.update(unmatched_shape)
+    assert (
+        blend_nba_prop_rows(rows, markets=markets, sport_key="basketball_nba") == rows
+    )
+
+
+def test_other_sports_do_not_use_the_nba_fold(quotes):
+    quote, markets = quotes
+    rows = [quote("kalshi", 51), quote("polymarket", 52)]
+    assert blend_nba_prop_rows(rows, markets=markets, sport_key="icehockey_nhl") == rows

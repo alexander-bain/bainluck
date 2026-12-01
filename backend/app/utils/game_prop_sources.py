@@ -21,6 +21,7 @@ from app.utils.source_mark import (
     _probability,
     fold_prop_source_marks,
     no_source_mark,
+    quote_source_mark,
     settled_source_mark,
 )
 
@@ -196,6 +197,7 @@ def _nba_count_key(row: dict, markets: Mapping[int, Any]) -> tuple | None:
         or stat not in _NBA_STANDARD_SERIES
         or row.get("period") != "full_game"
         or line.get("kind") != "count_at_least"
+        or type(line.get("value")) is not int
     ):
         return None
     source = row.get("source")
@@ -218,6 +220,14 @@ def _proved_over_grade(row: dict) -> bool | None:
     if not isinstance(hit, bool):
         return None
     return not hit if row.get("_inverted") else hit
+
+
+def _first_reading(legs: list[dict], field: str) -> tuple[dict, float] | None:
+    for leg in legs:
+        reading = _probability(leg.get(field))
+        if reading is not None:
+            return leg, reading
+    return None
 
 
 def blend_nba_prop_rows(
@@ -258,18 +268,35 @@ def blend_nba_prop_rows(
             continue
 
         row = dict(kalshi_row)
-        for field in ("pregame_mark", "opening_over_probability"):
-            kalshi_reading = _probability(kalshi_row.get(field))
-            poly_reading = _probability(poly_row.get(field))
-            row[field] = (
-                blend_mean((kalshi_reading, poly_reading))
-                if kalshi_reading is not None and poly_reading is not None
-                else None
+        books = (
+            [kalshi_row],
+            [poly_row, *(leg for leg in poly if leg is not poly_row)],
+        )
+        pregame = [
+            reading
+            for book in books
+            if (reading := _first_reading(book, "pregame_mark")) is not None
+        ]
+        opening = [
+            reading
+            for book in books
+            if (reading := _first_reading(book, "opening_over_probability")) is not None
+        ]
+        row["pregame_mark"] = (
+            blend_mean(value for _, value in pregame) if pregame else None
+        )
+        row["opening_over_probability"] = (
+            blend_mean(value for _, value in opening) if opening else None
+        )
+        bases = {leg.get("pregame_mark_source") for leg, _ in pregame}
+        row["pregame_mark_source"] = next(iter(bases)) if len(bases) == 1 else None
+        row["pregame_source_mark"] = (
+            quote_source_mark(
+                {"key": leg["source"], "probability": value} for leg, value in pregame
             )
-        if row["pregame_mark"] is None or kalshi_row.get(
-            "pregame_mark_source"
-        ) != poly_row.get("pregame_mark_source"):
-            row["pregame_mark_source"] = None
+            if pregame
+            else no_source_mark("no_probability")
+        )
         row["all_sources"] = ["kalshi", "polymarket"]
         row["source_count"] = 2
         row["_market_ids"] = sorted({leg["_market_id"] for leg in pair})
@@ -305,10 +332,9 @@ def blend_nba_prop_rows(
                 leg["over_probability"] for leg in pair
             )
             row["source_mark"] = source_mark
-            opening = row["opening_over_probability"]
             row["movement"] = (
-                round(row["over_probability"] - opening, 4)
-                if opening is not None
+                round(row["over_probability"] - row["opening_over_probability"], 4)
+                if len(opening) == len(pair)
                 else None
             )
 
