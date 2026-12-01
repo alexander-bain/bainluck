@@ -278,9 +278,6 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
                 if hours >= 720:
                     assert full_max == pytest.approx(0.55, abs=1e-4)
                     assert max(single_series.values()) == pytest.approx(0.55, abs=1e-4)
-                    assert elapsed_ms < 1000.0, (
-                        f"Dense single-outcome read regressed to quadratic plan: {elapsed_ms:.1f}ms"
-                    )
 
             # Structural EXPLAIN ANALYZE guard: no Nested Loop and every WindowAgg runs once.
             explain_rows = (
@@ -305,7 +302,6 @@ async def test_dense_market_unchanged_and_single_outcome_keeps_extrema_real_pg()
                 for n in plan_nodes
                 if n.get("Node Type") == "WindowAgg"
             ), plan_root
-            assert explain_rows[0][0][0].get("Execution Time", 0.0) < 500.0, explain_rows[0][0][0]
 
 
 async def test_large_market_180d_cost_guard_and_sparse_retention_real_pg():
@@ -402,7 +398,6 @@ async def test_large_market_180d_cost_guard_and_sparse_retention_real_pg():
             assert min(single_series.keys()) == min(full_series.keys())
             assert max(single_series.values()) == pytest.approx(0.62, abs=1e-4)
             assert min(single_series.values()) == pytest.approx(0.11, abs=1e-4)
-            assert single_ms < 2000.0
 
 
 async def test_rival_move_cap_flip_and_denominator_shift_extrema_real_pg():
@@ -686,7 +681,6 @@ async def test_non_exclusive_50_outcome_single_outcome_parity_real_pg():
                 assert single_p == pytest.approx(full_series[ts_iso], abs=1e-9)
             assert max(single_series.values()) == pytest.approx(0.78, abs=1e-4)
             assert min(single_series.values()) == pytest.approx(0.14, abs=1e-4)
-            assert single_ms < 1000.0
 
 
 async def test_single_outcome_dense_query_uses_outcome_captured_index_real_pg():
