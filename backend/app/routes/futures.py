@@ -1081,7 +1081,7 @@ def movers_cache_key(hours: int, limit: int) -> str:
     `limit` is clamped by the CALLER before it reaches here, so this function is
     a pure format and the clamp has exactly one home (`_clamp_movers_limit`).
     """
-    return f"bainluck:movers:{hours}:{limit}"
+    return f"bainluck:movers:v2:{hours}:{limit}"
 
 
 async def build_and_cache_movers(
@@ -1132,20 +1132,18 @@ async def build_and_cache_movers(
 
 def _movers_payload(outcomes, hours: int) -> dict:
     """Shape the response. The ONLY place this dict is spelled."""
-    # #12658: a per-write Polymarket delta only nominates a candidate. A dated
-    # basis must support the move before it may appear in the public list.
-    outcomes = [
-        o for o in outcomes
-        # #12658: a retained delta cannot advertise a move after its current
-        # price was withdrawn. This applies to every venue, including Kalshi.
-        if o.current_probability is not None
-        and (
-            getattr(o.market, "source", None) != "polymarket"
-            or reader_change_24h(
-                o.market, o.id, o.current_probability, o.probability_change_24h
-            ) not in (None, 0)
+    # #12658 / #14183: a per-write delta only nominates a candidate. Every venue
+    # on /api/futures/movers must carry a fresh 24h dated basis before appearing
+    # in the public movers list, matching the market detail route.
+    verified_outcomes = []
+    for o in outcomes:
+        if o.current_probability is None or _GARBAGE_OUTCOME_RE.match(o.name or ""):
+            continue
+        chg = dated_movement_points(
+            o.market, o.id, o.current_probability, o.probability_change_24h
         )
-    ]
+        if chg is not None and chg != 0:
+            verified_outcomes.append((o, float(chg)))
     return {
         "movers": [
             {
@@ -1161,15 +1159,8 @@ def _movers_payload(outcomes, hours: int) -> dict:
                 ),
                 "market_id": o.market_id,
                 "market_name": o.market.name if o.market else None,
-                "current_probability": float(o.current_probability) if o.current_probability is not None else None,
-                # #10248 D5: a DataGolf leg serves its dated move, not a 90 s one.
-                "probability_change_24h": (
-                    float(chg)
-                    if (chg := reader_change_24h(
-                        o.market, o.id, o.current_probability, o.probability_change_24h
-                    ))
-                    else None
-                ),
+                "current_probability": float(o.current_probability),
+                "probability_change_24h": chg,
                 # ANNOTATED — queue 333, C272/B4 zero-read census (#1620).
                 # Deliberately present and deliberately unrendered. The standing
                 # no-price-format ruling bans odds SOLD AS A FEATURE, not odds NAMED
@@ -1182,8 +1173,7 @@ def _movers_payload(outcomes, hours: int) -> dict:
                 "rank": o.rank,
                 "rank_change_24h": o.rank_change_24h,
             }
-            for o in outcomes
-            if not _GARBAGE_OUTCOME_RE.match(o.name or "")
+            for o, chg in verified_outcomes
         ],
         # ANNOTATED — queue 333, C272/B4 zero-read census (#1620).
         # Request-echo: the window actually applied, which is not always the window
@@ -1221,9 +1211,12 @@ async def get_futures_movers(
         cached = redis.get(movers_cache_key(hours, limit))
         if cached:
             payload = _json.loads(cached)
-            # A worker on the previous release can still warm this shared key.
+            # A worker on the previous release can still warm a shared key.
             payload["movers"] = [
-                row for row in payload["movers"] if row.get("current_probability") is not None
+                row
+                for row in payload["movers"]
+                if row.get("current_probability") is not None
+                and row.get("probability_change_24h") not in (None, 0)
             ]
             return payload
     except Exception:

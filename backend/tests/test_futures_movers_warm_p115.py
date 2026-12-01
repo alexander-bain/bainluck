@@ -48,6 +48,7 @@ import asyncio
 import inspect
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,7 @@ from app.tasks.futures_movers_warm import (  # noqa: E402
     WARMED_MOVERS_SHAPES,
     warm_futures_movers,
 )
+from app.utils.futures_market_snapshot import DATED_BASIS_METADATA_KEY  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 IOS_VIEWMODEL = (
@@ -140,7 +142,7 @@ class AsyncDB:
         return self._session.execute(query)
 
 
-def _market(mid: int, max_movement) -> FuturesMarket:
+def _market(mid: int, max_movement, *, basis: float, stamp_iso: str) -> FuturesMarket:
     return FuturesMarket(
         id=mid,
         source="kalshi",
@@ -148,6 +150,7 @@ def _market(mid: int, max_movement) -> FuturesMarket:
         name=f"market {mid}",
         status="open",
         max_movement_24h=max_movement,
+        market_metadata={DATED_BASIS_METADATA_KEY: {str(mid * 1000): [basis, stamp_iso]}},
     )
 
 
@@ -157,7 +160,7 @@ def _outcome(oid: int, mid: int, change) -> FuturesOutcome:
         market_id=mid,
         external_id=f"OUT-{oid}",
         name=f"outcome {oid}",
-        current_probability=0.5,
+        current_probability=0.90,
         probability_change_24h=change,
     )
 
@@ -168,10 +171,12 @@ def session():
     Base.metadata.create_all(
         eng, tables=[FuturesMarket.__table__, FuturesOutcome.__table__]
     )
+    stamp_iso = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
     s = Session(eng)
     for mid in range(1, 13):
         change = round(0.90 - 0.05 * mid, 4)
-        s.add(_market(mid, abs(change)))
+        basis = round(0.90 - change, 4)
+        s.add(_market(mid, abs(change), basis=basis, stamp_iso=stamp_iso))
         s.add(_outcome(mid * 1000, mid, change))
     s.commit()
     return s
