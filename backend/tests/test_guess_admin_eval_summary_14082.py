@@ -79,7 +79,7 @@ async def guess_summary_env(monkeypatch):
     SessionLocal = sessionmaker(bind=engine)
     db_session = SessionLocal()
 
-    monkeypatch.setenv("ADMIN_TOKEN", "eval-secret-14082")
+    monkeypatch.setenv("ADMIN_TOKEN", "test")
     monkeypatch.setattr(guess_routes, "today_pt", lambda now=None: date(2026, 11, 30))
 
     async def _override_db():
@@ -260,7 +260,7 @@ async def test_guess_admin_eval_summary_route_auth_and_payload(guess_summary_env
     res_no_auth = await client.get("/api/guess/admin/eval-summary")
     assert res_no_auth.status_code in (401, 403)
 
-    res_query_secret = await client.get("/api/guess/admin/eval-summary?secret=eval-secret-14082")
+    res_query_secret = await client.get("/api/guess/admin/eval-summary?secret=test")
     assert res_query_secret.status_code in (401, 403)
 
     async def _deny_identity():
@@ -269,7 +269,7 @@ async def test_guess_admin_eval_summary_route_auth_and_payload(guess_summary_env
     app.dependency_overrides[admin_account_identity] = _deny_identity
     res_bad_identity = await client.get(
         "/api/guess/admin/eval-summary",
-        headers={"Authorization": "Bearer eval-secret-14082"},
+        headers={"Authorization": "Bearer test"},
     )
     assert res_bad_identity.status_code == 403
     app.dependency_overrides.pop(admin_account_identity, None)
@@ -337,7 +337,7 @@ async def test_guess_admin_eval_summary_route_auth_and_payload(guess_summary_env
 
     res = await client.get(
         "/api/guess/admin/eval-summary",
-        headers={"Authorization": "Bearer eval-secret-14082"},
+        headers={"Authorization": "Bearer test"},
     )
     assert res.status_code == 200
     body = res.json()
