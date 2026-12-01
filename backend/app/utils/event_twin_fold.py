@@ -1023,6 +1023,7 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
     # #13142 — reversed WBB pairs split across two disjoint provider anchors
     # (one ESPN-only `espn_id`, one schedule-only `external_id`), passed by by
     # `_merge_reversed_anchored_claim_twins` because both sides are anchored.
+    forced_loser_ids: set[int] = set()
     try:
         disjoint_flips: dict[int, "_CornerFlip"] = {}
         grouped = _merge_reversed_disjoint_anchor_twins(
@@ -1030,6 +1031,7 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
             row_identities,
             corner_flips=disjoint_flips,
             reversed_ids=reversed_ids,
+            forced_loser_ids=forced_loser_ids,
         )
         corner_flips.update(disjoint_flips)
     except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
@@ -1066,7 +1068,14 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
             continue
 
         try:
-            _elect(members, keep, result, corner_flips, reversed_ids=reversed_ids)
+            _elect(
+                members,
+                keep,
+                result,
+                corner_flips,
+                reversed_ids=reversed_ids,
+                forced_loser_ids=forced_loser_ids,
+            )
         except Exception:  # noqa: BLE001 — one group's failure keeps its rows
             logger.warning(
                 "twin fold: election failed for %s; all rows kept",
@@ -3827,6 +3836,7 @@ def _merge_reversed_disjoint_anchor_twins(
     identities: dict,
     corner_flips: Optional[dict] = None,
     reversed_ids: Optional[set[int]] = None,
+    forced_loser_ids: Optional[set[int]] = None,
 ) -> list[list]:
     """Fold swapped-side pairs split across disjoint provider anchors (#13142).
 
@@ -3936,18 +3946,33 @@ def _merge_reversed_disjoint_anchor_twins(
             if (eh, ea) != (xa, xh):
                 continue
 
-        e_rank = max(twin_identity_rank(m) for m in e_members)
-        x_rank = max(twin_identity_rank(m) for m in x_members)
-        if e_rank == x_rank:
-            continue
-        if e_rank > x_rank:
-            winner_idx, loser_idx = e_idx, x_idx
-            winner_members, loser_members = e_members, x_members
-            loser_scores = x_scores
+        # Standing ruling 2 ("settled means settled"): when exactly one copy is
+        # completed, the completed copy is served over an unfinished/suspended
+        # twin even if both carry scores and the other holds an espn_id.
+        e_completed = any(getattr(m, "status", None) == "completed" for m in e_members)
+        x_completed = any(getattr(m, "status", None) == "completed" for m in x_members)
+        if e_completed != x_completed:
+            if e_completed:
+                winner_idx, loser_idx = e_idx, x_idx
+                winner_members, loser_members = e_members, x_members
+                loser_scores = x_scores
+            else:
+                winner_idx, loser_idx = x_idx, e_idx
+                winner_members, loser_members = x_members, e_members
+                loser_scores = e_scores
         else:
-            winner_idx, loser_idx = x_idx, e_idx
-            winner_members, loser_members = x_members, e_members
-            loser_scores = e_scores
+            e_rank = max(twin_identity_rank(m) for m in e_members)
+            x_rank = max(twin_identity_rank(m) for m in x_members)
+            if e_rank == x_rank:
+                continue
+            if e_rank > x_rank:
+                winner_idx, loser_idx = e_idx, x_idx
+                winner_members, loser_members = e_members, x_members
+                loser_scores = x_scores
+            else:
+                winner_idx, loser_idx = x_idx, e_idx
+                winner_members, loser_members = x_members, e_members
+                loser_scores = e_scores
 
         if not (
             _variant_group_is_collapsible(winner_members)
@@ -3973,6 +3998,8 @@ def _merge_reversed_disjoint_anchor_twins(
             corner_flips.update(flips)
         if reversed_ids is not None:
             reversed_ids.update(id(member) for member in loser_members)
+        if forced_loser_ids is not None:
+            forced_loser_ids.update(id(member) for member in loser_members)
 
     if not merged_into:
         return clusters
@@ -4010,13 +4037,19 @@ def _elect(
     result: "FoldResult",
     corner_flips: Optional[dict] = None,
     reversed_ids: Optional[set[int]] = None,
+    forced_loser_ids: Optional[set[int]] = None,
 ) -> None:
     """Pick the survivor for one group and union the losers' venues onto it.
 
     A loser in ``corner_flips`` (a reversed bout claim, #7993) contributes its
     numbers read from the survivor's corners, never its stored ones.
     """
-    ranked = sorted(members, key=twin_identity_rank, reverse=True)
+    forced_losers = forced_loser_ids or set()
+    ranked = sorted(
+        members,
+        key=lambda m: (0 if id(m) in forced_losers else 1, twin_identity_rank(m)),
+        reverse=True,
+    )
     survivor, losers = ranked[0], ranked[1:]
     flips = corner_flips or {}
     if id(survivor) in flips:
