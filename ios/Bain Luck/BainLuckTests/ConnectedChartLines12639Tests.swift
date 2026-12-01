@@ -191,7 +191,7 @@ final class ConnectedChartLines12639Tests: XCTestCase {
         XCTAssertFalse(ProjectedFinalPointsChartView.legend(for: series).contains("Gaps mean no usable capture"))
         XCTAssertEqual(
             ProjectedFinalPointsChartView.legend(for: series),
-            "Solid: projected final points. Dashed: points actually scored. Forecasts are not results."
+            "Solid: projected final score. Dashed: actual score. Forecasts are not results."
         )
     }
 

@@ -214,7 +214,7 @@ final class ProjectedFinalPointsMount10239Tests: XCTestCase {
                        "nothing is scored before kickoff, so no dashed line is drawn or named")
         let during = try XCTUnwrap(ProjectedFinalPointsSeries.build(
             try XCTUnwrap(mount(try duringHistory(), page: "live", now: "2026-09-14T02:10:00Z".asDate))))
-        XCTAssertTrue(ProjectedFinalPointsChartView.legend(for: during).contains("Dashed: points actually scored"))
+        XCTAssertTrue(ProjectedFinalPointsChartView.legend(for: during).contains("Dashed: actual score"))
     }
 
     func testDuringWithoutAnObservedFloorMountsNothing() throws {
