@@ -168,12 +168,24 @@ _AT_RISK_COUNT_CAP = 250_000
 #: ones H12 the endpoint — this issue's own instrument went dark that way.
 PROGRESS_PROBE_TIMEOUT_S = 7
 
-#: Per-probe statement budget inside the task, where nothing is waiting.
-TASK_PROBE_TIMEOUT_S = 45
+#: Soft-limit drain cutoff matching ``kalshi_cliff_drain`` (``soft_time_limit=900``).
+DRAIN_DEADLINE_S = 780
+
+#: Total shared budget for ALL post-drain counts & diagnostics so even a
+#: deadline-saturated drain (780s) finishes checkpointing & verdict alerting well
+#: before Celery's ``soft_time_limit=900``.
+POST_DRAIN_COUNT_BUDGET_S = 90
+
+#: Per-probe statement ceiling inside the task (`3 * 30 == POST_DRAIN_COUNT_BUDGET_S`).
+TASK_PROBE_TIMEOUT_S = 30
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 # --------------------------------------------------------------------------
@@ -755,7 +767,7 @@ async def run_cliff_drain(
     the reading that let both #1892 and #1586 sit green while their populations
     were not being drained.
     """
-    started = time.monotonic()
+    started = _monotonic()
     state = load_state()
     state["runs"] = int(state.get("runs") or 0) + 1
     if not state.get("started_at"):
@@ -814,7 +826,7 @@ async def run_cliff_drain(
                 at_risk_exhausted = len(at_risk_rows) < at_risk_limit
 
                 for row in at_risk_rows:
-                    if deadline is not None and time.monotonic() >= deadline:
+                    if deadline is not None and _monotonic() >= deadline:
                         break
                     run["at_risk_outcomes_seen"] += 1
                     before = run["outcomes_with_history"]
@@ -874,7 +886,7 @@ async def run_cliff_drain(
                 exhausted = True
 
             for row in rows:
-                if deadline is not None and time.monotonic() >= deadline:
+                if deadline is not None and _monotonic() >= deadline:
                     logger.info(
                         "cliff drain: caller deadline after %d outcomes",
                         run["outcomes_seen"],
@@ -926,10 +938,24 @@ async def run_cliff_drain(
 
     checkpoint_ok = _checkpoint(state, base, run) and checkpoint_ok
 
-    remaining = await _count_remaining(state)
-    at_risk = await _count_at_risk(state)
-    age_bands = await _count_age_bands()
-    crossed_7d = await _count_crossed_7d()
+    # All post-drain counts share one bounded budget anchored inside the task's
+    # soft-limit headroom (900 - 780 = 120s). The three verdict counts run first;
+    # diagnostics share only whatever remains and stop on the first failure.
+    now_m = _monotonic()
+    count_deadline = now_m + POST_DRAIN_COUNT_BUDGET_S
+    if deadline is not None:
+        count_deadline = min(count_deadline, deadline + POST_DRAIN_COUNT_BUDGET_S)
+
+    at_risk = await _count_at_risk(state, deadline=count_deadline)
+    remaining = await _count_remaining(state, deadline=count_deadline)
+    age_bands = await _count_age_bands(deadline=count_deadline)
+    if (
+        age_bands.get("stopped_early")
+        or _remaining_probe_timeout_s(count_deadline, TASK_PROBE_TIMEOUT_S) < 1
+    ):
+        crossed_7d = _empty_crossed_7d("skipped after diagnostic budget/timeout")
+    else:
+        crossed_7d = await _count_crossed_7d(deadline=count_deadline)
 
     cap_bound = run["outcomes_seen"] >= limit > 0
     state["cap_bound_streak"] = (
@@ -968,7 +994,7 @@ async def run_cliff_drain(
             "unexamined and nothing recovers them afterwards."
         )
 
-    duration = round(time.monotonic() - started, 1)
+    duration = round(_monotonic() - started, 1)
     summary: dict[str, Any] = {
         "terminal": _terminal(
             run, exhausted, checkpoint_ok, errors,
@@ -1104,8 +1130,35 @@ def _checkpoint(
     return save_state(state)
 
 
+def _remaining_probe_timeout_s(
+    probe_deadline: Optional[float], max_timeout_s: int
+) -> int:
+    """Seconds left inside a shared probe deadline, or ``0`` when exhausted."""
+    cap = max(1, int(max_timeout_s))
+    if probe_deadline is None:
+        return cap
+    rem = probe_deadline - _monotonic()
+    if rem < 1.0:
+        return 0
+    return min(cap, int(rem))
+
+
+def _empty_crossed_7d(error: str) -> dict[str, Any]:
+    return {
+        "window_days": CROSSED_LINE_WINDOW_DAYS,
+        "total_crossed": None,
+        "saved_history": None,
+        "unsaved_zero_volume": None,
+        "unsaved_positive_volume": None,
+        "unsaved_volume_unknown": None,
+        "error": error[:120],
+    }
+
+
 async def _count_remaining(
-    state: dict[str, Any], timeout_s: int = TASK_PROBE_TIMEOUT_S
+    state: dict[str, Any],
+    timeout_s: int = TASK_PROBE_TIMEOUT_S,
+    deadline: Optional[float] = None,
 ) -> dict[str, Any]:
     """How much of the window is still ahead of the watermark.
 
@@ -1114,8 +1167,15 @@ async def _count_remaining(
     is smaller on the admin path, where three of these in series used to add up
     past Heroku's 30s router cap and H12 the endpoint.
     """
+    timeout_s = _remaining_probe_timeout_s(deadline, timeout_s)
+    if timeout_s < 1:
+        return {
+            "count": None,
+            "capped": False,
+            "error": "count budget exhausted before remaining count",
+        }
     try:
-        # #4482: on the connection. These three probes run a single statement and
+        # #4482: on the connection. These probes run a single statement and
         # never commit, so a `SET` would in fact hold — but the distinction is
         # invisible at the call site, and a probe that later grows a second
         # statement past a commit would lose its bound with no error. One way to
@@ -1146,9 +1206,20 @@ async def _count_remaining(
 
 
 async def _run_bounded_count(
-    sql: str, params: dict[str, Any], timeout_s: int, label: str
+    sql: str,
+    params: dict[str, Any],
+    timeout_s: int,
+    label: str,
+    deadline: Optional[float] = None,
 ) -> dict[str, Any]:
     """Run one single-statement bounded count probe cleanly."""
+    timeout_s = _remaining_probe_timeout_s(deadline, timeout_s)
+    if timeout_s < 1:
+        return {
+            "count": None,
+            "capped": False,
+            "error": f"budget exhausted before {label}",
+        }
     try:
         async with get_task_session(
             statement_timeout_ms=int(timeout_s) * 1000
@@ -1163,7 +1234,9 @@ async def _run_bounded_count(
 
 
 async def _count_at_risk(
-    state: dict[str, Any], timeout_s: int = TASK_PROBE_TIMEOUT_S
+    state: dict[str, Any],
+    timeout_s: int = TASK_PROBE_TIMEOUT_S,
+    deadline: Optional[float] = None,
 ) -> dict[str, Any]:
     """Unexamined rows in the ``AT_RISK_AGE_DAYS``-``PROVABLY_PURGED_AGE_DAYS`` band, and how many are out of time.
 
@@ -1178,7 +1251,10 @@ async def _count_at_risk(
     the false GREEN this rail exists to end.
     """
     cursor_params = _at_risk_cursor_params(state)
-    started = time.monotonic()
+    probe_deadline = deadline
+    if probe_deadline is None and timeout_s <= PROGRESS_PROBE_TIMEOUT_S:
+        probe_deadline = _monotonic() + float(timeout_s)
+
     expiring_res = await _run_bounded_count(
         _AT_RISK_EXPIRING_COUNT_SQL,
         {
@@ -1189,42 +1265,21 @@ async def _count_at_risk(
         },
         timeout_s=timeout_s,
         label="at-risk expiring count",
+        deadline=probe_deadline,
     )
 
-    ahead_timeout_s = timeout_s
-    if timeout_s <= PROGRESS_PROBE_TIMEOUT_S:
-        remaining_budget = timeout_s - (time.monotonic() - started)
-        if remaining_budget < 1.0:
-            ahead_res: dict[str, Any] = {
-                "count": None,
-                "capped": False,
-                "error": "budget exhausted after expiring count",
-            }
-        else:
-            ahead_timeout_s = int(remaining_budget)
-            ahead_res = await _run_bounded_count(
-                _AT_RISK_AHEAD_COUNT_SQL,
-                {
-                    "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                    "at_risk_days": AT_RISK_AGE_DAYS,
-                    "cap": _AT_RISK_COUNT_CAP,
-                    **cursor_params,
-                },
-                timeout_s=ahead_timeout_s,
-                label="at-risk ahead count",
-            )
-    else:
-        ahead_res = await _run_bounded_count(
-            _AT_RISK_AHEAD_COUNT_SQL,
-            {
-                "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
-                "cap": _AT_RISK_COUNT_CAP,
-                **cursor_params,
-            },
-            timeout_s=ahead_timeout_s,
-            label="at-risk ahead count",
-        )
+    ahead_res = await _run_bounded_count(
+        _AT_RISK_AHEAD_COUNT_SQL,
+        {
+            "purge_days": PROVABLY_PURGED_AGE_DAYS,
+            "at_risk_days": AT_RISK_AGE_DAYS,
+            "cap": _AT_RISK_COUNT_CAP,
+            **cursor_params,
+        },
+        timeout_s=timeout_s,
+        label="at-risk ahead count",
+        deadline=probe_deadline,
+    )
 
     out: dict[str, Any] = {
         "ahead": ahead_res.get("count"),
@@ -1246,8 +1301,13 @@ async def _count_at_risk(
 
 async def _count_age_bands(
     timeout_s: int = TASK_PROBE_TIMEOUT_S,
+    deadline: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Uncovered Kalshi outcomes by age band inside ``PROVABLY_PURGED_AGE_DAYS``."""
+    """Uncovered Kalshi outcomes by age band inside ``PROVABLY_PURGED_AGE_DAYS``.
+
+    Stops immediately on the first band that fails or exhausts ``deadline``,
+    leaving unrun bands ``None`` (never ``0``).
+    """
     early_start = AT_RISK_AGE_DAYS - EARLY_LOOK_LEAD_DAYS
     expiry_edge = PROVABLY_PURGED_AGE_DAYS - AT_RISK_GRACE_DAYS
     specs = (
@@ -1257,7 +1317,18 @@ async def _count_age_bands(
         ("at_risk_expiring", expiry_edge, PROVABLY_PURGED_AGE_DAYS),
     )
     bands: dict[str, Any] = {}
+    stopped_error: Optional[str] = None
     for name, min_d, max_d in specs:
+        if stopped_error is not None:
+            bands[name] = {
+                "min_age_days": min_d,
+                "max_age_days": max_d,
+                "count": None,
+                "capped": False,
+                "cap": _AT_RISK_COUNT_CAP,
+                "error": f"skipped after prior diagnostic failure: {stopped_error}"[:120],
+            }
+            continue
         res = await _run_bounded_count(
             _AGE_BAND_COUNT_SQL,
             {
@@ -1267,6 +1338,7 @@ async def _count_age_bands(
             },
             timeout_s=timeout_s,
             label=f"age band {name}",
+            deadline=deadline,
         )
         entry: dict[str, Any] = {
             "min_age_days": min_d,
@@ -1277,8 +1349,12 @@ async def _count_age_bands(
         }
         if res.get("error"):
             entry["error"] = res["error"]
+            stopped_error = res["error"]
         bands[name] = entry
-    return {"bands": bands}
+    out: dict[str, Any] = {"bands": bands}
+    if stopped_error is not None:
+        out["stopped_early"] = True
+    return out
 
 
 async def _probe_row(
@@ -1293,8 +1369,12 @@ async def _probe_row(
 
 async def _count_crossed_7d(
     timeout_s: int = TASK_PROBE_TIMEOUT_S,
+    deadline: Optional[float] = None,
 ) -> dict[str, Any]:
     """Outcomes crossing ``PROVABLY_PURGED_AGE_DAYS`` in the last week (#14012 Item 4)."""
+    eff_timeout = _remaining_probe_timeout_s(deadline, timeout_s)
+    if eff_timeout < 1:
+        return _empty_crossed_7d("count budget exhausted before crossed_7d")
     try:
         row = await _probe_row(
             _CROSSED_LINE_7D_SQL,
@@ -1304,7 +1384,7 @@ async def _count_crossed_7d(
                 ),
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
             },
-            timeout_s=timeout_s,
+            timeout_s=eff_timeout,
         )
         return {
             "window_days": CROSSED_LINE_WINDOW_DAYS,
@@ -1316,15 +1396,7 @@ async def _count_crossed_7d(
         }
     except Exception as exc:
         logger.warning("cliff drain: crossed 7d count failed: %s", exc)
-        return {
-            "window_days": CROSSED_LINE_WINDOW_DAYS,
-            "total_crossed": None,
-            "saved_history": None,
-            "unsaved_zero_volume": None,
-            "unsaved_positive_volume": None,
-            "unsaved_volume_unknown": None,
-            "error": str(exc)[:120],
-        }
+        return _empty_crossed_7d(str(exc))
 
 
 async def _drain_one(

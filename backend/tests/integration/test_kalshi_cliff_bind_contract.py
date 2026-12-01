@@ -622,3 +622,116 @@ async def test_age_band_and_crossed_7d_queries_execute_against_real_postgres(pg_
     assert row.unsaved_zero_volume == 1
     assert row.unsaved_positive_volume == 1
     assert row.unsaved_volume_unknown == 1
+
+
+def _wire_pg_session(monkeypatch, pg_session):
+    """Route ``drain.get_task_session`` to the real asyncpg test session."""
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def _use_pg(**_budget):
+        yield pg_session
+
+    monkeypatch.setattr(drain, "get_task_session", _use_pg)
+
+
+async def test_count_at_risk_binds_expiry_edge_not_whole_band_against_real_postgres(
+    pg_session, monkeypatch
+):
+    """``_count_at_risk`` binds expiry_edge_days on expiring_soon, not at_risk_days."""
+    # One outcome 1 day inside the 2d grace (85d), one 1 day outside it (83d).
+    await _seed_one_recoverable_outcome(
+        pg_session, age_days=PROVABLY_PURGED_AGE_DAYS - 1, ext="KXEDGE-IN"
+    )
+    await _seed_one_recoverable_outcome(
+        pg_session,
+        age_days=PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS - 1,
+        ext="KXEDGE-OUT",
+    )
+
+    _wire_pg_session(monkeypatch, pg_session)
+    res = await drain._count_at_risk(drain._default_state())
+    assert res["expiring_soon"] == 1
+    assert res["ahead"] == 2
+
+
+async def test_crossed_7d_empty_and_zero_volume_saved_against_real_postgres(
+    pg_session, monkeypatch
+):
+    """Empty window yields zeros; zero-volume outcomes WITH snapshots count as saved."""
+    from sqlalchemy import insert, update
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+
+    _wire_pg_session(monkeypatch, pg_session)
+    empty = await drain._count_crossed_7d()
+    assert empty["total_crossed"] == 0
+    assert empty["saved_history"] == 0
+    assert empty["unsaved_zero_volume"] == 0
+    assert empty["unsaved_positive_volume"] == 0
+    assert empty["unsaved_volume_unknown"] == 0
+
+    oid_zero_saved, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D2-Z-SAVED"
+    )
+    oid_zero_unsaved, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D2-Z-UNSAVED"
+    )
+    oid_pos_unsaved, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D2-POS-UNSAVED"
+    )
+    await _seed_one_recoverable_outcome(pg_session, age_days=89, ext="KX7D2-NULL")
+
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_zero_saved).values(volume=0)
+    )
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_zero_unsaved).values(volume=0)
+    )
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_pos_unsaved).values(volume=250)
+    )
+    await pg_session.execute(
+        insert(FuturesOddsSnapshot),
+        [{"outcome_id": oid_zero_saved, "bookmaker": "kalshi", "probability": 0.45}],
+    )
+    await pg_session.commit()
+
+    full = await drain._count_crossed_7d()
+    assert full["total_crossed"] == 4
+    assert full["saved_history"] == 1
+    assert full["unsaved_zero_volume"] == 1
+    assert full["unsaved_positive_volume"] == 1
+    assert full["unsaved_volume_unknown"] == 1
+
+
+async def test_exact_cap_flag_at_limit_against_real_postgres(pg_session, monkeypatch):
+    """Real Postgres sets ``capped=True`` at exact ``count == cap`` and ``False`` below it."""
+    await _seed_one_recoverable_outcome(pg_session, age_days=85, ext="KXCAP-1")
+    await _seed_one_recoverable_outcome(pg_session, age_days=85, ext="KXCAP-2")
+
+    _wire_pg_session(monkeypatch, pg_session)
+    state = drain._default_state()
+
+    monkeypatch.setattr(drain, "_AT_RISK_COUNT_CAP", 2)
+    monkeypatch.setattr(drain, "_REMAINING_CAP", 2)
+    at_risk_eq = await drain._count_at_risk(state)
+    rem_eq = await drain._count_remaining(state)
+    bands_eq = await drain._count_age_bands()
+    assert at_risk_eq["expiring_soon"] == 2
+    assert at_risk_eq["expiring_capped"] is True
+    assert at_risk_eq["ahead"] == 2
+    assert at_risk_eq["ahead_capped"] is True
+    assert rem_eq["count"] == 2
+    assert rem_eq["capped"] is True
+    assert bands_eq["bands"]["at_risk_expiring"]["count"] == 2
+    assert bands_eq["bands"]["at_risk_expiring"]["capped"] is True
+
+    monkeypatch.setattr(drain, "_AT_RISK_COUNT_CAP", 3)
+    monkeypatch.setattr(drain, "_REMAINING_CAP", 3)
+    at_risk_under = await drain._count_at_risk(state)
+    rem_under = await drain._count_remaining(state)
+    bands_under = await drain._count_age_bands()
+    assert at_risk_under["expiring_capped"] is False
+    assert at_risk_under["ahead_capped"] is False
+    assert rem_under["capped"] is False
+    assert bands_under["bands"]["at_risk_expiring"]["capped"] is False
