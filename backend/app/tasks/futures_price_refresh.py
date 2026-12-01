@@ -4048,7 +4048,6 @@ async def _refresh_stale_futures_prices(
                 if m["id"] not in label_skips and m["id"] not in label_read_elsewhere
             ][: max(0, threshold_label_per_run)]
         else:
-            threshold_label_pool = []
             threshold_label_scan = []
             stats["threshold_label_pool"] = 0
             stats["threshold_label_pool_capped"] = False
