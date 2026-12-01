@@ -143,9 +143,9 @@ def _init_origin_and_work(tmp_path: Path) -> tuple[Path, Path]:
     _git(work, "config", "user.name", "Burst Test")
     _git(work, "config", "user.email", "burst@example.invalid")
     (work / "backend" / "app").mkdir(parents=True)
-    (work / "frontend" / "app").mkdir(parents=True)
+    (work / "docs").mkdir(parents=True)
     (work / "backend" / "app" / "core.py").write_text("V = 0\n", encoding="utf-8")
-    (work / "frontend" / "app" / "page.tsx").write_text("export const v = 0;\n", encoding="utf-8")
+    (work / "docs" / "note.md").write_text("v0\n", encoding="utf-8")
     _git(work, "add", ".")
     _git(work, "commit", "-qm", "base")
     _git(work, "push", "-q", "origin", "master")
@@ -173,7 +173,7 @@ def _commit_push(work: Path, rel: str, content: str, msg: str, date_iso: str) ->
 def test_ci_master_superseded_script_distinguishes_head_ancestor_diverged_and_missing(tmp_path: Path):
     _, work = _init_origin_and_work(tmp_path)
     c0 = _git(work, "rev-parse", "HEAD")
-    c1 = _commit_push(work, "backend/app/core.py", "V = 1\n", "c1", "2026-12-01T14:45:00Z")
+    c1 = _commit_push(work, "backend/app/core.py", "V = 1\n", "c1", "2024-06-01T14:45:00Z")
 
     assert _superseded(work, c0) == "true"
     assert _superseded(work, c1) == "false"
@@ -207,10 +207,10 @@ def test_three_pushes_ten_seconds_apart_complete_head_without_cancelling_or_leav
     shutil.copy2(RELEASE_REQUIRED_SH, work / "release-req.sh")
     shutil.copy2(WAIT_FULL_SH, work / "wait-full.sh")
 
-    # Three pushes 10 seconds apart: C1 (frontend), C2 (backend), C3 (head, frontend-only over C2).
-    c1 = _commit_push(work, "frontend/app/page.tsx", "export const v = 1;\n", "c1", "2026-12-01T14:45:00Z")
-    c2 = _commit_push(work, "backend/app/core.py", "V = 2\n", "c2", "2026-12-01T14:45:10Z")
-    c3 = _commit_push(work, "frontend/app/page.tsx", "export const v = 3;\n", "c3", "2026-12-01T14:45:20Z")
+    # Three pushes 10 seconds apart: C1 (docs-only), C2 (backend), C3 (head, docs-only over C2).
+    c1 = _commit_push(work, "docs/note.md", "v1\n", "c1", "2024-06-01T14:45:00Z")
+    c2 = _commit_push(work, "backend/app/core.py", "V = 2\n", "c2", "2024-06-01T14:45:10Z")
+    c3 = _commit_push(work, "docs/note.md", "v3\n", "c3", "2024-06-01T14:45:20Z")
 
     # Local checkouts behind origin simulate C3 running before C1/C2 (adversarial queue order).
     c3_repo = tmp_path / "c3"
@@ -278,7 +278,7 @@ def test_three_pushes_ten_seconds_apart_complete_head_without_cancelling_or_leav
         assert head_states[job_name] == "success", (job_name, head_states)
     assert head_states["deploy-after-full"] == "skipped"
 
-    # If C2 already deployed before C3 (frontend-only), release-required logs why nothing deploys.
+    # If C2 already deployed before C3 (docs-only), release-required logs why nothing deploys.
     no_rel = subprocess.run(
         ["bash", str(RELEASE_REQUIRED_SH), c2, c3],
         cwd=work,
