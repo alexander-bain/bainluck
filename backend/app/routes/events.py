@@ -30246,6 +30246,15 @@ async def _build_game_markets(
             if isinstance(_meta, dict) and _meta.get("pregame_mark") is not None:
                 _pregame_mark_by_market_id[_m.id] = _meta["pregame_mark"]
 
+    # #14088: canonical standard NBA pairs use the already-typed count before
+    # the price band or raw-threshold dedup. The comparison matrices keep their
+    # original contributor rows from the copy above.
+    from app.utils.game_prop_sources import blend_nba_prop_rows
+
+    player_props = blend_nba_prop_rows(
+        player_props, markets=market_map, sport_key=sport_key,
+    )
+
     # 9. Filter out boring player props where neither side is interesting
     # (e.g., "2+ home runs: 98%" — the "over" is a near-certainty)
     #
