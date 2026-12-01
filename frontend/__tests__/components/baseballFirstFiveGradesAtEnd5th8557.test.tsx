@@ -188,7 +188,7 @@ describe("#8557 the first-five card on a finished baseball page", () => {
 
     expect(text).toContain("Each line vs the final");
     expect(text).not.toContain("Last quote for going over");
-    expect(verdictsOf(text, THRESHOLDS)).toEqual(THRESHOLDS.map((t) => `${t}:cleared`));
+    expect(verdictsOf(text, THRESHOLDS)).toEqual(THRESHOLDS.map((t) => `${t}:✓ Happened`));
   });
 
   it("control: with no `End 5th` row the card keeps today's quotes, not a neighbouring inning", () => {

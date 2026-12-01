@@ -112,16 +112,16 @@ describe("#9108 the Cruz Azul 3-3 Toluca half margin cards, as served", () => {
   it("draws the 1st half's result — Cruz Azul by 2 — and grades its lines", () => {
     const first = firstHalf(html);
     expect(first).toMatch(/Final AZU by 2\b/);
-    expect(first).toMatch(/AZU by 1\.5\+ cleared/);
-    expect(first).toMatch(/TOL by 1\.5\+ not cleared/);
+    expect(first).toMatch(/AZU by 1\.5\+ ✓ Happened/);
+    expect(first).toMatch(/TOL by 1\.5\+ ✗ Did not happen/);
     expect(first).not.toMatch(/\d+%/);
   });
 
   it("draws the 2nd half's result — Toluca by 2 — and grades its lines", () => {
     const second = secondHalf(html);
     expect(second).toMatch(/Final TOL by 2\b/);
-    expect(second).toMatch(/TOL by 1\.5\+ cleared/);
-    expect(second).toMatch(/AZU by 1\.5\+ not cleared/);
+    expect(second).toMatch(/TOL by 1\.5\+ ✓ Happened/);
+    expect(second).toMatch(/AZU by 1\.5\+ ✗ Did not happen/);
     expect(second).not.toMatch(/\d+%/);
   });
 

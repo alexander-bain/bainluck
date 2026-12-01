@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { posOnRail, rgbaFromIntensity } from "@/lib/marketMapUtils";
+import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
 
 export interface MarketMapMarker {
   key: string;
@@ -548,6 +549,26 @@ function ladderHeading(
   return "Chance of " + what;
 }
 
+export function MarketMapVerdictChip({
+  outcome,
+}: {
+  outcome: MarketMapLadderRow["outcome"];
+}) {
+  const happened = outcome === "cleared";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded ${
+        happened
+          ? "text-accent-brand bg-accent-brand/15"
+          : "text-accent-danger bg-accent-danger/15"
+      }`}
+    >
+      <span aria-hidden="true">{propVerdictMark(happened)}</span>{" "}
+      <span>{propVerdictLabel(happened)}</span>
+    </span>
+  );
+}
+
 /**
  * The rungs and their bars. ONE renderer, because #3210 gave this ladder a
  * second home inside the card and two copies of it is how the hover version
@@ -617,16 +638,8 @@ function LadderRows({
             // #3769: a settled rung has a result, not a chance. No bar, because
             // there is no longer a quantity to draw — the line either came in or
             // it did not, and the emphasis carries which.
-            <div
-              style={{
-                gridColumn: "2 / span 2",
-                textAlign: "right",
-                fontSize: 10,
-                fontWeight: row.outcome === "cleared" ? 950 : 850,
-                color: row.outcome === "cleared" ? "#0f172a" : "var(--text-secondary)",
-              }}
-            >
-              {row.outcome === "cleared" ? "cleared" : "not cleared"}
+            <div style={{ gridColumn: "2 / span 2", textAlign: "right" }}>
+              <MarketMapVerdictChip outcome={row.outcome} />
             </div>
           ) : (
             <>

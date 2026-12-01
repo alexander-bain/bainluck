@@ -124,7 +124,7 @@ describe("#5527 the Norway 3-2 Denmark half cards, as served", () => {
     expect(first).not.toMatch(/last quote/i);
     expect(first).not.toMatch(/lines quoted/i);
     // 3 goals in the half: 0.5 / 1.5 / 2.5 in, 3.5 not.
-    expect(first).toMatch(/Over 0\.5 cleared Over 1\.5 cleared Over 2\.5 cleared Over 3\.5 not cleared/);
+    expect(first).toMatch(/Over 0\.5 ✓ Happened Over 1\.5 ✓ Happened Over 2\.5 ✓ Happened Over 3\.5 ✗ Did not happen/);
     expect(first).not.toMatch(/\d+%/);
   });
 
@@ -141,7 +141,7 @@ describe("#5527 the Norway 3-2 Denmark half cards, as served", () => {
     expect(second).toContain("Two lines settled");
     expect(second).toContain("Each line vs the final");
     expect(second).not.toMatch(/last quote/i);
-    expect(second).toMatch(/Over 0\.5 cleared Over 1\.5 cleared/);
+    expect(second).toMatch(/Over 0\.5 ✓ Happened Over 1\.5 ✓ Happened/);
     expect(second).toMatch(/Final 2 goals/i);
   });
 
@@ -220,7 +220,7 @@ describe("#5527 the grade comes only from rows the shared rule would crown", () 
       { period: "Halftime", home_score: 1, away_score: 0 },
     ]);
     const first = card(html, "1H");
-    expect(first).toMatch(/Over 0\.5 cleared Over 1\.5 not cleared Over 2\.5 not cleared Over 3\.5 not cleared/);
+    expect(first).toMatch(/Over 0\.5 ✓ Happened Over 1\.5 ✗ Did not happen Over 2\.5 ✗ Did not happen Over 3\.5 ✗ Did not happen/);
     expect(first).toMatch(/Final 1 goal/i);
   });
 });

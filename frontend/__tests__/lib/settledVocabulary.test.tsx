@@ -68,6 +68,9 @@ import PropDivergenceRail from "@/components/PropDivergenceRail";
 import PropsSection, { type PropMark } from "@/components/event/PropsSection";
 import PlayerPropsDashboard from "@/components/PlayerPropsDashboard";
 import TotalPointsSpectrum from "@/components/TotalPointsSpectrum";
+import MarketMap from "@/components/MarketMap";
+import CompactMarketMap from "@/components/event/CompactMarketMap";
+import MarketMapSection from "@/components/MarketMapSection";
 import { NFLEventCardDeck } from "@/components/event/NFLEventCards";
 import EventCardReader, { LineDetails } from "@/components/event/EventCardReader";
 import { QuantityKernel, type QuantitySettledRung } from "@/components/discover/kernels/QuantityKernel";
@@ -449,6 +452,113 @@ const SURFACES: Surface[] = [
       );
     },
   },
+  {
+    file: "components/MarketMap.tsx",
+    render: (hit) =>
+      renderToStaticMarkup(
+        <MarketMap
+          variant="total"
+          title="Total points map"
+          subtitle="Settled total"
+          headline="Final 46 points"
+          rangeMin={30}
+          rangeMax={60}
+          density={[1, 2, 1]}
+          accentRgb="16,185,129"
+          axisLabels={{ left: "30", mid: "45", right: "60" }}
+          markers={[]}
+          status="done"
+          bandDrawsShape
+          ladder={[
+            {
+              label: "Over 44.5",
+              probability: hit ? 100 : 0,
+              side: "left",
+              outcome: hit ? "cleared" : "missed",
+            },
+          ]}
+        />,
+      ),
+  },
+  {
+    file: "components/event/CompactMarketMap.tsx",
+    render: (hit) =>
+      renderToStaticMarkup(
+        <CompactMarketMap
+          variant="total"
+          title="Total points map"
+          subtitle="Settled total"
+          headline="Final 46 points"
+          rangeMin={30}
+          rangeMax={60}
+          density={[1, 2, 1]}
+          accentRgb="16,185,129"
+          axisLabels={{ left: "30", mid: "45", right: "60" }}
+          markers={[]}
+          status="done"
+          bandDrawsShape
+          ladder={[
+            {
+              label: "Over 44.5",
+              probability: hit ? 100 : 0,
+              side: "left",
+              outcome: hit ? "cleared" : "missed",
+            },
+          ]}
+        />,
+      ),
+  },
+  {
+    file: "components/MarketMapSection.tsx",
+    render: (hit) =>
+      renderToStaticMarkup(
+        <MarketMapSection
+          gameMarkets={
+            {
+              totals: [
+                {
+                  threshold: 44.5,
+                  over_probability: hit ? 1 : 0,
+                  source: "kalshi",
+                  market_type: "game_total",
+                  market_name: "Team A vs Team B: Total Points",
+                  outcome_name: "Over 44.5 points",
+                  is_winner: hit,
+                  resolution_source: null,
+                  movement: 0,
+                  period: null,
+                },
+                {
+                  threshold: 55.5,
+                  over_probability: 0,
+                  source: "kalshi",
+                  market_type: "game_total",
+                  market_name: "Team A vs Team B: Total Points",
+                  outcome_name: "Over 55.5 points",
+                  is_winner: false,
+                  resolution_source: null,
+                  movement: 0,
+                  period: null,
+                },
+              ],
+              spreads: [],
+              period_markets: [],
+              home_score: hit ? 26 : 16,
+              away_score: 20,
+            } as never
+          }
+          eventStatus={"completed" as never}
+          homeTeam="Team A"
+          awayTeam="Team B"
+          homeAbbr="TMA"
+          awayAbbr="TMB"
+          homeWinProb={0.5}
+          awayWinProb={0.5}
+          overUnder={44.5}
+          sportKey="americanfootball_nfl"
+        />,
+      ),
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -694,6 +804,8 @@ describe("every settled surface is enrolled in the census", () => {
       // surface — which is what `PropDivergenceRail` does, and is the reason
       // `PropTravelBar` was extracted rather than copied in the first place.
       "PropTravelBar",
+      "MarketMapVerdictChip",
+      "MarketMap",
     ];
     // The compact browser delegates its verdict slot to the parent's existing
     // StatBox. Pin BOTH sides of that callback instead of exempting wrappers

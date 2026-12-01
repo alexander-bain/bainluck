@@ -267,16 +267,16 @@ describe("#6169 the settled half ladder grades instead of quoting", () => {
   });
 
   it("grades each of the eight lines the way a 27-point half decided it", () => {
-    // Seven cleared, one not — per rung, in order, as exact cell contents.
+    // Seven happened, one not — per rung, in order, as exact cell contents.
     expect(verdictsOf(visibleText(renderMap("2H", SNF_2H_CAPPED)), SNF_2H_CAPPED)).toEqual([
-      "7.5:cleared",
-      "10.5:cleared",
-      "14.5:cleared",
-      "17.5:cleared",
-      "20.5:cleared",
-      "21.5:cleared",
-      "24.5:cleared",
-      "38.5:not cleared",
+      "7.5:✓ Happened",
+      "10.5:✓ Happened",
+      "14.5:✓ Happened",
+      "17.5:✓ Happened",
+      "20.5:✓ Happened",
+      "21.5:✓ Happened",
+      "24.5:✓ Happened",
+      "38.5:✗ Did not happen",
     ]);
   });
 
@@ -291,14 +291,14 @@ describe("#6169 the settled half ladder grades instead of quoting", () => {
 
     expect(settled).toEqual(capped);
     expect(settled).toEqual([
-      "7.5:cleared",
-      "10.5:cleared",
-      "14.5:cleared",
-      "17.5:cleared",
-      "20.5:cleared",
-      "21.5:cleared",
-      "24.5:cleared",
-      "38.5:not cleared",
+      "7.5:✓ Happened",
+      "10.5:✓ Happened",
+      "14.5:✓ Happened",
+      "17.5:✓ Happened",
+      "20.5:✓ Happened",
+      "21.5:✓ Happened",
+      "24.5:✓ Happened",
+      "38.5:✗ Did not happen",
     ]);
     // Non-vacuity: the two fixtures really are different payloads, so the
     // equality above is a claim and not a tautology about one input.
@@ -313,11 +313,11 @@ describe("#6169 the settled half ladder grades instead of quoting", () => {
     const text = visibleText(html);
 
     expect(text).toContain("27 points");
-    expect(text.slice(text.indexOf("Over 26.5"), text.indexOf("Over 27.5"))).toContain("cleared");
+    expect(text.slice(text.indexOf("Over 26.5"), text.indexOf("Over 27.5"))).toContain("✓ Happened");
     expect(text.slice(text.indexOf("Over 26.5"), text.indexOf("Over 27.5"))).not.toContain(
-      "not cleared"
+      "✗ Did not happen"
     );
-    expect(text.slice(text.indexOf("Over 27.5"))).toContain("not cleared");
+    expect(text.slice(text.indexOf("Over 27.5"))).toContain("✗ Did not happen");
   });
 
   it("CONTROL: a line ON the final did not go over it", () => {
@@ -326,7 +326,7 @@ describe("#6169 the settled half ladder grades instead of quoting", () => {
     // everywhere else and a mutant swapping them survives the whole file.
     expect(
       verdictsOf(visibleText(renderMap("2H", ON_THE_NUMBER_2H)), ON_THE_NUMBER_2H)
-    ).toEqual(["26:cleared", "27:not cleared", "28:not cleared"]);
+    ).toEqual(["26:✓ Happened", "27:✗ Did not happen", "28:✗ Did not happen"]);
   });
 
   it("grades the 1st half card too, against ITS half and not the game's", () => {
@@ -339,7 +339,7 @@ describe("#6169 the settled half ladder grades instead of quoting", () => {
     expect(text).toContain(cardTitle("1H"));
     expect(text).toContain("Each line vs the final");
     expect(text).toContain("21 points");
-    expect(text).not.toContain("not cleared");
+    expect(text).not.toContain("✗ Did not happen");
     expect(text).not.toContain("%");
   });
 
@@ -351,7 +351,7 @@ describe("#6169 the settled half ladder grades instead of quoting", () => {
     expect(text).toContain(cardTitle("2H"));
     expect(text).toContain("Chance of going over");
     expect(text).toContain("50%");
-    expect(text).not.toContain("cleared");
+    expect(text).not.toContain("Happened");
   });
 
   it("CONTROL: a finished game with no half scores quotes, because the card draws no number", () => {
@@ -368,7 +368,7 @@ describe("#6169 the settled half ladder grades instead of quoting", () => {
     expect(tileCount(html, "final")).toBe(0);
     expect(text).toContain("Last quote for going over");
     expect(text).toContain("50%");
-    expect(text).not.toContain("cleared");
+    expect(text).not.toContain("Happened");
   });
 });
 

@@ -56,11 +56,11 @@ describe("#8585 margin labels never print an abbreviation that reads as a word",
     expect(text).toContain("Margin: expected vs final");
     expect(text).toContain("Final Ole Miss by 8");
     expect(text).toContain("Ole Miss by 18+");
-    expect(text).toContain("Ole Miss by 7.5+ cleared");
+    expect(text).toContain("Ole Miss by 7.5+ ✓ Happened");
     expect(text).not.toMatch(/\bMISS\b/);
     // The other side keeps its served code.
     expect(text).toContain("LSU by 18+");
-    expect(text).toContain("LSU by 3.5+ not cleared");
+    expect(text).toContain("LSU by 3.5+ ✗ Did not happen");
   });
 
   it("matches the word case-insensitively", () => {
