@@ -693,8 +693,8 @@ nonisolated enum FirstRunChecklistExtractor364A {
             let duel = duelPercents(
                 away: curAwayProb,
                 home: curHomeProb,
-                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : nil,
-                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : nil
+                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : ev.prematchOdds?.awayRenderedPercent,
+                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : ev.prematchOdds?.homeRenderedPercent
             )
             guard let homePct = duel[1], (5...95).contains(homePct) else {
                 continue
@@ -1247,8 +1247,8 @@ nonisolated enum FirstRunChecklistExtractor364A {
             let duel = duelPercents(
                 away: rawAway,
                 home: rawHome,
-                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : nil,
-                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : nil
+                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : ev.prematchOdds?.awayRenderedPercent,
+                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : ev.prematchOdds?.homeRenderedPercent
             )
             guard let homePct = duel[1], (1...99).contains(homePct) else { continue }
             let awayPct = duel[0] ?? (100 - homePct)
