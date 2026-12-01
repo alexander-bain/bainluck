@@ -38,6 +38,7 @@ from sqlalchemy import (
     column,
     exists,
     literal,
+    literal_column,
     true,
     values,
     String,
@@ -140,6 +141,7 @@ from app.utils.feed_event_candidates import (
     deduplicated_event_ids,
     event_candidate_ids,
 )
+from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
 from app.utils.series_card_labels import reader_outcome_name
 from app.utils.graded_card import (
@@ -1899,11 +1901,12 @@ def _imminent_marquee_kickoff_ids(
     * **Not started, and marquee** — ``tier:1`` only, via
       :func:`_discover_event_is_marquee`. Tier 2 would re-open the flood that
       function's own docstring measured on the finished arm.
-    * **Kickoff ahead of us and inside the window** — STRICTLY ahead, because a
-      start time in the past on a still-``scheduled`` row means the status is
-      lagging, not that the game is imminent. ``tonights_games`` rejects that
-      case for the identical reason and this arm must not disagree with the pass
-      it feeds.
+    * **Inside tip-off grace or ahead inside the window (#14086)** — allows
+      ``now - SCHEDULED_TIPOFF_GRACE <= commence <= horizon`` so a marquee
+      game still waiting up to 25 minutes for its first ``live`` reading stays
+      protected on Discover instead of dropping to score 35 and getting pruned
+      by the noise filter; further past tip-off is treated as lagging. ``tonights_games``
+      shares the exact same ``SCHEDULED_TIPOFF_GRACE`` floor.
     * **Has team media** — the bar the live, suspended and lead arms all apply;
       a crest-less card is not a game a reader recognises. As on the finals arm
       this is NOT what bounds the population — the cap is.
@@ -1919,6 +1922,7 @@ def _imminent_marquee_kickoff_ids(
     if now is None:
         now = datetime.now(timezone.utc)
     horizon = now + timedelta(hours=_DISCOVER_IMMINENT_KICKOFF_HOURS)
+    floor = now - SCHEDULED_TIPOFF_GRACE
 
     eligible: list[tuple[float, int]] = []
     for item in feed_items:
@@ -1933,7 +1937,7 @@ def _imminent_marquee_kickoff_ids(
         if not (data.get("home_team_data") or data.get("away_team_data")):
             continue
         commence = _parse_feed_datetime(data.get("commence_time"))
-        if commence is None or not (now < commence <= horizon):
+        if commence is None or not (floor <= commence <= horizon):
             continue
         event_id = data.get("id")
         if event_id is None:
@@ -20436,54 +20440,60 @@ async def _candidate_tag_counts(
     # and `tests/integration/test_tag_counts_real_postgres.py` (this handler's
     # own statements, prepared by a real PostgreSQL).
 
-    # Count events by sport key prefix (first segment before '_')
-    event_counts_result = await db.execute(
-        text("""
-            SELECT
-                CASE
-                    WHEN s.key LIKE 'americanfootball_%' THEN 'football'
-                    WHEN s.key LIKE 'basketball_%' THEN 'basketball'
-                    WHEN s.key LIKE 'baseball_%' THEN 'baseball'
-                    WHEN s.key LIKE 'icehockey_%' THEN 'hockey'
-                    WHEN s.key LIKE 'soccer_%' THEN 'soccer'
-                    WHEN s.key LIKE 'mma_%' THEN 'mma'
-                    WHEN s.key LIKE 'boxing_%' THEN 'boxing'
-                    WHEN s.key LIKE 'golf_%' THEN 'golf'
-                    WHEN s.key LIKE 'tennis_%' THEN 'tennis'
-                    WHEN s.key LIKE 'cricket_%' THEN 'cricket'
-                    WHEN s.key LIKE 'rugbyleague_%' OR s.key LIKE 'rugbyunion_%' THEN 'rugby'
-                    WHEN s.key LIKE 'aussierules_%' THEN 'aussierules'
-                    WHEN s.key LIKE 'esports_%' THEN 'esports'
-                    WHEN s.key LIKE 'lacrosse_%' THEN 'lacrosse'
-                    -- 'motorsports', PLURAL, because the futures arm below
-                    -- emits raw `llm_sport_category` and the classifier stores
-                    -- the plural. This arm was the only singular, so the two
-                    -- halves of one response described one category under two
-                    -- keys: the reader (`/categories`) looks up a single key,
-                    -- found the event count under 'motorsport' and the market
-                    -- count under 'motorsports', and could only ever print one
-                    -- of them (#2627).
-                    WHEN s.key LIKE 'motorsport_%' OR s.key LIKE 'racing_%' THEN 'motorsports'
-                    ELSE 'other'
-                END AS category,
-                COUNT(*) AS cnt
-            FROM events e
-            JOIN sports s ON e.sport_id = s.id
-            WHERE (
-                (e.status = 'live')
-                OR (e.status = 'scheduled' AND e.commence_time <= :upcoming AND e.commence_time >= :now)
-                -- live/048 + CERT-786: `suspended` on the same window it is
-                -- admitted on in `candidate_conditions`. This count is a promise
-                -- about what the category page will show, so the two predicates
-                -- are one predicate written twice and must widen together —
-                -- otherwise `/categories` advertises a tennis count of 4 and the
-                -- page renders 5.
-                OR (e.status IN ('completed', 'closed', 'suspended') AND e.commence_time >= :recent)
-            )
-            GROUP BY 1
-        """),
-        {"now": now, "upcoming": upcoming_cutoff, "recent": recent_cutoff},
+    # #14086: share `candidate_window_conditions` directly instead of keeping
+    # a second hand-written status/time predicate that drops scheduled games
+    # past their nominal start or drifts when candidate arms change. Both
+    # `_score_events` and `_candidate_tag_counts` now evaluate ONE predicate.
+    candidate_conditions = candidate_window_conditions(
+        now=now,
+        live_start_cutoff=now + timedelta(hours=1),
+        upcoming_cutoff=upcoming_cutoff,
+        recent_cutoff=recent_cutoff,
+        marquee_upcoming_cutoff=now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS),
+        marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
     )
+
+    category_expr = case(
+        (Sport.key.like("americanfootball_%"), "football"),
+        (Sport.key.like("basketball_%"), "basketball"),
+        (Sport.key.like("baseball_%"), "baseball"),
+        (Sport.key.like("icehockey_%"), "hockey"),
+        (Sport.key.like("soccer_%"), "soccer"),
+        (Sport.key.like("mma_%"), "mma"),
+        (Sport.key.like("boxing_%"), "boxing"),
+        (Sport.key.like("golf_%"), "golf"),
+        (Sport.key.like("tennis_%"), "tennis"),
+        (Sport.key.like("cricket_%"), "cricket"),
+        (
+            or_(
+                Sport.key.like("rugbyleague_%"),
+                Sport.key.like("rugbyunion_%"),
+            ),
+            "rugby",
+        ),
+        (Sport.key.like("aussierules_%"), "aussierules"),
+        (Sport.key.like("esports_%"), "esports"),
+        (Sport.key.like("lacrosse_%"), "lacrosse"),
+        # 'motorsports', PLURAL — matches `llm_sport_category` (#2627).
+        (
+            or_(
+                Sport.key.like("motorsport_%"),
+                Sport.key.like("racing_%"),
+            ),
+            "motorsports",
+        ),
+        else_="other",
+    ).label("category")
+
+    # Group by ordinal 1, never by the `category` alias (#4920 / PostgreSQL alias rule).
+    event_counts_stmt = (
+        select(category_expr, func.count().label("cnt"))
+        .select_from(Event)
+        .join(Sport, Event.sport_id == Sport.id)
+        .where(*candidate_conditions)
+        .group_by(literal_column("1"))
+    )
+    event_counts_result = await db.execute(event_counts_stmt)
     event_counts: dict[str, int] = {}
     for row in event_counts_result.all():
         event_counts[row.category] = row.cnt

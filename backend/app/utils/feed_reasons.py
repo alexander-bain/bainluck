@@ -1803,13 +1803,13 @@ def generate_event_reason(
             return f"{direction_team} odds shifted {pct_change}% since open"
         return ""
 
-    if "starting_soon" in reasons and "close_matchup" in reasons:
+    if ("starting_soon" in reasons or "awaiting_start" in reasons) and "close_matchup" in reasons:
         return "Starting soon \u2014 close matchup"
 
     if "starting_very_soon" in reasons:
         return "Starting in under an hour"
 
-    if "starting_soon" in reasons:
+    if "starting_soon" in reasons or "awaiting_start" in reasons:
         return "Starting soon"
 
     # ── Tag-based context (LLM enrichment) ─────────────────────────
