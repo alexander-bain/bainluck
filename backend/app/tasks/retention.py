@@ -1203,9 +1203,6 @@ async def _collapse_id_walk_progress(
 
         batch_stopped = False
         for pid in eligible_ids:
-            if limit is not None and processed >= limit:
-                batch_stopped = True
-                break
             if time.monotonic() >= deadline:
                 stopped_on_budget = True
                 batch_stopped = True

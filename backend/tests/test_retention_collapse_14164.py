@@ -116,6 +116,27 @@ async def test_id_walk_visits_each_of_200_outcomes_once_in_ten_passes(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_id_walk_respects_limit_3_of_10_eligible_outcomes(monkeypatch):
+    visited: list[int] = []
+
+    async def _collapse(_session, _cfg, pid, _cutoff):
+        visited.append(pid)
+        return 4, 1
+
+    fake_redis = _patch_id_walk_harness(
+        monkeypatch,
+        eligible_universe=list(range(1, 11)),
+        collapse_fn=_collapse,
+    )
+
+    out = await retention._collapse_snapshots_impl(table="futures", limit=3)
+    assert out["terminal"] == "complete"
+    assert out["partitions_processed"] == 3
+    assert visited == [1, 2, 3]
+    assert json.loads(fake_redis.store[retention.FUTURES_CURSOR_KEY])["after_id"] == 3
+
+
+@pytest.mark.asyncio
 async def test_id_walk_stops_on_clock_budget_not_count(monkeypatch):
     visited: list[int] = []
     clock = [1000.0]
