@@ -758,7 +758,7 @@ struct EventCardView: View {
                 compactHeaderRow
             }
 
-            if usesFinishedAccessibilityLayout || usesLiveAccessibilityRowStack204C {
+            if usesFinishedAccessibilityLayout || (usesLiveAccessibilityRowStack204C && !isThreeWayCard13121) {
                 teamRow(
                     name: event.awayTeam,
                     avatar: event.avatar(home: false),
@@ -838,13 +838,23 @@ struct EventCardView: View {
         drawChance: String?
     ) -> some View {
         let fontSize = uniformCompactTeamNameFontSize
-        let effectiveWidth = measuredCardWidth > 0 ? measuredCardWidth : 334
-        let stacked = usesAccessibilityGrowth466A
-            ? axLayout466A.usesStackedRow
-            : false
+        let effectiveWidth = measuredCardWidth > 0 ? measuredCardWidth : 326
+        let stacked: Bool = {
+            if usesAccessibilityGrowth466A {
+                return axLayout466A.usesStackedRow
+            }
+            if dynamicTypeSize > .large {
+                return needsStackedRow14200(
+                    cardWidth: effectiveWidth,
+                    fontSize: fontSize,
+                    reservedChrome: isFinished ? 58 : 42,
+                    includeDraw: drawChance != nil
+                )
+            }
+            return false
+        }()
         let awayScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
         let homeScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
-        _ = effectiveWidth
 
         return VStack(spacing: 6) {
             if stacked {
@@ -867,7 +877,7 @@ struct EventCardView: View {
                     won: awayWon,
                     side: .away,
                     nameFontSize: fontSize,
-                    preventSingleWordTruncation: false
+                    preventSingleWordTruncation: dynamicTypeSize > .large
                 )
             }
             if let drawChance {
@@ -893,7 +903,7 @@ struct EventCardView: View {
                     won: homeWon,
                     side: .home,
                     nameFontSize: fontSize,
-                    preventSingleWordTruncation: false
+                    preventSingleWordTruncation: dynamicTypeSize > .large
                 )
             }
         }
@@ -946,7 +956,13 @@ struct EventCardView: View {
         dynamicTypeSize.isAccessibilitySize
     }
 
-    private var axLayout466A: GameCardAXLayout466A {
+    private var columnSamples14200: (
+        headers: CompactGameCard12616.ColumnHeaders,
+        med: [String],
+        proj: [String],
+        lrg: [String],
+        drawChance: String?
+    ) {
         let headers = compactHeaders12616
         let medSamples: [String] = {
             if isScheduled, let pair = scheduledProjection12616 {
@@ -1001,7 +1017,11 @@ struct EventCardView: View {
                 drawChance ?? "",
             ]
         }()
+        return (headers, medSamples, projSamples, lrgSamples, drawChance)
+    }
 
+    private var axLayout466A: GameCardAXLayout466A {
+        let s = columnSamples14200
         return GameCardAXLayout466A.resolve(
             cardWidth: measuredCardWidth,
             awayName: shortTeamNames.away,
@@ -1015,13 +1035,13 @@ struct EventCardView: View {
             hasLiveProjected: showsInlineLiveProjected204C,
             hasLarge: showsLargeColumn12616,
             isFinished: isFinished,
-            hasDrawRow: drawChance != nil,
-            mediumHeaderText: headers.medium ?? "",
-            projectedHeaderText: headers.pregame ?? "",
-            largeHeaderText: headers.large ?? "",
-            mediumSamples: medSamples,
-            projectedSamples: projSamples,
-            largeSamples: lrgSamples
+            hasDrawRow: s.drawChance != nil,
+            mediumHeaderText: s.headers.medium ?? "",
+            projectedHeaderText: s.headers.pregame ?? "",
+            largeHeaderText: s.headers.large ?? "",
+            mediumSamples: s.med,
+            projectedSamples: s.proj,
+            largeSamples: s.lrg
         )
     }
 
@@ -1029,29 +1049,64 @@ struct EventCardView: View {
         if usesAccessibilityGrowth466A {
             return axLayout466A.mediumColWidth
         }
-        if isScheduled {
+        let baseW: CGFloat = {
+            if isScheduled { return min(compactLiveScoreWidth, 44) }
+            if isFinished { return isNarrowFinishedCard ? 52 : min(max(compactPregameWidth, 56), 62) }
             return min(compactLiveScoreWidth, 44)
-        }
-        if isFinished {
-            return isNarrowFinishedCard ? 52 : min(max(compactPregameWidth, 56), 62)
-        }
-        return min(compactLiveScoreWidth, 44)
+        }()
+        guard dynamicTypeSize > .large else { return baseW }
+        let s = columnSamples14200
+        let valFont = isFinished ? min(compactPregameSize, 18) : min(compactScoreSize, 20)
+        let measured = GameCardAXLayout466A.columnWidth(
+            header: s.headers.medium ?? "",
+            headerFontSize: min(compactHeaderSize, 13),
+            samples: s.med,
+            valueFontSize: valFont,
+            valueWeight: .semibold
+        )
+        return max(baseW, measured)
     }
 
     private var effectiveLiveProjectedColWidth204C: CGFloat {
         if usesAccessibilityGrowth466A {
             return axLayout466A.projectedColWidth
         }
-        return min(compactLiveScoreWidth, 44)
+        let baseW = min(compactLiveScoreWidth, 44)
+        guard dynamicTypeSize > .large else { return baseW }
+        let s = columnSamples14200
+        let measured = GameCardAXLayout466A.columnWidth(
+            header: s.headers.pregame ?? "",
+            headerFontSize: min(compactHeaderSize, 13),
+            samples: s.proj,
+            valueFontSize: min(compactScoreSize, 20),
+            valueWeight: .semibold
+        )
+        return max(baseW, measured)
     }
 
     private var effectiveLargeColWidth: CGFloat {
         if usesAccessibilityGrowth466A {
             return axLayout466A.largeColWidth
         }
-        if isFinished { return isNarrowFinishedCard ? 38 : min(compactLiveScoreWidth, 48) }
-        if isSuspended { return min(compactPregameWidth, 66) }
-        return min(compactLargeChanceWidth, 86)
+        let baseW: CGFloat = {
+            if isFinished { return isNarrowFinishedCard ? 38 : min(compactLiveScoreWidth, 48) }
+            if isSuspended { return min(compactPregameWidth, 66) }
+            return min(compactLargeChanceWidth, 86)
+        }()
+        guard dynamicTypeSize > .large else { return baseW }
+        let s = columnSamples14200
+        let valFont: CGFloat = isFinished
+            ? max(min(compactLargeSize, 24), min(compactScoreSize, 20))
+            : (canStillBeGraded ? min(compactLargeSize, 24) : min(compactPregameSize, 18))
+        let valWeight: Font.Weight = (isFinished || canStillBeGraded) ? .heavy : .semibold
+        let measured = GameCardAXLayout466A.columnWidth(
+            header: s.headers.large ?? "",
+            headerFontSize: min(compactHeaderSize, 13),
+            samples: s.lrg,
+            valueFontSize: valFont,
+            valueWeight: valWeight
+        )
+        return max(baseW, measured)
     }
 
     private var pregameColumnLeadingGap12616: CGFloat {
@@ -1067,6 +1122,9 @@ struct EventCardView: View {
         }
         if showsInlineLiveProjected204C {
             return pregameToNowGap + 4
+        }
+        if dynamicTypeSize > .large && showsMediumColumn12616 {
+            return max(scoreToPregameGutter, 14)
         }
         if isNarrowFinishedCard && showsMediumColumn12616 {
             return 10
@@ -1117,8 +1175,51 @@ struct EventCardView: View {
         return maxWord > availableInlineNameWidth
     }
 
+    private func needsStackedRow14200(
+        cardWidth: CGFloat,
+        fontSize: CGFloat,
+        reservedChrome: CGFloat,
+        includeDraw: Bool
+    ) -> Bool {
+        let availableInlineNameWidth = cardWidth - reservedChrome - trailingColumnsClusterWidth12616
+        guard availableInlineNameWidth > 40 else { return true }
+        var candidates = [shortTeamNames.away, shortTeamNames.home]
+        if includeDraw {
+            candidates.append("Draw")
+        }
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if !trimmed.contains(" ") {
+                let wordW = GameCardAXLayout466A.measureSingleLine(
+                    trimmed, fontSize: fontSize, weight: .bold, rounded: false
+                )
+                if wordW + 2 > availableInlineNameWidth { return true }
+            } else {
+                let maxWord = CardTeamNameSizing.maxSingleWordWidth(
+                    names: [trimmed], fontSize: fontSize, weight: .bold
+                )
+                let fullW = GameCardAXLayout466A.measureSingleLine(
+                    trimmed, fontSize: fontSize, weight: .bold, rounded: false
+                )
+                if maxWord + 2 > availableInlineNameWidth || fullW > availableInlineNameWidth * 1.85 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func threeWayNeedsStackedRow13121(cardWidth: CGFloat) -> Bool {
-        competitorNeedsStackedRow(
+        if dynamicTypeSize > .large {
+            return needsStackedRow14200(
+                cardWidth: cardWidth,
+                fontSize: twoWayStandardNameFontSize13121,
+                reservedChrome: isFinished ? 59 : 42,
+                includeDraw: true
+            )
+        }
+        return competitorNeedsStackedRow(
             cardWidth: cardWidth,
             fontSize: twoWayStandardNameFontSize13121,
             reservedChrome: isFinished ? 59 : 42
@@ -1128,7 +1229,7 @@ struct EventCardView: View {
     @ViewBuilder
     private func threeWayCompetitorStack13121(drawChance: String?) -> some View {
         let fontSize = twoWayStandardNameFontSize13121
-        let effectiveWidth = measuredCardWidth > 0 ? measuredCardWidth : 334
+        let effectiveWidth = measuredCardWidth > 0 ? measuredCardWidth : 326
         let stacked = usesAccessibilityGrowth466A
             ? axLayout466A.usesStackedRow
             : threeWayNeedsStackedRow13121(cardWidth: effectiveWidth)
@@ -1632,7 +1733,8 @@ struct EventCardView: View {
                 Text("Draw")
                     .font(HeadlineStyleTable199.names(.card, isLoser: isFinished && !drawWon, scaledSize: resolvedNameFontSize))
                     .foregroundStyle(isFinished ? (drawWon ? .primary : .secondary) : .primary)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? nil : 1)
+                    .fixedSize(horizontal: !stacked, vertical: true)
                 if isFinished {
                     Text("\u{2713}")
                         .font(HeadlineStyleTable199.secondNumbers(
@@ -1701,7 +1803,7 @@ struct EventCardView: View {
             }
         }
 
-        if usesAccessibilityGrowth466A && stacked {
+        if stacked {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 6) {
                     titleCluster
