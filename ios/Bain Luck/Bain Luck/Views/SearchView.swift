@@ -96,7 +96,7 @@ struct SearchView: View {
     @State private var keyboardSelection = MacKeyboardSelection10878<Route>()
     @State private var showAllRecentSearches = false
 
-    /// 497: A — Search empty state shows the first six sets and an "All sets" chip.
+    /// Fable review call (#12538 decided-without-you #34) — Search empty state shows the first six sets and an "All sets" chip.
     static let defaultMaxSetPillsInEmptyState = 6
 
     /// 499: A — show the five newest recent searches with "See more" for the rest.

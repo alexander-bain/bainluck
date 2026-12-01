@@ -733,6 +733,10 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                 scheme: .light,
                 height: 844
             )
+            let prodLightLines = try ocrLines(prodBrowseLight)
+            let prodLightText = prodLightLines.joined(separator: " ")
+            XCTAssertTrue(prodLightText.contains("World Chess & Grandmaster Races"), "Light Browse cut off production set title: \(prodLightLines)")
+            XCTAssertFalse(prodLightLines.contains { $0.contains("…") || $0.contains("...") }, "Light Browse title ellipsized: \(prodLightLines)")
             if let d = prodBrowseLight.pngData() {
                 try d.write(to: dir.appendingPathComponent("browse-prod-light-390.png"))
             }
@@ -747,6 +751,10 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                 scheme: .dark,
                 height: 844
             )
+            let prodDarkLines = try ocrLines(prodBrowseDark)
+            let prodDarkText = prodDarkLines.joined(separator: " ")
+            XCTAssertTrue(prodDarkText.contains("World Chess & Grandmaster Races"), "Dark Browse cut off production set title: \(prodDarkLines)")
+            XCTAssertFalse(prodDarkLines.contains { $0.contains("…") || $0.contains("...") }, "Dark Browse title ellipsized: \(prodDarkLines)")
             if let d = prodBrowseDark.pngData() {
                 try d.write(to: dir.appendingPathComponent("browse-prod-dark-390.png"))
             }

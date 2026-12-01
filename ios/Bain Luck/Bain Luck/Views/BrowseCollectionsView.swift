@@ -316,7 +316,7 @@ private struct BrowseSetRow402A: View {
                     Text(setItem.title)
                         .font(compactRow ? .subheadline.weight(.semibold) : .headline)
                         .foregroundStyle(.primary)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (compactRow ? 1 : 2))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                     let trimmedSubtitle = setItem.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
