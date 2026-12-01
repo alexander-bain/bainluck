@@ -78,6 +78,7 @@ async def pg_session():
     async with maker() as session:
         session._test_created_event_ids = created_event_ids  # type: ignore[attr-defined]
         session._test_created_sport_holder = [None]  # type: ignore[attr-defined]
+        session._test_created_sport_ids = []  # type: ignore[attr-defined]
         try:
             yield session
         finally:
@@ -88,8 +89,11 @@ async def pg_session():
                 )
                 await session.execute(delete(Event).where(Event.id.in_(created_event_ids)))
             created_sport_id = session._test_created_sport_holder[0]  # type: ignore[attr-defined]
+            sport_cleanup_ids = list(session._test_created_sport_ids)  # type: ignore[attr-defined]
             if created_sport_id is not None:
-                await session.execute(delete(Sport).where(Sport.id == created_sport_id))
+                sport_cleanup_ids.append(created_sport_id)
+            if sport_cleanup_ids:
+                await session.execute(delete(Sport).where(Sport.id.in_(sport_cleanup_ids)))
             await session.commit()
 
     await engine.dispose()
@@ -233,3 +237,89 @@ async def test_sql_error_inside_size_lookup_does_not_abort_pg_txn_or_break_settl
     assert await _timeout_now(pg_session) == OUTER_TIMEOUT
     branch = await _attach_feed_venue_settlement(pg_session, feed_items, NOW)
     assert branch == VENUE_ATTACH_READ
+
+
+async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
+    """Done When #1 (#14094): 100 cold live games finish cleanly inside 250ms on real Postgres."""
+    import time
+
+    sport_keys = [
+        "basketball_nba",
+        "icehockey_nhl",
+        "basketball_ncaab",
+        "basketball_wncaab",
+        "soccer_epl",
+    ]
+    sport_ids: dict[str, int] = {}
+    for sk in sport_keys:
+        row = (
+            await pg_session.execute(select(Sport).where(Sport.key == sk))
+        ).scalars().first()
+        if row is None:
+            row = Sport(key=sk, name=sk)
+            pg_session.add(row)
+            await pg_session.flush()
+            pg_session._test_created_sport_ids.append(row.id)
+        sport_ids[sk] = row.id
+
+    events: list[Event] = []
+    for idx in range(100):
+        sk = sport_keys[idx % len(sport_keys)]
+        ev = Event(
+            sport_id=sport_ids[sk],
+            home_team_name=f"Home Team {idx}",
+            away_team_name=f"Away Team {idx}",
+            commence_time=NOW - timedelta(minutes=30),
+            status="live",
+            win_probability_sources={"betting": 0.58},
+        )
+        pg_session.add(ev)
+        events.append(ev)
+    await pg_session.flush()
+    pg_session._test_created_event_ids.extend(ev.id for ev in events)
+
+    for ev in events:
+        for b in range(10):
+            pg_session.add(
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker=f"bk_{b:02d}",
+                    captured_at=NOW - timedelta(hours=2),
+                    home_win_probability=0.58,
+                    away_win_probability=0.42,
+                )
+            )
+            pg_session.add(
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker=f"bk_{b:02d}",
+                    captured_at=NOW - timedelta(minutes=10),
+                    home_win_probability=0.61,
+                    away_win_probability=0.39,
+                )
+            )
+    await pg_session.commit()
+
+    feed_items = [
+        {
+            "type": "event",
+            "data": {
+                "id": ev.id,
+                "sport": sport_keys[idx % len(sport_keys)],
+                "status": "live",
+                "commence_time": ev.commence_time.isoformat(),
+                "home_team": ev.home_team_name,
+                "away_team": ev.away_team_name,
+            },
+        }
+        for idx, ev in enumerate(events)
+    ]
+
+    await pg_session.execute(text(f"SET LOCAL statement_timeout = '{OUTER_TIMEOUT}'"))
+    t0 = time.perf_counter()
+    scores = await _load_live_sports_size_scores(pg_session, feed_items)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    assert len(scores) == 100
+    assert elapsed_ms < 250.0, f"100 live games took {elapsed_ms:.1f}ms (>250ms budget)"
+    assert await _timeout_now(pg_session) == OUTER_TIMEOUT

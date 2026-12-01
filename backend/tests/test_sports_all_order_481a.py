@@ -182,3 +182,43 @@ def test_production_st_abbreviation_and_hyphenated_school_spellings():
     assert ids[0] == 7
     assert ids[1] == 6
     assert ids[2:] == [4, 3, 2, 1, 5]
+
+
+def test_fallback_order_keeps_big_leagues_on_top_across_every_band():
+    """Done When #2 (#14094): when live lookup falls back ({} / None), big leagues stay on top.
+
+    Verifies that even when lower-band games carry coin-flip closeness (50%) and
+    inflated rank scores (99.0), fallback ``league_baseline_size_score`` strictly
+    keeps Band 5 (NFL/NBA) > Band 4 (NHL/MLB/EPL/UFC) > Band 3 (Power-4/mid-intl)
+    > Band 2 (small college) > Band 1 (minor international), closeness-first inside
+    each band.
+    """
+    items = [
+        _live_card(1, sport="soccer_efl_champ", home_team="Leeds", away_team="Sunderland", fav_prob=0.50, score=99.0),
+        _live_card(2, sport="basketball_ncaab", home_team="Fordham Rams", away_team="Hofstra Pride", fav_prob=0.50, score=99.0),
+        _live_card(3, sport="basketball_wncaab", home_team="Arkansas State Red Wolves", away_team="Troy Trojans", fav_prob=0.52, score=98.0),
+        _live_card(4, sport="basketball_ncaab", home_team="Duke Blue Devils", away_team="North Carolina Tar Heels", fav_prob=0.72, score=70.0),
+        _live_card(5, sport="icehockey_nhl", home_team="Boston Bruins", away_team="Toronto Maple Leafs", fav_prob=0.68, score=65.0),
+        _live_card(6, sport="soccer_epl", home_team="Arsenal", away_team="Chelsea", fav_prob=0.55, score=64.0),
+        _live_card(7, sport="mma_ufc", home_team="Fighter A", away_team="Fighter B", fav_prob=0.61, score=63.0),
+        _live_card(8, sport="americanfootball_nfl", home_team="Kansas City Chiefs", away_team="Buffalo Bills", fav_prob=0.78, score=40.0),
+        _live_card(9, sport="basketball_nba", home_team="Boston Celtics", away_team="Los Angeles Lakers", fav_prob=0.84, score=35.0),
+    ]
+
+    for fallback_scores in (None, {}):
+        ordered = order_sports_all_feed(
+            items,
+            now=NOW,
+            game_size_scores=fallback_scores,
+        )
+        assert [c["data"]["id"] for c in ordered] == [
+            8,  # Band 5: NFL 78% (closer than NBA 84%)
+            9,  # Band 5: NBA 84%
+            6,  # Band 4: EPL 55%
+            7,  # Band 4: UFC 61%
+            5,  # Band 4: NHL 68%
+            4,  # Band 3: Power-4 NCAAB 72%
+            2,  # Band 2: Small college NCAAB 50%
+            3,  # Band 2: Small college WNCAAB 52%
+            1,  # Band 1: Minor international soccer 50%
+        ]

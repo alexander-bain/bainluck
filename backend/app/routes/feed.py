@@ -4116,8 +4116,90 @@ def _schedule_anonymous_stale_feed_refresh(
 
 
 #: Hard Postgres statement bound for ``_load_live_sports_size_scores`` so a
-#: slow pregame lookup can never stall ``GET /api/feed`` (#11937).
+#: slow pregame lookup can never stall ``GET /api/feed`` (#11937, #14094).
 LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS = 250
+#: Once a live game starts (`commence_time <= now`), its pregame sportsbook
+#: count (`captured_at <= commence_time`) is immutable, so repeat Sports builds
+#: read it in one Redis MGET instead of re-querying `odds_snapshots` (#14094).
+LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS = 43200
+_LIVE_SPORTS_PREGAME_CACHE_PREFIX = "sports_live_pregame_books:v1:"
+_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS = 50
+
+
+def _live_pregame_cache_key(event_id: int) -> str:
+    return f"{_LIVE_SPORTS_PREGAME_CACHE_PREFIX}{int(event_id)}"
+
+
+async def _read_cached_live_pregame_counts(event_ids: list[int]) -> dict[int, int]:
+    """Best-effort fail-open batch read of cached started-game pregame counts."""
+    if not event_ids:
+        return {}
+    from app.utils import request_cache as _rc
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+    except Exception:
+        return {}
+    if redis is None or not callable(getattr(redis, "mget", None)):
+        return {}
+
+    keys = [_live_pregame_cache_key(eid) for eid in event_ids]
+    result = await _rc.bounded_redis_call(
+        lambda: redis.mget(keys),
+        deadline_ms=_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS,
+    )
+    if not result.is_ok or not isinstance(result.value, (list, tuple)):
+        return {}
+    cached: dict[int, int] = {}
+    for eid, raw in zip(event_ids, result.value):
+        if raw is None:
+            continue
+        try:
+            text_val = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+            parsed = int(text_val)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            continue
+        if parsed >= 0:
+            cached[int(eid)] = parsed
+    return cached
+
+
+async def _write_cached_live_pregame_counts(counts: dict[int, int]) -> None:
+    """Best-effort fail-open write of immutable started-game pregame counts."""
+    if not counts:
+        return
+    from app.utils import request_cache as _rc
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+    except Exception:
+        return
+    if redis is None:
+        return
+
+    async def _store() -> None:
+        if callable(getattr(redis, "pipeline", None)):
+            pipe = redis.pipeline(transaction=False)
+            for eid, cnt in counts.items():
+                pipe.set(
+                    _live_pregame_cache_key(eid),
+                    str(int(cnt)),
+                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                )
+            await pipe.execute()
+            return
+        if callable(getattr(redis, "set", None)):
+            for eid, cnt in counts.items():
+                await redis.set(
+                    _live_pregame_cache_key(eid),
+                    str(int(cnt)),
+                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                )
+
+    await _rc.bounded_redis_call(
+        _store,
+        deadline_ms=_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS,
+    )
 
 
 async def _load_live_sports_size_scores(
@@ -4156,13 +4238,26 @@ async def _load_live_sports_size_scores(
     if db is None:
         return {}
     if not live_ids:
-        logger.info("sports_live_size_lookup path=no_live_events live_count=0 scored=0 elapsed_ms=0.0")
+        logger.info(
+            "sports_live_size_lookup path=no_live_events live_count=0 scored=0 cache_hits=0 cache_misses=0 elapsed_ms=0.0"
+        )
         return {}
 
-    from app.utils.size_score import _is_postgres_session, compute_game_size_scores
+    from app.utils import size_score as _size_score_mod
+    from app.utils.size_score import _is_postgres_session
 
     started = time.monotonic()
+    # Read immutable pregame bookmaker counts before opening the DB savepoint so
+    # Redis round-trips never extend the Postgres savepoint lifetime (#14094).
+    raw_cached_pregame = await _read_cached_live_pregame_counts(live_ids)
+
     nested = None
+    scores: dict[int, float] = {}
+    new_pregame_to_cache: dict[int, int] = {}
+    cache_hits = 0
+    cache_misses = len(live_ids)
+    lookup_succeeded = False
+
     try:
         if hasattr(db, "begin_nested"):
             nested = await db.begin_nested()
@@ -4176,43 +4271,74 @@ async def _load_live_sports_size_scores(
                 select(
                     Event.id,
                     Event.sport_id,
+                    Sport.key.label("sport_key"),
                     Event.home_team_name,
                     Event.away_team_name,
                     Event.win_probability_sources,
                     Event.espn_win_prob_home,
                     Event.commence_time,
-                ).where(Event.id.in_(live_ids))
+                )
+                .outerjoin(Sport, Sport.id == Event.sport_id)
+                .where(Event.id.in_(live_ids))
             )
         ).all()
         if not rows:
             elapsed_ms = (time.monotonic() - started) * 1000.0
             logger.info(
-                "sports_live_size_lookup path=stored_empty live_count=%d scored=0 elapsed_ms=%.1f",
+                "sports_live_size_lookup path=stored_empty live_count=%d scored=0 cache_hits=0 cache_misses=0 elapsed_ms=%.1f",
                 len(live_ids),
                 elapsed_ms,
             )
             return {}
-        events = [
-            SimpleNamespace(
-                id=int(r.id),
-                sport_id=r.sport_id,
-                home_team_name=r.home_team_name,
-                away_team_name=r.away_team_name,
-                win_probability_sources=r.win_probability_sources,
-                espn_win_prob_home=r.espn_win_prob_home,
-                commence_time=r.commence_time,
+
+        now_utc = datetime.now(timezone.utc)
+        sport_keys_by_id: dict[int, str] = {}
+        cache_eligible_ids: set[int] = set()
+        events = []
+        for r in rows:
+            eid = int(r.id)
+            if r.sport_id is not None and r.sport_key:
+                sport_keys_by_id[int(r.sport_id)] = str(r.sport_key)
+            ct = r.commence_time
+            if ct is not None:
+                ct_utc = ct.replace(tzinfo=timezone.utc) if ct.tzinfo is None else ct
+                if ct_utc <= now_utc:
+                    cache_eligible_ids.add(eid)
+            events.append(
+                SimpleNamespace(
+                    id=eid,
+                    sport_id=r.sport_id,
+                    sport_key=r.sport_key,
+                    home_team_name=r.home_team_name,
+                    away_team_name=r.away_team_name,
+                    win_probability_sources=r.win_probability_sources,
+                    espn_win_prob_home=r.espn_win_prob_home,
+                    commence_time=r.commence_time,
+                )
             )
-            for r in rows
-        ]
-        scores = await compute_game_size_scores(db, events)
-        elapsed_ms = (time.monotonic() - started) * 1000.0
-        logger.info(
-            "sports_live_size_lookup path=stored live_count=%d scored=%d elapsed_ms=%.1f",
-            len(live_ids),
-            len(scores),
-            elapsed_ms,
+
+        usable_cached = {
+            eid: cnt
+            for eid, cnt in raw_cached_pregame.items()
+            if eid in cache_eligible_ids
+        }
+        cache_hits = len(usable_cached)
+        cache_misses = len(events) - cache_hits
+        resolved_pregame: dict[int, int] = {}
+
+        scores = await _size_score_mod.compute_game_size_scores(
+            db,
+            events,
+            sport_keys_by_id=sport_keys_by_id,
+            pregame_counts=usable_cached or None,
+            out_pregame_counts=resolved_pregame,
         )
-        return scores
+        new_pregame_to_cache = {
+            eid: int(cnt)
+            for eid, cnt in resolved_pregame.items()
+            if eid in cache_eligible_ids and eid not in usable_cached and int(cnt) >= 0
+        }
+        lookup_succeeded = True
     except Exception as exc:
         elapsed_ms = (time.monotonic() - started) * 1000.0
         logger.warning(
@@ -4228,6 +4354,20 @@ async def _load_live_sports_size_scores(
                 await nested.rollback()
             except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
                 pass
+
+    if lookup_succeeded and new_pregame_to_cache:
+        await _write_cached_live_pregame_counts(new_pregame_to_cache)
+
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    logger.info(
+        "sports_live_size_lookup path=stored live_count=%d scored=%d cache_hits=%d cache_misses=%d elapsed_ms=%.1f",
+        len(live_ids),
+        len(scores),
+        cache_hits,
+        cache_misses,
+        elapsed_ms,
+    )
+    return scores
 
 
 @router.get("")

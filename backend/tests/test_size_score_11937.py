@@ -806,3 +806,163 @@ class TestFableReviewBlockers11937:
             "statement_timeout" in sql and params == {"ms": "250ms"}
             for sql, params in executed
         )
+
+    async def test_load_pregame_bookmaker_counts_accepts_prebound_commence_times(self):
+        session, sports = _new_sqlite_session()
+        db = _AsyncShim(session)
+
+        kickoff = datetime(2027, 4, 10, 18, 0, tzinfo=timezone.utc)
+        ev = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Fordham Rams",
+            away_team_name="Hofstra Pride",
+            commence_time=kickoff,
+            status="live",
+        )
+        session.add(ev)
+        session.flush()
+        for idx in range(6):
+            session.add(
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker=f"bk_{idx:02d}",
+                    captured_at=kickoff - timedelta(minutes=30),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                )
+            )
+        session.add(
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="live_only",
+                captured_at=kickoff + timedelta(minutes=15),
+                home_win_probability=0.80,
+                away_win_probability=0.20,
+            )
+        )
+        session.commit()
+
+        from_db = await load_pregame_bookmaker_counts(db, [ev.id])
+        from_bound = await load_pregame_bookmaker_counts(
+            db, [ev.id], commence_by_id={ev.id: kickoff}
+        )
+        assert from_db[ev.id] == 6
+        assert from_bound[ev.id] == 6
+
+    async def test_live_sports_redis_cache_skips_prestart_hits_started_and_fails_open(
+        self, monkeypatch, caplog
+    ):
+        import logging
+        import app.routes.feed as feed_mod
+        from app.utils import request_cache as _rc
+        from app.utils import size_score as _ss
+
+        session, sports = _new_sqlite_session()
+        db = _AsyncShim(session)
+        now_utc = datetime.now(timezone.utc)
+
+        started_ev = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Fordham Rams",
+            away_team_name="Hofstra Pride",
+            commence_time=now_utc - timedelta(hours=1),
+            status="live",
+            win_probability_sources={"betting": 0.55, "espn": 0.56},
+            espn_win_prob_home=0.56,
+        )
+        prestart_ev = Event(
+            sport_id=sports["nba"].id,
+            home_team_name="Boston Celtics",
+            away_team_name="Miami Heat",
+            commence_time=now_utc + timedelta(hours=1),
+            status="live",
+            win_probability_sources={"betting": 0.65},
+        )
+        session.add_all([started_ev, prestart_ev])
+        session.flush()
+        for idx in range(5):
+            session.add(
+                OddsSnapshot(
+                    event_id=started_ev.id,
+                    bookmaker=f"bk_{idx}",
+                    captured_at=started_ev.commence_time - timedelta(minutes=10),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                )
+            )
+        session.commit()
+
+        store: dict[str, str] = {}
+
+        class _FakePipeline:
+            def __init__(self):
+                self._ops: list[tuple[str, str, int | None]] = []
+
+            def set(self, key, val, ex=None):
+                self._ops.append((key, val, ex))
+
+            async def execute(self):
+                for key, val, _ex in self._ops:
+                    store[key] = val
+                return [True] * len(self._ops)
+
+        class _FakeRedis:
+            async def mget(self, keys):
+                return [store.get(k) for k in keys]
+
+            def pipeline(self, transaction=False):
+                return _FakePipeline()
+
+        fake_redis = _FakeRedis()
+
+        async def _get_redis():
+            return fake_redis
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", _get_redis)
+
+        feed_items = [
+            {"type": "event", "data": {"id": started_ev.id, "status": "live"}},
+            {"type": "event", "data": {"id": prestart_ev.id, "status": "live"}},
+        ]
+
+        caplog.set_level(logging.INFO)
+        first = await feed_mod._load_live_sports_size_scores(db, feed_items)
+        assert started_ev.id in first and prestart_ev.id in first
+        assert feed_mod._live_pregame_cache_key(started_ev.id) in store
+        assert store[feed_mod._live_pregame_cache_key(started_ev.id)] == "5"
+        assert feed_mod._live_pregame_cache_key(prestart_ev.id) not in store
+
+        # Second call: started_ev hits cache; ONLY prestart_ev should query DB pregame counts.
+        queried_ids: list[list[int]] = []
+        orig_load = _ss.load_pregame_bookmaker_counts
+
+        async def _spy_load(spy_db, event_ids, **kwargs):
+            queried_ids.append(list(event_ids))
+            return await orig_load(spy_db, event_ids, **kwargs)
+
+        monkeypatch.setattr(_ss, "load_pregame_bookmaker_counts", _spy_load)
+        second = await feed_mod._load_live_sports_size_scores(db, feed_items)
+        assert second == first
+        assert queried_ids == [[prestart_ev.id]]
+        assert any(
+            "cache_hits=1" in r.message and "cache_misses=1" in r.message
+            for r in caplog.records
+        )
+
+        # Third call when ONLY started_ev is live: 0 snapshot queries total.
+        queried_ids.clear()
+        third = await feed_mod._load_live_sports_size_scores(db, [feed_items[0]])
+        assert third[started_ev.id] == first[started_ev.id]
+        assert queried_ids == []
+
+        # Degraded Redis still fails open cleanly.
+        class _BrokenRedis:
+            async def mget(self, _keys):
+                raise RuntimeError("redis down")
+
+        async def _get_broken_redis():
+            return _BrokenRedis()
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", _get_broken_redis)
+        fourth = await feed_mod._load_live_sports_size_scores(db, [feed_items[0]])
+        assert fourth[started_ev.id] == first[started_ev.id]
