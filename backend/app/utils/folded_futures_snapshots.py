@@ -195,8 +195,27 @@ def expand_folded_snapshot_rows(
     return expanded
 
 
-_STRADDLING_KNOWN_BOOKS_SQL = text(
+_STRADDLING_FOLDED_LOOSE_SCAN_SQL = text(
     """
+    WITH RECURSIVE pairs AS (
+        SELECT o.outcome_id,
+               (SELECT s.bookmaker
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = o.outcome_id
+                 ORDER BY s.bookmaker
+                 LIMIT 1) AS bookmaker
+          FROM unnest(CAST(:oids AS integer[])) AS o(outcome_id)
+        UNION ALL
+        SELECT p.outcome_id,
+               (SELECT s.bookmaker
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = p.outcome_id
+                   AND s.bookmaker > p.bookmaker
+                 ORDER BY s.bookmaker
+                 LIMIT 1)
+          FROM pairs p
+         WHERE p.bookmaker IS NOT NULL
+    )
     SELECT
         s.id,
         s.outcome_id,
@@ -209,8 +228,7 @@ _STRADDLING_KNOWN_BOOKS_SQL = text(
         s.last_price::float8 AS last_price,
         s.valid_until,
         COALESCE(s.reading_count, 1) AS reading_count
-    FROM unnest(CAST(:oids AS integer[])) AS u_oid(oid)
-    CROSS JOIN unnest(CAST(:books AS text[])) AS u_book(book)
+    FROM pairs p
     CROSS JOIN LATERAL (
         SELECT
             id,
@@ -225,54 +243,16 @@ _STRADDLING_KNOWN_BOOKS_SQL = text(
             valid_until,
             reading_count
         FROM futures_odds_snapshots
-        WHERE outcome_id = u_oid.oid
-          AND bookmaker = u_book.book
+        WHERE outcome_id = p.outcome_id
+          AND bookmaker = p.bookmaker
+          AND bookmaker >= p.bookmaker
+          AND bookmaker <= p.bookmaker
           AND captured_at < :cutoff
         ORDER BY captured_at DESC
         LIMIT 1
     ) s
-    WHERE COALESCE(s.reading_count, 1) > 1
-      AND s.valid_until IS NOT NULL
-      AND s.valid_until >= :cutoff
-      AND s.probability IS NOT NULL
-    """
-)
-
-_STRADDLING_ANY_BOOK_SQL = text(
-    """
-    SELECT
-        s.id,
-        s.outcome_id,
-        s.bookmaker,
-        s.probability::float8 AS probability,
-        s.captured_at,
-        s.american_odds,
-        s.yes_bid::float8 AS yes_bid,
-        s.yes_ask::float8 AS yes_ask,
-        s.last_price::float8 AS last_price,
-        s.valid_until,
-        COALESCE(s.reading_count, 1) AS reading_count
-    FROM unnest(CAST(:oids AS integer[])) AS u_oid(oid)
-    CROSS JOIN LATERAL (
-        SELECT
-            id,
-            outcome_id,
-            bookmaker,
-            probability,
-            captured_at,
-            american_odds,
-            yes_bid,
-            yes_ask,
-            last_price,
-            valid_until,
-            reading_count
-        FROM futures_odds_snapshots
-        WHERE outcome_id = u_oid.oid
-          AND captured_at < :cutoff
-        ORDER BY captured_at DESC
-        LIMIT 1
-    ) s
-    WHERE COALESCE(s.reading_count, 1) > 1
+    WHERE p.bookmaker IS NOT NULL
+      AND COALESCE(s.reading_count, 1) > 1
       AND s.valid_until IS NOT NULL
       AND s.valid_until >= :cutoff
       AND s.probability IS NOT NULL
@@ -288,29 +268,33 @@ async def fetch_straddling_folded_rows(
 ) -> list[FoldedSnapshotPoint]:
     """Fetch any pre-``cutoff`` folded keeper rows whose ``valid_until >= cutoff``.
 
+    Walks actual ``(outcome_id, bookmaker)`` pairs via a LAT-P148 recursive
+    loose index scan on ``ix_fos_outcome_bookmaker`` so every source an outcome
+    actually carries is checked (even when that source wrote zero rows inside
+    ``[cutoff, upper_bound]``) and absent sources are never probed.
+
+    The redundant ``bookmaker >= p.bookmaker AND bookmaker <= p.bookmaker``
+    range bounds alongside ``bookmaker = p.bookmaker`` prevent PG 14/16/17's
+    ``LIMIT 1`` planner from falling back to ``idx_fos_outcome_captured`` with
+    ``Filter: bookmaker = ...`` under skewed/low ``n_distinct(bookmaker)`` when
+    a source only appeared ``>= cutoff``; they keep PG locked onto
+    ``ix_futures_odds_snapshots_outcome_bookmaker_captured`` (P127-3 / LAT-P148),
+    while still gracefully using ``idx_fos_outcome_captured`` (with no Sort) on
+    minimal test schemas lacking the 3-column index.
+
     Only invokes PostgreSQL when ``outcome_ids`` is non-empty; callers must gate
     on ``session_is_postgres(db)`` so mocked SQLAlchemy sessions in unit tests
     are untouched.
     """
+    _ = window_rows
     oids = sorted({int(oid) for oid in outcome_ids if oid is not None})
     if not oids:
         return []
 
-    books = sorted({
-        str(getattr(r, "bookmaker", "") or "")
-        for r in window_rows
-        if getattr(r, "bookmaker", None)
-    })
-    if books:
-        res = await db.execute(
-            _STRADDLING_KNOWN_BOOKS_SQL,
-            {"oids": oids, "books": books, "cutoff": cutoff},
-        )
-    else:
-        res = await db.execute(
-            _STRADDLING_ANY_BOOK_SQL,
-            {"oids": oids, "cutoff": cutoff},
-        )
+    res = await db.execute(
+        _STRADDLING_FOLDED_LOOSE_SCAN_SQL,
+        {"oids": oids, "cutoff": cutoff},
+    )
 
     out: list[FoldedSnapshotPoint] = []
     for raw in res.all():

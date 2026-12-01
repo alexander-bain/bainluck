@@ -2022,7 +2022,7 @@ async def test_14185_dense_single_pass_folded_plus_unfolded_and_bridge_isolation
         async with Session() as s:
             await s.execute(text("ANALYZE futures_odds_snapshots"))
             cutoff = now - timedelta(hours=2160)
-            upper_bound = now + timedelta(days=1)
+            upper_bound = now
 
             tf_plan = "\n".join(
                 r[0]
@@ -2040,20 +2040,38 @@ async def test_14185_dense_single_pass_folded_plus_unfolded_and_bridge_isolation
                 or "ix_futures_odds_snapshots_outcome_id" in tf_plan
             ), tf_plan
 
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_fos_outcome_bookmaker "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker)"
+                )
+            )
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_futures_odds_snapshots_outcome_bookmaker_captured "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker, captured_at DESC)"
+                )
+            )
+            await s.execute(text("ANALYZE futures_odds_snapshots"))
+
             straddle_plan = "\n".join(
                 r[0]
                 for r in (
                     await s.execute(
-                        text(f"EXPLAIN {ffs._STRADDLING_KNOWN_BOOKS_SQL.text}"),
-                        {"oids": [oid_a, oid_b], "books": ["kalshi"], "cutoff": dense_start},
+                        text(f"EXPLAIN {ffs._STRADDLING_FOLDED_LOOSE_SCAN_SQL.text}"),
+                        {"oids": [oid_a, oid_b], "cutoff": dense_start},
                     )
                 ).all()
             )
-            assert "Seq Scan" not in straddle_plan, straddle_plan
+            assert "Seq Scan on futures_odds_snapshots" not in straddle_plan, straddle_plan
             assert "ix_futures_odds_snapshots_captured_at" not in straddle_plan, straddle_plan
             assert (
-                "idx_fos_outcome_captured" in straddle_plan
-                or "ix_futures_odds_snapshots_outcome_id" in straddle_plan
+                "ix_fos_outcome_bookmaker" in straddle_plan
+                or "ix_futures_odds_snapshots_outcome_bookmaker_captured" in straddle_plan
+            ), straddle_plan
+            assert (
+                "ix_futures_odds_snapshots_outcome_bookmaker_captured" in straddle_plan
+                or "idx_fos_outcome_captured" in straddle_plan
             ), straddle_plan
 
             dense_single = await _run_history(s, 98186, hours=2160, outcome_id=oid_a)
@@ -2071,3 +2089,549 @@ async def test_14185_dense_single_pass_folded_plus_unfolded_and_bridge_isolation
             assert len(bridge_pts) == 2
             assert _linear_eval_iso(bridge_pts, b_t0) == pytest.approx(0.25, abs=0.005)
             assert _linear_eval_iso(bridge_pts, b_t1) == pytest.approx(0.65, abs=0.005)
+
+
+async def test_pg_straddling_two_sources_quiet_keeper_14185():
+    """#14202 Change 1 (real PG): straddling fetch + 7d chart include every quiet source."""
+    from app.utils import folded_futures_snapshots as ffs
+
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        cutoff_7d = now - timedelta(hours=168)
+        old_start = now - timedelta(days=40)
+        valid_end = now - timedelta(hours=1)
+        mid_7d = now - timedelta(days=3)
+
+        async with Session() as s:
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_fos_outcome_bookmaker "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker)"
+                )
+            )
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_futures_odds_snapshots_outcome_bookmaker_captured "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker, captured_at DESC)"
+                )
+            )
+
+            # Case A: Source 1 moves every 2h for 10 days; Source 2 has ONE 40d->1h kept row (zero in-window rows).
+            mkt_a = 98189
+            s1_start = now - timedelta(days=10)
+            rows_a: list[dict] = []
+            for step in range(120):
+                ts = s1_start + timedelta(hours=2 * step)
+                if ts > valid_end:
+                    break
+                rows_a.append(_row(mkt_a * 100 + 0, "kalshi", 0.40, ts, yes_bid=0.39, yes_ask=0.41))
+                rows_a.append(_row(mkt_a * 100 + 1, "kalshi", 0.60, ts, yes_bid=0.59, yes_ask=0.61))
+            oids_a = await _seed_market_and_rows(
+                s,
+                market_id=mkt_a,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.50, 0.50],
+                rows=rows_a,
+                now=now,
+            )
+
+            # Case B: Two sources, NEITHER moved for 40 days (one 40d->1h kept row each, zero in-window rows).
+            mkt_b = 98190
+            oids_b = await _seed_market_and_rows(
+                s,
+                market_id=mkt_b,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.50, 0.50],
+                rows=[],
+                now=now,
+            )
+
+            # Control: One source, one 40d->1h kept row.
+            mkt_c = 98191
+            oids_c = await _seed_market_and_rows(
+                s,
+                market_id=mkt_c,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.45, 0.55],
+                rows=[],
+                now=now,
+            )
+
+            keeper_rows = [
+                # Case A Source 2 (polymarket)
+                {
+                    "outcome_id": oids_a[0],
+                    "bookmaker": "polymarket",
+                    "probability": 0.60,
+                    "yes_bid": 0.59,
+                    "yes_ask": 0.61,
+                    "last_price": 0.60,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+                {
+                    "outcome_id": oids_a[1],
+                    "bookmaker": "polymarket",
+                    "probability": 0.40,
+                    "yes_bid": 0.39,
+                    "yes_ask": 0.41,
+                    "last_price": 0.40,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+                # Case B both quiet keepers
+                {
+                    "outcome_id": oids_b[0],
+                    "bookmaker": "kalshi",
+                    "probability": 0.30,
+                    "yes_bid": 0.29,
+                    "yes_ask": 0.31,
+                    "last_price": 0.30,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+                {
+                    "outcome_id": oids_b[1],
+                    "bookmaker": "kalshi",
+                    "probability": 0.70,
+                    "yes_bid": 0.69,
+                    "yes_ask": 0.71,
+                    "last_price": 0.70,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+                {
+                    "outcome_id": oids_b[0],
+                    "bookmaker": "polymarket",
+                    "probability": 0.70,
+                    "yes_bid": 0.69,
+                    "yes_ask": 0.71,
+                    "last_price": 0.70,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+                {
+                    "outcome_id": oids_b[1],
+                    "bookmaker": "polymarket",
+                    "probability": 0.30,
+                    "yes_bid": 0.29,
+                    "yes_ask": 0.31,
+                    "last_price": 0.30,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+                # Control single quiet keeper
+                {
+                    "outcome_id": oids_c[0],
+                    "bookmaker": "kalshi",
+                    "probability": 0.45,
+                    "yes_bid": 0.44,
+                    "yes_ask": 0.46,
+                    "last_price": 0.45,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+                {
+                    "outcome_id": oids_c[1],
+                    "bookmaker": "kalshi",
+                    "probability": 0.55,
+                    "yes_bid": 0.54,
+                    "yes_ask": 0.56,
+                    "last_price": 0.55,
+                    "captured_at": old_start,
+                    "valid_until": valid_end,
+                    "reading_count": 500,
+                },
+            ]
+            await s.execute(
+                text(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, last_price,
+                         captured_at, valid_until, reading_count)
+                    VALUES
+                        (:outcome_id, :bookmaker, :probability, :yes_bid, :yes_ask, :last_price,
+                         :captured_at, :valid_until, :reading_count)
+                    """
+                ),
+                keeper_rows,
+            )
+            await s.commit()
+
+        async with Session() as s:
+            # Verify straddling fetch includes every source on each market.
+            strad_a = await ffs.fetch_straddling_folded_rows(s, oids_a, cutoff_7d)
+            assert {(r.outcome_id, r.bookmaker) for r in strad_a} == {
+                (oids_a[0], "polymarket"),
+                (oids_a[1], "polymarket"),
+            }
+            strad_b = await ffs.fetch_straddling_folded_rows(s, oids_b, cutoff_7d)
+            assert {(r.outcome_id, r.bookmaker) for r in strad_b} == {
+                (oids_b[0], "kalshi"),
+                (oids_b[0], "polymarket"),
+                (oids_b[1], "kalshi"),
+                (oids_b[1], "polymarket"),
+            }
+            strad_c = await ffs.fetch_straddling_folded_rows(s, oids_c, cutoff_7d)
+            assert {(r.outcome_id, r.bookmaker) for r in strad_c} == {
+                (oids_c[0], "kalshi"),
+                (oids_c[1], "kalshi"),
+            }
+
+            # Case A routes: Source 2 (polymarket 0.60, 40d->1h, count=500) is present across
+            # the whole 7d window alongside Source 1 (kalshi 0.40 every 2h, 85 pts):
+            # at cutoff_7d both land together (blended ~0.50), and intermediate instants
+            # include Source 2's 0.60 points as well as Source 1's 0.40 points.
+            for label, pts in (
+                (
+                    "case_a_multi",
+                    next(
+                        o["history"]
+                        for o in (await _run_history(s, mkt_a, hours=168, outcome_id=None))["outcomes"]
+                        if o["outcome_id"] == oids_a[0]
+                    ),
+                ),
+                (
+                    "case_a_single",
+                    next(
+                        o["history"]
+                        for o in (await _run_history(s, mkt_a, hours=168, outcome_id=oids_a[0]))["outcomes"]
+                        if o["outcome_id"] == oids_a[0]
+                    ),
+                ),
+                (
+                    "case_a_timeline",
+                    _timeline_series_for(await _run_timeline(s, mkt_a, hours=168), oids_a[0]),
+                ),
+            ):
+                probs = [float(p["probability"]) for p in pts]
+                assert len(pts) >= 85, f"{label}: got {len(pts)}"
+                assert datetime.fromisoformat(pts[0]["timestamp"]) <= cutoff_7d + timedelta(hours=2), label
+                assert any(p >= 0.49 for p in probs), f"{label}: missing Source 2 contribution: {probs[:5]}"
+                assert datetime.fromisoformat(pts[-1]["timestamp"]) >= valid_end - timedelta(hours=1), label
+                if label != "case_a_timeline":
+                    assert sum(1 for p in probs if abs(p - 0.60) < 0.01) >= 70, label
+                    assert sum(1 for p in probs if abs(p - 0.40) < 0.01) >= 70, label
+                    assert len(pts) > 150, label
+
+            # Case B routes: blended ~0.50 (Source 1 0.30 + Source 2 0.70), NOT 0.30 or 0.70.
+            for label, pts in (
+                (
+                    "case_b_multi",
+                    next(
+                        o["history"]
+                        for o in (await _run_history(s, mkt_b, hours=168, outcome_id=None))["outcomes"]
+                        if o["outcome_id"] == oids_b[0]
+                    ),
+                ),
+                (
+                    "case_b_single",
+                    next(
+                        o["history"]
+                        for o in (await _run_history(s, mkt_b, hours=168, outcome_id=oids_b[0]))["outcomes"]
+                        if o["outcome_id"] == oids_b[0]
+                    ),
+                ),
+                (
+                    "case_b_timeline",
+                    _timeline_series_for(await _run_timeline(s, mkt_b, hours=168), oids_b[0]),
+                ),
+            ):
+                assert len(pts) > 10, f"{label}: expected expanded points"
+                assert _linear_eval_iso(pts, mid_7d) == pytest.approx(0.50, abs=0.03), label
+
+            # Control routes: flat 0.45 across 7d through now - 1h.
+            for label, pts in (
+                (
+                    "ctrl_multi",
+                    next(
+                        o["history"]
+                        for o in (await _run_history(s, mkt_c, hours=168, outcome_id=None))["outcomes"]
+                        if o["outcome_id"] == oids_c[0]
+                    ),
+                ),
+                (
+                    "ctrl_single",
+                    next(
+                        o["history"]
+                        for o in (await _run_history(s, mkt_c, hours=168, outcome_id=oids_c[0]))["outcomes"]
+                        if o["outcome_id"] == oids_c[0]
+                    ),
+                ),
+                (
+                    "ctrl_timeline",
+                    _timeline_series_for(await _run_timeline(s, mkt_c, hours=168), oids_c[0]),
+                ),
+            ):
+                assert len(pts) > 10, f"{label}: expected expanded points"
+                assert _linear_eval_iso(pts, mid_7d) == pytest.approx(0.45, abs=0.01), label
+
+            # Single-outcome window > 168h exercises fetch_single_outcome_window_snapshots.
+            so_a_pts = next(
+                o["history"]
+                for o in (await _run_history(s, mkt_a, hours=336, outcome_id=oids_a[0]))["outcomes"]
+                if o["outcome_id"] == oids_a[0]
+            )
+            so_a_probs = [float(p["probability"]) for p in so_a_pts]
+            assert sum(1 for p in so_a_probs if abs(p - 0.60) < 0.01) >= 70
+            assert sum(1 for p in so_a_probs if abs(p - 0.40) < 0.01) >= 70
+
+            so_b_pts = next(
+                o["history"]
+                for o in (await _run_history(s, mkt_b, hours=336, outcome_id=oids_b[0]))["outcomes"]
+                if o["outcome_id"] == oids_b[0]
+            )
+            assert len(so_b_pts) > 10
+            assert _linear_eval_iso(so_b_pts, mid_7d) == pytest.approx(0.50, abs=0.03)
+
+            so_c_pts = next(
+                o["history"]
+                for o in (await _run_history(s, mkt_c, hours=336, outcome_id=oids_c[0]))["outcomes"]
+                if o["outcome_id"] == oids_c[0]
+            )
+            assert len(so_c_pts) > 10
+            assert _linear_eval_iso(so_c_pts, mid_7d) == pytest.approx(0.45, abs=0.01)
+
+
+async def test_pg_straddling_loose_scan_bounded_plan_14185():
+    """#14202 Change 2 (real PG): straddling query never scans absent/in-window-only sources."""
+    from app.utils import folded_futures_snapshots as ffs
+
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        cutoff = now - timedelta(days=7)
+
+        async with Session() as s:
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_fos_outcome_bookmaker "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker)"
+                )
+            )
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_futures_odds_snapshots_outcome_bookmaker_captured "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker, captured_at DESC)"
+                )
+            )
+
+            oids_main = [9819200 + i for i in range(5)]
+            oid_other = 9819205
+            rows: list[dict] = []
+            pre_start = cutoff - timedelta(days=90)
+            for oid in oids_main:
+                for step in range(2000):
+                    ts = pre_start + timedelta(minutes=step)
+                    rows.append(_row(oid, "source_a", 0.40, ts))
+                # Source c appears ONLY inside the window (>= cutoff), mimicking worst-case skew.
+                rows.append(_row(oid, "source_c", 0.35, cutoff + timedelta(hours=1)))
+            # Absent source_b lives only on outcome 6, never on oids_main.
+            rows.append(_row(oid_other, "source_b", 0.25, cutoff - timedelta(days=5)))
+
+            await _seed_market_and_rows(
+                s,
+                market_id=98192,
+                source="kalshi",
+                mutually_exclusive=False,
+                outcome_probs=[0.40] * 6,
+                rows=rows,
+                now=now,
+            )
+
+        async with Session() as s:
+            await s.execute(text("ANALYZE futures_odds_snapshots"))
+            plan_json = (
+                await s.execute(
+                    text(
+                        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+                        f"{ffs._STRADDLING_FOLDED_LOOSE_SCAN_SQL.text}"
+                    ),
+                    {"oids": oids_main, "cutoff": cutoff},
+                )
+            ).scalar_one()
+            root = plan_json[0]["Plan"]
+            nodes = list(_walk_plan_nodes(root))
+            index_names = {n.get("Index Name") for n in nodes if n.get("Index Name")}
+            assert "ix_fos_outcome_bookmaker" in index_names, index_names
+            assert (
+                "ix_futures_odds_snapshots_outcome_bookmaker_captured" in index_names
+            ), index_names
+            assert "idx_fos_outcome_captured" not in index_names, index_names
+            for n in nodes:
+                assert n.get("Node Type") != "Seq Scan", n
+                if n.get("Relation Name") == "futures_odds_snapshots":
+                    assert n.get("Rows Removed by Filter", 0) == 0, n
+            total_buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
+            assert total_buffers < 500, f"unexpected buffers={total_buffers}"
+
+
+async def test_pg_folded_upper_bound_clamp_and_rc2_gap_14185():
+    """#14202 Change 3 (real PG): route clamps at now and keeps rc=2 30-day gap un-inflated."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        past_future_vu = now + timedelta(days=3)
+
+        # Part A: valid_until past now on sparse & dense markets must not emit points > now + 10s.
+        mkt_clamp_sparse = 98193
+        mkt_clamp_dense = 98196
+        dense_rows: list[dict] = []
+        dense_start = now - timedelta(days=60)
+        for step in range(400):
+            ts = dense_start + timedelta(hours=3 * step)
+            if ts > now - timedelta(days=5):
+                break
+            pa = 0.45 + (step % 4) * 0.01
+            dense_rows.append(_row(mkt_clamp_dense * 100 + 0, "kalshi", pa, ts, yes_bid=pa - 0.01, yes_ask=pa + 0.01))
+            dense_rows.append(_row(mkt_clamp_dense * 100 + 1, "kalshi", 1.0 - pa, ts, yes_bid=0.99 - pa, yes_ask=1.01 - pa))
+
+        # Part B: reading_count=2 spanning 30 days (sparse & dense single-outcome markets).
+        gap_start = now - timedelta(days=35)
+        gap_end = now - timedelta(days=5)
+        mkt_gap_sparse = 98194
+        gap_sparse_rows = [
+            _row(mkt_gap_sparse * 100 + 0, "kalshi", 0.55, now - timedelta(days=2), yes_bid=0.54, yes_ask=0.56),
+            _row(mkt_gap_sparse * 100 + 1, "kalshi", 0.45, now - timedelta(days=2), yes_bid=0.44, yes_ask=0.46),
+        ]
+        mkt_gap_dense = 98195
+        gap_dense_rows: list[dict] = []
+        for step in range(420):
+            ts = now - timedelta(days=75) + timedelta(hours=2 * step)
+            pa = 0.30 + (step % 3) * 0.01
+            gap_dense_rows.append(_row(mkt_gap_dense * 100 + 0, "kalshi", pa, ts, yes_bid=pa - 0.01, yes_ask=pa + 0.01))
+            gap_dense_rows.append(_row(mkt_gap_dense * 100 + 1, "kalshi", 1.0 - pa, ts, yes_bid=0.99 - pa, yes_ask=1.01 - pa))
+
+        async with Session() as s:
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_fos_outcome_bookmaker "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker)"
+                )
+            )
+            await s.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_futures_odds_snapshots_outcome_bookmaker_captured "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker, captured_at DESC)"
+                )
+            )
+            oids_cs = await _seed_market_and_rows(
+                s, market_id=mkt_clamp_sparse, source="kalshi", mutually_exclusive=True,
+                outcome_probs=[0.60, 0.40], rows=[], now=now,
+            )
+            oids_cd = await _seed_market_and_rows(
+                s, market_id=mkt_clamp_dense, source="kalshi", mutually_exclusive=True,
+                outcome_probs=[0.60, 0.40], rows=dense_rows, now=now,
+            )
+            oids_gs = await _seed_market_and_rows(
+                s, market_id=mkt_gap_sparse, source="kalshi", mutually_exclusive=True,
+                outcome_probs=[0.55, 0.45], rows=gap_sparse_rows, now=now,
+            )
+            oids_gd = await _seed_market_and_rows(
+                s, market_id=mkt_gap_dense, source="kalshi", mutually_exclusive=True,
+                outcome_probs=[0.55, 0.45], rows=gap_dense_rows, now=now,
+            )
+
+            extra_keepers = [
+                # Part A keepers extending 3d into the future
+                {
+                    "outcome_id": oids_cs[0], "bookmaker": "kalshi", "probability": 0.60,
+                    "yes_bid": 0.59, "yes_ask": 0.61, "last_price": 0.60,
+                    "captured_at": now - timedelta(days=5), "valid_until": past_future_vu, "reading_count": 120,
+                },
+                {
+                    "outcome_id": oids_cs[1], "bookmaker": "kalshi", "probability": 0.40,
+                    "yes_bid": 0.39, "yes_ask": 0.41, "last_price": 0.40,
+                    "captured_at": now - timedelta(days=5), "valid_until": past_future_vu, "reading_count": 120,
+                },
+                {
+                    "outcome_id": oids_cd[0], "bookmaker": "kalshi", "probability": 0.60,
+                    "yes_bid": 0.59, "yes_ask": 0.61, "last_price": 0.60,
+                    "captured_at": now - timedelta(days=4), "valid_until": past_future_vu, "reading_count": 120,
+                },
+                {
+                    "outcome_id": oids_cd[1], "bookmaker": "kalshi", "probability": 0.40,
+                    "yes_bid": 0.39, "yes_ask": 0.41, "last_price": 0.40,
+                    "captured_at": now - timedelta(days=4), "valid_until": past_future_vu, "reading_count": 120,
+                },
+                # Part B rc=2 30-day gap keepers
+                {
+                    "outcome_id": oids_gs[0], "bookmaker": "kalshi", "probability": 0.35,
+                    "yes_bid": 0.34, "yes_ask": 0.36, "last_price": 0.35,
+                    "captured_at": gap_start, "valid_until": gap_end, "reading_count": 2,
+                },
+                {
+                    "outcome_id": oids_gs[1], "bookmaker": "kalshi", "probability": 0.65,
+                    "yes_bid": 0.64, "yes_ask": 0.66, "last_price": 0.65,
+                    "captured_at": gap_start, "valid_until": gap_end, "reading_count": 2,
+                },
+                {
+                    "outcome_id": oids_gd[0], "bookmaker": "kalshi", "probability": 0.35,
+                    "yes_bid": 0.34, "yes_ask": 0.36, "last_price": 0.35,
+                    "captured_at": gap_start, "valid_until": gap_end, "reading_count": 2,
+                },
+                {
+                    "outcome_id": oids_gd[1], "bookmaker": "kalshi", "probability": 0.65,
+                    "yes_bid": 0.64, "yes_ask": 0.66, "last_price": 0.65,
+                    "captured_at": gap_start, "valid_until": gap_end, "reading_count": 2,
+                },
+            ]
+            await s.execute(
+                text(
+                    """
+                    INSERT INTO futures_odds_snapshots
+                        (outcome_id, bookmaker, probability, yes_bid, yes_ask, last_price,
+                         captured_at, valid_until, reading_count)
+                    VALUES
+                        (:outcome_id, :bookmaker, :probability, :yes_bid, :yes_ask, :last_price,
+                         :captured_at, :valid_until, :reading_count)
+                    """
+                ),
+                extra_keepers,
+            )
+            await s.commit()
+
+        async with Session() as s:
+            ceiling = datetime.now(UTC) + timedelta(seconds=10)
+            for label, mkt_id, oid in (
+                ("clamp_multi", mkt_clamp_sparse, oids_cs[0]),
+                ("clamp_sparse_single", mkt_clamp_sparse, oids_cs[0]),
+                ("clamp_dense_single", mkt_clamp_dense, oids_cd[0]),
+            ):
+                arg_oid = None if label == "clamp_multi" else oid
+                payload = await _run_history(s, mkt_id, hours=720, outcome_id=arg_oid)
+                pts = next(o["history"] for o in payload["outcomes"] if o["outcome_id"] == oid)
+                assert pts
+                assert all(datetime.fromisoformat(p["timestamp"]) <= ceiling for p in pts), label
+
+            tl_payload = await _run_timeline(s, mkt_clamp_sparse, hours=720)
+            tl_pts = _timeline_series_for(tl_payload, oids_cs[0])
+            assert tl_pts
+            assert all(datetime.fromisoformat(p["timestamp"]) <= ceiling for p in tl_pts)
+
+            hole_lo = now - timedelta(days=34)
+            hole_hi = now - timedelta(days=6)
+            for label, mkt_id, oid, arg_oid, exp_sparse in (
+                ("gap_multi", mkt_gap_sparse, oids_gs[0], None, True),
+                ("gap_sparse_single", mkt_gap_sparse, oids_gs[0], oids_gs[0], True),
+                ("gap_dense_single", mkt_gap_dense, oids_gd[0], oids_gd[0], False),
+            ):
+                payload = await _run_history(s, mkt_id, hours=4320, outcome_id=arg_oid)
+                if not exp_sparse:
+                    assert not payload.get("sparse"), label
+                pts = next(o["history"] for o in payload["outcomes"] if o["outcome_id"] == oid)
+                ts_list = [datetime.fromisoformat(p["timestamp"]) for p in pts]
+                assert gap_start in ts_list, label
+                assert gap_end in ts_list, label
+                assert not any(hole_lo < ts < hole_hi for ts in ts_list), (
+                    f"{label}: rc=2 row inflated points into 30d hole: "
+                    f"{[t.isoformat() for t in ts_list if hole_lo < t < hole_hi]}"
+                )

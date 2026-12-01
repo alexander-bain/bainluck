@@ -361,7 +361,13 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
             SELECT generate_series(
                 r.captured_at,
                 LEAST(r.valid_until, :upper_bound),
-                make_interval(secs => LEAST(:bucket_sec, 14400)::double precision)
+                make_interval(
+                    secs => GREATEST(
+                        LEAST(:bucket_sec, 14400)::double precision,
+                        (EXTRACT(EPOCH FROM (r.valid_until - r.captured_at))
+                            / GREATEST(1, r.reading_count - 1))::double precision
+                    )
+                )
             ) AS ts
             FROM raw_rows r
             WHERE r.outcome_id = :target_oid
@@ -462,7 +468,8 @@ async def fetch_single_outcome_window_snapshots(
     if not all_outcome_ids or target_outcome_id not in all_outcome_ids:
         return [], set()
 
-    upper_bound = max(datetime.now(timezone.utc), cutoff) + timedelta(days=1)
+    now_utc = datetime.now(timezone.utc)
+    upper_bound = max(now_utc, cutoff)
     is_pg = session_is_postgres(db)
     bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
     folded_step_floor = min(bucket_sec, _FOLDED_STEP_CAP_SECONDS)
@@ -783,24 +790,22 @@ async def fetch_single_outcome_window_snapshots(
             )
         combined = field_rows + straddling_all
         if any(is_folded_confirmed_row(r) for r in combined):
-            folded_targets = [
-                r
-                for r in combined
-                if r.outcome_id == target_outcome_id and is_folded_confirmed_row(r)
-            ]
-            if folded_targets:
-                expanded_targets = expand_folded_snapshot_rows(
-                    folded_targets,
-                    cutoff=cutoff,
-                    upper_bound=upper_bound,
-                    step_floor_seconds=folded_step_floor,
-                )
-                target_ts_set.update(p.captured_at for p in expanded_targets)
+            non_target_raw_ts = {
+                r.captured_at
+                for r in field_rows
+                if r.outcome_id == target_outcome_id and r.captured_at not in target_ts_set
+            }
             field_rows = expand_folded_snapshot_rows(
                 combined,
                 cutoff=cutoff,
                 upper_bound=upper_bound,
                 step_floor_seconds=folded_step_floor,
+            )
+            target_ts_set.update(
+                p.captured_at
+                for p in field_rows
+                if p.outcome_id == target_outcome_id
+                and p.captured_at not in non_target_raw_ts
             )
 
     field_rows.sort(key=lambda row: (row.captured_at, row.id))

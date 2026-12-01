@@ -143,3 +143,107 @@ def test_straddling_and_collision_guards_clamp_cleanly():
     assert pre_later[0].captured_at == t_cut
     assert all(r.probability == 0.30 for r in pre_later)
     assert [(r.captured_at, r.probability) for r in at_or_after_later] == [(t_next, 0.75)]
+
+
+def test_expand_folded_upper_bound_clamp_rejects_points_past_end():
+    """Planted Fault 9 (#14202 Change 3a): removing upper_bound clamp must fail."""
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    cutoff = now - timedelta(days=30)
+    upper_bound = now
+
+    in_window = _snap(
+        101,
+        now - timedelta(days=5),
+        0.42,
+        valid_until=now + timedelta(days=3),
+        reading_count=96,
+        snap_id=1,
+    )
+    straddling = FoldedSnapshotPoint(
+        id=2,
+        outcome_id=102,
+        bookmaker="polymarket",
+        probability=0.58,
+        captured_at=cutoff - timedelta(days=5),
+        valid_until=now + timedelta(days=3),
+        reading_count=200,
+    )
+
+    out = expand_folded_snapshot_rows(
+        [in_window, straddling],
+        cutoff=cutoff,
+        upper_bound=upper_bound,
+        step_floor_seconds=14400,
+        max_points_per_run=360,
+    )
+    pts_101 = [r for r in out if r.outcome_id == 101]
+    pts_102 = [r for r in out if r.outcome_id == 102]
+    assert len(pts_101) > 2
+    assert len(pts_102) > 2
+    assert all(r.captured_at <= upper_bound for r in out)
+    assert pts_101[-1].captured_at == upper_bound
+    assert pts_102[0].captured_at == cutoff
+    assert pts_102[-1].captured_at == upper_bound
+
+
+def test_expand_folded_reading_count_2_preserves_long_gap():
+    """Planted Fault 10 (#14202 Change 3b): reading_count=2 30d apart stays 2 points."""
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    t0 = now - timedelta(days=40)
+    t1 = now - timedelta(days=10)
+    cutoff = now - timedelta(days=60)
+
+    rc2_row = _snap(
+        201,
+        t0,
+        0.35,
+        valid_until=t1,
+        reading_count=2,
+        snap_id=10,
+    )
+    for step_floor in (None, 14400.0):
+        out = expand_folded_snapshot_rows(
+            [rc2_row],
+            cutoff=cutoff,
+            upper_bound=now,
+            step_floor_seconds=step_floor,
+            max_points_per_run=360,
+        )
+        assert [(r.captured_at, r.probability) for r in out] == [(t0, 0.35), (t1, 0.35)]
+        assert (out[-1].captured_at - out[0].captured_at) == timedelta(days=30)
+
+    # Straddling reading_count=2 row clamps start to cutoff and still stays 2 points.
+    straddle_cutoff = now - timedelta(days=25)
+    out_straddle = expand_folded_snapshot_rows(
+        [rc2_row],
+        cutoff=straddle_cutoff,
+        upper_bound=now,
+        step_floor_seconds=14400.0,
+        max_points_per_run=360,
+    )
+    assert [(r.captured_at, r.probability) for r in out_straddle] == [
+        (straddle_cutoff, 0.35),
+        (t1, 0.35),
+    ]
+
+    # reading_count=3 across 30 days emits 3 points (at t0, +15d, +30d), never 360.
+    rc3_row = _snap(
+        202,
+        t0,
+        0.45,
+        valid_until=t1,
+        reading_count=3,
+        snap_id=11,
+    )
+    out_rc3 = expand_folded_snapshot_rows(
+        [rc3_row],
+        cutoff=cutoff,
+        upper_bound=now,
+        step_floor_seconds=14400.0,
+        max_points_per_run=360,
+    )
+    assert [(r.captured_at, r.probability) for r in out_rc3] == [
+        (t0, 0.45),
+        (t0 + timedelta(days=15), 0.45),
+        (t1, 0.45),
+    ]
