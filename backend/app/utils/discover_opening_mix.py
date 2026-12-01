@@ -29,12 +29,24 @@ Composes seats 1..10 of the Discover deck for ``machinery=1`` readers:
 from __future__ import annotations
 
 import copy
-import re
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.discover_odd_filter import (
+    CONFLICT_PWM_KEYWORDS as _CONFLICT_PWM_KEYWORDS,
+    NEW_READER_ODD_PROTECTED_SEATS,
+    ODD_SINGLE_KEYWORDS as _ODD_SINGLE_KEYWORDS,
+    ODD_SLUGS as _ODD_SLUGS,
+    PURE_ODD_SLUGS as _PURE_ODD_SLUGS,
+    PWM_CATEGORIES as _PWM_CATEGORIES,
+    PWM_MONEY_CATEGORIES as _PWM_MONEY_CATEGORIES,
+    PWM_POLITICS_WORLD_CATEGORIES as _PWM_POLITICS_WORLD_CATEGORIES,
+    SAME_DEADLINE_SLUG_RE as _SAME_DEADLINE_SLUG_RE,
+    defer_odd_cards_from_first_seats,
+    is_odd_discover_card,
+)
 from app.utils.discover_opening_seating import (
     EVENT_LIVE_STATUSES,
     LIVE,
@@ -63,7 +75,6 @@ OPENING_MIX_SINGLE_CAP = 1
 OPENING_MIX_MAX_PER_FORM = 2
 OPENING_MIX_DEFAULT_SINGLE_SEAT = 4  # 0-based index -> seat 5
 OPENING_MIX_LIVE_SPORTS_FLAG = "opening_mix_live_sports_seat"
-NEW_READER_ODD_PROTECTED_SEATS = 3
 
 
 def card_visual_form_id(item: Mapping[str, Any]) -> Optional[str]:
@@ -232,20 +243,6 @@ TOPIC_MIN_GROUPS: dict[str, int] = {
     TOPIC_TECH_BUSINESS: 1,
 }
 
-_PURE_ODD_SLUGS: frozenset[str] = frozenset(
-    {
-        "machinery-elon-musk-side-quests",
-        "machinery-long-shots",
-        "machinery-google-year-in-search-2026",
-        "machinery-pop-culture-oddities",
-    }
-)
-_ODD_SLUGS: frozenset[str] = frozenset(
-    {
-        *_PURE_ODD_SLUGS,
-        "machinery-white-christmas",
-    }
-)
 _OPENING_EXCLUDED_WEATHER_SLUGS: frozenset[str] = frozenset(
     {
         "roundup-tomorrows-highs",
@@ -333,11 +330,6 @@ _PWM_MONEY_SLUGS: frozenset[str] = frozenset(
 # without claiming politics_or_world or money for Seat 10.
 _PWM_SLUGS: frozenset[str] = _PWM_POLITICS_WORLD_SLUGS | _PWM_MONEY_SLUGS
 
-_SAME_DEADLINE_SLUG_RE = re.compile(
-    r"^(?:roundup-|machinery-)?by-"
-    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
-    r"-\d{1,2}(?:-\d{4})?$"
-)
 _PWM_POLITICS_WORLD_STORY_KEYS: frozenset[str] = frozenset(
     {
         "story:middle_east_conflict",
@@ -371,12 +363,6 @@ _PWM_MONEY_KICKER_PREFIXES: tuple[str, ...] = (
     "economy",
     "markets",
     "fed",
-)
-_PWM_POLITICS_WORLD_CATEGORIES: frozenset[str] = frozenset(
-    {"politics", "geopolitics", "world"}
-)
-_PWM_MONEY_CATEGORIES: frozenset[str] = frozenset(
-    {"economics", "money", "macro", "economy"}
 )
 _PWM_MONEY_KEYWORDS: tuple[str, ...] = (
     "recession",
@@ -425,54 +411,6 @@ _PWM_POLITICS_WORLD_KEYWORDS: tuple[str, ...] = (
     "spain",
 )
 
-_CONFLICT_PWM_KEYWORDS: tuple[str, ...] = (
-    "ceasefire",
-    "invade",
-    "invasion",
-    "military strike",
-    "strike on",
-    "missile",
-    "nuclear weapon",
-    "nato",
-    "ukraine",
-    "russia",
-    "iran",
-    "israel",
-    "gaza",
-    "hamas",
-    "hezbollah",
-    "taiwan",
-    "war ",
-    "conflict",
-    "sanctions",
-    "prime minister",
-    "election",
-    "presidential",
-    "nominee",
-    "congress",
-    "senate",
-    "recession",
-    "fed ",
-    "fomc",
-    "interest rate",
-    "rate cut",
-    "inflation",
-    "tariff",
-    "treasury",
-    "trump",
-    "biden",
-    "spain",
-)
-
-_ODD_SINGLE_KEYWORDS: tuple[str, ...] = (
-    "alien",
-    "ufo",
-    "uap",
-    "white christmas",
-    "bigfoot",
-    "loch ness",
-)
-
 _TITLE_STOPWORDS: frozenset[str] = frozenset(
     {
         "will",
@@ -503,7 +441,6 @@ _TITLE_STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
-_PWM_CATEGORIES: frozenset[str] = _PWM_POLITICS_WORLD_CATEGORIES | _PWM_MONEY_CATEGORIES
 _ENTERTAINMENT_CATEGORIES: frozenset[str] = frozenset(
     {"entertainment", "culture", "movies", "music", "tv", "awards"}
 )
@@ -709,49 +646,6 @@ def classify_discover_opening_topic(item: Mapping[str, Any]) -> str:
 def is_conflict_or_pwm_card(item: Mapping[str, Any]) -> bool:
     """Return True when ``item`` belongs to conflict / politics / world / money."""
     return classify_discover_opening_topic(item) == TOPIC_PWM
-
-
-def is_odd_discover_card(item: Mapping[str, Any]) -> bool:
-    """Return True when ``item`` is marked as the ``Odd`` kind (#14204, 528: A)."""
-    if not isinstance(item, Mapping):
-        return False
-    data = item.get("data") if isinstance(item.get("data"), Mapping) else {}
-    roundup = data.get("roundup") if isinstance(data.get("roundup"), Mapping) else {}
-    kicker = str(roundup.get("kicker") or data.get("kicker") or "").strip().lower()
-    tag = str(roundup.get("tag") or data.get("tag") or "").strip().lower()
-    if tag == "odd" or kicker == "odd" or kicker.startswith(("odd ", "odd·", "odd ·")):
-        return True
-    if classify_discover_opening_topic(item) == TOPIC_ODD:
-        return True
-    cat = str(data.get("llm_sport_category") or data.get("category") or "").strip().lower()
-    return cat == "odd"
-
-
-def defer_odd_cards_from_first_seats(
-    items: Sequence[dict[str, Any]],
-    *,
-    protected_seats: int = NEW_READER_ODD_PROTECTED_SEATS,
-) -> list[dict[str, Any]]:
-    """Defer ``Odd`` cards out of the first ``protected_seats`` positions without dropping any card (#14204)."""
-    item_list = list(items)
-    if protected_seats <= 0 or len(item_list) <= 1:
-        return item_list
-    window_end = min(protected_seats, len(item_list))
-    if not any(is_odd_discover_card(card) for card in item_list[:window_end]):
-        return item_list
-
-    leading: list[dict[str, Any]] = []
-    deferred_odd: list[dict[str, Any]] = []
-    rest_start = len(item_list)
-    for idx, card in enumerate(item_list):
-        if is_odd_discover_card(card):
-            deferred_odd.append(card)
-        else:
-            leading.append(card)
-            if len(leading) >= window_end:
-                rest_start = idx + 1
-                break
-    return [*leading, *deferred_odd, *item_list[rest_start:]]
 
 
 def discover_opening_pwm_kind_for_date(now: Optional[datetime] = None) -> str:

@@ -5689,7 +5689,7 @@ async def get_feed(
             _timings, _started_at, _previous_at, "personalization"
         )
         _defer_odd_for_new_reader = bool(
-            (mode or "").lower() == "discover"
+            (mode or "discover").strip().lower() == "discover"
             and not my_teams_only
             and sport is None
             and category is None
@@ -6193,7 +6193,7 @@ async def get_feed(
                     and _base_body is not None
                     and isinstance(_base_body.get("items"), list)
                 ):
-                    from app.utils.discover_opening_mix import (
+                    from app.utils.discover_odd_filter import (
                         defer_odd_cards_from_first_seats,
                     )
 
@@ -7522,7 +7522,7 @@ async def get_feed(
             feed_items, ctx, my_teams_only=my_teams_only
         )
         if _defer_odd_for_new_reader:
-            from app.utils.discover_opening_mix import defer_odd_cards_from_first_seats
+            from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
 
             feed_items = defer_odd_cards_from_first_seats(feed_items)
 

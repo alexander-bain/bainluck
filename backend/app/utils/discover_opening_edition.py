@@ -79,6 +79,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from app.utils.discover_opening_seating import (
+    OPENING_SEATS,
     UNSUPPORTED as SEATING_UNSUPPORTED,
     OpeningSeatingOutcome,
     seat_opening,
@@ -410,13 +411,11 @@ def compose_opening_edition(
     deck = deck_seating.items
     start = deck_seating.continuation_start
     if defer_odd_from_first_three and deck:
-        from app.utils.discover_opening_mix import (
+        from app.utils.discover_odd_filter import (
             NEW_READER_ODD_PROTECTED_SEATS,
-            TOPIC_PWM,
-            classify_discover_opening_topic,
             defer_odd_cards_from_first_seats,
+            is_odd_discover_card,
         )
-        from app.utils.discover_opening_seating import OPENING_SEATS
 
         opening_end = min(
             OPENING_SEATS,
@@ -424,18 +423,20 @@ def compose_opening_edition(
             len(deck),
         )
         opening_slice = deck[:opening_end]
-        pwm_tail = (
+        tail_seat10 = (
             [opening_slice[-1]]
             if len(opening_slice) == OPENING_SEATS
-            and classify_discover_opening_topic(opening_slice[-1]) == TOPIC_PWM
+            and not is_odd_discover_card(opening_slice[-1])
+            and sum(1 for c in opening_slice[:-1] if not is_odd_discover_card(c))
+            >= NEW_READER_ODD_PROTECTED_SEATS
             else []
         )
-        head = opening_slice[:-1] if pwm_tail else opening_slice
+        head = opening_slice[:-1] if tail_seat10 else opening_slice
         deferred_head = defer_odd_cards_from_first_seats(
             head,
             protected_seats=min(NEW_READER_ODD_PROTECTED_SEATS, len(head)),
         )
-        deck = [*deferred_head, *pwm_tail, *deck[opening_end:]]
+        deck = [*deferred_head, *tail_seat10, *deck[opening_end:]]
     token = feed_edition_token(deck, start)
     replacement = (
         build_edition_manifest(

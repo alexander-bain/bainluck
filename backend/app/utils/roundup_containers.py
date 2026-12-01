@@ -5215,32 +5215,21 @@ async def add_roundup_feed_items(
     omitted unless ``include_preview=True`` (``machinery=preview``), so new
     sets never reach public Discover before Fable inspects them with live numbers.
     """
-    def _finish_items(
-        seq: list[dict[str, Any]], *, allow_opening_mix: bool
-    ) -> list[dict[str, Any]]:
-        if allow_opening_mix and apply_opening_mix:
-            from app.utils.discover_opening_mix import apply_discover_opening_mix
+    def _maybe_defer_odd(seq: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not defer_odd_from_first_three:
+            return seq
+        from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
 
-            return apply_discover_opening_mix(
-                seq,
-                now=now,
-                page_window=page_window,
-                defer_odd_from_first_three=defer_odd_from_first_three,
-            )
-        if defer_odd_from_first_three:
-            from app.utils.discover_opening_mix import defer_odd_cards_from_first_seats
-
-            return defer_odd_cards_from_first_seats(seq)
-        return seq
+        return defer_odd_cards_from_first_seats(seq)
 
     if not items or len(items) < seat_floor:
-        return _finish_items(items, allow_opening_mix=False)
+        return _maybe_defer_odd(items)
     if budget_seconds <= 0:
         logger.warning(
             "Discover round-up stage skipped: feed budget exhausted (budget_seconds=%.3f)",
             budget_seconds,
         )
-        return _finish_items(items, allow_opening_mix=False)
+        return _maybe_defer_odd(items)
 
     stage_cap = (
         float(stage_budget_seconds)
@@ -5263,7 +5252,7 @@ async def add_roundup_feed_items(
     if not include_preview:
         producers = [p for p in producers if not _is_preview_producer(p)]
     if not producers:
-        return _finish_items(items, allow_opening_mix=False)
+        return _maybe_defer_odd(items)
     # Keep public producers strictly ahead of preview producers so a slow or
     # cold preview set can never consume the public stage budget or trigger
     # the public all-or-nothing drop.
@@ -5755,7 +5744,16 @@ async def add_roundup_feed_items(
                     produced.append(prev_fi)
 
     if not produced:
-        return _finish_items(items, allow_opening_mix=True)
+        if apply_opening_mix:
+            from app.utils.discover_opening_mix import apply_discover_opening_mix
+
+            return apply_discover_opening_mix(
+                items,
+                now=now,
+                page_window=page_window,
+                defer_odd_from_first_three=defer_odd_from_first_three,
+            )
+        return _maybe_defer_odd(items)
     # Ruling 188 (#11937): a market nobody is trading is not featured, and a
     # round-up is rated by its stalest member, so those members leave the card.
     # For `machinery_only=True` splices, `_prewarm_machinery_roundups` already
@@ -5771,7 +5769,16 @@ async def add_roundup_feed_items(
         except Exception:  # noqa: BLE001 — one failed read must not empty the page (gotcha #42)
             logger.warning("Discover round-up not-trading check failed; keeping the cards", exc_info=True)
     if not produced:
-        return _finish_items(items, allow_opening_mix=True)
+        if apply_opening_mix:
+            from app.utils.discover_opening_mix import apply_discover_opening_mix
+
+            return apply_discover_opening_mix(
+                items,
+                now=now,
+                page_window=page_window,
+                defer_odd_from_first_three=defer_odd_from_first_three,
+            )
+        return _maybe_defer_odd(items)
     result = insert_roundup_feed_items(
         items,
         produced,
@@ -5785,7 +5792,18 @@ async def add_roundup_feed_items(
         novelty_seat_cap=novelty_seat_cap,
         preserve_existing_roundups=machinery_only,
     )
-    return _finish_items(result, allow_opening_mix=True)
+    if apply_opening_mix:
+        from app.utils.discover_opening_mix import apply_discover_opening_mix
+
+        result = apply_discover_opening_mix(
+            result,
+            now=now,
+            page_window=page_window,
+            defer_odd_from_first_three=defer_odd_from_first_three,
+        )
+    else:
+        result = _maybe_defer_odd(result)
+    return result
 
 
 def render_machinery_prewarm_bundle(
@@ -5850,7 +5868,7 @@ def render_machinery_prewarm_bundle(
             defer_odd_from_first_three=True,
         )
     else:
-        from app.utils.discover_opening_mix import defer_odd_cards_from_first_seats
+        from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
 
         spliced_items = defer_odd_cards_from_first_seats(spliced_items)
     for item in spliced_items:
