@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import type { EventDetailResponse, FeedItem, FeedBundleData, FeedEventData, FeedFuturesData, FeedTournamentData, FeedConceptData, GolfTournament } from "@/lib/types";
+import type { FeedItem, FeedBundleData, FeedEventData, FeedFuturesData, FeedTournamentData, FeedConceptData, GolfTournament } from "@/lib/types";
 import { flattenFeedBundles } from "@/lib/feedSections";
 import { formatProbability } from "@/lib/api";
 import { servedDuelPercents } from "@/lib/servedDuelPercents";
@@ -52,7 +52,7 @@ import {
 } from "@/lib/eventState";
 import { PREMATCH_SAID, prematchReading } from "@/lib/prematchReading";
 import { awayIsTheComplement, sportPricesADraw } from "@/lib/drawPricedWinner";
-import { resolveWithheldAwayCellLabel250A } from "@/lib/eventPageHeadline199";
+import { resolveWithheldAwayCellLabel250A } from "@/lib/headlineModel199";
 import { probabilityBarPair, SEGMENT_OPACITY } from "@/lib/probabilityBarPair";
 import { resolveMatchupTeamColors } from "@/lib/teamColors";
 import { teamCrestInitials, teamShortNames } from "@/lib/teamShortName";
@@ -582,7 +582,7 @@ function EventFeedCard({
     data.away_score != null &&
     data.home_score === data.away_score;
   const unavailableLabel250A = resolveWithheldAwayCellLabel250A(
-    data as unknown as EventDetailResponse,
+    data,
     isLive ? "during" : "before",
     Date.now(),
   );
