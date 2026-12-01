@@ -44,6 +44,20 @@ function extractSwiftFirstRunAlertTriggers(swiftSource: string): string[] {
   ).sort();
 }
 
+function extractSwiftFirstRunAlertTriggerSubtitles(swiftSource: string): Record<string, string> {
+  const blockMatch = swiftSource.match(
+    /enum FirstRunAlertTrigger364A[\s\S]*?var subtitle:\s*String\s*\{[\s\S]*?switch self\s*\{([\s\S]*?)^\s{8}\}/m
+  );
+  if (!blockMatch) {
+    throw new Error("Could not find var subtitle switch in FirstRunAlertTrigger364A");
+  }
+  const subtitles: Record<string, string> = {};
+  for (const m of blockMatch[1].matchAll(/case\s+\.([A-Za-z0-9_]+):\s*return\s*"([^"]+)"/g)) {
+    subtitles[m[1]] = m[2];
+  }
+  return subtitles;
+}
+
 describe("#14188: first-run Get a heads-up screen matches server alert triggers", () => {
   const backendSource = readFileSync(BACKEND_APNS_ALERT, "utf8");
   const checklistViewSource = readFileSync(IOS_CHECKLIST_VIEW, "utf8");
@@ -56,12 +70,24 @@ describe("#14188: first-run Get a heads-up screen matches server alert triggers"
     expect(uiKinds).toEqual(serverKinds);
   });
 
-  it("renders feature rows from FirstRunAlertTrigger364A.allCases using shipped alert labels", () => {
+  it("renders feature rows from FirstRunAlertTrigger364A.allCases using shipped alert labels and pinned-game subtitles", () => {
     expect(checklistViewSource).toContain("FirstRunAlertTrigger364A.allCases");
     expect(checklistViewSource).toContain('case .start: return "Starting now"');
     expect(checklistViewSource).toContain('case .closeLate: return "Close late"');
     expect(checklistViewSource).toContain('case .final: return "Final score"');
     expect(checklistViewSource).toContain("games you pin");
+    expect(checklistViewSource).toContain(
+      "Offered once more, the first time you follow or pin something."
+    );
+
+    const subtitles = extractSwiftFirstRunAlertTriggerSubtitles(checklistViewSource);
+    expect(Object.keys(subtitles).sort()).toEqual(["closeLate", "final", "start"]);
+    for (const [caseName, line] of Object.entries(subtitles)) {
+      expect({ caseName, matchesPin: /\b(pin|pinned)\b/i.test(line) }).toEqual({
+        caseName,
+        matchesPin: true,
+      });
+    }
   });
 
   it("contains no unbacked big-move or followed-team alert promises", () => {
@@ -79,6 +105,7 @@ describe("#14188: first-run Get a heads-up screen matches server alert triggers"
       "follow a team",
       "Tipoff and kickoff",
       "Up 33 points",
+      "offered again when you pin a game",
     ]) {
       expect(alertsSection).not.toContain(forbidden);
     }

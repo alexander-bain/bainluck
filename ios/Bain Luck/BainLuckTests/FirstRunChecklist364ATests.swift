@@ -1727,6 +1727,12 @@ final class FirstRunChecklist364ATests: XCTestCase {
             FirstRunAlertTrigger364A.allCases.map(\.rawValue),
             ["start", "close_late", "final"]
         )
+        for trigger in FirstRunAlertTrigger364A.allCases {
+            XCTAssertTrue(
+                trigger.subtitle.localizedCaseInsensitiveContains("pin"),
+                "Alert row \(trigger.rawValue) must name a pinned game: \(trigger.subtitle)"
+            )
+        }
 
         let tonightGame = FirstRunTonightCard364A(
             id: "tonight-game-nba",
@@ -1764,7 +1770,11 @@ final class FirstRunChecklist364ATests: XCTestCase {
             XCTAssertTrue(ocr.contains("Close late"), "Must list Close late alert: \(ocr)")
             XCTAssertTrue(ocr.contains("Final score"), "Must list Final score alert: \(ocr)")
             XCTAssertTrue(ocr.contains("games you pin"), "Must state alerts are for games you pin: \(ocr)")
-            for forbidden in ["Big moves", "15 points", "teams you follow", "follow a team", "Tipoff and kickoff", "Up 33 points"] {
+            XCTAssertTrue(
+                ocr.contains("Offered once more") && ocr.localizedCaseInsensitiveContains("first time you follow or pin something"),
+                "Must accurately describe one-time follow/pin offer: \(ocr)"
+            )
+            for forbidden in ["Big moves", "15 points", "teams you follow", "follow a team", "Tipoff and kickoff", "Up 33 points", "offered again when you pin"] {
                 XCTAssertFalse(ocr.localizedCaseInsensitiveContains(forbidden), "Unbacked copy '\(forbidden)' leaked into Step 5: \(ocr)")
             }
         }

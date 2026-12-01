@@ -139,11 +139,15 @@ struct GameAlertsOfferCard295A: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var bodyCopy: String {
+    static func bodyCopy(for subjectName: String?) -> String {
         if let subjectName, !subjectName.isEmpty {
-            return "Know when \(subjectName) games start, get close late, or finish. No account needed."
+            return "Pin a \(subjectName) game to know when it starts, gets close late, or finishes. No account needed."
         }
-        return "Know when games you follow or pin start, get close late, or finish. No account needed."
+        return "Pin a game to know when it starts, gets close late, or finishes. No account needed."
+    }
+
+    private var bodyCopy: String {
+        Self.bodyCopy(for: subjectName)
     }
 
     var body: some View {
@@ -162,7 +166,7 @@ struct GameAlertsOfferCard295A: View {
 
                     Text(bodyCopy)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

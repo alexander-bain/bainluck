@@ -1462,7 +1462,7 @@ struct FirstRunAlertsStepView364A: View {
                             .stroke(DS.border, lineWidth: 1)
                     )
 
-                    Text("For games you pin. We\u{2019}ll ask before any alert \u{2014} offered again when you pin a game.")
+                    Text("For games you pin. We\u{2019}ll ask before any alert. Offered once more, the first time you follow or pin something.")
                         .font(.footnote)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
