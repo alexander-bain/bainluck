@@ -45,6 +45,7 @@ partition is not selected again and the daily 500 are not the same 500.
 
 import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -116,7 +117,12 @@ _TABLE_CONFIG = {
 }
 
 
-async def _collapse_snapshots_impl(min_age_hours: int = 48, table: str = "odds", limit: int = 200):
+async def _collapse_snapshots_impl(
+    min_age_hours: int = 48,
+    table: str = "odds",
+    limit: int | None = None,
+    time_budget_seconds: float | None = None,
+):
     if table not in _TABLE_CONFIG:
         return {
             "terminal": "failed",
@@ -126,7 +132,21 @@ async def _collapse_snapshots_impl(min_age_hours: int = 48, table: str = "odds",
 
     cfg = _TABLE_CONFIG[table]
     cutoff = datetime.now(timezone.utc) - timedelta(hours=min_age_hours)
-    return await _collapse_table_progress(table, cfg, cutoff, limit)
+    if table == "winprob":
+        eff_limit = 500 if limit is None else int(limit)
+        return await _collapse_winprob_progress(cfg, cutoff, eff_limit)
+    budget_s = (
+        float(DEFAULT_TIME_BUDGET_SECONDS)
+        if time_budget_seconds is None
+        else float(time_budget_seconds)
+    )
+    return await _collapse_id_walk_progress(
+        table,
+        cfg,
+        cutoff,
+        limit=limit,
+        time_budget_seconds=budget_s,
+    )
 
 
 def _run_boundary_sql(cfg: dict) -> tuple[str, str]:
@@ -164,44 +184,20 @@ def _run_boundary_sql(cfg: dict) -> tuple[str, str]:
     return select_sql, case_sql
 
 
-async def _collapse_partition_sql(session, cfg: dict, partition_id: int, cutoff: datetime) -> tuple[int, int]:
-    """Collapse consecutive identical rows for one partition using pure SQL.
-
-    Uses window functions to identify runs of identical values, then:
-    1. Updates keepers (first row of each run) with aggregated valid_until + reading_count
-    2. Deletes non-keeper rows from runs of length > 1
-
-    Returns (rows_deleted, keepers_updated).
-    """
-    if cfg.get("evidence_contract"):
-        return await _collapse_winprob_partition_sql(session, cfg, partition_id, cutoff)
-
+def _build_collapse_update_and_delete_sql(
+    cfg: dict, *, time_window: bool
+) -> tuple[str, str]:
+    """Return ``(update_sql, delete_sql)`` sharing one run-grouping CTE."""
     tbl = cfg["table"]
     pcol = cfg["partition_col"]
     scol = cfg["sub_partition_col"]
     compare_sql, new_run_sql = _run_boundary_sql(cfg)
-
-    # ------------------------------------------------------------------
-    # CTE-based approach:
-    #
-    # 1. ordered: all rows for this partition (before cutoff), with LAG()
-    #    to compare each row's value with the previous row in the same
-    #    (partition_col, sub_partition_col) group.
-    #
-    # 2. run_marked: flag each row as a "new run" boundary when the value
-    #    changes (or is the first row). Use IS DISTINCT FROM for NULL-safe
-    #    comparison.
-    #
-    # 3. run_grouped: assign a run_group_id via cumulative SUM of boundaries.
-    #
-    # 4. run_stats: for each run of length > 1, compute the keeper ID
-    #    (MIN(id)), last timestamp, and total reading count.
-    #
-    # Then UPDATE keepers and DELETE non-keepers.
-    # ------------------------------------------------------------------
-
-    # Step 1: Update keepers with aggregated valid_until and reading_count
-    update_sql = text(f"""
+    where_clause = (
+        f"WHERE {pcol} = :part_id AND captured_at >= :win_start AND captured_at < :win_end"
+        if time_window
+        else f"WHERE {pcol} = :part_id AND captured_at < :cutoff"
+    )
+    update_sql = f"""
         WITH ordered AS (
             SELECT
                 id,
@@ -211,8 +207,7 @@ async def _collapse_partition_sql(session, cfg: dict, partition_id: int, cutoff:
                 reading_count,
                 {compare_sql}
             FROM {tbl}
-            WHERE {pcol} = :part_id
-              AND captured_at < :cutoff
+            {where_clause}
         ),
         run_marked AS (
             SELECT
@@ -246,14 +241,8 @@ async def _collapse_partition_sql(session, cfg: dict, partition_id: int, cutoff:
             reading_count = rs.total_readings
         FROM run_stats rs
         WHERE t.id = rs.keeper_id
-    """)
-
-    result = await session.execute(update_sql, {"part_id": partition_id, "cutoff": cutoff})
-    keepers_updated = result.rowcount
-
-    # Step 2: Delete non-keeper rows from runs of length > 1
-    # We need to re-run the CTE to identify which rows are NOT keepers
-    delete_sql = text(f"""
+    """
+    delete_sql = f"""
         WITH ordered AS (
             SELECT
                 id,
@@ -261,8 +250,7 @@ async def _collapse_partition_sql(session, cfg: dict, partition_id: int, cutoff:
                 captured_at,
                 {compare_sql}
             FROM {tbl}
-            WHERE {pcol} = :part_id
-              AND captured_at < :cutoff
+            {where_clause}
         ),
         run_marked AS (
             SELECT
@@ -298,9 +286,42 @@ async def _collapse_partition_sql(session, cfg: dict, partition_id: int, cutoff:
         )
         DELETE FROM {tbl}
         WHERE id IN (SELECT id FROM to_delete)
-    """)
+    """
+    return update_sql, delete_sql
 
-    result = await session.execute(delete_sql, {"part_id": partition_id, "cutoff": cutoff})
+
+async def _collapse_partition_window_sql(
+    session, cfg: dict, partition_id: int, win_start: datetime, win_end: datetime
+) -> tuple[int, int]:
+    """Collapse consecutive identical rows within ``[win_start, win_end)``."""
+    update_raw, delete_raw = _build_collapse_update_and_delete_sql(cfg, time_window=True)
+    params = {"part_id": partition_id, "win_start": win_start, "win_end": win_end}
+    upd_res = await session.execute(text(update_raw), params)
+    keepers_updated = int(upd_res.rowcount or 0)
+    del_res = await session.execute(text(delete_raw), params)
+    rows_deleted = int(del_res.rowcount or 0)
+    return rows_deleted, keepers_updated
+
+
+async def _collapse_partition_sql(session, cfg: dict, partition_id: int, cutoff: datetime) -> tuple[int, int]:
+    """Collapse consecutive identical rows for one partition using pure SQL.
+
+    Uses window functions to identify runs of identical values, then:
+    1. Updates keepers (first row of each run) with aggregated valid_until + reading_count
+    2. Deletes non-keeper rows from runs of length > 1
+
+    Returns (rows_deleted, keepers_updated).
+    """
+    if cfg.get("evidence_contract"):
+        return await _collapse_winprob_partition_sql(session, cfg, partition_id, cutoff)
+
+    update_raw, delete_raw = _build_collapse_update_and_delete_sql(cfg, time_window=False)
+    params = {"part_id": partition_id, "cutoff": cutoff}
+
+    result = await session.execute(text(update_raw), params)
+    keepers_updated = result.rowcount
+
+    result = await session.execute(text(delete_raw), params)
     rows_deleted = result.rowcount
 
     await _bridge_valid_until(session, cfg, partition_id, cutoff)
@@ -564,38 +585,29 @@ async def _collapse_winprob_partition_sql(
 
 WINPROB_WATERMARK_KEY = "retention:winprob:selector_watermark"
 WINPROB_SELECTOR_FLOOR_HOURS = 168
-ODDS_WATERMARK_KEY = "retention:odds:selector_watermark"
-ODDS_SELECTOR_FLOOR_HOURS = 24 * 180
-ODDS_SELECTOR_SLICE_HOURS = 24
-FUTURES_WATERMARK_KEY = "retention:futures:selector_watermark"
-FUTURES_SELECTOR_FLOOR_HOURS = 24 * 180
-FUTURES_SELECTOR_SLICE_HOURS = 6
-_MAX_SELECTOR_SLICES = 48
+ODDS_CURSOR_KEY = "retention:odds:id_cursor"
+FUTURES_CURSOR_KEY = "retention:futures:id_cursor"
+ODDS_RETRY_KEY = "retention:odds:retry_ids"
+FUTURES_RETRY_KEY = "retention:futures:retry_ids"
+DEFAULT_TIME_BUDGET_SECONDS = 1620
+_ID_WALK_BATCH_SIZE = 100
 _SELECTOR_STMT_TIMEOUT_MS = 30_000
 _PARTITION_STMT_TIMEOUT_MS = 60_000
 _MAX_CONSECUTIVE_FAILURES = 3
+_MAX_RETRY_QUEUE = 500
+_INITIAL_CHUNK_DELTA = timedelta(days=7)
+_MIN_CHUNK_DELTA = timedelta(hours=6)
 
-_PROGRESS_CONFIG: dict[str, dict] = {
-    "winprob": {
-        "watermark_key": WINPROB_WATERMARK_KEY,
-        "floor_hours": WINPROB_SELECTOR_FLOOR_HOURS,
-        "slice_hours": None,
-        "id_field": "event_id",
-        "heartbeat_env": "HEARTBEAT_URL_COLLAPSE_SNAPSHOTS_WINPROB",
-    },
+_ID_WALK_CONFIG: dict[str, dict] = {
     "odds": {
-        "watermark_key": ODDS_WATERMARK_KEY,
-        "floor_hours": ODDS_SELECTOR_FLOOR_HOURS,
-        "slice_hours": ODDS_SELECTOR_SLICE_HOURS,
+        "cursor_key": ODDS_CURSOR_KEY,
+        "retry_key": ODDS_RETRY_KEY,
         "id_field": "event_id",
-        "heartbeat_env": "HEARTBEAT_URL_COLLAPSE_SNAPSHOTS_ODDS",
     },
     "futures": {
-        "watermark_key": FUTURES_WATERMARK_KEY,
-        "floor_hours": FUTURES_SELECTOR_FLOOR_HOURS,
-        "slice_hours": FUTURES_SELECTOR_SLICE_HOURS,
+        "cursor_key": FUTURES_CURSOR_KEY,
+        "retry_key": FUTURES_RETRY_KEY,
         "id_field": "outcome_id",
-        "heartbeat_env": "HEARTBEAT_URL_COLLAPSE_SNAPSHOTS_FUTURES",
     },
 }
 
@@ -603,11 +615,7 @@ _PROGRESS_CONFIG: dict[str, dict] = {
 def _read_table_watermark(
     table: str, key: str, id_field: str, floor: datetime
 ) -> tuple[datetime, int, str]:
-    """Where the walk resumes: ``(last_aged, part_id, source)``.
-
-    Anything unusable — no key, Redis down, a malformed value, or a watermark
-    behind the floor — resumes at the floor, and ``source`` says which.
-    """
+    """Where the winprob walk resumes: ``(last_aged, part_id, source)``."""
     try:
         from app.tasks.redis_state import get_redis_client
 
@@ -647,10 +655,7 @@ def _write_table_watermark(
         get_redis_client().set(
             key,
             json.dumps({"last_aged": last_aged.isoformat(), id_field: int(part_id)}),
-        )  # ← load-bearing: a bare `        )` above this handler is the exact
-        # replacement text of `typeahead_outcome_arm_mutations:M2-NO-LIMIT`, and
-        # `scan_mutation_residue` Pass B reds it as residue in any changed file.
-        # Same fix as `generic_market_history_fill.py` and its siblings.
+        )  # ← keep indented comment per scan_mutation_residue
     except Exception as exc:  # noqa: BLE001 — the collapse already committed
         logger.warning("%s collapse: watermark write failed (%s)", table, exc)
         return False
@@ -670,11 +675,7 @@ def _write_winprob_watermark(last_aged: datetime, event_id: int) -> bool:
 async def _select_winprob_partitions(
     session, cfg: dict, cutoff: datetime, after_ts: datetime, after_id: int, limit: int
 ) -> list[tuple[int, datetime]]:
-    """The next `limit` partitions after `(after_ts, after_id)`, oldest latest-aged first.
-
-    `MAX(captured_at)` over the rows at or after `after_ts` IS the partition's
-    latest aged reading, because any partition this returns has at least one.
-    """
+    """The next `limit` partitions after `(after_ts, after_id)`, oldest latest-aged first."""
     tbl = cfg["table"]
     pcol = cfg["partition_col"]
     result = await session.execute(
@@ -694,142 +695,14 @@ async def _select_winprob_partitions(
     return [(int(r[0]), r[1]) for r in result.fetchall()]
 
 
-async def _select_sliced_partitions(
-    session,
-    cfg: dict,
-    cutoff: datetime,
-    after_ts: datetime,
-    after_id: int,
-    limit: int,
-    *,
-    slice_hours: int,
-) -> tuple[list[tuple[int, datetime]], bool, datetime | None]:
-    """Select the next `limit` partitions via bounded ``captured_at`` slices (#14164).
-
-    Instead of scanning and grouping all rows in ``[after_ts, cutoff)`` across a
-    210 GB table before ``LIMIT``, walk forward in bounded time windows seeded
-    from an ``ORDER BY captured_at ASC LIMIT 1`` B-tree probe. Returns
-    ``(selected, exhausted, empty_cursor_advance)``.
-    """
-    tbl = cfg["table"]
-    pcol = cfg["partition_col"]
-    probe_sql = text(
-        f"""
-        SELECT captured_at
-        FROM {tbl}
-        WHERE captured_at >= :cursor_ts
-          AND captured_at < :cutoff
-        ORDER BY captured_at ASC
-        LIMIT 1
-        """
-    )
-    slice_sql = text(
-        f"""
-        SELECT {pcol}, MAX(captured_at) AS last_aged
-        FROM {tbl}
-        WHERE captured_at >= :slice_start
-          AND captured_at < :slice_end
-        GROUP BY {pcol}
-        HAVING (MAX(captured_at), {pcol})
-               > (CAST(:after_ts AS timestamptz), CAST(:after_id AS bigint))
-        ORDER BY last_aged, {pcol}
-        LIMIT :lim
-        """
-    )
-
-    by_id: dict[int, datetime] = {}
-    cursor_ts = after_ts
-    exhausted = False
-    empty_advance: datetime | None = None
-    slice_delta = timedelta(hours=slice_hours)
-
-    for _ in range(_MAX_SELECTOR_SLICES):
-        if cursor_ts >= cutoff:
-            exhausted = True
-            break
-        probe_row = (
-            await session.execute(probe_sql, {"cursor_ts": cursor_ts, "cutoff": cutoff})
-        ).first()
-        if probe_row is None or probe_row[0] is None:
-            exhausted = True
-            break
-        first_ts = probe_row[0]
-        if first_ts.tzinfo is None:
-            first_ts = first_ts.replace(tzinfo=timezone.utc)
-        slice_start = max(cursor_ts, first_ts)
-        slice_end = min(slice_start + slice_delta, cutoff)
-
-        rows = (
-            await session.execute(
-                slice_sql,
-                {
-                    "slice_start": slice_start,
-                    "slice_end": slice_end,
-                    "after_ts": after_ts,
-                    "after_id": after_id,
-                    "lim": limit,
-                },
-            )
-        ).fetchall()
-        for r in rows:
-            pid = int(r[0])
-            ts = r[1]
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            prev_ts = by_id.get(pid)
-            if prev_ts is None or ts > prev_ts:
-                by_id[pid] = ts
-
-        if not by_id and slice_end > after_ts:
-            empty_advance = slice_end
-        cursor_ts = slice_end
-        if len(by_id) >= limit:
-            break
-        if slice_end >= cutoff:
-            exhausted = True
-            break
-
-    ordered = sorted(by_id.items(), key=lambda item: (item[1], item[0]))[:limit]
-    return ordered, exhausted, (empty_advance if not ordered else None)
-
-
-async def _collapse_table_progress(
-    table: str, cfg: dict, cutoff: datetime, limit: int
-) -> dict:
-    """One bounded, resumable collapse pass for ``table``."""
-    from app.utils.heartbeat import ping_heartbeat_async
-
-    pconf = _PROGRESS_CONFIG[table]
-    wkey = pconf["watermark_key"]
-    id_field = pconf["id_field"]
-    floor = cutoff - timedelta(hours=pconf["floor_hours"])
-    if table == "winprob":
-        after_ts, after_id, source = _read_winprob_watermark(floor)
-    else:
-        after_ts, after_id, source = _read_table_watermark(table, wkey, id_field, floor)
-
-    exhausted = False
-    empty_advance: datetime | None = None
-    slice_hours = pconf["slice_hours"]
-    if slice_hours is None:
-        async with get_task_session() as session:
-            selected = await _select_winprob_partitions(
-                session, cfg, cutoff, after_ts, after_id, limit
-            )
-            exhausted = len(selected) < limit
-    else:
-        async with get_task_session(
-            statement_timeout_ms=_SELECTOR_STMT_TIMEOUT_MS
-        ) as session:
-            selected, exhausted, empty_advance = await _select_sliced_partitions(
-                session,
-                cfg,
-                cutoff,
-                after_ts,
-                after_id,
-                limit,
-                slice_hours=slice_hours,
-            )
+async def _collapse_winprob_progress(cfg: dict, cutoff: datetime, limit: int) -> dict:
+    """One bounded, resumable win-probability collapse pass. See module docstring."""
+    floor = cutoff - timedelta(hours=WINPROB_SELECTOR_FLOOR_HOURS)
+    after_ts, after_id, source = _read_winprob_watermark(floor)
+    async with get_task_session() as session:
+        selected = await _select_winprob_partitions(
+            session, cfg, cutoff, after_ts, after_id, limit
+        )
 
     total_deleted = 0
     total_updated = 0
@@ -839,23 +712,17 @@ async def _collapse_table_progress(
     stopped = False
     watermark = (after_ts, after_id)
 
-    for part_id, last_aged in selected:
+    for event_id, last_aged in selected:
         try:
-            session_kw = (
-                {}
-                if slice_hours is None
-                else {"statement_timeout_ms": _PARTITION_STMT_TIMEOUT_MS}
-            )
-            async with get_task_session(**session_kw) as session:
+            async with get_task_session() as session:
                 deleted, updated = await _collapse_partition_sql(
-                    session, cfg, part_id, cutoff
+                    session, cfg, event_id, cutoff
                 )
         except SoftTimeLimitExceeded:
             logger.warning(
-                "collapse_snapshots_alert table=%s reason=soft_time_limit "
+                "collapse_snapshots_alert table=winprob reason=soft_time_limit "
                 "processed=%d selected=%d rows_deleted=%d keepers_updated=%d "
                 "watermark_ts=%s watermark_id=%d",
-                table,
                 processed,
                 len(selected),
                 total_deleted,
@@ -865,8 +732,8 @@ async def _collapse_table_progress(
             )
             raise
         except Exception:  # noqa: BLE001 — one bad partition must not end the pass (gotcha #42)
-            logger.exception("%s collapse: partition %s failed", table, part_id)
-            failed.append(part_id)
+            logger.exception("winprob collapse: event %s failed", event_id)
+            failed.append(event_id)
             streak += 1
             if streak >= _MAX_CONSECUTIVE_FAILURES:
                 stopped = True
@@ -876,17 +743,10 @@ async def _collapse_table_progress(
         total_deleted += deleted
         total_updated += updated
         processed += 1
-        watermark = (last_aged, part_id)
-        if table == "winprob":
-            _write_winprob_watermark(last_aged, part_id)
-        else:
-            _write_table_watermark(table, wkey, id_field, last_aged, part_id)
+        watermark = (last_aged, event_id)
+        _write_winprob_watermark(last_aged, event_id)
 
-    if not selected and empty_advance is not None and empty_advance > watermark[0]:
-        watermark = (empty_advance, 0)
-        _write_table_watermark(table, wkey, id_field, empty_advance, 0)
-
-    caught_up = exhausted and len(selected) < limit and not failed and not stopped
+    caught_up = len(selected) < limit and not failed and not stopped
     if stopped or (len(selected) > 0 and processed == 0 and failed):
         terminal = "failed"
     elif failed:
@@ -904,9 +764,8 @@ async def _collapse_table_progress(
 
     if alert_reason is not None:
         logger.warning(
-            "collapse_snapshots_alert table=%s reason=%s terminal=%s "
+            "collapse_snapshots_alert table=winprob reason=%s terminal=%s "
             "rows_deleted=%d keepers_updated=%d processed=%d selected=%d failed=%d",
-            table,
             alert_reason,
             terminal,
             total_deleted,
@@ -916,17 +775,513 @@ async def _collapse_table_progress(
             len(failed),
         )
 
-    if terminal == "complete" and not stopped and not failed:
-        await ping_heartbeat_async(
-            pconf["heartbeat_env"],
-            fallback_env_var="HEARTBEAT_URL_COLLAPSE_SNAPSHOTS",
-        )
-
     logger.info(
-        f"Snapshot collapse [{table}]: {total_deleted} rows deleted, {total_updated} keepers "
+        f"Snapshot collapse [winprob]: {total_deleted} rows deleted, {total_updated} keepers "
         f"updated across {processed}/{len(selected)} partitions; resumed from {source}, "
         f"watermark now ({watermark[0].isoformat()}, {watermark[1]}), "
         f"failed={len(failed)} stopped={stopped} caught_up={caught_up} terminal={terminal}"
+    )
+    return {
+        "table": "winprob",
+        "terminal": terminal,
+        "alert_reason": alert_reason,
+        "rows_deleted": total_deleted,
+        "keepers_updated": total_updated,
+        "partitions_processed": processed,
+        "partitions_selected": len(selected),
+        "partitions_failed": len(failed),
+        "failed_event_ids": failed[:20],
+        "stopped_on_failures": stopped,
+        "caught_up": caught_up,
+        "resumed_from": source,
+        "watermark": {"last_aged": watermark[0].isoformat(), "event_id": watermark[1]},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Once-per-cycle ID walk + chunked recovery for futures & odds (#14164)
+# ---------------------------------------------------------------------------
+
+
+def _read_id_cursor(table: str, key: str) -> tuple[int, str]:
+    """Read the persisted ``after_id`` cursor (defaults cleanly to ``0``)."""
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        raw = get_redis_client().get(key)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s collapse: id cursor read failed (%s); starting at 0", table, exc)
+        return 0, "cursor:redis-error"
+    if not raw:
+        return 0, "cursor:absent"
+    try:
+        data = json.loads(raw)
+        after_id = max(0, int(data["after_id"]))
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning("%s collapse: malformed id cursor %r (%s); starting at 0", table, raw, exc)
+        return 0, "cursor:malformed"
+    return after_id, "redis"
+
+
+def _write_id_cursor(table: str, key: str, after_id: int) -> bool:
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        get_redis_client().set(
+            key,
+            json.dumps({"after_id": max(0, int(after_id))}),
+        )  # ← keep indented comment per scan_mutation_residue
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s collapse: id cursor write failed (%s)", table, exc)
+        return False
+    return True
+
+
+def _read_retry_ids(table: str, key: str) -> list[int]:
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        raw = get_redis_client().get(key)
+        if not raw:
+            return []
+        items = json.loads(raw)
+        if not isinstance(items, list):
+            return []
+        out: list[int] = []
+        seen: set[int] = set()
+        for item in items:
+            pid = int(item)
+            if pid > 0 and pid not in seen:
+                seen.add(pid)
+                out.append(pid)
+        return out[:_MAX_RETRY_QUEUE]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s collapse: retry queue read failed (%s)", table, exc)
+        return []
+
+
+def _write_retry_ids(table: str, key: str, ids: list[int]) -> bool:
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        deduped: list[int] = []
+        seen: set[int] = set()
+        for item in ids:
+            pid = int(item)
+            if pid > 0 and pid not in seen:
+                seen.add(pid)
+                deduped.append(pid)
+                if len(deduped) >= _MAX_RETRY_QUEUE:
+                    break
+        get_redis_client().set(key, json.dumps(deduped))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s collapse: retry queue write failed (%s)", table, exc)
+        return False
+    return True
+
+
+def _is_statement_timeout(exc: BaseException) -> bool:
+    cur: BaseException | None = exc
+    for _ in range(5):
+        if cur is None:
+            break
+        sqlstate = getattr(cur, "sqlstate", None) or getattr(
+            getattr(cur, "orig", None), "sqlstate", None
+        )
+        name = type(cur).__name__
+        msg = str(cur).lower()
+        if (
+            sqlstate == "57014"
+            or "querycanceled" in name.lower()
+            or "statement timeout" in msg
+        ):
+            return True
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "orig", None)
+    return False
+
+
+async def _select_id_batch(
+    session,
+    cfg: dict,
+    cutoff: datetime,
+    after_id: int,
+    batch_size: int,
+    *,
+    max_id: int | None = None,
+) -> tuple[list[int], int, bool]:
+    """Loose-index-scan the next up to ``batch_size`` distinct partition IDs after ``after_id``.
+
+    Returns ``(eligible_ids, max_seen_id, reached_end)`` where ``eligible_ids`` holds
+    only IDs having at least one row with ``captured_at < cutoff``.
+    """
+    tbl = cfg["table"]
+    pcol = cfg["partition_col"]
+    upper_sql = f" AND t.{pcol} <= :max_id" if max_id is not None else ""
+    base_upper = f" AND {pcol} <= :max_id" if max_id is not None else ""
+    sql = text(
+        f"""
+        WITH RECURSIVE next_ids(pid, depth) AS (
+            (
+                SELECT {pcol}, 1
+                FROM {tbl}
+                WHERE {pcol} > :after_id{base_upper}
+                ORDER BY {pcol} ASC
+                LIMIT 1
+            )
+            UNION ALL
+            SELECT (
+                SELECT t.{pcol}
+                FROM {tbl} t
+                WHERE t.{pcol} > n.pid{upper_sql}
+                ORDER BY t.{pcol} ASC
+                LIMIT 1
+            ), n.depth + 1
+            FROM next_ids n
+            WHERE n.pid IS NOT NULL
+              AND n.depth <= :batch_size
+        )
+        SELECT
+            pid,
+            EXISTS (
+                SELECT 1
+                FROM {tbl} t
+                WHERE t.{pcol} = next_ids.pid
+                  AND t.captured_at < :cutoff
+            ) AS has_aged
+        FROM next_ids
+        WHERE pid IS NOT NULL
+        ORDER BY pid ASC
+        """
+    )
+    params: dict = {
+        "after_id": int(after_id),
+        "cutoff": cutoff,
+        "batch_size": int(batch_size),
+    }
+    if max_id is not None:
+        params["max_id"] = int(max_id)
+
+    rows = (await session.execute(sql, params)).fetchall()
+    reached_end = len(rows) <= batch_size
+    page_rows = rows[:batch_size]
+    if not page_rows:
+        return [], int(after_id), True
+    max_seen_id = max(int(r[0]) for r in page_rows)
+    eligible = [int(r[0]) for r in page_rows if bool(r[1])]
+    return eligible, max_seen_id, reached_end
+
+
+async def _collapse_partition_chunked(
+    cfg: dict, partition_id: int, cutoff: datetime, deadline: float
+) -> tuple[int, int, bool]:
+    """Collapse a large partition in time chunks so >60s partitions still finish."""
+    tbl = cfg["table"]
+    pcol = cfg["partition_col"]
+    bounds_sql = text(
+        f"""
+        SELECT MIN(captured_at), MAX(captured_at)
+        FROM {tbl}
+        WHERE {pcol} = :part_id
+          AND captured_at < :cutoff
+        """
+    )
+    async with get_task_session(
+        statement_timeout_ms=_PARTITION_STMT_TIMEOUT_MS
+    ) as session:
+        bounds = (
+            await session.execute(bounds_sql, {"part_id": partition_id, "cutoff": cutoff})
+        ).first()
+    if bounds is None or bounds[0] is None or bounds[1] is None:
+        return 0, 0, True
+
+    min_ts, max_ts = bounds[0], bounds[1]
+    if min_ts.tzinfo is None:
+        min_ts = min_ts.replace(tzinfo=timezone.utc)
+    if max_ts.tzinfo is None:
+        max_ts = max_ts.replace(tzinfo=timezone.utc)
+    end_limit = min(cutoff, max_ts + timedelta(microseconds=1))
+    if min_ts >= end_limit:
+        return 0, 0, True
+
+    windows: list[tuple[datetime, datetime]] = []
+    cur = min_ts
+    while cur < end_limit:
+        nxt = min(cur + _INITIAL_CHUNK_DELTA, end_limit)
+        windows.append((cur, nxt))
+        cur = nxt
+    stack = list(reversed(windows))
+
+    total_deleted = 0
+    total_updated = 0
+    while stack:
+        if time.monotonic() >= deadline:
+            return total_deleted, total_updated, False
+        w_start, w_end = stack.pop()
+        try:
+            async with get_task_session(
+                statement_timeout_ms=_PARTITION_STMT_TIMEOUT_MS
+            ) as session:
+                d_win, u_win = await _collapse_partition_window_sql(
+                    session, cfg, partition_id, w_start, w_end
+                )
+        except Exception as exc:  # noqa: BLE001
+            if _is_statement_timeout(exc) and (w_end - w_start) > _MIN_CHUNK_DELTA:
+                mid = w_start + (w_end - w_start) / 2
+                stack.append((mid, w_end))
+                stack.append((w_start, mid))
+                continue
+            raise
+        total_deleted += d_win
+        total_updated += u_win
+
+    if time.monotonic() >= deadline:
+        return total_deleted, total_updated, False
+
+    # Final pass merges runs crossing chunk boundaries and bridges valid_until cleanly.
+    async with get_task_session(
+        statement_timeout_ms=_PARTITION_STMT_TIMEOUT_MS
+    ) as session:
+        d_fin, u_fin = await _collapse_partition_sql(session, cfg, partition_id, cutoff)
+    return total_deleted + d_fin, total_updated + u_fin, True
+
+
+async def _collapse_id_walk_progress(
+    table: str,
+    cfg: dict,
+    cutoff: datetime,
+    *,
+    limit: int | None,
+    time_budget_seconds: float,
+) -> dict:
+    """Walk all partition IDs strictly once per cycle inside ``time_budget_seconds``."""
+    pconf = _ID_WALK_CONFIG[table]
+    ckey = pconf["cursor_key"]
+    rkey = pconf["retry_key"]
+    id_field = pconf["id_field"]
+
+    started_at = time.monotonic()
+    deadline = started_at + max(0.0, time_budget_seconds)
+    after_id, source = _read_id_cursor(table, ckey)
+    initial_after_id = after_id
+    retry_queue = _read_retry_ids(table, rkey)
+
+    total_deleted = 0
+    total_updated = 0
+    processed = 0
+    selected_count = 0
+    chunked_count = 0
+    failed: list[int] = []
+    streak = 0
+    stopped_on_failures = False
+    stopped_on_budget = False
+    cycle_completed = False
+    wrapped = False
+    done_this_run: set[int] = set()
+
+    async def _run_one(part_id: int) -> tuple[bool, bool]:
+        """Return ``(succeeded, hit_budget)``."""
+        nonlocal total_deleted, total_updated, processed, chunked_count, streak, stopped_on_failures
+        try:
+            async with get_task_session(
+                statement_timeout_ms=_PARTITION_STMT_TIMEOUT_MS
+            ) as session:
+                deleted, updated = await _collapse_partition_sql(
+                    session, cfg, part_id, cutoff
+                )
+        except SoftTimeLimitExceeded:
+            logger.warning(
+                "collapse_snapshots_alert table=%s reason=soft_time_limit "
+                "processed=%d rows_deleted=%d keepers_updated=%d cursor_after_id=%d",
+                table,
+                processed,
+                total_deleted,
+                total_updated,
+                after_id,
+            )
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if _is_statement_timeout(exc):
+                logger.warning(
+                    "%s collapse: partition %s exceeded %d ms timeout; retrying in chunks",
+                    table,
+                    part_id,
+                    _PARTITION_STMT_TIMEOUT_MS,
+                )
+                try:
+                    c_del, c_upd, c_done = await _collapse_partition_chunked(
+                        cfg, part_id, cutoff, deadline
+                    )
+                except SoftTimeLimitExceeded:
+                    raise
+                except Exception:  # noqa: BLE001
+                    logger.exception("%s collapse: chunked partition %s failed", table, part_id)
+                    failed.append(part_id)
+                    if part_id not in retry_queue:
+                        retry_queue.append(part_id)
+                        _write_retry_ids(table, rkey, retry_queue)
+                    streak += 1
+                    if streak >= _MAX_CONSECUTIVE_FAILURES:
+                        stopped_on_failures = True
+                    return False, False
+                total_deleted += c_del
+                total_updated += c_upd
+                chunked_count += 1
+                if not c_done:
+                    return False, True
+                streak = 0
+                processed += 1
+                return True, False
+            logger.exception("%s collapse: partition %s failed", table, part_id)
+            failed.append(part_id)
+            if part_id not in retry_queue:
+                retry_queue.append(part_id)
+                _write_retry_ids(table, rkey, retry_queue)
+            streak += 1
+            if streak >= _MAX_CONSECUTIVE_FAILURES:
+                stopped_on_failures = True
+            return False, False
+
+        streak = 0
+        total_deleted += deleted
+        total_updated += updated
+        processed += 1
+        return True, False
+
+    # 1. Drain any previously deferred large/errored partition IDs first.
+    pending_retries = list(retry_queue)
+    for pid in pending_retries:
+        if stopped_on_failures or (limit is not None and processed >= limit):
+            break
+        if time.monotonic() >= deadline:
+            stopped_on_budget = True
+            break
+        selected_count += 1
+        ok, hit_budget = await _run_one(pid)
+        if hit_budget:
+            stopped_on_budget = True
+            break
+        if ok:
+            done_this_run.add(pid)
+            retry_queue = [x for x in retry_queue if x != pid]
+            _write_retry_ids(table, rkey, retry_queue)
+
+    # 2. Walk strictly forward by ID, wrapping once when reaching the end.
+    while not stopped_on_failures and not stopped_on_budget:
+        if limit is not None and processed >= limit:
+            break
+        if time.monotonic() >= deadline:
+            stopped_on_budget = True
+            break
+        remaining_limit = None if limit is None else max(1, limit - processed)
+        batch_size = (
+            min(_ID_WALK_BATCH_SIZE, remaining_limit)
+            if remaining_limit is not None
+            else _ID_WALK_BATCH_SIZE
+        )
+        max_id = initial_after_id if wrapped else None
+        async with get_task_session(
+            statement_timeout_ms=_SELECTOR_STMT_TIMEOUT_MS
+        ) as session:
+            eligible_ids, max_seen_id, reached_end = await _select_id_batch(
+                session, cfg, cutoff, after_id, batch_size, max_id=max_id
+            )
+
+        if not eligible_ids:
+            if reached_end:
+                if wrapped or initial_after_id == 0 or selected_count > 0:
+                    after_id = 0
+                    _write_id_cursor(table, ckey, 0)
+                    cycle_completed = True
+                    break
+                wrapped = True
+                after_id = 0
+                _write_id_cursor(table, ckey, 0)
+                continue
+            after_id = max_seen_id
+            _write_id_cursor(table, ckey, after_id)
+            continue
+
+        batch_stopped = False
+        for pid in eligible_ids:
+            if limit is not None and processed >= limit:
+                batch_stopped = True
+                break
+            if time.monotonic() >= deadline:
+                stopped_on_budget = True
+                batch_stopped = True
+                break
+            if pid in done_this_run:
+                after_id = pid
+                _write_id_cursor(table, ckey, after_id)
+                continue
+            selected_count += 1
+            ok, hit_budget = await _run_one(pid)
+            if hit_budget:
+                stopped_on_budget = True
+                batch_stopped = True
+                break
+            if stopped_on_failures:
+                batch_stopped = True
+                break
+            if ok:
+                done_this_run.add(pid)
+                after_id = pid
+                _write_id_cursor(table, ckey, after_id)
+                if pid in retry_queue:
+                    retry_queue = [x for x in retry_queue if x != pid]
+                    _write_retry_ids(table, rkey, retry_queue)
+
+        if batch_stopped:
+            break
+
+        if max_seen_id > after_id:
+            after_id = max_seen_id
+            _write_id_cursor(table, ckey, after_id)
+        if reached_end:
+            after_id = 0
+            _write_id_cursor(table, ckey, 0)
+            cycle_completed = True
+            break
+
+    if stopped_on_failures or (selected_count > 0 and processed == 0 and failed):
+        terminal = "failed"
+    elif failed:
+        terminal = "partial"
+    else:
+        terminal = "complete"
+
+    alert_reason: str | None = None
+    if stopped_on_failures:
+        alert_reason = "stopped_on_failures"
+    elif failed:
+        alert_reason = "partial_failures"
+    elif processed > 0 and total_deleted == 0:
+        alert_reason = "zero_rows_collapsed"
+
+    if alert_reason is not None:
+        logger.warning(
+            "collapse_snapshots_alert table=%s reason=%s terminal=%s "
+            "rows_deleted=%d keepers_updated=%d processed=%d selected=%d failed=%d "
+            "cursor_after_id=%d stopped_on_budget=%s",
+            table,
+            alert_reason,
+            terminal,
+            total_deleted,
+            total_updated,
+            processed,
+            selected_count,
+            len(failed),
+            after_id,
+            stopped_on_budget,
+        )
+
+    elapsed_s = round(time.monotonic() - started_at, 3)
+    logger.info(
+        f"Snapshot collapse [{table}]: {total_deleted} rows deleted, {total_updated} keepers "
+        f"updated across {processed} partitions (chunked={chunked_count}) in {elapsed_s:.2f}s; "
+        f"resumed from {source} (initial={initial_after_id}), cursor_after_id={after_id}, "
+        f"cycle_completed={cycle_completed} stopped_on_budget={stopped_on_budget} "
+        f"retry_queue={len(retry_queue)} failed={len(failed)} terminal={terminal}"
     )
     summary: dict = {
         "table": table,
@@ -935,22 +1290,22 @@ async def _collapse_table_progress(
         "rows_deleted": total_deleted,
         "keepers_updated": total_updated,
         "partitions_processed": processed,
-        "partitions_selected": len(selected),
+        "partitions_selected": selected_count,
+        "partitions_chunked": chunked_count,
         "partitions_failed": len(failed),
         "failed_partition_ids": failed[:20],
-        "stopped_on_failures": stopped,
-        "caught_up": caught_up,
+        "retry_queue_depth": len(retry_queue),
+        "stopped_on_failures": stopped_on_failures,
+        "stopped_on_budget": stopped_on_budget,
+        "cycle_completed": cycle_completed,
+        "caught_up": cycle_completed and not failed and not stopped_on_failures,
+        "elapsed_seconds": elapsed_s,
         "resumed_from": source,
-        "watermark": {"last_aged": watermark[0].isoformat(), id_field: watermark[1]},
+        "cursor_after_id": after_id,
     }
     if id_field == "event_id":
         summary["failed_event_ids"] = failed[:20]
     return summary
-
-
-async def _collapse_winprob_progress(cfg: dict, cutoff: datetime, limit: int) -> dict:
-    """One bounded, resumable win-probability collapse pass. See the section notes."""
-    return await _collapse_table_progress("winprob", cfg, cutoff, limit)
 
 
 # ---------------------------------------------------------------------------
