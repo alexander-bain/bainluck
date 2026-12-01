@@ -10,6 +10,7 @@ Periodically scans futures_markets from Kalshi and Polymarket to:
 Runs after Kalshi (:45) and Polymarket (:15) polling to pick up fresh data.
 """
 
+import json
 import logging
 import os
 import re
@@ -361,6 +362,12 @@ _PASS1_YIELD_AT_SECONDS_REMAINING = (
 # selection, so no ordering can starve the tail.
 _SETTLED_SWEEP_MAX = 5000
 _SETTLED_SWEEP_MIN_SECONDS_REMAINING = 600
+# #14141 (Cut #4): run the full unlinked-resolved sweep every 6h and bound
+# intervening 15-minute runs to `ix_futures_markets_settled_at` with a 2h overlap.
+_SETTLED_SWEEP_STATE_KEY = "bainluck:settled_sweep:state"
+_SETTLED_SWEEP_FULL_INTERVAL_S = 6 * 3600
+_SETTLED_SWEEP_OVERLAP_S = 2 * 3600
+_SETTLED_SWEEP_STATE_TTL_S = 8 * 3600
 
 
 def _new_receipt(market, phase: str, now: datetime) -> MatchReceipt:
@@ -4012,7 +4019,78 @@ async def _abandon_attempt(
             pass
 
 
-async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -> int:
+def _parse_sweep_timestamp(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _normalize_sweep_now(now: datetime) -> datetime:
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now
+
+
+def _read_settled_sweep_state(
+    now: datetime, redis_client: Any = None,
+) -> Optional[dict[str, datetime]]:
+    """Return validated full-sweep & watermark timestamps, else None (run full)."""
+    try:
+        if redis_client is None:
+            from app.tasks.redis_state import get_redis_client
+
+            redis_client = get_redis_client()
+        raw = redis_client.get(_SETTLED_SWEEP_STATE_KEY)
+        if not raw:
+            return None
+        payload = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+        last_full = _parse_sweep_timestamp(payload.get("last_full_sweep_at"))
+        watermark = _parse_sweep_timestamp(payload.get("watermark"))
+        if last_full is None or watermark is None:
+            return None
+        now_utc = _normalize_sweep_now(now)
+        full_age_s = (now_utc - last_full).total_seconds()
+        mark_age_s = (now_utc - watermark).total_seconds()
+        if not (-60.0 <= full_age_s <= _SETTLED_SWEEP_FULL_INTERVAL_S):
+            return None
+        if not (-60.0 <= mark_age_s <= _SETTLED_SWEEP_FULL_INTERVAL_S):
+            return None
+        return {"last_full_sweep_at": last_full, "watermark": watermark}
+    except Exception as exc:
+        logger.debug("Settled sweep state read skipped (%s); running full sweep", exc)
+        return None
+
+
+def _write_settled_sweep_state(
+    state: Optional[dict[str, datetime]], redis_client: Any = None,
+) -> None:
+    """Persist or clear settled sweep state in Redis; never raise into caller."""
+    try:
+        if redis_client is None:
+            from app.tasks.redis_state import get_redis_client
+
+            redis_client = get_redis_client()
+        if state is None:
+            redis_client.delete(_SETTLED_SWEEP_STATE_KEY)
+            return
+        payload = json.dumps({
+            "last_full_sweep_at": state["last_full_sweep_at"].isoformat(),
+            "watermark": state["watermark"].isoformat(),
+        })
+        redis_client.setex(_SETTLED_SWEEP_STATE_KEY, _SETTLED_SWEEP_STATE_TTL_S, payload)
+    except Exception as exc:
+        logger.debug("Settled sweep state write skipped (%s)", exc)
+
+
+async def _settled_sweep(
+    session, stats: dict, now: datetime, _time_remaining, *, redis_client: Any = None,
+) -> int:
     """Receipt the markets that left the matcher's population by SETTLING (#2798).
 
     THE ONE PASS THAT ATTEMPTS NOTHING. Every other pass writes a receipt as the
@@ -4038,6 +4116,12 @@ async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -
     For the rest, ``GET /api/admin/match-receipts`` already reads settledness off
     ``futures_markets`` and publishes ``still_linkable`` / ``settled`` per reason.
 
+    TWO-TIER WATERMARK (#14141 Cut #4): between 6-hour full safety sweeps,
+    bounds the selection with ``FuturesMarket.settled_at >= watermark - 2h`` so
+    PostgreSQL walks ``ix_futures_markets_settled_at`` instead of scanning the
+    entire 460k-row unlinked resolved tail every 15 minutes. Full sweeps still
+    catch legacy ``settled_at IS NULL`` rows and any backlog hitting ``_SETTLED_SWEEP_MAX``.
+
     Returns rows stamped. Bounded by ``_SETTLED_SWEEP_MAX`` and by a time floor,
     because the record must never cost the thing it records.
     """
@@ -4053,28 +4137,50 @@ async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -
         stats["funnel"]["settled_sweep_skipped_budget"] = True
         return 0
 
+    now_utc = _normalize_sweep_now(now)
+    state = _read_settled_sweep_state(now_utc, redis_client=redis_client)
+    clauses = [
+        FuturesMarket.event_id.is_(None),
+        FuturesMarket.status == "resolved",
+        # Spelled out rather than IS DISTINCT FROM: the reason is NULL on
+        # every `linked` and `unlinked` receipt, and those markets settle
+        # too — a bare `<>` would silently skip all of them.
+        or_(
+            MarketMatchReceipt.reject_reason.is_(None),
+            MarketMatchReceipt.reject_reason != _receipts.REJECT_SETTLED,
+        ),
+    ]
+    if state is not None:
+        stats["funnel"]["settled_sweep_mode"] = "incremental"
+        settled_since = state["watermark"] - timedelta(seconds=_SETTLED_SWEEP_OVERLAP_S)
+        clauses.append(FuturesMarket.settled_at >= settled_since)
+    else:
+        stats["funnel"]["settled_sweep_mode"] = "full"
+
     rows = (await session.execute(
         select(
             FuturesMarket.id, FuturesMarket.source,
             FuturesMarket.external_id, FuturesMarket.name,
         )
         .join(MarketMatchReceipt, MarketMatchReceipt.market_id == FuturesMarket.id)
-        .where(
-            FuturesMarket.event_id.is_(None),
-            FuturesMarket.status == "resolved",
-            # Spelled out rather than IS DISTINCT FROM: the reason is NULL on
-            # every `linked` and `unlinked` receipt, and those markets settle
-            # too — a bare `<>` would silently skip all of them.
-            or_(
-                MarketMatchReceipt.reject_reason.is_(None),
-                MarketMatchReceipt.reject_reason != _receipts.REJECT_SETTLED,
-            ),
-        )
+        .where(*clauses)
         .order_by(MarketMatchReceipt.last_attempted_at.desc())
         .limit(_SETTLED_SWEEP_MAX)
     )).all()
 
+    next_state = (
+        None
+        if len(rows) >= _SETTLED_SWEEP_MAX
+        else {
+            "last_full_sweep_at": (
+                state["last_full_sweep_at"] if state is not None else now_utc
+            ),
+            "watermark": now_utc,
+        }
+    )
+
     if not rows:
+        _write_settled_sweep_state(next_state, redis_client=redis_client)
         return 0
 
     receipts = [
@@ -4087,8 +4193,10 @@ async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -
         session, receipts, stats, _receipts.PHASE_SETTLED_SWEEP,
     )
     stats["funnel"]["settled_receipted"] += len(receipts)
+    _write_settled_sweep_state(next_state, redis_client=redis_client)
     logger.info(
-        "Settled sweep: %d market(s) recorded as settled and out of the scan",
+        "Settled sweep (%s): %d market(s) recorded as settled and out of the scan",
+        stats["funnel"]["settled_sweep_mode"],
         len(receipts),
     )
     return len(receipts)
