@@ -755,7 +755,7 @@ enum MarketMapRail {
         switch result {
         case .over: return "✓"
         case .under: return "✗"
-        case .push: return "PUSH"
+        case .push: return "TIE"
         }
     }
 
@@ -763,7 +763,7 @@ enum MarketMapRail {
         switch result {
         case .over: return "happened"
         case .under: return "did not happen"
-        case .push: return "push"
+        case .push: return "exactly on the line"
         }
     }
 
