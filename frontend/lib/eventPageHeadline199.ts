@@ -630,7 +630,9 @@ function formatPregameStart199(
 ): string | null {
   if (
     pregameStateLabel &&
-    (pregameStateLabel === "Started" || pregameStateLabel.startsWith("Resumes"))
+    (pregameStateLabel === "Started" ||
+      pregameStateLabel === "Starting soon" ||
+      pregameStateLabel.startsWith("Resumes"))
   ) {
     return pregameStateLabel;
   }

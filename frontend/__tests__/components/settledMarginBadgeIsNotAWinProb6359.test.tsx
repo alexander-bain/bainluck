@@ -153,7 +153,7 @@ describe("#6359 — a settled margin card prints no bare win probability", () =>
 
     // The four graded rungs are the reason the badge read as a contradiction,
     // so they must survive the fix that removes it.
-    expect(text).toContain("not cleared");
+    expect(text).toContain("✗ Did not happen");
   });
 
   it("ARM 2: `closed` is settled too — the second graded status", () => {

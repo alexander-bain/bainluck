@@ -103,6 +103,7 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
         "Olympiacos B.C.": "Olympiacos",
         "BC Olympiakos Piraeus": "Olympiacos",
         "Fenerbahce SK": "Fenerbahce",
+        "Fenerbahce Istanbul": "Fenerbahce",
         "FC Bayern München": "Bayern Munich",
         "Pallacanestro Olimpia Milano": "Olimpia Milano",
         "Saski Baskonia": "Baskonia",
@@ -111,6 +112,8 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
         "Maccabi Tel-Aviv": "Maccabi Tel Aviv",
         "Hapoel Tel-Aviv": "Hapoel Tel Aviv",
         "ASVEL Lyon-Villeurbanne": "ASVEL Lyon Villeurbanne",
+        "Virtus Segafredo Bologna": "Virtus Bologna",
+        "KK Crvena zvezda Belgrade": "KK Crvena zvezda",
     },
     "soccer_uefa_champs_league": {
         "Internazionale": "Inter Milan",

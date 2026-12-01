@@ -149,16 +149,16 @@ describe("#3769 the page derives the grade, it is not handed one", () => {
     // result, so there is no percentage over it at all.
     expect(text).not.toMatch(/Over 36\.5\s+0%/);
 
-    // ...and what it says instead: 29 games cleared neither line.
+    // ...and what it says instead: 29 games reached neither line.
     expect(text).toContain("Over 36.5");
-    expect(text).toContain("not cleared");
+    expect(text).toContain("✗ Did not happen");
   });
 
   it("still quotes the same rungs while the match is live", () => {
     // Same collapsed numbers, unsettled card: the page has no final to grade
     // against, so it must keep asking rather than start asserting.
     const text = renderSection(alcarazMarkets({ status: "live" }), "live");
-    expect(text).not.toContain("not cleared");
+    expect(text).not.toContain("✗ Did not happen");
     expect(text).not.toContain("Each line vs the final");
   });
 });
@@ -212,11 +212,11 @@ describe("#3769 a settled ladder grades rather than quotes", () => {
   it("says how each line finished", () => {
     const text = renderMap({ ladder: settledLadder(), status: "done" });
     expect(text).toContain("Each line vs the final");
-    expect(text).toContain("not cleared");
+    expect(text).toContain("✗ Did not happen");
     expect(text).not.toContain("0%");
   });
 
-  it("says 'cleared' for a line the final actually beat", () => {
+  it("says 'Happened' for a line the final actually beat", () => {
     const text = renderMap({
       status: "done",
       ladder: [
@@ -224,8 +224,8 @@ describe("#3769 a settled ladder grades rather than quotes", () => {
         { label: "Over 36.5", probability: 0, side: "right", outcome: "missed" },
       ],
     });
-    expect(text).toContain("cleared");
-    expect(text).toContain("not cleared");
+    expect(text).toContain("✓ Happened");
+    expect(text).toContain("✗ Did not happen");
   });
 
   it("grades in the popover home too, not just the inline one (#3210 gave it two)", () => {

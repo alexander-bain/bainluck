@@ -194,29 +194,29 @@ describe("#6218 the note and the card cannot disagree (#3240)", () => {
 });
 
 describe("#6218 the decisive test — the real section over the real payload", () => {
-  it("prints 'not cleared' for the lines the game did not reach", () => {
+  it("prints Did not happen for the lines the game did not reach", () => {
     const text = renderSection(GIANTS_TOTALS, "completed");
-    expect(text).toContain("not cleared");
+    expect(text).toContain("✗ Did not happen");
     expect(text).toContain("Over 69.5");
   });
 
-  it("still prints 'cleared' for the lines it did reach", () => {
+  it("still prints Happened for the lines it did reach", () => {
     const text = renderSection(GIANTS_TOTALS, "completed");
     expect(text).toContain("Over 27.5");
-    expect(text).toContain("cleared");
+    expect(text).toContain("✓ Happened");
   });
 
   /**
    * THE TRAP, asserted at the surface. The 52.5 row carries `is_winner: true`
    * (the UNDER's verdict). A 48-point game did not go over 52.5, so the card
-   * must say NOT cleared. If anything ever grades this ladder by `is_winner`
+   * must say Did not happen. If anything ever grades this ladder by `is_winner`
    * instead of threshold-vs-final, this reddens.
    */
   it("grades 52.5 against the final, not against the Under's is_winner", () => {
     const text = renderSection(GIANTS_TOTALS, "completed");
     const at = text.indexOf("Over 52.5");
     expect(at).toBeGreaterThan(-1);
-    expect(text.slice(at, at + 40)).toContain("not cleared");
+    expect(text.slice(at, at + 40)).toContain("✗ Did not happen");
   });
 
   it("a live card over the same rows draws no losing rung at all", () => {

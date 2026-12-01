@@ -115,7 +115,7 @@ describe("#9315 settled León–Juárez: one leftover rung is not a pre-game lin
     // Still here, still settled, still carrying León's rung (#9286) — as a
     // graded line under the final, which is what a 16% leftover is.
     expect(card).toMatch(/Final Tied/);
-    expect(card).toMatch(/LEO by 1\.5\+ not cleared/);
+    expect(card).toMatch(/LEO by 1\.5\+ ✗ Did not happen/);
     expect(card).not.toMatch(/Pre-game/i);
     expect(tileCount(html, "proj")).toBe(0);
     expect(tileCount(html, "final")).toBe(4);

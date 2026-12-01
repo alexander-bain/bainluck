@@ -103,7 +103,8 @@ function renderCard(): string {
 /** Each ladder row's label + verdict, and whether it is collapsed. */
 function ladderRows(html: string): Array<{ text: string; collapsed: boolean }> {
   const rows: Array<{ text: string; collapsed: boolean }> = [];
-  const re = /<div([^>]*grid-template-columns:94px 1fr 38px[^>]*)>([\s\S]*?cleared)<\/div><\/div>/g;
+  const re =
+    /<div([^>]*grid-template-columns:94px 1fr 38px[^>]*)>((?:(?!grid-template-columns:94px 1fr 38px)[\s\S])*?(?:Happened|Did not happen))<\/span><\/span><\/div><\/div>/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(html))) {
     rows.push({
@@ -120,17 +121,17 @@ describe("#8946 a graded ladder shows the lines around the final", () => {
 
   it("still renders every rung the payload served (#6218 is not undone)", () => {
     expect(rows).toHaveLength(TEXAS_TENNESSEE_TOTALS.length);
-    expect(rows.filter((r) => r.text.endsWith("not cleared"))).toHaveLength(
+    expect(rows.filter((r) => r.text.endsWith("✗ Did not happen"))).toHaveLength(
       TEXAS_TENNESSEE_TOTALS.length - 2
     );
   });
 
   it("shows only the two lines either side of 37 points", () => {
     expect(rows.filter((r) => !r.collapsed).map((r) => r.text)).toEqual([
-      "Over 35.5 cleared",
-      "Over 36.5 cleared",
-      "Over 37.5 not cleared",
-      "Over 39.5 not cleared",
+      "Over 35.5 ✓ Happened",
+      "Over 36.5 ✓ Happened",
+      "Over 37.5 ✗ Did not happen",
+      "Over 39.5 ✗ Did not happen",
     ]);
   });
 

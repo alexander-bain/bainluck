@@ -2,7 +2,11 @@
 
 import { useState } from "react";
 import type { MarketMapProps } from "../MarketMap";
-import { ladderGraded, gradedLadderVisibleRows } from "../MarketMap";
+import {
+  ladderGraded,
+  gradedLadderVisibleRows,
+  MarketMapVerdictChip,
+} from "../MarketMap";
 import { posOnRail } from "@/lib/marketMapUtils";
 
 export default function CompactMarketMap({
@@ -123,9 +127,9 @@ export default function CompactMarketMap({
               >
                 <span className="text-text-primary">{row.label}</span>
                 {graded ? (
-                  <span className="col-span-2 text-right font-medium">
-                    {row.outcome === "cleared" ? "cleared" : "not cleared"}
-                  </span>
+                  <div className="col-span-2 text-right">
+                    <MarketMapVerdictChip outcome={row.outcome} />
+                  </div>
                 ) : (
                   <>
                     <div

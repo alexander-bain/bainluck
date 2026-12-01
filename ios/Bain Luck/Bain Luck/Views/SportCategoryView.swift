@@ -122,7 +122,10 @@ struct SportCategoryView: View {
         case "tennis": return "tennis.racket"
         case "mma": return "figure.boxing"
         case "politics": return "building.columns.fill"
-        case "entertainment": return "star.fill"
+        case "entertainment": return "film.fill"
+        case "tech": return "cpu.fill"
+        case "economics": return "chart.bar.fill"
+        case "weather": return "cloud.sun.fill"
         case "crypto": return "bitcoinsign.circle.fill"
         default: return "sportscourt"
         }

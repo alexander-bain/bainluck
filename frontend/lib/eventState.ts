@@ -70,6 +70,35 @@ export function servedBeforeFinish(
 export const UPCOMING_GRACE_MS = 2 * 60 * 60 * 1000;
 
 /**
+ * #14116 / Ruling 504: A — grace window past listed start where a still-scheduled
+ * game on Sports & Discover reads "Starting soon" on the card and on its own page.
+ *
+ * Mirrors `SCHEDULED_TIPOFF_GRACE` in `backend/app/utils/sports_first_page_rails.py`
+ * and is pinned against drift by `__tests__/lib/tipoffGraceStartingSoon14116.test.tsx`.
+ */
+export const SCHEDULED_TIPOFF_GRACE_MS = 25 * 60 * 1000;
+
+const TIPOFF_GRACE_STATUSES = new Set(["scheduled", "upcoming", "pregame"]);
+
+/**
+ * True when a row is still pre-live (`scheduled` / `upcoming` / `pregame`) and
+ * within `SCHEDULED_TIPOFF_GRACE_MS` (25m) after its listed `commence_time`.
+ */
+export function isWithinScheduledTipoffGrace(
+  status: string | null | undefined,
+  commenceTime: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  const normStatus = (status || "").trim().toLowerCase();
+  if (!TIPOFF_GRACE_STATUSES.has(normStatus)) return false;
+  if (!commenceTime) return false;
+  const commenceMs = Date.parse(commenceTime);
+  if (!Number.isFinite(commenceMs) || !Number.isFinite(nowMs)) return false;
+  const elapsedMs = nowMs - commenceMs;
+  return elapsedMs >= 0 && elapsedMs <= SCHEDULED_TIPOFF_GRACE_MS;
+}
+
+/**
  * A row that still calls itself `scheduled` well after its own kickoff.
  *
  * ── #3211, AND WHY IT IS NOT A NEW STATE ──
@@ -450,8 +479,11 @@ export function startBadgeLabel(
   countdown: string | null | undefined,
   heldByServer: boolean = false,
   playedBeforeClock: boolean = false,
+  withinTipoffGrace: boolean = false,
 ): string {
-  if (hasStarted && !heldByServer) return "Started";
+  if (hasStarted && !heldByServer) {
+    return withinTipoffGrace ? "Starting soon" : "Started";
+  }
   // #9780 — games already on the board: the clock is when play RESUMES.
   if (playedBeforeClock) return countdown ? `Resumes in ${countdown}` : "Paused";
   return countdown ? `Starts in ${countdown}` : "Pregame";
