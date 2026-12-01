@@ -211,7 +211,7 @@ async def test_browse_route_ladder_with_reached_steps_leads_with_in_doubt(monkey
     # alongside a multi-winner open market and a resolved market.
     ladder_market = _FakeMarket(
         22979752,
-        "Will Anthropic's valuation hit __ by December 31?",
+        "Will Anthropic's valuation hit __ by end of 2027?",
         [
             _FakeOutcome(1, "↑$1.5T", 1.0, is_winner=True, resolution_source="api_settlement"),
             _FakeOutcome(2, "↑$1.25T", 1.0, is_winner=True, resolution_source="api_settlement"),
@@ -223,7 +223,7 @@ async def test_browse_route_ladder_with_reached_steps_leads_with_in_doubt(monkey
     )
     cpi_ladder = _FakeMarket(
         52756027,
-        "Core inflation in November 2026 (Core CPI YoY)",
+        "Core inflation in June 2027 (Core CPI YoY)",
         [
             _FakeOutcome(10, "Above 2.2%", 0.995, is_winner=False, resolution_source="ungradeable_result"),
             _FakeOutcome(11, "Above 2.6%", 0.985, is_winner=False, resolution_source="ungradeable_result"),
@@ -234,7 +234,7 @@ async def test_browse_route_ladder_with_reached_steps_leads_with_in_doubt(monkey
     )
     me_market = _FakeMarket(
         109534,
-        "Number of rate cuts in 2026?",
+        "Number of rate cuts in 2027?",
         [
             _FakeOutcome(20, "Exactly 0 cuts", 0.9905, is_winner=False, resolution_source="ungradeable_result"),
             _FakeOutcome(21, "Exactly 1 cut", 0.012, is_winner=False, resolution_source="ungradeable_result"),
