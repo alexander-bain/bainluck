@@ -125,11 +125,24 @@ enum SearchEventCardAdapter183A {
             logoLarge: team.logoLarge ?? team.logoSmall,
             record: team.record,
             standings: nil,
-            abbreviation: team.abbreviation
+            abbreviation: team.abbreviation,
+            teamId: team.id,
+            slug: team.slug
         )
 
-        let homeTeamData = isHome ? (event.homeTeamData ?? pageTeamData) : event.homeTeamData
-        let awayTeamData = isHome ? event.awayTeamData : (event.awayTeamData ?? pageTeamData)
+        func resolvedOwnSideData(_ existing: TeamData?) -> TeamData {
+            guard var existing else { return pageTeamData }
+            if (existing.teamId ?? 0) <= 0 {
+                existing.teamId = team.id
+            }
+            if existing.slug?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                existing.slug = team.slug
+            }
+            return existing
+        }
+
+        let homeTeamData = isHome ? resolvedOwnSideData(event.homeTeamData) : event.homeTeamData
+        let awayTeamData = isHome ? event.awayTeamData : resolvedOwnSideData(event.awayTeamData)
 
         let livePrice = TeamGameRow.livePrice(event)
         let resolvedCurrentOdds: CurrentOdds? = {
