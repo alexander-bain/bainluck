@@ -5828,8 +5828,11 @@ async def _backfill_polymarket_price_history(
                             # outcome alone; its siblings stand (Hot List #42).
                             # Stats count only what committed.
                             try:
-                                for i in range(0, len(batch_values), 100):
-                                    stmt = pg_insert(FuturesOddsSnapshot).values(batch_values[i:i + 100])
+                                from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+
+                                new_batch_values = await filter_new_snapshot_rows(session, batch_values)
+                                for i in range(0, len(new_batch_values), 100):
+                                    stmt = pg_insert(FuturesOddsSnapshot).values(new_batch_values[i:i + 100])
                                     await session.execute(stmt.on_conflict_do_nothing())
 
                                 verdict, chosen = choose_history_opening(
@@ -5867,7 +5870,7 @@ async def _backfill_polymarket_price_history(
                                 await asyncio.sleep(0.1)
                                 continue
 
-                            stats["snapshots_created"] += len(batch_values)
+                            stats["snapshots_created"] += len(new_batch_values)
                             if verdict != HISTORY_OPENING_OK:
                                 stats[_HISTORY_OPENING_REFUSAL_KEY[verdict]] += 1
                             elif rowcount == 0:

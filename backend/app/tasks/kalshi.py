@@ -6076,14 +6076,21 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
 
                 if pregame:
                     pregame_ids.append(oid)
+                    inserted_pregame = 0
                     async with get_task_session() as session:
                         for snap_oid, price, ts in pregame:
-                            await session.execute(
+                            res = await session.execute(
                                 text("""
                                     INSERT INTO futures_odds_snapshots
                                         (outcome_id, bookmaker, probability, last_price, captured_at)
-                                    VALUES (:oid, 'kalshi', :prob, :price, :ts)
-                                    ON CONFLICT DO NOTHING
+                                    SELECT CAST(:oid AS bigint), 'kalshi', :prob, :price, :ts
+                                    WHERE NOT EXISTS (
+                                        SELECT 1
+                                        FROM futures_odds_snapshots fos
+                                        WHERE fos.outcome_id = :oid
+                                          AND fos.bookmaker = 'kalshi'
+                                          AND fos.captured_at = :ts
+                                    )
                                 """),
                                 {
                                     "oid": snap_oid,
@@ -6092,8 +6099,10 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
                                     "ts": ts,
                                 },
                             )
+                            rc = getattr(res, "rowcount", None)
+                            inserted_pregame += rc if isinstance(rc, int) and rc >= 0 else 1
                         await session.commit()
-                    stats["pregame_snaps"] += len(pregame)
+                    stats["pregame_snaps"] += inserted_pregame
 
                 elif has_any and has_commence:
                     no_pregame_ids.append(oid)
@@ -6390,7 +6399,13 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                                     SELECT fo.id, 'kalshi', :prob, :price, :ts
                                     FROM futures_outcomes fo
                                     WHERE fo.external_id = :ticker
-                                    ON CONFLICT DO NOTHING
+                                      AND NOT EXISTS (
+                                          SELECT 1
+                                          FROM futures_odds_snapshots fos
+                                          WHERE fos.outcome_id = fo.id
+                                            AND fos.bookmaker = 'kalshi'
+                                            AND fos.captured_at = :ts
+                                      )
                                 """),
                                 {
                                     "prob": round(prev_p, 6),
@@ -7139,16 +7154,20 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                     if row.opening_probability is None:
                                         opening_rows.append((row.id, price, captured))
 
-                            # Chunked multi-row insert (~500 rows/stmt keeps well
+                            from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+
+                            # Filter out exact `(outcome_id, bookmaker, captured_at)` copies (#14164)
+                            # before chunked multi-row insert (~500 rows/stmt keeps well
                             # under the ~65k bind-param ceiling: 5 cols × 500).
-                            for _ci in range(0, len(snap_rows), 500):
-                                _chunk = snap_rows[_ci:_ci + 500]
+                            new_snap_rows = await filter_new_snapshot_rows(session, snap_rows)
+                            for _ci in range(0, len(new_snap_rows), 500):
+                                _chunk = new_snap_rows[_ci:_ci + 500]
                                 await session.execute(
                                     pg_insert(FuturesOddsSnapshot)
                                     .values(_chunk)
                                     .on_conflict_do_nothing()
                                 )
-                            _n_snaps = len(snap_rows)
+                            _n_snaps = len(new_snap_rows)
                             stats["snapshots_created"] += _n_snaps
                             series_snapshots += _n_snaps
                             total_snapshots += _n_snaps
@@ -7233,7 +7252,8 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                         INSERT INTO futures_odds_snapshots
                                             (outcome_id, bookmaker, probability,
                                              last_price, captured_at)
-                                        SELECT fo.id, 'kalshi', v.prob, v.price, v.ts
+                                        SELECT DISTINCT ON (fo.id, v.ts)
+                                            fo.id, 'kalshi', v.prob, v.price, v.ts
                                         FROM unnest(
                                             CAST(:tickers AS text[]),
                                             CAST(:probs AS double precision[]),
@@ -7242,7 +7262,13 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                         ) AS v(tk, prob, price, ts)
                                         JOIN futures_outcomes fo
                                           ON fo.external_id = v.tk
-                                        ON CONFLICT DO NOTHING
+                                        WHERE NOT EXISTS (
+                                            SELECT 1
+                                            FROM futures_odds_snapshots fos
+                                            WHERE fos.outcome_id = fo.id
+                                              AND fos.bookmaker = 'kalshi'
+                                              AND fos.captured_at = v.ts
+                                        )
                                     """),
                                     {
                                         "tickers": _pv_tickers,
@@ -7946,9 +7972,12 @@ async def _backfill_kalshi_price_history(
                         # trips. A failed write rolls back this outcome alone;
                         # its siblings stand (Hot List #42).
                         try:
-                            for i in range(0, len(batch_values), 100):
+                            from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+
+                            new_batch_values = await filter_new_snapshot_rows(session, batch_values)
+                            for i in range(0, len(new_batch_values), 100):
                                 stmt = pg_insert(FuturesOddsSnapshot).values(
-                                    batch_values[i : i + 100]
+                                    new_batch_values[i : i + 100]
                                 )
                                 await session.execute(stmt.on_conflict_do_nothing())
 
@@ -7973,7 +8002,7 @@ async def _backfill_kalshi_price_history(
                             stats["errors"].append(f"{row.ticker}: write: {str(e)[:80]}")
                             await asyncio.sleep(0.05)
                             continue
-                        stats["snapshots_created"] += len(batch_values)
+                        stats["snapshots_created"] += len(new_batch_values)
 
                     stats["outcomes_processed"] += 1
                     if stats["outcomes_processed"] % 50 == 0:

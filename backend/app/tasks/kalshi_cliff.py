@@ -1483,11 +1483,14 @@ async def _drain_one(
         run["degenerate_candles"] += 1
         return 0
 
-    for i in range(0, len(batch), 100):
-        stmt = pg_insert(FuturesOddsSnapshot).values(batch[i : i + 100])
+    from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+
+    new_batch = await filter_new_snapshot_rows(session, batch)
+    for i in range(0, len(new_batch), 100):
+        stmt = pg_insert(FuturesOddsSnapshot).values(new_batch[i : i + 100])
         await session.execute(stmt.on_conflict_do_nothing())
 
-    run["snapshots_created"] += len(batch)
+    run["snapshots_created"] += len(new_batch)
     run["outcomes_with_history"] += 1
 
     earliest = batch[0]
@@ -1502,7 +1505,7 @@ async def _drain_one(
         ),
         {"prob": earliest["probability"], "ts": earliest["captured_at"], "id": outcome_id},
     )
-    return len(batch)
+    return len(new_batch)
 
 
 # --------------------------------------------------------------------------

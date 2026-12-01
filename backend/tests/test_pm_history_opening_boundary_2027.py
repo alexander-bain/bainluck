@@ -64,6 +64,8 @@ class _Session:
         if "SELECT fo.id" in sql:
             self.selects.append(sql)
             return _Result(rows=self.rows)
+        if "FROM futures_odds_snapshots" in sql:
+            return _Result()
         self.inserts += 1
         return _Result()
 
