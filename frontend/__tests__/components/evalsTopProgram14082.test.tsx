@@ -33,6 +33,91 @@ const BANNED_JARGON =
 const INTERNAL_NAMES =
   /\b(twins?|licen[cs]es?|licensed|exit exams?|golden sets?|sentinels?|AI judge|running red|bite audit|usage[- ]rated)\b/gi;
 
+const BLOCK_TAG_NAMES = new Set([
+  "p",
+  "div",
+  "li",
+  "ul",
+  "ol",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "tr",
+  "td",
+  "th",
+  "section",
+  "header",
+  "figcaption",
+  "figure",
+]);
+
+/** Extract visible text without regex HTML sanitization (keeps CodeQL clean). */
+function extractVisibleText(markup: string, preserveInlineJoins = false): string {
+  const chunks: string[] = [];
+  let inTag = false;
+  let tagBuf = "";
+  for (let i = 0; i < markup.length; i += 1) {
+    const ch = markup[i];
+    if (ch === "<") {
+      inTag = true;
+      tagBuf = "";
+      continue;
+    }
+    if (inTag) {
+      if (ch === ">") {
+        inTag = false;
+        const name = tagBuf.replace(/^\//, "").split(/[\s/]/)[0].toLowerCase();
+        if (!preserveInlineJoins || BLOCK_TAG_NAMES.has(name)) {
+          chunks.push(" ");
+        }
+      } else {
+        tagBuf += ch;
+      }
+      continue;
+    }
+    chunks.push(ch);
+  }
+  return chunks
+    .join("")
+    .replace(/&#x27;/g, "'")
+    .replace(/&#x[0-9a-f]+;/gi, " ")
+    .replace(/&#\d+;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function removeNamedTagBlocks(markup: string, names: readonly string[]): string {
+  let out = markup;
+  for (const name of names) {
+    const lower = out.toLowerCase();
+    const openNeedle = `<${name}`;
+    const closeNeedle = `</${name}>`;
+    const parts: string[] = [];
+    let cursor = 0;
+    while (cursor < out.length) {
+      const start = lower.indexOf(openNeedle, cursor);
+      if (start < 0) {
+        parts.push(out.slice(cursor));
+        break;
+      }
+      const nextCh = lower[start + openNeedle.length] ?? "";
+      if (nextCh && nextCh !== " " && nextCh !== ">") {
+        parts.push(out.slice(cursor, start + openNeedle.length));
+        cursor = start + openNeedle.length;
+        continue;
+      }
+      parts.push(out.slice(cursor, start), " ");
+      const close = lower.indexOf(closeNeedle, start + openNeedle.length);
+      cursor = close < 0 ? out.length : close + closeNeedle.length;
+    }
+    out = parts.join("");
+  }
+  return out;
+}
+
 function removeElementsWithAttr(html: string, attr: string): string {
   let out = html;
   const startRe = new RegExp(`<([a-z0-9]+)\\b[^>]*\\b${attr}(?:="")?[^>]*>`, "i");
@@ -76,15 +161,8 @@ function stripExemptRegions(html: string): string {
   ]) {
     cleaned = removeElementsWithAttr(cleaned, attr);
   }
-  cleaned = cleaned.replace(/<(time|script|style|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
-  cleaned = cleaned
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&#x27;/g, "'")
-    .replace(/&#x[0-9a-f]+;/gi, " ")
-    .replace(/&#\d+;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned;
+  cleaned = removeNamedTagBlocks(cleaned, ["time", "script", "style", "svg"]);
+  return extractVisibleText(cleaned, false);
 }
 
 describe("/evals top program list + calibration chapter (#14082, 510: A, 511: A)", () => {
@@ -115,11 +193,7 @@ describe("/evals top program list + calibration chapter (#14082, 510: A, 511: A)
     expect(speedIdx).toBeGreaterThan(codeIdx);
     expect(searchIdx).toBeGreaterThan(speedIdx);
 
-    const fullText = html
-      .replace(/<\/?(?:p|div|li|ul|ol|h\d|tr|td|th|section|header|figcaption|figure)[^>]*>/gi, " ")
-      .replace(/<[^>]+>/g, "")
-      .replace(/&#x27;/g, "'")
-      .replace(/\s+/g, " ");
+    const fullText = extractVisibleText(html, true);
     expect(fullText).toContain(PROGRAM_TOP_COPY.heading);
     expect(fullText).toContain(STORY_COPY.comingTrue.title);
     expect(fullText).toContain("First, do no harm: the numbers we show bear out in real-world events.");
@@ -153,7 +227,7 @@ describe("/evals top program list + calibration chapter (#14082, 510: A, 511: A)
 
     // No copy bans or internal names / glossary jargon above the details fold
     const beforeDetails = html.split("<details")[0];
-    const visibleTop = beforeDetails.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    const visibleTop = extractVisibleText(beforeDetails, false);
     expect(visibleTop.match(BANNED_JARGON) ?? []).toEqual([]);
     const escapedTerms = TERMS.map((t) =>
       t.term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").toLowerCase()
@@ -162,7 +236,7 @@ describe("/evals top program list + calibration chapter (#14082, 510: A, 511: A)
     expect(termHits).toEqual([]);
 
     const noGlossary = removeElementsWithAttr(html, "data-evals-glossary");
-    const allVisible = noGlossary.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    const allVisible = extractVisibleText(noGlossary, false);
     expect(allVisible.match(INTERNAL_NAMES) ?? []).toEqual([]);
     expect(
       findBannedCopy(allVisible, [...ALL_COPY_BANS, ...SUPPLIER_PROSE_BANS, ...EVALS_COPY_RULES])
