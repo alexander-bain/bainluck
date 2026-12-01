@@ -139,6 +139,73 @@ def _sha_matches(health_commit: str | None, expected_sha: str) -> bool:
     return expected.startswith(live) or live.startswith(expected)
 
 
+def _run_git(repo_root: Path, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env=env,
+    )
+
+
+def _resolve_master_ref(repo_root: Path) -> str | None:
+    for ref in ("refs/remotes/origin/master", "refs/heads/master"):
+        res = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if res.returncode == 0 and res.stdout.strip():
+            return ref
+    return None
+
+
+def is_commit_overtaken(
+    *,
+    repo_root: Path,
+    expected_sha: str,
+    served_sha: str,
+) -> bool:
+    """Return True iff served_sha is a newer master commit containing expected_sha."""
+    expected_clean = (expected_sha or "").strip()
+    served_clean = (served_sha or "").strip()
+    if (
+        not expected_clean
+        or not served_clean
+        or not _HEX_SHA_RE.match(expected_clean)
+        or not _HEX_SHA_RE.match(served_clean)
+        or _sha_matches(served_clean, expected_clean)
+    ):
+        return False
+    try:
+        exp_res = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"{expected_clean}^{{commit}}")
+        if exp_res.returncode != 0:
+            return False
+        srv_res = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"{served_clean}^{{commit}}")
+        if srv_res.returncode != 0:
+            _run_git(repo_root, "fetch", "--quiet", "origin", "master")
+            srv_res = _run_git(repo_root, "rev-parse", "--verify", "--quiet", f"{served_clean}^{{commit}}")
+            if srv_res.returncode != 0:
+                return False
+        expected_full = exp_res.stdout.strip()
+        served_full = srv_res.stdout.strip()
+        if not expected_full or not served_full or expected_full == served_full:
+            return False
+        if _run_git(repo_root, "merge-base", "--is-ancestor", expected_full, served_full).returncode != 0:
+            return False
+        master_ref = _resolve_master_ref(repo_root)
+        if not master_ref:
+            return False
+        if _run_git(repo_root, "merge-base", "--is-ancestor", served_full, master_ref).returncode == 0:
+            return True
+        if master_ref == "refs/remotes/origin/master":
+            _run_git(repo_root, "fetch", "--quiet", "origin", "master")
+            if _run_git(repo_root, "merge-base", "--is-ancestor", served_full, master_ref).returncode == 0:
+                return True
+        return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def default_http_get(url: str, timeout: float) -> tuple[int, str]:
     """Perform a read-only GET request and return (status_code, body_text)."""
     req = urllib.request.Request(
@@ -318,8 +385,9 @@ def wait_for_health_commit_detailed(
     http_get: Callable[[str, float], tuple[int, str]] = default_http_get,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
+    overtaken_check: Callable[[str], bool] | None = None,
 ) -> HealthWaitResult:
-    """Poll /api/health until expected_sha appears or health_wait_seconds expires."""
+    """Poll /api/health until expected_sha appears, is overtaken on master, or wait expires."""
     url = f"{base_url.rstrip('/')}/api/health"
     deadline = monotonic_fn() + max(0.0, health_wait_seconds)
     last_commit: str | None = None
@@ -337,6 +405,8 @@ def wait_for_health_commit_detailed(
                         last_commit = commit.strip()
                         last_error = None
                         if not expected_sha or _sha_matches(last_commit, expected_sha):
+                            return HealthWaitResult(commit=last_commit, last_status=200)
+                        if overtaken_check is not None and overtaken_check(last_commit):
                             return HealthWaitResult(commit=last_commit, last_status=200)
                     else:
                         last_commit = None
@@ -618,6 +688,13 @@ def run_smoke_check(
     health_boot_results: tuple[EndpointResult, ...] | None = None
     commit_ctx = _commit_context(health_commit, expected_sha)
     if expected_sha and not skip_health_wait:
+        def _overtaken(served: str) -> bool:
+            return is_commit_overtaken(
+                repo_root=resolved_root,
+                expected_sha=expected_sha,
+                served_sha=served,
+            )
+
         wait_res = wait_for_health_commit_detailed(
             base_url=base_url,
             expected_sha=expected_sha,
@@ -627,14 +704,31 @@ def run_smoke_check(
             http_get=http_get,
             sleep_fn=sleep_fn,
             monotonic_fn=monotonic_fn,
+            overtaken_check=_overtaken,
         )
         health_commit = wait_res.commit
         commit_ctx = _commit_context(health_commit, expected_sha)
         if not _sha_matches(health_commit, expected_sha):
-            # Health answering 200 with the old commit means the release did not take:
-            # alert without rolling back. If health stops answering or returns 5xx past the
-            # wait, fall through into the Ruling 311: A automatic rollback guards.
+            # Health answering 200 with a newer master commit containing expected_sha
+            # means a subsequent release overtook this check (#14205 / #14175); no alarm.
+            # Otherwise, older or unrelated 200 means the release did not take: alert without rollback.
             if wait_res.last_status == 200 and health_commit:
+                if _overtaken(health_commit):
+                    summary = (
+                        f"PASS: release {_short_sha(expected_sha)} overtaken by {health_commit} "
+                        f"({commit_ctx}; {mode_tag}; no alert, no rollback)."
+                    )
+                    return SmokeReport(
+                        verdict="overtaken",
+                        endpoints=(),
+                        changed_migrations=changed_migrations,
+                        prior_release_state=resolved_prior_state,
+                        expected_sha=expected_sha,
+                        prev_sha=prev_sha,
+                        health_commit=health_commit,
+                        summary=summary,
+                        alert_posted=False,
+                    )
                 short_sha = _short_sha(expected_sha or (health_commit or ""))
                 summary = (
                     f"FAIL: /api/health did not serve expected commit within "
