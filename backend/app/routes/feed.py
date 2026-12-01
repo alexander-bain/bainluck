@@ -14798,6 +14798,7 @@ async def _score_events(
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
         )
+        _expunge_feed_orm_rows(db, events)
         _mark_event_stage("projections")
 
     if _defer_pers:
@@ -14907,6 +14908,17 @@ async def _score_events(
 
     scored_items = _personalized_events
     return scored_items
+
+
+def _expunge_feed_orm_rows(db: Any, rows: Any) -> None:
+    """Release loaded ORM rows from an ``AsyncSession`` identity map (#14137)."""
+    if not isinstance(db, AsyncSession):
+        return
+    for row in rows:
+        try:
+            db.expunge(row)
+        except Exception:
+            pass
 
 
 async def _attach_card_projected_pairs(
@@ -17037,12 +17049,20 @@ async def _score_futures(
             # both database arms are `IN`-list reads keyed on a bookmaker, so
             # `withheld_price_outcome_ids_for_markets` batches the Kalshi arm to
             # one call and the midpoint arm to one per venue. See its docstring.
-            return _futures_snapshot.to_plain(
+            plain_rows = _futures_snapshot.to_plain(
                 loaded,
                 withheld_by_market=await withheld_price_outcome_ids_for_markets(
                     db, loaded
                 ),
             )
+            outcome_rows = [
+                outcome
+                for market in loaded
+                for outcome in (market.__dict__.get("outcomes") or ())
+            ]
+            _expunge_feed_orm_rows(db, loaded)
+            _expunge_feed_orm_rows(db, outcome_rows)
+            return plain_rows
 
         # #12529: market_load is in LIVENESS_INERT_NAMESPACES (its TTL is 120s and
         # its age is never charged against the live ceiling / page-base headroom).
