@@ -24,6 +24,7 @@ import { generateMetadata as generateFuturesMetadata } from "@/app/futures/[id]/
 import FuturesOgImage from "@/app/futures/[id]/opengraph-image";
 import { generateMetadata as generateEventMetadata } from "@/app/events/[id]/layout";
 import EventsOgImage from "@/app/events/[id]/opengraph-image";
+import { METADATA_FETCH_TIMEOUT_MS } from "@/lib/metadataFetch";
 
 type FetchInitWithNext = RequestInit & {
   next?: { revalidate?: number | false };
@@ -190,7 +191,12 @@ describe("#14065 all four metadata and OG routes bypass SWR Data Cache", () => {
 
     expect(calls.length).toBe(5);
     for (const call of calls) {
-      expect(call.init).toEqual({ cache: "no-store" });
+      expect(call.init).toEqual(
+        expect.objectContaining({
+          cache: "no-store",
+          signal: expect.any(AbortSignal),
+        }),
+      );
       expect(call.init?.next?.revalidate).toBeUndefined();
     }
   });
@@ -254,6 +260,104 @@ describe("#14065 first visit after a quiet spell shows the live probability, not
     expect(html).toContain("55%");
     expect(html).toContain("45%");
     expect(html).not.toContain("40%");
+  });
+});
+
+function createHangingAbortFetch(hangNeedle?: string): jest.MockedFunction<typeof fetch> {
+  return jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (hangNeedle && !url.includes(hangNeedle)) {
+      if (url.includes("/api/events/15310688")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 15310688,
+            sport: "tennis_atp_us_open",
+            sport_key: "tennis_atp_us_open",
+            home_team: "Alexander Zverev",
+            away_team: "Ben Shelton",
+            home_score: null,
+            away_score: null,
+            status: "completed",
+            commence_time: "2026-09-10T18:00:00Z",
+            hero_probability: 1.0,
+            hero_probability_away: 0.0,
+            hero_probability_source: "settled",
+            current_odds: { home_probability: 0.6, away_probability: 0.4 },
+          }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+        return;
+      }
+      signal?.addEventListener(
+        "abort",
+        () => reject(new DOMException("The operation was aborted.", "AbortError")),
+        { once: true },
+      );
+    });
+  }) as jest.MockedFunction<typeof fetch>;
+}
+
+describe("#14065 slow origin reads time out cleanly into the no-number fallback", () => {
+  it("keeps metadata fetches within ~2 seconds and returns the no-number fallback on timeout", async () => {
+    expect(METADATA_FETCH_TIMEOUT_MS).toBeGreaterThanOrEqual(1500);
+    expect(METADATA_FETCH_TIMEOUT_MS).toBeLessThanOrEqual(2500);
+
+    jest.useFakeTimers();
+    try {
+      global.fetch = createHangingAbortFetch();
+
+      const marketMetaPromise = generateFuturesMetadata({ params: Promise.resolve({ id: "181" }) });
+      await jest.advanceTimersByTimeAsync(METADATA_FETCH_TIMEOUT_MS + 10);
+      const marketMeta = await marketMetaPromise;
+      expect(marketMeta.title).toBe("Market Odds");
+      expect(String(marketMeta.title)).not.toMatch(/\d+%/);
+      expect(marketMeta.robots).toBeUndefined();
+
+      mockImages.length = 0;
+      const marketOgPromise = FuturesOgImage({ params: { id: "181" } });
+      await jest.advanceTimersByTimeAsync(METADATA_FETCH_TIMEOUT_MS + 10);
+      await marketOgPromise;
+      expect(mockImages).toHaveLength(1);
+      const marketOgHtml = renderToStaticMarkup(mockImages[0]);
+      expect(marketOgHtml).toContain("Market Odds");
+      expect(marketOgHtml).not.toContain("Georgia");
+
+      const gameMetaPromise = generateEventMetadata({ params: Promise.resolve({ id: "15176004" }) });
+      await jest.advanceTimersByTimeAsync(METADATA_FETCH_TIMEOUT_MS + 10);
+      const gameMeta = await gameMetaPromise;
+      expect(gameMeta.title).toBe("Game Odds");
+      expect(String(gameMeta.title)).not.toMatch(/\d+%/);
+      expect(gameMeta.robots).toBeUndefined();
+
+      mockImages.length = 0;
+      const gameOgPromise = EventsOgImage({ params: { id: "15176004" } });
+      await jest.advanceTimersByTimeAsync(METADATA_FETCH_TIMEOUT_MS + 10);
+      await gameOgPromise;
+      expect(mockImages).toHaveLength(1);
+      const gameOgHtml = renderToStaticMarkup(mockImages[0]);
+      expect(gameOgHtml).toContain("Game Odds");
+      expect(gameOgHtml).not.toContain("Bengals");
+
+      // Tournament secondary read also respects the budget without blocking game metadata.
+      global.fetch = createHangingAbortFetch("/api/tournaments/by-event/15310688");
+      const tournamentGamePromise = generateEventMetadata({
+        params: Promise.resolve({ id: "15310688" }),
+      });
+      await jest.advanceTimersByTimeAsync(METADATA_FETCH_TIMEOUT_MS + 10);
+      const tournamentGameMeta = await tournamentGamePromise;
+      expect(String(tournamentGameMeta.title)).toContain("Shelton");
+      expect(String(tournamentGameMeta.title)).not.toBe("Game Odds");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

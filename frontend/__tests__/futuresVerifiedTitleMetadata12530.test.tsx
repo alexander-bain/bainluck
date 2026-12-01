@@ -51,7 +51,7 @@ describe.each([86832, 129037, 40533])("verified Super Bowl alias %s", (id) => {
     expect(metadata.description).toMatch(/^San Francisco 49ers 13%, Buffalo Bills 13%, Chicago Bears 11%\./);
     expect(global.fetch).toHaveBeenCalledWith(
       expect.stringContaining(`/api/futures/${id}?representation=verified_title`),
-      { cache: "no-store" },
+      expect.objectContaining({ cache: "no-store", signal: expect.any(AbortSignal) }),
     );
   });
 
@@ -66,7 +66,7 @@ describe.each([86832, 129037, 40533])("verified Super Bowl alias %s", (id) => {
     expect(html).not.toContain("Buffalo Bills");
     expect(global.fetch).toHaveBeenCalledWith(
       expect.stringContaining(`/api/futures/${id}?representation=verified_title`),
-      { cache: "no-store" },
+      expect.objectContaining({ cache: "no-store", signal: expect.any(AbortSignal) }),
     );
   });
 });

@@ -20,6 +20,7 @@ import { prematchReading } from "@/lib/prematchReading";
 import { awayIsTheComplement } from "@/lib/drawPricedWinner";
 import { suspendedSummary, venueSettledSummary } from "@/lib/eventState";
 import { authorityStoppageLabel } from "@/lib/gameTimeLabel";
+import { withMetadataTimeout } from "@/lib/metadataFetch";
 
 export const runtime = "edge";
 export const alt = "Bain Luck game probability";
@@ -49,13 +50,16 @@ async function fetchEvent(id: string): Promise<EventLookup> {
   }
 
   try {
-    // #14065: read live game on first visit instead of stale-while-revalidate.
-    const response = await fetch(`${API_URL}/api/events/${eventId}`, {
-      cache: "no-store",
+    // #14065: read live game on first visit within a 2s budget instead of stale-while-revalidate.
+    return await withMetadataTimeout(async (signal) => {
+      const response = await fetch(`${API_URL}/api/events/${eventId}`, {
+        cache: "no-store",
+        signal,
+      });
+      if (response.status === 404) return { ok: false, failure: "not-found" };
+      if (!response.ok) return { ok: false, failure: "unavailable" };
+      return { ok: true, event: await response.json() };
     });
-    if (response.status === 404) return { ok: false, failure: "not-found" };
-    if (!response.ok) return { ok: false, failure: "unavailable" };
-    return { ok: true, event: await response.json() };
   } catch {
     return { ok: false, failure: "unavailable" };
   }
