@@ -376,6 +376,8 @@ struct EventDetailView: View {
                 .navigationTitle(dynamicTitle)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Color.systemBackground, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
                 #endif
                 .toolbar {
                     #if os(iOS)

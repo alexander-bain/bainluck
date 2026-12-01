@@ -495,7 +495,7 @@ private struct UnavailableSlot9483: View {
         VStack(spacing: 12) {
             Text("This game story is no longer available")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button { refresh() } label: { NBAStoryStreamView9483.controlLabel("Refresh cards") }
