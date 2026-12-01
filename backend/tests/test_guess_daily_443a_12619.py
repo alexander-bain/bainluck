@@ -10,6 +10,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -472,6 +473,14 @@ async def guess_test_env(monkeypatch):
 
     monkeypatch.setattr(guess_routes, "get_or_freeze_daily_edition", _frozen_now_get)
     monkeypatch.setattr(guess_routes, "today_pt", lambda now=None: today_pt(now or clock["now"]))
+    monkeypatch.setattr(
+        guess_routes,
+        "time",
+        SimpleNamespace(
+            time=lambda: clock["now"].timestamp(),
+            monotonic=time.monotonic,
+        ),
+    )
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
 
     async def _override_rw():
@@ -905,6 +914,39 @@ async def test_anti_flood_client_burst_group_burst_30_cap_and_503(guess_test_env
     for d in details.values():
         d["status"] = "closed"
     assert (await client.get("/api/guess/today")).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_anti_flood_pinned_clock_holds_across_window_boundary_14136(guess_test_env):
+    """#14136 / #14021: rate limiter reads fixture clock so window boundaries never race wall time."""
+    client, _db, _details, _sched, clock = guess_test_env
+    pack = (await client.get("/api/guess/today")).json()["pack"]
+    win = _winning_answers_for_pack(pack)
+
+    # 1s before a shared 60s and 300s fixed-window boundary (16:29:59 UTC): burst stays in one window.
+    clock["now"] = datetime(2026, 11, 27, 16, 29, 59, tzinfo=timezone.utc)
+    for i in range(8):
+        resp = await client.post(
+            "/api/guess/groups/bndgrp0001/entries",
+            json={"day": "2026-11-27", "nickname": f"B{i}", "answers": win, "step_times": [5, 5, 5]},
+            headers={"X-Forwarded-For": "203.0.113.42"},
+        )
+        assert resp.status_code == 201
+    blocked = await client.post(
+        "/api/guess/groups/bndgrp0001/entries",
+        json={"day": "2026-11-27", "nickname": "B99", "answers": win, "step_times": [5, 5, 5]},
+        headers={"X-Forwarded-For": "203.0.113.42"},
+    )
+    assert blocked.status_code == 429
+
+    # Advancing past the boundary (16:30:00 UTC) opens the next fixed window cleanly.
+    clock["now"] = datetime(2026, 11, 27, 16, 30, 0, tzinfo=timezone.utc)
+    reopened = await client.post(
+        "/api/guess/groups/bndgrp0001/entries",
+        json={"day": "2026-11-27", "nickname": "Bnext", "answers": win, "step_times": [5, 5, 5]},
+        headers={"X-Forwarded-For": "203.0.113.42"},
+    )
+    assert reopened.status_code == 201
 
 
 @pytest.mark.asyncio
