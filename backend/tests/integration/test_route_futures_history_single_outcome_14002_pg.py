@@ -673,30 +673,38 @@ async def test_single_outcome_dense_query_uses_outcome_captured_index_real_pg():
             for step in range(2500):
                 ts = start + timedelta(hours=3 * step)
                 for oid in target_oids:
-                    rows.append((oid, "kalshi", 0.1, ts))
+                    rows.append(
+                        {
+                            "outcome_id": oid,
+                            "bookmaker": "kalshi",
+                            "probability": 0.1,
+                            "captured_at": ts,
+                            "reading_count": 1,
+                        }
+                    )
             for step in range(3000):
                 ts = start + timedelta(hours=3 * step)
                 for oid in other_oids:
-                    rows.append((oid, "kalshi", 0.025, ts))
+                    rows.append(
+                        {
+                            "outcome_id": oid,
+                            "bookmaker": "kalshi",
+                            "probability": 0.025,
+                            "captured_at": ts,
+                            "reading_count": 1,
+                        }
+                    )
 
-            await s.execute(
-                text(
-                    "INSERT INTO futures_odds_snapshots "
-                    "(outcome_id, bookmaker, probability, captured_at, reading_count) "
-                    "SELECT *, 1 FROM unnest("
-                    "CAST(:oids AS int[]), "
-                    "CAST(:books AS text[]), "
-                    "CAST(:probs AS float8[]), "
-                    "CAST(:caps AS timestamptz[])"
-                    ")"
-                ),
-                {
-                    "oids": [r[0] for r in rows],
-                    "books": [r[1] for r in rows],
-                    "probs": [r[2] for r in rows],
-                    "caps": [r[3] for r in rows],
-                },
+            insert_stmt = text(
+                """
+                INSERT INTO futures_odds_snapshots
+                    (outcome_id, bookmaker, probability, captured_at, reading_count)
+                VALUES
+                    (:outcome_id, :bookmaker, :probability, :captured_at, :reading_count)
+                """
             )
+            for offset in range(0, len(rows), 25000):
+                await s.execute(insert_stmt, rows[offset : offset + 25000])
             await s.commit()
 
         async with Session() as s:
