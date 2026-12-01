@@ -113,7 +113,7 @@ class TestOpeningCaptureIsHindsight:
         event = _parsed(
             active=True,
             closed=False,
-            end_date="2026-12-01T00:00:00Z",
+            end_date="2099-12-01T00:00:00Z",
             price=0.55,
             last_trade=0.55,
         )
@@ -126,7 +126,7 @@ class TestOpeningCaptureIsHindsight:
         event = _parsed(
             active=True,
             closed=False,
-            end_date="2026-12-01T00:00:00Z",
+            end_date="2099-12-01T00:00:00Z",
             price=0.55,
             last_trade=0.55,
         )
@@ -146,7 +146,7 @@ class TestOpeningCaptureIsHindsight:
         event = _parsed(
             active=True,
             closed=False,
-            end_date="2026-12-01T00:00:00Z",
+            end_date="2099-12-01T00:00:00Z",
             price=0.55,
             last_trade=0.55,
         )
@@ -169,18 +169,18 @@ class TestSameDayCaptureIsNotTruncatedToMidnight:
     RES = datetime(2026, 9, 20, 20, 0, 0, tzinfo=timezone.utc)
 
     def test_capture_before_resolution_same_day_is_not_hindsight(self):
-        event = _open_event("2026-12-01T00:00:00Z")
+        event = _open_event("2099-12-01T00:00:00Z")
         noon = datetime(2026, 9, 20, 12, 0, 0, tzinfo=timezone.utc)
         assert poly.opening_capture_is_hindsight(event, None, self.RES, noon) is False
 
     def test_capture_exactly_at_resolution_is_not_hindsight(self):
-        event = _open_event("2026-12-01T00:00:00Z")
+        event = _open_event("2099-12-01T00:00:00Z")
         assert (
             poly.opening_capture_is_hindsight(event, None, self.RES, self.RES) is False
         )
 
     def test_capture_after_resolution_same_day_is_hindsight(self):
-        event = _open_event("2026-12-01T00:00:00Z")
+        event = _open_event("2099-12-01T00:00:00Z")
         late = datetime(2026, 9, 20, 21, 0, 0, tzinfo=timezone.utc)
         assert poly.opening_capture_is_hindsight(event, None, self.RES, late) is True
 
@@ -190,7 +190,7 @@ class TestSameDayCaptureIsNotTruncatedToMidnight:
         plus2 = _tz(timedelta(hours=2))
         # Same instant as RES, spelled +02:00 — not hindsight.
         res_plus2 = datetime(2026, 9, 20, 22, 0, 0, tzinfo=plus2)
-        event = _open_event("2026-12-01T00:00:00Z")
+        event = _open_event("2099-12-01T00:00:00Z")
         assert (
             poly.opening_capture_is_hindsight(event, None, res_plus2, self.RES) is False
         )
@@ -201,7 +201,7 @@ class TestSameDayCaptureIsNotTruncatedToMidnight:
         )
 
     def test_naive_stamps_read_as_utc(self):
-        event = _open_event("2026-12-01T00:00:00Z")
+        event = _open_event("2099-12-01T00:00:00Z")
         naive_res = datetime(2026, 9, 20, 20, 0, 0)  # == RES in UTC
         noon_naive = datetime(2026, 9, 20, 12, 0, 0)
         noon_aware = datetime(2026, 9, 20, 12, 0, 0, tzinfo=timezone.utc)
@@ -220,7 +220,7 @@ class TestSameDayCaptureIsNotTruncatedToMidnight:
         )
 
     def test_pure_date_compares_at_utc_midnight(self):
-        event = _open_event("2026-12-01T00:00:00Z")
+        event = _open_event("2099-12-01T00:00:00Z")
         day = date(2026, 9, 20)
         noon = datetime(2026, 9, 20, 12, 0, 0, tzinfo=timezone.utc)
         # A pure date has no clock: noon on the same calendar day IS past
@@ -381,7 +381,7 @@ class TestTheRailRefusesTheHindsightOpening:
         event = _parsed(
             active=True,
             closed=False,
-            end_date="2026-12-01T00:00:00Z",
+            end_date="2099-12-01T00:00:00Z",
             price=0.55,
             last_trade=0.55,
         )
@@ -481,7 +481,7 @@ def _venue_single_child_event(*, price, child_closed):
         "active": True,
         "closed": False,
         "archived": False,
-        "endDate": "2026-12-01T00:00:00Z",
+        "endDate": "2099-12-01T00:00:00Z",
         "startDate": "2026-05-03T23:00:00Z",
         "negRisk": False,
         "markets": [
@@ -561,7 +561,7 @@ class TestTheDecomposedLegsRefuseToo:
     async def test_a_live_game_still_opens_both_decomposed_legs(self, monkeypatch):
         """Non-vacuity: a guard that refused everything would pass the above."""
         event = _parsed_game(
-            closed=False, end_date="2026-12-01T00:00:00Z", price=0.6
+            closed=False, end_date="2099-12-01T00:00:00Z", price=0.6
         )
         fake, stats = await _run_batch(monkeypatch, event)
         legs = _legs_by_external_id(fake)
@@ -591,7 +591,7 @@ class TestTheDecomposedLegsRefuseToo:
         """
         event = _parsed_game(
             closed=False,
-            end_date="2026-12-01T00:00:00Z",
+            end_date="2099-12-01T00:00:00Z",
             price=0.6,
             second_market_closed=True,
         )
@@ -692,7 +692,7 @@ class TestTheDecomposedLegsRefuseToo:
         """
         event = _parsed_game(
             closed=True,
-            end_date="2026-12-01T00:00:00Z",
+            end_date="2099-12-01T00:00:00Z",
             price=0.99,
             sub_closed=False,
         )
