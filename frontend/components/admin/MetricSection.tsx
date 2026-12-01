@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ChevronDown, CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 
 interface MetricSectionProps {
+  id?: string;
   question: string;
   status: "good" | "warning" | "critical" | "loading";
   summary: string;
@@ -29,6 +30,7 @@ const STATUS_ICON = {
 };
 
 export default function MetricSection({
+  id,
   question,
   status,
   summary,
@@ -44,7 +46,7 @@ export default function MetricSection({
   const Icon = STATUS_ICON[status];
 
   return (
-    <div className="bg-surface-card border border-surface-border rounded-xl overflow-hidden">
+    <div id={id} className="bg-surface-card border border-surface-border rounded-xl overflow-hidden">
       <button
         onClick={() => setExpanded(!expanded)}
         className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-surface-elevated/40 transition-colors"

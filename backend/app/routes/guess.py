@@ -17,7 +17,7 @@ import json
 import logging
 import secrets
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import GuessDailyEdition, GuessGroupEntry
 from app.routes.admin_utils import _check_admin_secret, admin_account_identity
-from app.services.database import get_db_rw
+from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import (
     GROUP_LOCK_NS,
     MAX_DAILY_ENTRIES,
@@ -40,6 +40,7 @@ from app.utils.guess_daily import (
     group_lock_key,
     score_answers,
     slice_public_board_page,
+    summarize_guess_eval_window,
     today_pt,
     validate_group_code,
     validate_nickname,
@@ -624,4 +625,61 @@ async def list_hidden_guess_entries(
         "authorized": True,
         "day": target_day.isoformat(),
         "entries": entries_out,
+    }
+
+
+@router.get(
+    "/admin/eval-summary",
+    dependencies=[Depends(admin_account_identity)],
+)
+async def get_guess_admin_eval_summary(
+    request: Request,
+    days: int = Query(default=7, ge=1, le=30),
+    end_day: Optional[date] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read-only aggregate /guess eval counts over existing tables (#14082, #12619).
+
+    Returns daily finished-game/board counts, percentage-slider accuracy share,
+    step time medians, and conservative same-nickname next-day floor — never
+    nicknames, group codes, raw answers, or individual scores.
+    """
+    _check_admin_secret(None, request=request)
+    target_end = end_day or today_pt()
+    start_day = target_end - timedelta(days=days - 1)
+
+    editions = (
+        await db.scalars(
+            select(GuessDailyEdition).where(
+                GuessDailyEdition.day_pt >= start_day,
+                GuessDailyEdition.day_pt <= target_end,
+            )
+        )
+    ).all()
+    editions_by_day = {
+        ed.day_pt: ed.pack_json
+        for ed in editions
+        if isinstance(ed.pack_json, dict)
+    }
+
+    entries = (
+        await db.scalars(
+            select(GuessGroupEntry).where(
+                GuessGroupEntry.day_pt >= start_day,
+                GuessGroupEntry.day_pt <= target_end,
+                GuessGroupEntry.hidden_at.is_(None),
+            )
+        )
+    ).all()
+
+    summary = summarize_guess_eval_window(
+        editions_by_day,
+        entries,
+        end_day=target_end,
+        days=days,
+    )
+    return {
+        "authorized": True,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        **summary,
     }

@@ -13,6 +13,7 @@ import { adminErrorStatus, adminErrorSummary } from "@/lib/adminHealthStatus";
 import { readLastPolls } from "@/lib/adminLastPolls";
 import AdminAuthNotice from "@/components/admin/AdminAuthNotice";
 import AdminCockpit from "@/components/admin/AdminCockpit";
+import AdminEvalsStrip from "@/components/admin/AdminEvalsStrip";
 import SentinelsCard from "@/components/admin/SentinelsCard";
 import PageHeader from "@/components/admin/PageHeader";
 import MetricSection from "@/components/admin/MetricSection";
@@ -1391,6 +1392,9 @@ export default function AdminDashboard() {
               dark unnoticed (the r236 catch). Reads the three /last endpoints. */}
           <SentinelsCard />
 
+          {/* #14082: unified eval strip ("What Bain Luck has to be good at") */}
+          <AdminEvalsStrip dashboardData={data} secret={secret} />
+
           {error && (
             <div className="text-sm text-red-400 bg-red-400/10 p-3 rounded-lg">{error.message}</div>
           )}
@@ -1510,6 +1514,7 @@ export default function AdminDashboard() {
           <CoverageTrendChart data={data.coverage_trend || []} />
 
           <MetricSection
+            id="source-coverage"
             question="Do we have data from all sources?"
             status={data.source_coverage.some((s: SourceCoverage) => s.odds_api === 0 && s.total > 0) ? "warning" : "good"}
             summary={`${data.source_coverage.length} sports tracked`}
