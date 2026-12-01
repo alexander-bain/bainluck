@@ -43,7 +43,7 @@ EVAL_CI_GRAPH_JS = r"""
 const fs = require('node:fs');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const jobs = input.wf.jobs;
-const scopeOutputs = input.scopeOutputs || { scope: 'full', live: 'false', reuse: 'false' };
+const scopeOutputs = input.scopeOutputs || { scope: 'full', live: 'false', reuse: 'false', superseded: 'false' };
 const releaseOutputs = input.releaseOutputs || { required: 'true', wait_full: 'false' };
 const failJobs = new Set(input.failJobs || []);
 const cancelJobs = new Set(input.cancelJobs || []);
@@ -78,6 +78,7 @@ const states = {};
 const ran = [];
 const outputsByJob = {
   'change-scope': scopeOutputs,
+  'fast-gate': { superseded: scopeOutputs.superseded ?? 'false' },
   'release-required': releaseOutputs,
 };
 for (const [name, job] of Object.entries(jobs)) {
@@ -103,12 +104,12 @@ def _workflow() -> dict:
     return yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
 
 
-def _simulate_master_push(*, scope="full", required="true", wait_full="false", fail_jobs=(), cancel_jobs=()):
+def _simulate_master_push(*, scope="full", required="true", wait_full="false", superseded="false", fail_jobs=(), cancel_jobs=()):
     res = subprocess.run(
         ["node", "-e", EVAL_CI_GRAPH_JS],
         input=json.dumps({
             "wf": _workflow(),
-            "scopeOutputs": {"scope": scope, "live": "false", "reuse": "false"},
+            "scopeOutputs": {"scope": scope, "live": "false", "reuse": "false", "superseded": superseded},
             "releaseOutputs": {"required": required, "wait_full": wait_full},
             "failJobs": list(fail_jobs),
             "cancelJobs": list(cancel_jobs),
@@ -360,15 +361,26 @@ def test_394_change3_concurrent_master_merges_unblocked_and_superseded_search_re
             "group": "heroku-deploy",
             "cancel-in-progress": False,
         }
-    for full_job in (
+    full_jobs = (
         "backend-tests",
         "shard-completeness",
         "database-integration",
         "flaky-canary",
         "search-recall",
         "frontend-build",
-    ):
-        assert "concurrency" in wf["jobs"][full_job], full_job
+    )
+    # #14175: full-suite jobs hold no shared `ci-master-full-*` concurrency group so
+    # an older merge reaching a shard late can never cancel master's head run;
+    # superseded commits skip full-suite jobs and deploys via commit ancestry.
+    for full_job in full_jobs:
+        assert "concurrency" not in wf["jobs"][full_job], full_job
+
+    sim_superseded = _simulate_master_push(
+        scope="full", required="true", wait_full="false", superseded="true"
+    )
+    for job_name in (*full_jobs, "deploy", "deploy-after-full"):
+        assert sim_superseded["states"][job_name] == "skipped", job_name
+        assert job_name not in sim_superseded["ran"], job_name
 
     # If a newer master merge supersedes an older run's shards/db, `search-recall` skips cleanly
     # instead of failing and triggering a false `master-red-alarm`.
