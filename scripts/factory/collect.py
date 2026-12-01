@@ -29,6 +29,7 @@ from journeys import add_journeys
 from signs import add_signs, switched_off, wrong_numbers
 from notes import ModelBudget, make_notes
 from speech import make_speech
+from ship_summary import add_live_today, copy_fields, failed_release_posts
 from signals import LANE_UPDATE_WINDOW, commands_from, crew_posts_from, is_test_file, lane_updates_from
 
 REPO = "alexander-bain/bainluck"
@@ -240,6 +241,7 @@ def collect_pull(api, summary, cached=None):
     core.update(
         branch=summary["head"]["ref"],
         head_sha=summary["head"]["sha"],
+        reader_copy=copy_fields(body, core["title"], login),
         fable_needed=bool(re.search(r"Fable\s*:\s*needed", body, re.I)),
         fable_not_needed=bool(re.search(r"Fable\s*:\s*not needed", body, re.I)),
         hold_for_108=hold_for_108(body),
@@ -843,6 +845,7 @@ def collect(api, previous=None, cache=None, open_summaries=None):
         "captured_at": iso(captured),
         "crew_posts": crew_posts_from(comments, captured),
         "lane_updates": lane_updates_from(comments, captured),
+        "live_result_failures": failed_release_posts(comments, now_lines_issue),
         "pulls": pulls,
         "deployments": receipts,
         "deploy_starts": starts,
@@ -1055,6 +1058,7 @@ def main():
             summaries = api.pages("pulls?state=open&sort=updated&direction=desc")
         snapshot = collect(api, previous, cache, summaries)
         result = build(snapshot, previous)
+        add_live_today(result, snapshot, api, REPO)
         if posts := snapshot.get("crew_posts"):
             result["crew_posts"] = posts
         if updates := snapshot.get("lane_updates"):

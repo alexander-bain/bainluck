@@ -70,6 +70,7 @@ struct NativeEventDiscoverCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     @ScaledMetric(relativeTo: .subheadline) private var shareIconSizeAX: CGFloat = 15
     @ObservedObject var clock = MinuteClock.shared
     @State private var heroContentWidth: Double = 0
@@ -1001,23 +1002,39 @@ struct NativeEventDiscoverCard: View {
                 drawProb: $0
             )
         }
+        let differentiateWithoutColor = DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
         return GeometryReader { geo in
             HStack(spacing: 0) {
                 if let shares = threeWayShares, shares.draw > 0 {
                     // #12616 (187-A) — Draw goes in the middle (`away · draw · home`).
-                    Rectangle()
-                        .fill(awayColor)
-                        .frame(width: max(3, geo.size.width * shares.away))
-                    Rectangle()
-                        .fill(Color.secondary.opacity(0.28))
-                        .frame(width: max(3, geo.size.width * shares.draw))
+                    ZStack(alignment: .trailing) {
+                        Rectangle().fill(awayColor)
+                        if differentiateWithoutColor {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                            Rectangle().fill(Color.white.opacity(0.75)).frame(width: 1.5)
+                        }
+                    }
+                    .frame(width: max(3, geo.size.width * shares.away))
+                    ZStack(alignment: .trailing) {
+                        Rectangle().fill(Color.secondary.opacity(0.28))
+                        if differentiateWithoutColor {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .draw)
+                            Rectangle().fill(Color.white.opacity(0.75)).frame(width: 1.5)
+                        }
+                    }
+                    .frame(width: max(3, geo.size.width * shares.draw))
                     Rectangle()
                         .fill(homeColor)
                         .frame(width: max(3, geo.size.width * shares.home))
                 } else {
-                    Rectangle()
-                        .fill(awayIsWithheld ? Color.secondary.opacity(0.25) : awayColor)
-                        .frame(width: max(3, geo.size.width * awayProbability))
+                    ZStack(alignment: .trailing) {
+                        Rectangle().fill(awayIsWithheld ? Color.secondary.opacity(0.25) : awayColor)
+                        if differentiateWithoutColor {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                            Rectangle().fill(Color.white.opacity(0.75)).frame(width: 1.5)
+                        }
+                    }
+                    .frame(width: max(3, geo.size.width * awayProbability))
                     Rectangle()
                         .fill(homeColor)
                         .frame(width: max(3, geo.size.width * homeProbability))
