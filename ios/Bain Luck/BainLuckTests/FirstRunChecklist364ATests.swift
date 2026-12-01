@@ -1981,5 +1981,230 @@ final class FirstRunChecklist364ATests: XCTestCase {
             XCTAssertFalse(ocr.contains("Search any team"), "398:A must move search box off first screen: \(ocr)")
         }
     }
+
+    func testFollowServedExamplesAreDynamicallyValidatedAndNeverHardCoded14195() async throws {
+        let suite = "Checklist364A.14195.Examples.\(UUID().uuidString)"
+        let def = UserDefaults(suiteName: suite)!
+        defer { def.removePersistentDomain(forName: suite) }
+
+        let decoder = makeDecoder()
+        let feedJSON = """
+        [
+          {
+            "type": "event",
+            "score": 98,
+            "data": {
+              "id": 9101,
+              "sport": "basketball_nba",
+              "home_team": "Boston Celtics",
+              "away_team": "Miami Heat",
+              "status": "scheduled",
+              "commence_time": "2026-11-24T00:00:00Z",
+              "current_odds": {"home_probability": 0.62, "away_probability": 0.38, "home_rendered_percent": 62, "away_rendered_percent": 38}
+            }
+          },
+          {
+            "type": "futures",
+            "score": 92,
+            "data": {
+              "id": 9102,
+              "name": "Rain in Seattle tomorrow?",
+              "llm_sport_category": "weather",
+              "status": "open",
+              "outcomes": [{"id": 1, "name": "Yes", "probability": 0.70, "rendered_percent": 70}]
+            }
+          },
+          {
+            "type": "futures",
+            "score": 91,
+            "data": {
+              "id": 9103,
+              "name": "OpenAI GPT-6 released in 2027?",
+              "llm_sport_category": "tech",
+              "status": "open",
+              "outcomes": [{"id": 2, "name": "Yes", "probability": 0.61, "rendered_percent": 61}]
+            }
+          },
+          {
+            "type": "futures",
+            "score": 90,
+            "data": {
+              "id": 9104,
+              "name": "Senate Control 2028",
+              "llm_sport_category": "politics",
+              "status": "open",
+              "outcomes": [{"id": 3, "name": "Democrats", "probability": 0.54, "rendered_percent": 54}]
+            }
+          }
+        ]
+        """
+        let feedItems = try decoder.decode([FeedItem].self, from: Data(feedJSON.utf8))
+        let bostonTeams = try decoder.decode([TeamSearchResult].self, from: Data("""
+        [{"id":100,"name":"Boston Celtics","location":"Boston","sport_key":"basketball_nba","logo_url":null,"abbreviation":"BOS","sports":[]}]
+        """.utf8))
+        let emptySearch = try decoder.decode(SearchResponse.self, from: Data(#"{"query":"","teams":[],"event_concepts":[],"results":[],"futures":[]}"#.utf8))
+        let electionsSearch = try decoder.decode(SearchResponse.self, from: Data("""
+        {
+          "query": "elections",
+          "teams": [],
+          "event_concepts": [],
+          "results": [],
+          "futures": [],
+          "futures_families": [
+            {
+              "family_key": "entity:elections",
+              "label": "Elections",
+              "count": 4,
+              "members": [],
+              "headline": {"id": 9104, "name": "Senate Control 2028", "llm_sport_category": "politics"}
+            }
+          ]
+        }
+        """.utf8))
+
+        // 1. Live feed generates Boston, Weather (empty follow result), AI (too slow), Elections (valid):
+        //    validation dynamically keeps only topics returning >= 1 item within timeout.
+        let vm = FirstRunViewModel212A(
+            initialStep: 3,
+            defaults: def,
+            debounceNs: 0,
+            exampleValidationTimeoutNs: 200_000_000,
+            validateServedExamplesOnLoad: true,
+            feedLoader: { feedItems },
+            sportsFeedLoader: { [] },
+            searchSuggestionsLoader: { [] },
+            searchLocationTeams: { q in q.lowercased() == "boston" ? bostonTeams : [] },
+            searchTeamsByName: { _ in [] },
+            searchGlobal: { q in
+                if q.lowercased() == "ai" {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                if q.lowercased() == "elections" {
+                    return electionsSearch
+                }
+                return emptySearch
+            }
+        )
+        await vm.loadLivePairsIfNeeded()
+        XCTAssertEqual(vm.servedExamples.map(\.displayText), ["Boston", "Elections"])
+
+        // 2. Same pipeline drops arbitrary unknown topic ("ZetaTopic") cleanly without hard-coded strings.
+        let synthetic = [
+            FirstRunExamplePrompt212A(id: "z", kind: .subject, query: "ZetaTopic", displayText: "ZetaTopic"),
+            FirstRunExamplePrompt212A(id: "e", kind: .subject, query: "elections", displayText: "Elections"),
+        ]
+        let filtered = await vm.validateServedExamples(synthetic, timeoutNs: 120_000_000)
+        XCTAssertEqual(filtered.map(\.displayText), ["Elections"])
+    }
+
+    func testFollowStepShowsSlowSearchAfterThreeSecondsEmptyStateAndTappedSuggestion14195() async throws {
+        let suite = "Checklist364A.14195.States.\(UUID().uuidString)"
+        let def = UserDefaults(suiteName: suite)!
+        defer { def.removePersistentDomain(forName: suite) }
+
+        let decoder = makeDecoder()
+        let emptySearch = try decoder.decode(SearchResponse.self, from: Data(#"{"query":"","teams":[],"event_concepts":[],"results":[],"futures":[]}"#.utf8))
+        let dallasTeams = try decoder.decode([TeamSearchResult].self, from: Data("""
+        [
+          {"id":201,"name":"Dallas Cowboys","location":"Dallas","sport_key":"americanfootball_nfl","logo_url":null,"abbreviation":"DAL","sports":[]},
+          {"id":202,"name":"Dallas Mavericks","location":"Dallas","sport_key":"basketball_nba","logo_url":null,"abbreviation":"DAL","sports":[]},
+          {"id":203,"name":"Dallas Stars","location":"Dallas","sport_key":"icehockey_nhl","logo_url":null,"abbreviation":"DAL","sports":[]}
+        ]
+        """.utf8))
+
+        let defaultThresholdCheck = FirstRunViewModel212A(initialStep: 3, defaults: def)
+        XCTAssertFalse(defaultThresholdCheck.isSlowSearch)
+
+        var pendingContinuation: CheckedContinuation<SearchResponse, Never>?
+        let vm = FirstRunViewModel212A(
+            initialExamples: [
+                FirstRunExamplePrompt212A(id: "city:dallas", kind: .city, query: "Dallas", displayText: "Dallas"),
+                FirstRunExamplePrompt212A(id: "subject:elections", kind: .subject, query: "elections", displayText: "Elections"),
+            ],
+            initialStep: 3,
+            defaults: def,
+            debounceNs: 0,
+            slowSearchThresholdNs: 40_000_000,
+            searchLocationTeams: { q in q.lowercased() == "dallas" ? dallasTeams : [] },
+            searchTeamsByName: { _ in [] },
+            searchGlobal: { q in
+                if q.lowercased() == "slowtopic" {
+                    return await withCheckedContinuation { cont in
+                        pendingContinuation = cont
+                    }
+                }
+                return emptySearch
+            }
+        )
+        let followMgr = FollowManager295A(defaults: def, initialSubjects: [])
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14195_RENDER_DIR"] ?? env["TEST_RUNNER_EXPORT_14195_RENDER_DIR"] ?? env["SIMCTL_CHILD_EXPORT_14195_RENDER_DIR"] ?? ""
+
+        // 1. Slow search past threshold flips isSlowSearch = true and shows "Still looking..." in UI.
+        vm.searchQuery = "SlowTopic"
+        let slowTask = Task { await vm.performTypeahead(query: "SlowTopic") }
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertTrue(vm.isSearching)
+        XCTAssertTrue(vm.isSlowSearch)
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocrSlow = try await renderAndOCR(
+                view: FirstRunFollowStepView364A(vm: vm, subjectArtByCategory: [:])
+                    .environment(\.followManager295A, followMgr),
+                filename: exportDir.isEmpty ? "" : "14195-follow-slow-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 560,
+                colorScheme: scheme
+            ).joined(separator: " ")
+            XCTAssertTrue(ocrSlow.contains("Still looking"), "Slow search (>3s) must say still looking: \(ocrSlow)")
+            XCTAssertFalse(ocrSlow.contains("Nothing found"), "Slow search still running must not show empty state: \(ocrSlow)")
+        }
+
+        // 2. Completing with zero items shows explicit empty message instead of a blank screen.
+        pendingContinuation?.resume(returning: emptySearch)
+        await slowTask.value
+        XCTAssertFalse(vm.isSearching)
+        XCTAssertFalse(vm.isSlowSearch)
+        XCTAssertTrue(vm.searchCompletedOnce)
+        XCTAssertTrue(vm.suggestions.isEmpty)
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocrEmpty = try await renderAndOCR(
+                view: FirstRunFollowStepView364A(vm: vm, subjectArtByCategory: [:])
+                    .environment(\.followManager295A, followMgr),
+                filename: exportDir.isEmpty ? "" : "14195-follow-empty-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 560,
+                colorScheme: scheme
+            ).joined(separator: " ")
+            XCTAssertTrue(ocrEmpty.contains("Nothing found"), "Empty search must explain no results in words: \(ocrEmpty)")
+            XCTAssertTrue(ocrEmpty.contains("Nothing to follow came back"), "Empty search must show helper guidance: \(ocrEmpty)")
+        }
+
+        // 3. Tapping a validated suggestion ("Dallas") populates followable rows cleanly (Done-when #5 sheet).
+        vm.applyExampleQuery("Dallas")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(vm.isSearching)
+        XCTAssertEqual(vm.suggestions.map(\.name), ["Dallas Cowboys", "Dallas Mavericks", "Dallas Stars"])
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocrTapped = try await renderAndOCR(
+                view: FirstRunFollowStepView364A(vm: vm, subjectArtByCategory: [:])
+                    .environment(\.followManager295A, followMgr),
+                filename: exportDir.isEmpty ? "" : "14195-follow-tapped-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 760,
+                colorScheme: scheme
+            ).joined(separator: " ")
+            XCTAssertTrue(ocrTapped.contains("Dallas Cowboys"), "Tapped suggestion must show Cowboys: \(ocrTapped)")
+            XCTAssertTrue(ocrTapped.contains("Dallas Mavericks"), "Tapped suggestion must show Mavericks: \(ocrTapped)")
+            XCTAssertTrue(ocrTapped.contains("Dallas Stars"), "Tapped suggestion must show Stars: \(ocrTapped)")
+            XCTAssertFalse(ocrTapped.contains("Nothing found"))
+            XCTAssertFalse(ocrTapped.contains("Still looking"))
+        }
+    }
     #endif
 }
