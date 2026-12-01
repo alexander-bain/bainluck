@@ -1279,9 +1279,11 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #13102: `discover-fun-scout-nightly` moved off `background` to the
     # `scout_nightly` priority lane. Census on assembled `beat_schedule`:
     # explicit 116, implicit 38, total 154.
+    # Decision 68 (#14185): `collapse-futures-snapshots-daily` removed from beat
+    # schedule until futures charts read `valid_until`: explicit 116, implicit 37, total 153.
     assert explicit == 116, f"explicitly-routed background beats moved: {explicit}"
-    assert implicit == 38, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 154
+    assert implicit == 37, f"default-queue fall-through moved: {implicit}"
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 153
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

@@ -577,6 +577,10 @@ class TestEnforcementScope:
             # when this week's post is on #12221; a post that did not land is
             # `failed`. Terminal comes from `grouping_sentinel._terminal`.
             "grouping_sentinel",
+            # #14164: nightly snapshot collapse passes (odds, winprob, futures).
+            "collapse_snapshots:odds",
+            "collapse_snapshots:winprob",
+            "collapse_snapshots:futures",
         }
 
     def test_enforced_task_partial_blocks_success(self):
