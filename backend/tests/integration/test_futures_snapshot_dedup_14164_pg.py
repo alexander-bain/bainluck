@@ -1,11 +1,19 @@
 """#14164 — exact `(outcome_id, bookmaker, captured_at)` copies never repeat on real Postgres.
 
-Proves against real PostgreSQL 17 (`SEARCH_TEST_DATABASE_URL`) that:
+Proves against real PostgreSQL (`SEARCH_TEST_DATABASE_URL`) that:
 1. `filter_new_snapshot_rows` + `pg_insert(FuturesOddsSnapshot).values(...)` collapses
-   in-batch and previously stored timestamps per `(outcome_id, bookmaker, captured_at)`.
-2. Re-running `_backfill_kalshi_price_history(..., mode="open_sparse")` and
-   `_backfill_polymarket_price_history(..., mode="open_sparse")` and `kalshi_cliff._drain_one`
-   with the same candle history writes 0 new rows on pass 2 (fixing the 13x Sep 4 bug).
+   in-batch and previously stored timestamps per `(outcome_id, bookmaker, captured_at)`
+   via exact-key `unnest(...) WHERE EXISTS (...)` probes (`idx_fos_outcome_captured`),
+   never scanning `[min_ts, max_ts]` across dense history.
+2. All 7 futures snapshot backfill writers produce zero duplicate rows when re-run on the
+   same input on real PostgreSQL and report `snapshots_skipped_duplicate`:
+   - `_backfill_kalshi_price_history(..., mode="open_sparse")`
+   - `_backfill_polymarket_price_history(..., mode="open_sparse")`
+   - `kalshi_cliff._drain_one`
+   - `_backfill_from_settled_events` Phase 2 chunked writer (`filter_new_snapshot_rows` + `pg_insert`)
+   - `_backfill_from_settled_events` Phase 2.5 unnest raw-SQL `INSERT ... WHERE NOT EXISTS`
+   - `_backfill_trade_history` raw-SQL `INSERT ... WHERE NOT EXISTS`
+   - `_backfill_candlestick_snapshots` raw-SQL `INSERT ... WHERE NOT EXISTS`
 """
 
 from __future__ import annotations
@@ -16,12 +24,42 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
+_RAW_DB_URL = os.environ.get("SEARCH_TEST_DATABASE_URL")
+if _RAW_DB_URL and _RAW_DB_URL.startswith("postgres://"):
+    DB_URL = "postgresql+asyncpg://" + _RAW_DB_URL[len("postgres://") :]
+elif _RAW_DB_URL and _RAW_DB_URL.startswith("postgresql://"):
+    DB_URL = "postgresql+asyncpg://" + _RAW_DB_URL[len("postgresql://") :]
+else:
+    DB_URL = _RAW_DB_URL
 
 pytestmark = pytest.mark.skipif(
     not DB_URL,
     reason="set SEARCH_TEST_DATABASE_URL to run real-Postgres snapshot dedup integration tests",
 )
+
+
+class _MemRedis:
+    def __init__(self):
+        self.store: dict[str, str | bytes] = {}
+
+    def get(self, key: str):
+        return self.store.get(key)
+
+    def set(self, key: str, value: str, ex: int | None = None):
+        self.store[key] = value
+        return True
+
+    def setex(self, key: str, ttl: int, value: str):
+        self.store[key] = value
+        return True
+
+    def delete(self, *keys: str):
+        removed = 0
+        for key in keys:
+            if key in self.store:
+                del self.store[key]
+                removed += 1
+        return removed
 
 
 def _engine():
@@ -32,26 +70,68 @@ def _engine():
     return create_async_engine(DB_URL)
 
 
-async def _reset_schema() -> None:
+def _wanted_tables():
+    import app.models.models  # noqa: F401 — register ORM metadata
     from app.services.database import Base
 
+    return [
+        Base.metadata.tables[name]
+        for name in (
+            "sports",
+            "teams",
+            "venues",
+            "events",
+            "futures_markets",
+            "futures_outcomes",
+            "futures_odds_snapshots",
+        )
+    ]
+
+
+async def _reset_schema() -> None:
+    from sqlalchemy import text
+
+    from app.services.database import Base
+
+    tables = _wanted_tables()
     engine = _engine()
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(lambda sc: Base.metadata.drop_all(sc, tables=tables))
+            await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=tables))
+            await conn.execute(
+                text(
+                    "ALTER TABLE futures_odds_snapshots "
+                    "ALTER COLUMN reading_count SET DEFAULT 1"
+                )
+            )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_fos_outcome_captured "
+                    "ON futures_odds_snapshots (outcome_id, captured_at)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_fos_outcome_bookmaker "
+                    "ON futures_odds_snapshots (outcome_id, bookmaker)"
+                )
+            )
     finally:
         await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_filter_new_snapshot_rows_real_pg_idempotent_across_books():
-    from sqlalchemy import select
+async def test_filter_new_snapshot_rows_real_pg_idempotent_and_uses_exact_key_index():
+    from sqlalchemy import select, text
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
-    from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+    from app.utils.futures_snapshot_dedup import (
+        _EXISTING_SNAPSHOT_KEYS_SQL,
+        filter_new_snapshot_rows,
+    )
 
     await _reset_schema()
     engine = _engine()
@@ -111,6 +191,20 @@ async def test_filter_new_snapshot_rows_real_pg_idempotent_across_books():
             await session.commit()
 
         async with maker() as session:
+            await session.execute(text("SET LOCAL enable_seqscan = off"))
+            plan_rows = (
+                await session.execute(
+                    text(f"EXPLAIN (FORMAT TEXT) {_EXISTING_SNAPSHOT_KEYS_SQL.text}"),
+                    {"oids": [oid1], "bms": ["kalshi"], "ts": [t1]},
+                )
+            ).scalars().all()
+            plan_text = "\n".join(plan_rows)
+            assert (
+                "idx_fos_outcome_captured" in plan_text
+                or "ix_fos_outcome_bookmaker" in plan_text
+            ), plan_text
+            assert "Seq Scan on futures_odds_snapshots" not in plan_text, plan_text
+
             stored = (
                 await session.execute(
                     select(
@@ -238,15 +332,18 @@ async def test_kalshi_pm_open_sparse_and_cliff_write_zero_duplicates_on_repeat_r
 
         k1 = await kalshi_tasks._backfill_kalshi_price_history(limit=10, mode="open_sparse")
         k2 = await kalshi_tasks._backfill_kalshi_price_history(limit=10, mode="open_sparse")
-        assert k1["snapshots_created"] == 3 and k2["snapshots_created"] == 0
+        assert k1["snapshots_created"] == 3 and k1["snapshots_skipped_duplicate"] == 0
+        assert k2["snapshots_created"] == 0 and k2["snapshots_skipped_duplicate"] == 3
 
         p1 = await pm_tasks._backfill_polymarket_price_history(limit=10, mode="open_sparse")
         p2 = await pm_tasks._backfill_polymarket_price_history(limit=10, mode="open_sparse")
-        assert p1["snapshots_created"] == 2 and p2["snapshots_created"] == 0
+        assert p1["snapshots_created"] == 2 and p1["snapshots_skipped_duplicate"] == 0
+        assert p2["snapshots_created"] == 0 and p2["snapshots_skipped_duplicate"] == 2
 
         async def _run_cliff():
             run_stats = {
                 "snapshots_created": 0,
+                "snapshots_skipped_duplicate": 0,
                 "outcomes_with_history": 0,
                 "degenerate_candles": 0,
                 "fetch_errors": 0,
@@ -271,8 +368,8 @@ async def test_kalshi_pm_open_sparse_and_cliff_write_zero_duplicates_on_repeat_r
 
         c1, r1 = await _run_cliff()
         c2, r2 = await _run_cliff()
-        assert c1 == 3 and r1["snapshots_created"] == 3
-        assert c2 == 0 and r2["snapshots_created"] == 0
+        assert c1 == 3 and r1["snapshots_created"] == 3 and r1["snapshots_skipped_duplicate"] == 0
+        assert c2 == 0 and r2["snapshots_created"] == 0 and r2["snapshots_skipped_duplicate"] == 3
 
         async with maker() as session:
             counts = dict(
@@ -285,5 +382,206 @@ async def test_kalshi_pm_open_sparse_and_cliff_write_zero_duplicates_on_repeat_r
                 ).all()
             )
             assert counts == {ko_id: 3, pmo_id: 2, co_id: 3}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_kalshi_settled_chunked_and_raw_sql_writers_real_pg_idempotent(monkeypatch):
+    """Proves the 4 remaining Kalshi backfill writers never duplicate rows on real PG:
+
+    - `_backfill_from_settled_events` Phase 2 chunked `pg_insert` writer
+    - `_backfill_from_settled_events` Phase 2.5 unnest raw SQL (`INSERT ... WHERE NOT EXISTS`)
+    - `_backfill_trade_history` raw SQL (`INSERT ... WHERE NOT EXISTS`)
+    - `_backfill_candlestick_snapshots` raw SQL (`INSERT ... WHERE NOT EXISTS`)
+    """
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    import app.services.kalshi_api as kalshi_api
+    import app.tasks.kalshi as kalshi_tasks
+    import app.tasks.redis_state as redis_state
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+
+    await _reset_schema()
+    engine = _engine()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    fake_redis = _MemRedis()
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    commence_at = now - timedelta(days=5)
+    t_open = (commence_at - timedelta(hours=6)).isoformat()
+    t_close = (commence_at - timedelta(hours=1)).isoformat()
+    t_trade = (commence_at - timedelta(hours=2)).isoformat()
+
+    @asynccontextmanager
+    async def _task_session(*a, **k):
+        async with maker() as s:
+            yield s
+
+    async def _no_sleep(_):
+        return None
+
+    async def _noop_ensure():
+        return None
+
+    class _FakeSettledAndTradeKalshi:
+        async def get_events(self, **kw):
+            series = kw.get("series_ticker")
+            if series == "KXSET":
+                mkt_dup = {
+                    "ticker": "KXSET-26-YES",
+                    "status": "finalized",
+                    "result": "yes",
+                    "volume_fp": 150,
+                    "last_price_dollars": "0.62",
+                    "close_time": t_close,
+                    "previous_price_dollars": "0.48",
+                    "open_time": t_open,
+                }
+                # Returning two events with the same market ticker on the page exercises
+                # Phase 2's intra-batch filter_new_snapshot_rows guard, while Phase 2.5
+                # writes the open_time snapshot and rejects repeats on pass 2.
+                return (
+                    [
+                        {"event_ticker": "KXSET-26", "markets": [dict(mkt_dup)]},
+                        {"event_ticker": "KXSET-26", "markets": [dict(mkt_dup)]},
+                    ],
+                    None,
+                )
+            if series == "KXCAND":
+                return (
+                    [
+                        {
+                            "event_ticker": "KXCAND-26",
+                            "markets": [
+                                {
+                                    "ticker": "KXCAND-26-YES",
+                                    "status": "finalized",
+                                    "result": "yes",
+                                    "volume_fp": 200,
+                                    "previous_price_dollars": "0.41",
+                                    "open_time": t_open,
+                                }
+                            ],
+                        }
+                    ],
+                    None,
+                )
+            return ([], None)
+
+        async def get_market_trades(self, ticker, limit=100, cursor=None):
+            if ticker == "KXTRD-26-YES":
+                return (
+                    [{"yes_price_dollars": "0.37", "created_time": t_trade}],
+                    None,
+                )
+            return ([], None)
+
+        async def close(self):
+            return None
+
+    try:
+        async with maker() as session:
+            m_set = FuturesMarket(
+                source="kalshi",
+                external_id="KXSET-26",
+                name="Settled phase 2 + 2.5 market",
+                category="futures",
+                market_tier=1,
+                status="open",
+                resolution_date=commence_at,
+            )
+            m_trd = FuturesMarket(
+                source="kalshi",
+                external_id="KXTRD-26",
+                name="Trade backfill market",
+                category="futures",
+                market_tier=1,
+                status="resolved",
+                commence_time=commence_at,
+                resolution_date=commence_at,
+            )
+            m_cnd = FuturesMarket(
+                source="kalshi",
+                external_id="KXCAND-26",
+                name="Candlestick settled market",
+                category="futures",
+                market_tier=1,
+                status="resolved",
+                resolution_date=commence_at,
+            )
+            session.add_all([m_set, m_trd, m_cnd])
+            await session.flush()
+
+            o_set = FuturesOutcome(
+                market_id=m_set.id, external_id="KXSET-26-YES", name="Yes", is_winner=False,
+            )
+            o_trd = FuturesOutcome(
+                market_id=m_trd.id, external_id="KXTRD-26-YES", name="Yes", is_winner=False,
+            )
+            o_cnd = FuturesOutcome(
+                market_id=m_cnd.id,
+                external_id="KXCAND-26-YES",
+                name="Yes",
+                is_winner=False,
+                opening_probability=0.41,
+            )
+            session.add_all([o_set, o_trd, o_cnd])
+            await session.commit()
+            o_set_id, o_trd_id, o_cnd_id = o_set.id, o_trd.id, o_cnd.id
+
+        monkeypatch.setattr(kalshi_tasks, "get_task_session", _task_session)
+        monkeypatch.setattr(
+            kalshi_tasks, "_ensure_futures_outcomes_external_id_index", _noop_ensure
+        )
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda: fake_redis)
+        monkeypatch.setattr(
+            kalshi_api, "KalshiAPIService", lambda *a, **k: _FakeSettledAndTradeKalshi()
+        )
+        monkeypatch.setattr("asyncio.sleep", _no_sleep)
+
+        # 1. Writers #4 & #5: _backfill_from_settled_events Phase 2 + Phase 2.5
+        s1 = await kalshi_tasks._backfill_from_settled_events(limit=50, only_series=["KXSET"])
+        assert s1["snapshots_created"] == 1
+        assert s1["prev_price_snaps"] == 1
+        assert s1["snapshots_skipped_duplicate"] >= 2
+
+        s2 = await kalshi_tasks._backfill_from_settled_events(limit=50, only_series=["KXSET"])
+        assert s2["snapshots_created"] == 0
+        assert s2["prev_price_snaps"] == 0
+        assert s2["snapshots_skipped_duplicate"] >= 2
+
+        # 2. Writer #6: _backfill_trade_history (pass 1 writes; pass 2 wraps cursor; pass 3 re-scans same outcome)
+        t1 = await kalshi_tasks._backfill_trade_history(limit=10)
+        assert t1["pregame_snaps"] == 1
+        assert t1["snapshots_skipped_duplicate"] == 0
+        t_wrap = await kalshi_tasks._backfill_trade_history(limit=10)
+        assert t_wrap["candidates"] == 0
+        t2 = await kalshi_tasks._backfill_trade_history(limit=10)
+        assert t2["candidates"] >= 1
+        assert t2["pregame_snaps"] == 0
+        assert t2["snapshots_skipped_duplicate"] == 1
+
+        # 3. Writer #7: _backfill_candlestick_snapshots (re-selects KXCAND + KXSET on pass 2)
+        cnd1 = await kalshi_tasks._backfill_candlestick_snapshots(limit=50)
+        assert cnd1["snaps"] == 1
+        cnd2 = await kalshi_tasks._backfill_candlestick_snapshots(limit=50)
+        assert cnd2["snaps"] == 0
+        assert cnd2["snapshots_skipped_duplicate"] >= 1
+
+        async with maker() as session:
+            counts = dict(
+                (
+                    await session.execute(
+                        select(FuturesOddsSnapshot.outcome_id, func.count())
+                        .where(FuturesOddsSnapshot.outcome_id.in_([o_set_id, o_trd_id, o_cnd_id]))
+                        .group_by(FuturesOddsSnapshot.outcome_id)
+                    )
+                ).all()
+            )
+            # o_set has 1 Phase-2 close_time row + 1 Phase-2.5 open_time row = 2 total.
+            # o_trd has 1 pregame row; o_cnd has 1 previous_price row.
+            assert counts == {o_set_id: 2, o_trd_id: 1, o_cnd_id: 1}
     finally:
         await engine.dispose()

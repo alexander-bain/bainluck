@@ -12,8 +12,25 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+
+_EXISTING_SNAPSHOT_KEYS_SQL = text("""
+    SELECT v.oid, v.bm, v.ts
+    FROM unnest(
+        CAST(:oids AS integer[]),
+        CAST(:bms AS text[]),
+        CAST(:ts AS timestamptz[])
+    ) AS v(oid, bm, ts)
+    WHERE EXISTS (
+        SELECT 1
+        FROM futures_odds_snapshots fos
+        WHERE fos.outcome_id = v.oid
+          AND fos.bookmaker = v.bm
+          AND fos.captured_at = v.ts
+    )
+""")
 
 
 def _normalize_utc(ts: datetime) -> datetime:
@@ -34,16 +51,20 @@ async def filter_new_snapshot_rows(
     session: AsyncSession,
     rows: Sequence[dict[str, Any]],
     *,
-    outcome_chunk_size: int = 1000,
+    chunk_size: int = 5000,
 ) -> list[dict[str, Any]]:
-    """Return candidate rows excluding intra-batch and already-stored exact timestamp copies."""
+    """Return candidate rows excluding intra-batch and already-stored exact timestamp copies.
+
+    Probes `futures_odds_snapshots` strictly by exact `(outcome_id, bookmaker, captured_at)`
+    candidate keys (`idx_fos_outcome_captured`), never scanning the batch's full `[min_ts, max_ts]`
+    time window.
+    """
     if not rows:
         return []
 
-    from app.models.models import FuturesOddsSnapshot
-
     # 1. Collapse duplicates within the incoming batch first (preserve earliest row).
     unique_rows: list[dict[str, Any]] = []
+    unique_keys: list[tuple[int, str, datetime]] = []
     seen_in_batch: set[tuple[int, str, datetime]] = set()
     for row in rows:
         key = _snapshot_identity(row)
@@ -51,31 +72,28 @@ async def filter_new_snapshot_rows(
             continue
         seen_in_batch.add(key)
         unique_rows.append(row)
+        unique_keys.append(key)
 
-    # 2. Query existing `(outcome_id, bookmaker, captured_at)` rows across the batch's window.
-    outcome_ids = sorted({int(r["outcome_id"]) for r in unique_rows})
-    bookmakers = sorted({str(r["bookmaker"]) for r in unique_rows})
-    timestamps = [_normalize_utc(r["captured_at"]) for r in unique_rows]
-    min_ts = min(timestamps)
-    max_ts = max(timestamps)
-
+    # 2. Probe only the exact `(outcome_id, bookmaker, captured_at)` candidate keys.
     existing_keys: set[tuple[int, str, datetime]] = set()
-    for i in range(0, len(outcome_ids), outcome_chunk_size):
-        oid_chunk = outcome_ids[i : i + outcome_chunk_size]
-        stmt = select(
-            FuturesOddsSnapshot.outcome_id,
-            FuturesOddsSnapshot.bookmaker,
-            FuturesOddsSnapshot.captured_at,
-        ).where(
-            FuturesOddsSnapshot.outcome_id.in_(oid_chunk),
-            FuturesOddsSnapshot.bookmaker.in_(bookmakers),
-            FuturesOddsSnapshot.captured_at >= min_ts,
-            FuturesOddsSnapshot.captured_at <= max_ts,
+    step = max(1, int(chunk_size))
+    for i in range(0, len(unique_keys), step):
+        chunk = unique_keys[i : i + step]
+        result = await session.execute(
+            _EXISTING_SNAPSHOT_KEYS_SQL,
+            {
+                "oids": [k[0] for k in chunk],
+                "bms": [k[1] for k in chunk],
+                "ts": [k[2] for k in chunk],
+            },
         )
-        result = await session.execute(stmt)
         fetched = result.fetchall() if hasattr(result, "fetchall") else result.all()
         for oid, bm, captured_at in fetched:
             if captured_at is not None:
                 existing_keys.add((int(oid), str(bm), _normalize_utc(captured_at)))
 
-    return [row for row in unique_rows if _snapshot_identity(row) not in existing_keys]
+    return [
+        row
+        for row, key in zip(unique_rows, unique_keys)
+        if key not in existing_keys
+    ]

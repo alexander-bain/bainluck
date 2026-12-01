@@ -5657,7 +5657,8 @@ async def _backfill_polymarket_price_history(
     stats = {
         "mode": mode,
         "outcomes_processed": 0, "outcomes_skipped": 0,
-        "snapshots_created": 0, "events_fetched": 0,
+        "snapshots_created": 0, "snapshots_skipped_duplicate": 0,
+        "events_fetched": 0,
         "api_empty": 0, "errors": [],
         # #2027: every outcome with history lands in exactly one opening bucket.
         "opening_written": 0, "opening_kept_existing": 0,
@@ -5871,6 +5872,9 @@ async def _backfill_polymarket_price_history(
                                 continue
 
                             stats["snapshots_created"] += len(new_batch_values)
+                            stats["snapshots_skipped_duplicate"] += (
+                                len(batch_values) - len(new_batch_values)
+                            )
                             if verdict != HISTORY_OPENING_OK:
                                 stats[_HISTORY_OPENING_REFUSAL_KEY[verdict]] += 1
                             elif rowcount == 0:

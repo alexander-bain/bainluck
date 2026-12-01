@@ -5816,6 +5816,7 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
         "candidates": 0,
         "fetched": 0,
         "pregame_snaps": 0,
+        "snapshots_skipped_duplicate": 0,
         "no_pregame": 0,
         "api_empty": 0,
         "missing_commence": 0,
@@ -6103,6 +6104,9 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
                             inserted_pregame += rc if isinstance(rc, int) and rc >= 0 else 1
                         await session.commit()
                     stats["pregame_snaps"] += inserted_pregame
+                    stats["snapshots_skipped_duplicate"] += max(
+                        0, len(pregame) - inserted_pregame
+                    )
 
                 elif has_any and has_commence:
                     no_pregame_ids.append(oid)
@@ -6165,12 +6169,13 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
 
     logger.info(
         "Trade backfill: %d candidates, %d fetched, %d pages, "
-        "%d pregame_snaps, %d no_pregame, %d missing_commence, "
+        "%d pregame_snaps, %d skipped_dup, %d no_pregame, %d missing_commence, "
         "%d api_empty, %d rate_limited (carried), %d errors",
         stats["candidates"],
         stats["fetched"],
         stats["trade_pages"],
         stats["pregame_snaps"],
+        stats["snapshots_skipped_duplicate"],
         stats["no_pregame"],
         stats["missing_commence"],
         stats["api_empty"],
@@ -6197,7 +6202,14 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
     """
     import asyncio
 
-    stats = {"series": 0, "events": 0, "snaps": 0, "winners": 0, "errors": []}
+    stats = {
+        "series": 0,
+        "events": 0,
+        "snaps": 0,
+        "snapshots_skipped_duplicate": 0,
+        "winners": 0,
+        "errors": [],
+    }
 
     try:
         from app.services.kalshi_api import KalshiAPIService
@@ -6392,7 +6404,7 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                                 snap_t, datetime.now(timezone.utc)
                             )
 
-                            await session.execute(
+                            res = await session.execute(
                                 text("""
                                     INSERT INTO futures_odds_snapshots
                                         (outcome_id, bookmaker, probability, last_price, captured_at)
@@ -6414,7 +6426,10 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                                     "ticker": ticker,
                                 },
                             )
-                            stats["snaps"] += 1
+                            rc = getattr(res, "rowcount", None)
+                            inserted = rc if isinstance(rc, int) and rc >= 0 else 1
+                            stats["snaps"] += inserted
+                            stats["snapshots_skipped_duplicate"] += max(0, 1 - inserted)
 
                     await session.commit()
 
@@ -6462,10 +6477,11 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
         logger.error("Previous-price backfill error: %s", e)
 
     logger.info(
-        "Previous-price backfill: %d series, %d events, %d snaps, %d winners, %d errors",
+        "Previous-price backfill: %d series, %d events, %d snaps, %d skipped_dup, %d winners, %d errors",
         stats["series"],
         stats["events"],
         stats["snaps"],
+        stats["snapshots_skipped_duplicate"],
         stats["winners"],
         len(stats["errors"]),
     )
@@ -6616,6 +6632,7 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
         "events_scanned": 0,
         "markets_matched": 0,
         "snapshots_created": 0,
+        "snapshots_skipped_duplicate": 0,
         "opening_set": 0,
         "markets_resolved": 0,
         "api_pages": 0,
@@ -7169,6 +7186,9 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                 )
                             _n_snaps = len(new_snap_rows)
                             stats["snapshots_created"] += _n_snaps
+                            stats["snapshots_skipped_duplicate"] += (
+                                len(snap_rows) - _n_snaps
+                            )
                             series_snapshots += _n_snaps
                             total_snapshots += _n_snaps
 
@@ -7247,7 +7267,7 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                 _pv_prices.append(round(prev_p, 4))
                                 _pv_ts.append(snap_t)
                             if _pv_tickers:
-                                await session.execute(
+                                res_pv = await session.execute(
                                     text("""
                                         INSERT INTO futures_odds_snapshots
                                             (outcome_id, bookmaker, probability,
@@ -7277,9 +7297,22 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                         "ts": _pv_ts,
                                     },
                                 )
-                            stats["prev_price_snaps"] = stats.get(
-                                "prev_price_snaps", 0
-                            ) + len(prev_inserts)
+                                pv_rc = getattr(res_pv, "rowcount", None)
+                                pv_inserted = (
+                                    pv_rc
+                                    if isinstance(pv_rc, int) and pv_rc >= 0
+                                    else len(_pv_tickers)
+                                )
+                                stats["prev_price_snaps"] = (
+                                    stats.get("prev_price_snaps", 0) + pv_inserted
+                                )
+                                stats["snapshots_skipped_duplicate"] += max(
+                                    0, len(_pv_tickers) - pv_inserted
+                                )
+                            else:
+                                stats["prev_price_snaps"] = stats.get(
+                                    "prev_price_snaps", 0
+                                )
                             # Reset cal_prob so Part A recomputes with new data
                             prev_tickers = [t for t, _, _ in prev_inserts]
                             await session.execute(
@@ -7845,6 +7878,7 @@ async def _backfill_kalshi_price_history(
         "outcomes_processed": 0,
         "outcomes_skipped": 0,
         "snapshots_created": 0,
+        "snapshots_skipped_duplicate": 0,
         "api_empty": 0,
         "errors": [],
     }
@@ -8003,14 +8037,18 @@ async def _backfill_kalshi_price_history(
                             await asyncio.sleep(0.05)
                             continue
                         stats["snapshots_created"] += len(new_batch_values)
+                        stats["snapshots_skipped_duplicate"] += (
+                            len(batch_values) - len(new_batch_values)
+                        )
 
                     stats["outcomes_processed"] += 1
                     if stats["outcomes_processed"] % 50 == 0:
                         logger.info(
-                            "Kalshi history: %d/%d outcomes, %d snapshots, %d empty",
+                            "Kalshi history: %d/%d outcomes, %d snapshots, %d skipped_dup, %d empty",
                             stats["outcomes_processed"],
                             len(outcomes),
                             stats["snapshots_created"],
+                            stats["snapshots_skipped_duplicate"],
                             stats["api_empty"],
                         )
                     await asyncio.sleep(0.05)
