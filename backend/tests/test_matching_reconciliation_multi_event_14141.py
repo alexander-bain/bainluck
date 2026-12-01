@@ -11,7 +11,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.tasks import matching_reconciliation as mrec
+import app.tasks  # noqa: F401 — ensure package init does not shadow module binding
+import app.tasks.matching_reconciliation as mrec
 
 
 def _pg_createdb_available() -> bool:
