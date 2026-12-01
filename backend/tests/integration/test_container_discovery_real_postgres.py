@@ -789,7 +789,7 @@ class TestSearchCollectionsAndDiscoveryRealPostgres13573:
 
         t_pub = datetime(2026, 10, 4, 17, 0, tzinfo=timezone.utc)
         t_withdrawn_late = datetime(2026, 10, 25, 17, 0, tzinfo=timezone.utc)
-        t_withdrawn_only = datetime(2026, 11, 1, 17, 0, tzinfo=timezone.utc)
+        t_withdrawn_only = datetime(2026, 10, 18, 17, 0, tzinfo=timezone.utc)
 
         ev_pub = Event(
             sport_id=nfl.id,
