@@ -477,7 +477,7 @@ struct NFLRowDetails9483: View {
                                 LabeledContent("Final", value: NFLFinishCardView9483.points(actual))
                             }
                             if let hit = prop.hit {
-                                LabeledContent("Line", value: hit ? "Reached" : "Not reached")
+                                LabeledContent("Line", value: hit ? "✓ Happened" : "✗ Did not happen")
                             }
                         }
                     }

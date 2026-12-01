@@ -215,7 +215,7 @@ final class PlayerMilestoneComparison9483Tests: XCTestCase {
         XCTAssertEqual(readout.pregameFigureText, "40%", "the pregame mark")
         XCTAssertEqual(readout.actualFigureText, "331")
         XCTAssertEqual(readout.actualCaption, card.stat, "the stat keeps its own unit words")
-        XCTAssertEqual(readout.resultText, "Reached")
+        XCTAssertEqual(readout.resultText, "✓ Happened")
     }
 
     func testTheResultIsTheServersGradeNeverTheActualAgainstTheLine() throws {
@@ -227,9 +227,9 @@ final class PlayerMilestoneComparison9483Tests: XCTestCase {
             rung($0, hit: .some($0.threshold == 300 ? false : $0.threshold == 350 ? true : $0.hit))
         }, actual: 331)
         XCTAssertEqual(PlayerMilestoneComparison9483.readout(
-            card: disagreeing, selectedRowID: try rowID(built, line: 300), isFinal: true).resultText, "Not reached")
+            card: disagreeing, selectedRowID: try rowID(built, line: 300), isFinal: true).resultText, "✗ Did not happen")
         XCTAssertEqual(PlayerMilestoneComparison9483.readout(
-            card: disagreeing, selectedRowID: try rowID(built, line: 350), isFinal: true).resultText, "Reached")
+            card: disagreeing, selectedRowID: try rowID(built, line: 350), isFinal: true).resultText, "✓ Happened")
     }
 
     func testAnUngradedLineIsNotALoss() throws {
@@ -328,7 +328,7 @@ final class PlayerMilestoneComparison9483Tests: XCTestCase {
         XCTAssertEqual(readout.targetSpoken, "Selected line, 300+ Passing Yards")
         XCTAssertEqual(readout.pregameSpoken, "Pregame chance to reach 300+, 40%")
         XCTAssertEqual(readout.actualSpoken, "Final Passing Yards, 331")
-        XCTAssertEqual(readout.resultSpoken, "Line result, reached")
+        XCTAssertEqual(readout.resultSpoken, "Line result, happened")
     }
 
     func testMountedMilestoneCardRendersSnapshots390px() throws {

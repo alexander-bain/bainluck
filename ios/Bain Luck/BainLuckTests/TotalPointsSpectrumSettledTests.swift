@@ -105,7 +105,7 @@ final class TotalPointsSpectrumSettledTests: XCTestCase {
     /// which is precisely why it survived — so it is asserted directly.
     func testAnIntegerLineTheGameLandsOnIsAPushNotAHit() {
         XCTAssertEqual(grade(11.0, 11), .push)
-        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(11.0, 11)), "PUSH")
+        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(11.0, 11)), "TIE")
 
         // The old rule, stated so the difference is on the record.
         let oldRuleWouldSay = Double(11) >= 11.0
