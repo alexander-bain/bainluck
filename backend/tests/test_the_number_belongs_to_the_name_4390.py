@@ -318,7 +318,7 @@ class TestGradingIsNotTouched:
         }]
         row = _build_props_script(props)[0]
         assert row["graded_result"] == "hit"
-        assert row["graded_label"] == "6 — hit"
+        assert row["graded_label"] == "6 — Happened"
         # …and the price still moved onto the leg's own axis.
         assert row["current"] == 0.80
 
