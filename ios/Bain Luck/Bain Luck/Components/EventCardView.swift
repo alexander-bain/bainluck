@@ -1981,7 +1981,7 @@ struct EventCardView: View {
     /// `"Pregame Boca 68%"` when away is a two-way soccer complement under #5363),
     /// derived from `prematch` so it always agrees with the bar's pregame notch.
     /// Steps aside when the served `reason` already states the opening (#11422).
-    private var livePregameContext12616: (visible: String, spoken: String)? {
+    var livePregameContext12616: (visible: String, spoken: String)? {
         guard isLive, !isSuspended,
               !EventCardFooter.reasonStatesTheOpening(reason),
               let reading = prematch else { return nil }
@@ -2010,7 +2010,7 @@ struct EventCardView: View {
             away: event.awayTeam, home: event.homeTeam,
             sportKey: event.sport
         )
-        let homeText = formatProbability(opened.home)
+        let homeText = formatProbability(opened.home, renderedPercent: reading.percents[1])
         return (
             visible: "Pregame \(named.home) \(homeText)",
             spoken: "Pregame \(event.homeTeam) \(spokenProbabilityText(homeText))"
