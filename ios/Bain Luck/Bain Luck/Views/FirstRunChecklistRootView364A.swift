@@ -402,7 +402,6 @@ private struct FirstRunChecklistRootBody364A: View {
 
         case .alerts:
             FirstRunAlertsStepView364A(
-                previewMover: coordinatorVM.content.startWithTonight.first(where: { $0.slotLabel == "Biggest mover" }),
                 previewUpcomingGame: coordinatorVM.content.startWithTonight.first(where: { $0.slotLabel == "Biggest game" }),
                 alertsAlreadyOn: GameAlertsPreference13083.shared.isEnabled,
                 isBusy: isRequestingAlerts,
