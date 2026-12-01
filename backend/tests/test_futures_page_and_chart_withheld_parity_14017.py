@@ -957,6 +957,53 @@ class TestNoBidVerdictAndBoundMutants14017:
         assert [pt["timestamp"] for pt in by_oid[3]] == [t1.isoformat()]
         assert by_oid[3][0]["probability"] == pytest.approx(0.01, abs=1e-7)
 
+    async def test_incomplete_history_times_requires_open_market_and_respects_exempt_ids(
+        self, monkeypatch
+    ):
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        t1 = now - timedelta(hours=2)
+
+        # Open market: a graded loser (api_settlement) whose snapshot was refused at yes_bid=0.0
+        # makes t1 incomplete rather than being treated as an open zero-bid ceiling.
+        open_a = _outcome(1, "ContenderA", 0.55, yes_bid=0.54, yes_ask=0.56, last_updated=t1)
+        open_b = _outcome(2, "ContenderB", 0.55, yes_bid=0.54, yes_ask=0.56, last_updated=t1)
+        open_loser = _outcome(
+            3, "RefusedLoser", 0.0, yes_bid=0.0, yes_ask=0.01, last_updated=t1,
+            resolution_source="api_settlement", is_winner=False,
+        )
+        open_mkt = _market([open_a, open_b, open_loser])
+        open_snaps = [
+            _snap(1, t1, 0.55, yes_bid=0.54, yes_ask=0.56, last_price=0.55),
+            _snap(2, t1, 0.55, yes_bid=0.54, yes_ask=0.56, last_price=0.55),
+            _snap(3, t1, 0.30, yes_bid=0.0, yes_ask=0.10, last_price=0.30),
+        ]
+        _, open_hist = await _detail_and_chart(monkeypatch, open_mkt, open_snaps, top_n=10)
+        assert _last_by_name(open_hist)["ContenderA"] == pytest.approx(0.55, abs=1e-6)
+
+        # Resolved market: an unverified zero-bid leg whose snapshot was refused keeps t1 incomplete
+        # (so ContenderA stays unscaled at 0.50 rather than dividing by 1.45).
+        res_a = _outcome(
+            1, "ContenderA", 0.50, yes_bid=0.49, yes_ask=0.51, last_updated=t1,
+            resolution_source=None, is_winner=None,
+        )
+        res_b = _outcome(
+            2, "ContenderB", 0.50, yes_bid=0.49, yes_ask=0.51, last_updated=t1,
+            resolution_source=None, is_winner=None,
+        )
+        res_refused = _outcome(
+            3, "RefusedZeroBid", 0.05, yes_bid=0.04, yes_ask=0.06, last_updated=t1,
+            resolution_source=None, is_winner=None,
+        )
+        res_mkt = _market([res_a, res_b, res_refused])
+        res_mkt.status = "resolved"
+        res_snaps = [
+            _snap(1, t1, 0.50, yes_bid=0.49, yes_ask=0.51, last_price=0.50),
+            _snap(2, t1, 0.50, yes_bid=0.49, yes_ask=0.51, last_price=0.50),
+            _snap(3, t1, 0.45, yes_bid=0.0, yes_ask=0.10, last_price=0.45),
+        ]
+        _, res_hist = await _detail_and_chart(monkeypatch, res_mkt, res_snaps, top_n=10)
+        assert _last_by_name(res_hist)["ContenderA"] == pytest.approx(0.50, abs=1e-6)
+
 
 class TestUnscaledGuardsPinned14017:
     """Fable #14066 follow-up: pin incomplete, >160%, cumulative ladder, and 1-bid guards."""
