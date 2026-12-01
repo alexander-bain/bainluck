@@ -121,7 +121,8 @@ def _page_size_bytes() -> int:
         if isinstance(size, int) and size > 0:
             return size
     except (ValueError, OSError, AttributeError):
-        pass
+        # Default to standard 4 KiB pages on platforms without SC_PAGE_SIZE.
+        return 4096
     return 4096
 
 
@@ -133,7 +134,8 @@ def read_self_rss_mb(*, proc_root: Path = Path("/proc")) -> float | None:
         if len(raw) >= 2:
             return (int(raw[1]) * _page_size_bytes()) / _BYTES_PER_MIB
     except (OSError, ValueError):
-        pass
+        # Fall through to /proc/self/status when statm is unavailable or malformed.
+        logger.debug("Falling back from %s to status", statm_path, exc_info=True)
     snap = read_proc_mem_mb(None, proc_root=proc_root)
     return None if snap is None else snap.rss_mb
 

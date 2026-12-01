@@ -393,7 +393,7 @@ class LatencyMiddleware(BaseHTTPMiddleware):
             if web_memory_obs_enabled():
                 _rss_before_mb = read_self_rss_mb()
         except Exception:
-            pass
+            logger.debug("Pre-request RSS read skipped", exc_info=True)
 
         start = time.perf_counter()
         try:
@@ -492,7 +492,7 @@ class LatencyMiddleware(BaseHTTPMiddleware):
                     elapsed_ms=duration_ms,
                 )
             except Exception:
-                pass
+                logger.debug("Post-request RSS growth check skipped", exc_info=True)
 
         # #1459: record the tail BEFORE the sampling gate. A slow request on a
         # 1-in-10 endpoint is precisely the observation worth keeping, and
