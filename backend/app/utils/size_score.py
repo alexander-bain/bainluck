@@ -462,12 +462,14 @@ def game_size_signals_from_feed_item(
 async def load_pregame_bookmaker_counts(
     db: Any,
     event_ids: Sequence[int],
+    *,
+    commence_by_id: Mapping[int, datetime] | None = None,
 ) -> dict[int, int]:
     """Count distinct sportsbooks that listed each event before/at ``commence_time``.
 
-    Uses a recursive distinct-bookmaker skip-scan on the ``(event_id, bookmaker,
-    captured_at)`` index rather than scanning full snapshot depth, so it never
-    penalizes live games whose active bookmakers fall late in the game.
+    On PostgreSQL, walks ``ix_odds_snap_evt_bk_time`` ``(event_id, bookmaker, captured_at)``
+    with a recursive loose-index-scan (one probe per distinct sportsbook per event)
+    so runtime depends on sportsbooks per event (~15) rather than snapshots per event.
     """
     clean_ids = sorted({int(eid) for eid in event_ids if eid is not None})
     if not clean_ids:
@@ -475,61 +477,99 @@ async def load_pregame_bookmaker_counts(
 
     from app.models.models import Event, OddsSnapshot
 
-    commence_map_rows = (
-        await db.execute(
-            select(Event.id, Event.commence_time).where(Event.id.in_(clean_ids))
-        )
-    ).all()
-    commence_by_id = {int(eid): ct for eid, ct in commence_map_rows if ct is not None}
-    if not commence_by_id:
+    if commence_by_id is None:
+        commence_map_rows = (
+            await db.execute(
+                select(Event.id, Event.commence_time).where(Event.id.in_(clean_ids))
+            )
+        ).all()
+        resolved_commence = {int(eid): ct for eid, ct in commence_map_rows if ct is not None}
+    else:
+        resolved_commence = {
+            int(eid): commence_by_id[eid]
+            for eid in clean_ids
+            if commence_by_id.get(eid) is not None
+        }
+    if not resolved_commence:
         return {eid: 0 for eid in clean_ids}
 
-    valid_ids = sorted(commence_by_id.keys())
-    bookmakers = (
-        select(
-            Event.id.label("event_id"),
-            select(func.min(OddsSnapshot.bookmaker))
-            .where(OddsSnapshot.event_id == Event.id)
-            .scalar_subquery()
-            .label("bookmaker"),
-        )
-        .where(Event.id.in_(valid_ids))
-        .cte("pregame_bookmakers", recursive=True)
-    )
-    prev_bk = bookmakers.alias("prev_pregame_bookmaker")
-    bookmakers = bookmakers.union_all(
-        select(
-            prev_bk.c.event_id,
-            select(func.min(OddsSnapshot.bookmaker))
-            .where(
-                OddsSnapshot.event_id == prev_bk.c.event_id,
-                OddsSnapshot.bookmaker > prev_bk.c.bookmaker,
-            )
-            .scalar_subquery(),
-        ).where(prev_bk.c.bookmaker.isnot(None))
-    )
+    valid_ids = sorted(resolved_commence.keys())
+    counts: dict[int, int] = {eid: 0 for eid in clean_ids}
 
-    pair_rows = (
-        await db.execute(
-            select(bookmakers.c.event_id, bookmakers.c.bookmaker)
-            .join(Event, Event.id == bookmakers.c.event_id)
-            .where(
-                bookmakers.c.bookmaker.isnot(None),
-                select(OddsSnapshot.id)
-                .where(
-                    OddsSnapshot.event_id == bookmakers.c.event_id,
-                    OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
-                    OddsSnapshot.captured_at <= Event.commence_time,
-                )
-                .limit(1)
-                .exists(),
+    if _is_postgres_session(db):
+        from sqlalchemy import DateTime, Integer, bindparam
+        from sqlalchemy.dialects.postgresql import ARRAY
+
+        valid_times = [
+            ct if ct.tzinfo is not None else ct.replace(tzinfo=timezone.utc)
+            for eid in valid_ids
+            for ct in (resolved_commence[eid],)
+        ]
+        pg_stmt = text(
+            """
+            WITH RECURSIVE bounds AS (
+                SELECT eid, ct FROM unnest(:event_ids, :commence_times) AS t(eid, ct)
+            ), bk AS (
+                SELECT b.eid, b.ct,
+                       (SELECT o.bookmaker FROM odds_snapshots o
+                        WHERE o.event_id = b.eid AND o.bookmaker IS NOT NULL
+                        ORDER BY o.bookmaker LIMIT 1) AS bookmaker
+                FROM bounds b
+                UNION ALL
+                SELECT bk.eid, bk.ct,
+                       (SELECT o.bookmaker FROM odds_snapshots o
+                        WHERE o.event_id = bk.eid AND o.bookmaker > bk.bookmaker
+                        ORDER BY o.bookmaker LIMIT 1)
+                FROM bk WHERE bk.bookmaker IS NOT NULL
             )
+            SELECT bk.eid, COUNT(*)::int
+            FROM bk
+            WHERE bk.bookmaker IS NOT NULL
+              AND (SELECT o.captured_at FROM odds_snapshots o
+                   WHERE o.event_id = bk.eid AND o.bookmaker = bk.bookmaker
+                   ORDER BY o.captured_at LIMIT 1) <= bk.ct
+            GROUP BY bk.eid
+            """
+        ).bindparams(
+            bindparam("event_ids", type_=ARRAY(Integer)),
+            bindparam("commence_times", type_=ARRAY(DateTime(timezone=True))),
+        )
+        rows = (
+            await db.execute(
+                pg_stmt,
+                {"event_ids": valid_ids, "commence_times": valid_times},
+            )
+        ).all()
+        for eid, bk_count in rows:
+            if eid is not None:
+                counts[int(eid)] = int(bk_count or 0)
+        return counts
+
+    rows = (
+        await db.execute(
+            select(
+                OddsSnapshot.event_id,
+                OddsSnapshot.bookmaker,
+                func.min(OddsSnapshot.captured_at),
+            )
+            .where(
+                OddsSnapshot.event_id.in_(valid_ids),
+                OddsSnapshot.bookmaker.isnot(None),
+            )
+            .group_by(OddsSnapshot.event_id, OddsSnapshot.bookmaker)
         )
     ).all()
-
-    counts: dict[int, int] = {eid: 0 for eid in clean_ids}
-    for eid, _bk in pair_rows:
-        counts[int(eid)] = counts.get(int(eid), 0) + 1
+    for eid, _bk, min_cap in rows:
+        if eid is None or min_cap is None:
+            continue
+        eid_int = int(eid)
+        ct = resolved_commence.get(eid_int)
+        if ct is None:
+            continue
+        cap_cmp = min_cap.replace(tzinfo=timezone.utc) if min_cap.tzinfo is None else min_cap
+        ct_cmp = ct.replace(tzinfo=timezone.utc) if ct.tzinfo is None else ct
+        if cap_cmp <= ct_cmp:
+            counts[eid_int] = counts.get(eid_int, 0) + 1
     return counts
 
 
@@ -569,6 +609,7 @@ async def compute_game_size_scores(
     sport_keys_by_id: Mapping[int, str] | None = None,
     pregame_counts: Mapping[int, int] | None = None,
     linked_venues: Mapping[int, set[str]] | None = None,
+    out_pregame_counts: dict[int, int] | None = None,
 ) -> dict[int, float]:
     """Compute stored ``how_big_is_this(..., kind='game')`` for a batch of events."""
     ev_list = [ev for ev in events if getattr(ev, "id", None) is not None]
@@ -595,11 +636,30 @@ async def compute_game_size_scores(
     else:
         resolved_sports = {int(k): str(v) for k, v in sport_keys_by_id.items()}
 
-    resolved_pregame = (
-        pregame_counts
-        if pregame_counts is not None
-        else await load_pregame_bookmaker_counts(db, event_ids)
-    )
+    if pregame_counts is None:
+        missing_events = ev_list
+        resolved_pregame: dict[int, int] = {}
+    else:
+        resolved_pregame = {int(k): int(v) for k, v in pregame_counts.items()}
+        missing_events = [ev for ev in ev_list if int(ev.id) not in resolved_pregame]
+
+    if missing_events:
+        missing_ids = [int(ev.id) for ev in missing_events]
+        commence_map = {
+            int(ev.id): ev.commence_time
+            for ev in missing_events
+            if getattr(ev, "commence_time", None) is not None
+        }
+        fetched_counts = await load_pregame_bookmaker_counts(
+            db,
+            missing_ids,
+            commence_by_id=commence_map if len(commence_map) == len(missing_events) else None,
+        )
+        resolved_pregame.update(fetched_counts)
+
+    if out_pregame_counts is not None:
+        out_pregame_counts.update(resolved_pregame)
+
     resolved_venues = (
         linked_venues
         if linked_venues is not None
