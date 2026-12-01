@@ -29,6 +29,7 @@
 
 import { isFinishedStatus } from "./eventState";
 import { isRecentQuote } from "./nflEventCardDeck";
+import { propVerdictMark } from "./propGrade";
 
 export const NBA_SPORT_KEY = "basketball_nba";
 export const MATRIX_CONTRACT = "10238.v1";
@@ -410,4 +411,37 @@ export function defaultLadderIndex(card: LadderCard): number | null {
     return near;
   }
   return Math.floor(card.points.length / 2);
+}
+
+/**
+ * 501: A — true when a finished game's ladder has no pregame chance on any
+ * line, so it collapses to one result line without an empty chart.
+ */
+export function isFinishedLadderWithoutPregame(card: LadderCard): boolean {
+  return card.phase === "after" && !card.points.some((p) => p.chance !== null);
+}
+
+/**
+ * One-line summary for a finished ladder with no pregame chance on any line.
+ * Uses `propVerdictMark` so the website matches the app (`✓ <line>` / `✗ <line>`)
+ * and keeps the web settled-vocabulary census closed.
+ */
+export function finishedLadderSummary(card: LadderCard): string | null {
+  if (!isFinishedLadderWithoutPregame(card)) return null;
+  const actualText =
+    card.actual !== null
+      ? card.family === "margin"
+        ? marginWords(card, card.actual)
+        : `${card.actual} ${card.actual === 1 && card.unit === "goals" ? "goal" : (card.unit ?? "points")}`
+      : null;
+  const idx = defaultLadderIndex(card);
+  const point = idx !== null ? card.points[idx] : undefined;
+  const verdict =
+    point && point.result !== null
+      ? `${propVerdictMark(point.result)} ${point.label}`
+      : null;
+  if (actualText && verdict) return `Final: ${actualText} · ${verdict}`;
+  if (actualText) return `Final: ${actualText}`;
+  if (verdict) return verdict;
+  return "Finished";
 }

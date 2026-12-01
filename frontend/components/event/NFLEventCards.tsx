@@ -33,6 +33,7 @@ import {
 } from "@/lib/nflEventCardDeck";
 import {
   defaultLadderIndex,
+  finishedLadderSummary,
   ladderCaption,
   ladderTitle,
   marginWords,
@@ -826,6 +827,20 @@ export function LadderCardView({
   expanded?: boolean;
   atlasMode?: boolean;
 }) {
+  const noPregameSummary = finishedLadderSummary(card);
+  if (noPregameSummary !== null) {
+    return (
+      <div
+        className="flex flex-col gap-1"
+        data-card-kind={`ladder-${card.family}`}
+        data-finished-no-pregame="true"
+        data-actual={card.actual !== null ? String(card.actual) : undefined}
+      >
+        <p className="text-xs font-bold uppercase tracking-wide text-text-secondary">{ladderTitle(card)}</p>
+        <p className="text-sm font-semibold tabular-nums text-text-primary">{noPregameSummary}</p>
+      </div>
+    );
+  }
   const margin = card.family === "margin";
   const point = selected !== null ? card.points[selected] : null;
   const readout = point ? ladderReadout(card, point, atlasMode) : null;
