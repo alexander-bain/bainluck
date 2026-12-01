@@ -258,7 +258,7 @@ struct TeamLogoView: View {
         return TeamShortName.refusingResultWord(badge, name: teamName, sportKey: sportKey)
     }
 
-    /// Resolves a crisp high-contrast circular backdrop (`#FFFFFF` vs `#05070A`)
+    /// Resolves a crisp high-contrast circular backdrop (`#FFFFFF` vs `#000000`)
     /// so `color` initials letters always achieve >= 4.5:1 WCAG contrast in Light and Dark.
     static func initialsBackdropFill(for color: Color, isDarkAppearance: Bool) -> Color {
         var r: CGFloat = 0.5
@@ -287,10 +287,10 @@ struct TeamLogoView: View {
         }
         let lum = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
         let lightContrast = 1.05 / (lum + 0.05)
-        let darkContrast = (lum + 0.05) / (0.0014 + 0.05)
+        let darkContrast = (lum + 0.05) / 0.05
         return lightContrast >= darkContrast
             ? Color(red: 1.0, green: 1.0, blue: 1.0)
-            : Color(red: 5.0 / 255.0, green: 7.0 / 255.0, blue: 10.0 / 255.0)
+            : Color(red: 0.0, green: 0.0, blue: 0.0)
     }
 
     private var initialsFallback: some View {

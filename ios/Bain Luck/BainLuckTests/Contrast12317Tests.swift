@@ -76,7 +76,7 @@ final class Contrast12317Tests: XCTestCase {
     }
 
     func testTeamLogoInitialsBackdropGuaranteesWCAGAACrossPalette() {
-        let palette = ["#0033A0", "#1D4ED8", "#3B82F6", "#60A5FA", "#8E94A0", "#FACC15", "#FFFFFF", "#111827"]
+        let palette = ["#0033A0", "#1D4ED8", "#3B82F6", "#60A5FA", "#767676", "#777777", "#8E94A0", "#FACC15", "#FFFFFF", "#111827"]
         for hex in palette {
             let textColor = Color(hex: hex)
             for isDark in [false, true] {
