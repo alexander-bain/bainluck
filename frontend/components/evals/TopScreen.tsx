@@ -365,7 +365,7 @@ function WatchersCard({ list }: { list: WatcherList }) {
   );
 }
 
-const PROGRAM_PLANNED_KEYS = [
+export const PROGRAM_PLANNED_KEYS = [
   "matching-audit",
   "biggest-first",
   "discover-mix",

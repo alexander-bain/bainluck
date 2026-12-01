@@ -55,6 +55,7 @@ import Figure from "@/components/evals/Figure";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests from "@/components/evals/TestsForTheTests";
 import { BreakagesPicture } from "@/components/evals/Topics";
+import { PROGRAM_PLANNED_KEYS } from "@/components/evals/TopScreen";
 import Watchers from "@/components/evals/Watchers";
 import { fetchCalibration } from "@/lib/api";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
@@ -190,7 +191,10 @@ describe("/evals S1 renders the shell", () => {
     const rows = Array.from(page.querySelectorAll("[data-gap-id]"));
     expect(rows.map((r) => r.getAttribute("data-gap-id"))).toEqual(GAPS.map((g) => g.id));
     expect(rows).toHaveLength(11);
-    expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(GAPS.map((g) => g.id).sort());
+    const expectedIds = Array.from(
+      new Set([...GAPS.map((g) => g.id), ...PROGRAM_PLANNED_KEYS])
+    ).sort();
+    expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
     expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
     for (const row of rows) {
       const id = row.getAttribute("data-gap-id")!;
@@ -208,6 +212,21 @@ describe("/evals S1 renders the shell", () => {
       } else {
         expect(targetEl?.getAttribute("data-gap-target")).toBe("unscheduled");
         expect(targetEl?.textContent).toContain("Not scheduled yet");
+      }
+    }
+    for (const id of PROGRAM_PLANNED_KEYS) {
+      const entry = GAP_TARGETS.gaps[id];
+      expect(entry).toBeDefined();
+      const row = page.querySelector(`[data-evals-program-row="${id}"]`);
+      expect(row).not.toBeNull();
+      const link = row?.querySelector("a[data-evals-ref]");
+      expect(link?.getAttribute("href")).toBe(
+        `https://github.com/alexander-bain/bainluck/issues/${entry.issue}`
+      );
+      if (entry.target) {
+        expect(row?.querySelector("time")?.getAttribute("dateTime")).toBe(entry.target);
+      } else {
+        expect(row?.textContent).toContain("Not scheduled yet");
       }
     }
   });
