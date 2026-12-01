@@ -87,6 +87,7 @@ from app.utils.futures_price_screen import (
     free_per_leg_withheld_outcome_ids,
     withheld_price_outcome_ids_for_markets as _CANONICAL_WITHHELD_PRICE_FN,
 )
+from app.utils.futures_unsupported_price import market_is_proved_exclusive_field
 from app.utils.statement_timeout import is_statement_timeout
 from app.utils.team_futures_shared_cache import (
     MARKET_CACHE_TTL_EVENT_SECONDS,
@@ -2821,28 +2822,90 @@ async def _query_team_futures(
                             timings["fk_path"] = "tail_only"
                         fk_hits_source = fk_tail
                     fk_hits = fk_hits_source.cte("fk_hits").prefix_with("MATERIALIZED")
-                    fk_stmt = (
-                        select(
-                            FuturesOutcome,
-                            FuturesMarket,
-                            Sport.key.label("market_sport_key"),
+                    _fk_cut_cap = limit * 5 + 64
+                    _use_fk_top_cut = bool(indexed_oids) and len(indexed_oids) > _fk_cut_cap
+                    if _use_fk_top_cut:
+                        fk_top_fo = (
+                            select(FuturesOutcome.id.label("outcome_id"))
+                            .where(
+                                FuturesOutcome.id
+                                == any_(func.array(select(fk_hits.c.outcome_id).scalar_subquery())),
+                                FuturesOutcome.team_id.in_(team_ids),
+                            )
+                            .order_by(*_order_by)
+                            .limit(_fk_cut_cap)
+                            .cte("top_fo")
+                            .prefix_with("MATERIALIZED")
                         )
-                        .join(fk_hits, FuturesOutcome.id == fk_hits.c.outcome_id)
-                        .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
-                        .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
-                        .where(
-                            *market_base_filters,
-                            FuturesOutcome.team_id.in_(team_ids),
-                            *fk_sport_filters,
+                        fk_stmt = (
+                            select(
+                                FuturesOutcome,
+                                FuturesMarket,
+                                Sport.key.label("market_sport_key"),
+                            )
+                            .join(fk_top_fo, FuturesOutcome.id == fk_top_fo.c.outcome_id)
+                            .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                            .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
+                            .where(
+                                *market_base_filters,
+                                FuturesOutcome.team_id.in_(team_ids),
+                                *fk_sport_filters,
+                            )
+                            .order_by(*_order_by)
+                            .limit(limit * 5)
                         )
-                        .order_by(*_order_by)
-                        .limit(limit * 5)
-                    )
-                    if isinstance(db, AsyncSession):
-                        fk_stmt = fk_stmt.options(_outcome_load_opts, _market_load_opts)
-                    _t_stage = _stage_enter("fk_stmt")
-                    rows1 = list((await db.execute(fk_stmt)).all())
-                    _stage_exit("fk_stmt", _t_stage)
+                        if isinstance(db, AsyncSession):
+                            fk_stmt = fk_stmt.options(_outcome_load_opts, _market_load_opts)
+                        _t_stage = _stage_enter("fk_stmt")
+                        rows1 = list((await db.execute(fk_stmt)).all())
+                        if len(rows1) < limit * 5:
+                            # Fallback if >64 top-probability indexed rows belonged to closed/re-categorized boards.
+                            fk_full_stmt = (
+                                select(
+                                    FuturesOutcome,
+                                    FuturesMarket,
+                                    Sport.key.label("market_sport_key"),
+                                )
+                                .join(fk_hits, FuturesOutcome.id == fk_hits.c.outcome_id)
+                                .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                                .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
+                                .where(
+                                    *market_base_filters,
+                                    FuturesOutcome.team_id.in_(team_ids),
+                                    *fk_sport_filters,
+                                )
+                                .order_by(*_order_by)
+                                .limit(limit * 5)
+                            )
+                            if isinstance(db, AsyncSession):
+                                fk_full_stmt = fk_full_stmt.options(
+                                    _outcome_load_opts, _market_load_opts
+                                )
+                            rows1 = list((await db.execute(fk_full_stmt)).all())
+                        _stage_exit("fk_stmt", _t_stage)
+                    else:
+                        fk_stmt = (
+                            select(
+                                FuturesOutcome,
+                                FuturesMarket,
+                                Sport.key.label("market_sport_key"),
+                            )
+                            .join(fk_hits, FuturesOutcome.id == fk_hits.c.outcome_id)
+                            .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+                            .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
+                            .where(
+                                *market_base_filters,
+                                FuturesOutcome.team_id.in_(team_ids),
+                                *fk_sport_filters,
+                            )
+                            .order_by(*_order_by)
+                            .limit(limit * 5)
+                        )
+                        if isinstance(db, AsyncSession):
+                            fk_stmt = fk_stmt.options(_outcome_load_opts, _market_load_opts)
+                        _t_stage = _stage_enter("fk_stmt")
+                        rows1 = list((await db.execute(fk_stmt)).all())
+                        _stage_exit("fk_stmt", _t_stage)
                 else:
                     if timings is not None:
                         timings["fk_path"] = "db_fallback"
@@ -2928,14 +2991,25 @@ async def _query_team_futures(
                 if timings is not None:
                     timings["ofo_floor_set"] = 1 if floor is not None else 0
                 if floor is not None:
+                    # Isolate the trigram ILIKE filter from the FuturesMarket join so
+                    # Postgres scans ix_open_futures_outcomes_name_trgm first instead of
+                    # nested-looping ix_ofo_market_id over every open sport market.
+                    ofo_raw = (
+                        select(
+                            OpenFuturesOutcome.outcome_id.label("outcome_id"),
+                            OpenFuturesOutcome.market_id.label("market_id"),
+                        )
+                        .where(OpenFuturesOutcome.name.ilike(any_(pats_expr)))
+                        .cte("ofo_raw")
+                        .prefix_with("MATERIALIZED")
+                    )
                     ofo_hits = (
-                        select(OpenFuturesOutcome.outcome_id.label("outcome_id"))
+                        select(ofo_raw.c.outcome_id.label("outcome_id"))
                         .join(
                             FuturesMarket,
-                            FuturesMarket.id == OpenFuturesOutcome.market_id,
+                            FuturesMarket.id == ofo_raw.c.market_id,
                         )
                         .where(
-                            OpenFuturesOutcome.name.ilike(any_(pats_expr)),
                             *market_base_filters,
                             *name_sport_filters,
                         )
@@ -3087,14 +3161,24 @@ async def _query_team_futures(
                                         award_mids_param = bindparam(
                                             "award_mids", value=award_mids, type_=ARRAY(Integer)
                                         )
+                                        _award_cut_cap = 564
+                                        top_award_fo = (
+                                            select(FuturesOutcome.id.label("outcome_id"))
+                                            .where(FuturesOutcome.market_id == any_(award_mids_param))
+                                            .order_by(
+                                                FuturesOutcome.current_probability.desc().nulls_last(),
+                                                FuturesOutcome.id.asc(),
+                                            )
+                                            .limit(_award_cut_cap)
+                                            .cte("top_award_fo")
+                                            .prefix_with("MATERIALIZED")
+                                        )
                                         query2 = (
                                             select(FuturesOutcome, FuturesMarket, Sport.key.label("market_sport_key"))
+                                            .join(top_award_fo, FuturesOutcome.id == top_award_fo.c.outcome_id)
                                             .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
                                             .outerjoin(Sport, FuturesMarket.sport_id == Sport.id)
-                                            .where(
-                                                FuturesOutcome.market_id == any_(award_mids_param),
-                                                *market_base_filters,
-                                            )
+                                            .where(*market_base_filters)
                                             .order_by(
                                                 FuturesOutcome.current_probability.desc().nulls_last(),
                                                 FuturesOutcome.id.asc(),
@@ -3104,6 +3188,50 @@ async def _query_team_futures(
                                         )
                                         _t_award_q2 = _stage_enter("award_q2")
                                         raw_award = (await db.execute(query2)).all()
+                                        if len(raw_award) < 500:
+                                            _award_hit_cap_check = int(
+                                                (
+                                                    await db.execute(
+                                                        select(func.count()).select_from(
+                                                            select(FuturesOutcome.id)
+                                                            .where(
+                                                                FuturesOutcome.market_id
+                                                                == any_(award_mids_param)
+                                                            )
+                                                            .limit(_award_cut_cap)
+                                                            .subquery()
+                                                        )
+                                                    )
+                                                ).scalar_one()
+                                                or 0
+                                            )
+                                            if _award_hit_cap_check >= _award_cut_cap:
+                                                query2_full = (
+                                                    select(
+                                                        FuturesOutcome,
+                                                        FuturesMarket,
+                                                        Sport.key.label("market_sport_key"),
+                                                    )
+                                                    .join(
+                                                        FuturesMarket,
+                                                        FuturesOutcome.market_id == FuturesMarket.id,
+                                                    )
+                                                    .outerjoin(
+                                                        Sport, FuturesMarket.sport_id == Sport.id
+                                                    )
+                                                    .where(
+                                                        FuturesOutcome.market_id
+                                                        == any_(award_mids_param),
+                                                        *market_base_filters,
+                                                    )
+                                                    .order_by(
+                                                        FuturesOutcome.current_probability.desc().nulls_last(),
+                                                        FuturesOutcome.id.asc(),
+                                                    )
+                                                    .limit(500)
+                                                    .options(_outcome_load_opts, _market_load_opts)
+                                                )
+                                                raw_award = (await db.execute(query2_full)).all()
                                         _stage_exit("award_q2", _t_award_q2)
                                 else:
                                     query2 = (
@@ -3437,9 +3565,26 @@ async def _query_team_futures(
                     )
                 ]
                 _price_withheld: dict[int, set[int]] = {}
+                _partially_screened_mids: set[int] = set()
                 if _surviving_markets:
+                    _screen_call_kw: dict[str, Any] = {}
+                    if _apply_free_skip:
+                        _scoped_by_mid: dict[int, set[int]] = {}
+                        for _m in _surviving_markets:
+                            # Screen helper also guards proved-exclusive boards; skipping them here avoids building matched sets.
+                            if not market_is_proved_exclusive_field(
+                                getattr(_m, "market_type", None),
+                                getattr(_m, "market_metadata", None),
+                            ):
+                                _matched_m = matched_oids_by_market.get(_m.id, set())
+                                _all_m = {o.id for o in getattr(_m, "outcomes", None) or ()}
+                                if _matched_m and not (_all_m <= _matched_m):
+                                    _scoped_by_mid[_m.id] = _matched_m
+                        if _scoped_by_mid:
+                            _screen_call_kw["only_outcome_ids_by_market"] = _scoped_by_mid
+                            _screen_call_kw["partial_market_ids_out"] = _partially_screened_mids
                     _price_withheld = await futures_route.withheld_price_outcome_ids_for_markets(
-                        db, _surviving_markets
+                        db, _surviving_markets, **_screen_call_kw
                     )
                     for _pmid, _poids in _price_withheld.items():
                         if _poids:
@@ -3454,7 +3599,7 @@ async def _query_team_futures(
                     for _m in _wave_markets:
                         _mid = _m.id
                         if _mid in _surviving_ids:
-                            if _mid in _price_withheld:
+                            if _mid in _price_withheld and _mid not in _partially_screened_mids:
                                 _screen_to_write[_mid] = (
                                     set(withheld_by_market.get(_mid, ())),
                                     _now_wave,
@@ -3490,7 +3635,7 @@ async def _query_team_futures(
 
         _eff_screen_wave_size = (
             _MULTI_TEAM_SCREEN_WAVE_SIZE
-            if _SCREEN_WAVE_SIZE == 60 and len(teams) > 1
+            if _SCREEN_WAVE_SIZE == 60 and (len(teams) > 1 or limit > 25)
             else _SCREEN_WAVE_SIZE
         )
         _single_wave_pg = bool(_mkt_ids) and is_pg and len(_mkt_ids) <= _eff_screen_wave_size
@@ -3585,6 +3730,7 @@ async def _query_team_futures(
         # Pre-build per-row candidate item stubs (reused across early-stop checks + final build).
         candidate_items: list[tuple[int, int, dict]] = []
         team_has_coherent_candidate: dict[int, set[int]] = {}
+        teams_by_mid: dict[int, set[int]] = {}
         for idx, (_o, _m, _sk, _matched) in enumerate(matched_rows):
             _otot, _fsum = _market_stats.get(_m.id, (None, None))
             _stub = _build_team_futures_result_item(
@@ -3595,6 +3741,7 @@ async def _query_team_futures(
                 field_prob_sum=_fsum,
             )
             candidate_items.append((_o.id, _m.id, _stub))
+            teams_by_mid.setdefault(_m.id, set()).add(_matched["id"])
             if not _stub["_illiquid_binary"]:
                 team_has_coherent_candidate.setdefault(_matched["id"], set()).add(_m.id)
 
@@ -3607,9 +3754,19 @@ async def _query_team_futures(
             wave_set: set[int] = set()
 
             def _fill_bucket_pass(filter_tids: set[int] | None) -> None:
-                per_team_coh: dict[int, list[int]] = {}
+                per_team_coh_primary: dict[int, list[int]] = {}
+                per_team_coh_secondary: dict[int, list[int]] = {}
                 per_team_ill: dict[int, list[int]] = {}
                 seen_per_team_mid: dict[int, set[int]] = {}
+                seen_coh_series_by_tid: dict[int, set[str]] = {}
+                # Series already carrying a screened coherent survivor cannot gain another slot for that team.
+                screened_coh_series_by_tid: dict[int, set[str]] = {}
+                for _oid, _mid, _stub in candidate_items:
+                    if _mid not in screened_mids or _stub["_illiquid_binary"]:
+                        continue
+                    _ser = _stub.get("_many_winner_series")
+                    if _ser and _oid not in withheld_by_market.get(_mid, ()):
+                        screened_coh_series_by_tid.setdefault(_stub["matched_team"]["id"], set()).add(_ser)
                 top_prob_by_tid: dict[int, float] = {}
                 for _oid, _mid, _stub in candidate_items:
                     if _mid in screened_mids or _mid in wave_set:
@@ -3621,7 +3778,15 @@ async def _query_team_futures(
                     if _mid not in seen_m:
                         seen_m.add(_mid)
                         if not _stub["_illiquid_binary"]:
-                            per_team_coh.setdefault(tid, []).append(_mid)
+                            _ser = _stub.get("_many_winner_series")
+                            _seen_ser = seen_coh_series_by_tid.setdefault(tid, set())
+                            _already_won = bool(_ser and _ser in screened_coh_series_by_tid.get(tid, ()))
+                            if _ser and (_already_won or _ser in _seen_ser):
+                                per_team_coh_secondary.setdefault(tid, []).append(_mid)
+                            else:
+                                if _ser:
+                                    _seen_ser.add(_ser)
+                                per_team_coh_primary.setdefault(tid, []).append(_mid)
                         else:
                             per_team_ill.setdefault(tid, []).append(_mid)
                     p = _stub.get("probability") or 0.0
@@ -3633,7 +3798,7 @@ async def _query_team_futures(
                 tids_order = sorted(
                     top_prob_by_tid, key=lambda tid: top_prob_by_tid[tid], reverse=True
                 )
-                for buckets in (per_team_coh, per_team_ill):
+                for buckets in (per_team_coh_primary, per_team_coh_secondary, per_team_ill):
                     depth = 0
                     while len(wave) < _eff_screen_wave_size:
                         progressed = False
@@ -3676,6 +3841,7 @@ async def _query_team_futures(
 
             sim_seen_mids: set[int] = set()
             screened_all_items: dict[int, list[tuple[int, dict]]] = {}
+            won_coherent_series_by_tid: dict[int, dict[str, int]] = {}
             for idx, (oid, mid, _stub) in enumerate(candidate_items):
                 if mid not in screened_mids:
                     continue
@@ -3686,6 +3852,9 @@ async def _query_team_futures(
                 sim_seen_mids.add(mid)
                 tid = _stub["matched_team"]["id"]
                 screened_all_items.setdefault(tid, []).append((idx, _stub))
+                ser = _stub.get("_many_winner_series")
+                if ser and not _stub["_illiquid_binary"]:
+                    won_coherent_series_by_tid.setdefault(tid, {}).setdefault(ser, idx)
 
             coherent_survives_by_tid: dict[int, bool] = {
                 tid: any(not it["_illiquid_binary"] for _i, it in screened_all_items.get(tid, ()))
@@ -3696,6 +3865,16 @@ async def _query_team_futures(
             for idx, (_oid, _mid, _stub) in enumerate(candidate_items):
                 tid = _stub["matched_team"]["id"]
                 if _mid not in screened_mids:
+                    ser = _stub.get("_many_winner_series")
+                    won_ser_idx = won_coherent_series_by_tid.get(tid, {}).get(ser) if ser else None
+                    # A lower rung of an already-won single-team over-sum series can never survive
+                    # `_prefer_coherent_team_items` once an earlier-ranked coherent rung survived.
+                    if (
+                        won_ser_idx is not None
+                        and won_ser_idx < idx
+                        and len(teams_by_mid.get(_mid, ())) == 1
+                    ):
+                        continue
                     if not _stub["_illiquid_binary"]:
                         unscreened_coh_exists[tid] = True
                     # If this team already has a surviving coherent item AND this market has

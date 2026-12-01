@@ -31,7 +31,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, Sequence
 
-from sqlalchemy import ARRAY, Integer, Text, and_, any_, bindparam, func, literal, or_, select
+from sqlalchemy import ARRAY, Text, any_, func, literal, or_, select
 
 from app.models.models import FuturesMarket, FuturesOutcome
 from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
@@ -735,6 +735,26 @@ async def warm_open_fk_index_l1(engine: Any) -> str:
     scope_key = id(sync_engine if sync_engine is not None else engine)
     try:
         snap, src = await read_open_fk_index_cache(scope_key)
+        try:
+            award_res = await read_award_outcomes_cache(scope_key)
+            if award_res is not None:
+                from app.routes import user as user_route
+
+                award_wall_ts, award_rows = award_res
+                age = max(0.0, time.time() - award_wall_ts)
+                if len(user_route._award_outcomes_cache) >= user_route._AWARD_OUTCOMES_CACHE_MAX:
+                    oldest_ak = min(
+                        user_route._award_outcomes_cache,
+                        key=lambda k: user_route._award_outcomes_cache[k][0],
+                    )
+                    del user_route._award_outcomes_cache[oldest_ak]
+                user_route._award_outcomes_cache[scope_key] = (
+                    time.monotonic() - age,
+                    award_wall_ts,
+                    award_rows,
+                )
+        except Exception:
+            logger.debug("startup award_q2 L1 warm skipped", exc_info=True)
         return src if snap is not None else "miss"
     except Exception:
         logger.debug("startup open_fk_index warm skipped", exc_info=True)
@@ -819,35 +839,31 @@ async def build_open_fk_index(
     team_outcomes_mut: dict[int, list[tuple[int, int]]] = {}
     team_mids_with_hits: set[int] = set()
     team_outcome_count = 0
-    step = max(1, int(chunk_size))
-    for i in range(0, len(open_mids), step):
-        chunk = open_mids[i : i + step]
-        if is_pg:
-            chunk_param = bindparam("open_fk_chunk", value=chunk, type_=ARRAY(Integer))
-            mid_cond = FuturesOutcome.market_id == any_(chunk_param)
-        else:
-            mid_cond = FuturesOutcome.market_id.in_(chunk)
-        o_rows = (
-            await db.execute(
-                select(
-                    FuturesOutcome.team_id,
-                    FuturesOutcome.id,
-                    FuturesOutcome.market_id,
-                ).where(
-                    and_(
-                        FuturesOutcome.team_id.isnot(None),
-                        mid_cond,
-                    )
-                )
+    del chunk_size  # Retained for signature compatibility; single joined query replaces chunked polling.
+    o_rows = (
+        await db.execute(
+            select(
+                FuturesOutcome.team_id,
+                FuturesOutcome.id,
+                FuturesOutcome.market_id,
             )
-        ).all()
-        for tid, oid, mid in o_rows:
-            tid_i = int(tid)
-            oid_i = int(oid)
-            mid_i = int(mid)
-            team_outcomes_mut.setdefault(tid_i, []).append((oid_i, mid_i))
-            team_mids_with_hits.add(mid_i)
-            team_outcome_count += 1
+            .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
+            .where(
+                FuturesOutcome.team_id.isnot(None),
+                FuturesMarket.status == "open",
+                FuturesMarket.event_id.is_(None),
+                ~FuturesMarket.name.ilike("% vs %"),
+                ~FuturesMarket.name.ilike("% vs. %"),
+            )
+        )
+    ).all()
+    for tid, oid, mid in o_rows:
+        tid_i = int(tid)
+        oid_i = int(oid)
+        mid_i = int(mid)
+        team_outcomes_mut.setdefault(tid_i, []).append((oid_i, mid_i))
+        team_mids_with_hits.add(mid_i)
+        team_outcome_count += 1
 
     cat_by_mid = {
         mid: full_cat_by_mid[mid]
