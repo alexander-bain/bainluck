@@ -80,9 +80,10 @@ final class ContrastAudit12317UITests: XCTestCase {
             let screenH = app.frame.height > 0 ? app.frame.height : 844
             let occludedBySystemChrome: Bool = {
                 guard elem != nil else { return false }
-                // Offscreen above/below viewport or scrolled underneath the translucent
-                // status/navigation bar (y < 98 on non-sticky screens) or floating bottom tab bar.
-                if frameRect.minY < 0 || frameRect.maxY <= 54 || frameRect.minY >= screenH - 96 { return true }
+                // Offscreen above/below viewport, partially under the status bar (< 54pt),
+                // scrolled under the translucent navigation bar (y < 98 on non-sticky screens),
+                // or behind the floating bottom tab bar.
+                if frameRect.minY < 54 || frameRect.minY >= screenH - 96 { return true }
                 if screen != "game_page" && frameRect.minY < 98 { return true }
                 return false
             }()
