@@ -604,3 +604,98 @@ class TestEuroLeagueNov23SwappedAndThreeHourTwins13238:
         nba_sb = _row(9, "basketball_nba", "Boston Celtics", "Miami Heat", external_id="o9", status="scheduled")
         nba_cl = _row(10, "basketball_nba", "Miami Heat", "Boston Celtics", status="scheduled", sources={"kalshi": {"value": 0.4}})
         assert len(fold_twin_events([nba_sb, nba_cl]).events) == 2
+
+
+class TestRemainingEuroLeagueTwins13238:
+    """#13238 verify -> jump regressions: Virtus Bologna, Fenerbahce Istanbul, Crvena zvezda Belgrade."""
+
+    @pytest.mark.parametrize(
+        "first,second",
+        [
+            ("Virtus Segafredo Bologna", "Virtus Bologna"),
+            ("Fenerbahce Istanbul", "Fenerbahce"),
+            ("Fenerbahce Istanbul", "Fenerbahce SK"),
+            ("KK Crvena zvezda Belgrade", "KK Crvena zvezda"),
+        ],
+    )
+    def test_euroleague_club_pairs_share_league_squash_and_search_terms(self, first: str, second: str):
+        ev_a = _row(1, "basketball_euroleague", first, "Real Madrid", sport_id=20)
+        ev_b = _row(2, "basketball_euroleague", second, "Real Madrid", sport_id=20)
+        assert twin_fold_key(ev_a) == twin_fold_key(ev_b)
+        assert names_match(first, second) is True
+        assert second in _expand_team_search_terms(first)
+        assert first in _expand_team_search_terms(second)
+
+    def test_euroleague_virtus_bologna_nov24_pair_folds_to_completed_row(self):
+        """Production Nov 24 pair 15351507 + 15350583 collapses into one game."""
+        completed = _row(
+            15351507,
+            "basketball_euroleague",
+            "Virtus Segafredo Bologna",
+            "KK Crvena zvezda",
+            commence=datetime(2026, 11, 24, 18, 0, tzinfo=timezone.utc),
+            external_id="el-odds-15351507",
+            status="completed",
+            away_score=108,
+            home_score=84,
+            sources={"betting_book_count": {"value": 1.0}},
+        )
+        suspended = _row(
+            15350583,
+            "basketball_euroleague",
+            "Virtus Bologna",
+            "KK Crvena Zvezda",
+            commence=datetime(2026, 11, 24, 18, 0, tzinfo=timezone.utc),
+            external_id=None,
+            status="suspended",
+            sources={"polymarket": {"value": 0.48}},
+        )
+        res = fold_twin_events([suspended, completed])
+        assert [e.id for e in res.events] == [15351507]
+        assert res.survivor_of == {15350583: 15351507}
+        assert set(res.merged_sources[15351507]) == {"betting_book_count", "polymarket"}
+
+    def test_euroleague_fenerbahce_istanbul_crvena_zvezda_reversed_pair_folds_and_flips(self):
+        """Production Dec 3 pair 15354978 + 15356394 collapses and flips Kalshi probability."""
+        anchored = _row(
+            15354978,
+            "basketball_euroleague",
+            "KK Crvena zvezda",
+            "Fenerbahce SK",
+            commence=datetime(2026, 12, 3, 17, 45, tzinfo=timezone.utc),
+            external_id="el-odds-15354978",
+            status="scheduled",
+            sources={
+                "betting": {"value": 0.7265},
+                "betting_book_count": {"value": 5.0},
+                "polymarket": {"value": 0.77},
+            },
+        )
+        reversed_claim = _row(
+            15356394,
+            "basketball_euroleague",
+            "Fenerbahce Istanbul",
+            "KK Crvena zvezda Belgrade",
+            commence=datetime(2026, 12, 3, 17, 45, tzinfo=timezone.utc),
+            external_id=None,
+            status="scheduled",
+            sources={"kalshi": {"value": 0.255}},
+        )
+        res = fold_twin_events([reversed_claim, anchored])
+        assert [e.id for e in res.events] == [15354978]
+        assert res.survivor_of == {15356394: 15354978}
+        assert set(res.merged_sources[15354978]) == {
+            "betting",
+            "betting_book_count",
+            "polymarket",
+            "kalshi",
+        }
+        assert res.merged_sources[15354978]["kalshi"]["value"] == pytest.approx(0.745)
+
+    def test_euroleague_spellings_stay_isolated_from_non_euroleague_leagues(self):
+        assert "virtus bologna" not in venue_spellings_of(
+            "Virtus Segafredo Bologna", sport_key="basketball_ncaab"
+        )
+        nba_a = _row(11, "basketball_nba", "Virtus Segafredo Bologna", "Barcelona", sport_id=12)
+        nba_b = _row(12, "basketball_nba", "Virtus Bologna", "Barcelona", sport_id=12)
+        assert twin_fold_key(nba_a) != twin_fold_key(nba_b)
