@@ -3454,7 +3454,7 @@ export default function EventPage({ params }: EventPageProps) {
       )}
       </div>
 
-      <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-featured-projection">
+      <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving
@@ -3479,7 +3479,7 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-side-column">
-      <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-side-lead">
+      <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-side-lead">
       {showSharedPinBanner && showConsentBanner && (
         <SharedLinkPinBanner
           inline

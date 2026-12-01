@@ -86,13 +86,13 @@ describe("Ruling 230: A (#12470) — Desktop Event Page 2-Column Layout from 102
     expect(pageSrc).toContain(
       "flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1.36fr)_minmax(404px,1fr)] xl:grid-cols-[minmax(0,1.52fr)_minmax(448px,1fr)]",
     );
-    // Preserves exact < 1024 px single-column order (order-1 headline/odds -> order-2 game stories -> order-3 projected final -> order-4 maps/props)
+    // Preserves exact < 1024 px single-column order (#14151: order-1 headline/odds -> order-2 projected final -> order-3 game stories -> order-4 maps/props)
     expect(pageSrc).toContain('className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-featured-column"');
     expect(pageSrc).toContain('className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-side-column"');
-    expect(pageSrc).toContain('max-lg:order-1');
-    expect(pageSrc).toContain('max-lg:order-2');
-    expect(pageSrc).toContain('max-lg:order-3');
-    expect(pageSrc).toContain('max-lg:order-4');
+    expect(pageSrc).toContain('className="empty:hidden max-lg:order-1 space-y-3 min-w-0" data-testid="event-featured-lead"');
+    expect(pageSrc).toContain('className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection"');
+    expect(pageSrc).toContain('className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-side-lead"');
+    expect(pageSrc).toContain('className="empty:hidden max-lg:order-4 space-y-3 min-w-0" data-testid="event-side-markets"');
 
     const featuredIdx = pageSrc.indexOf('data-testid="event-featured-column"');
     const sideIdx = pageSrc.indexOf('data-testid="event-side-column"');
