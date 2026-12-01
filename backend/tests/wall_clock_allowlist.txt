@@ -737,6 +737,7 @@ tests/test_unanchored_create_loop_2020.py  clock-invariant at +1/+31/+60 d (time
 tests/test_venue_history_backfill_11929.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_wbb_auto_create_orientation.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_wbb_college_state_twin_guard_13142.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
+tests/test_wbb_swapped_side_twins_13142.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-12-01, --whole-clock); 2028-02 fixture dates only
 tests/test_weather_climate_horizon_6983.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_weather_events_drop_past_period_10331.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
 tests/test_weather_filtering.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-12-01, --whole-clock); fixture dates or per-call now=
