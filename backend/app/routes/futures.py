@@ -9048,6 +9048,68 @@ def _format_single_outcome_history_timings(
     return " ".join(parts)
 
 
+def _emit_single_outcome_slow_log(
+    so_state: dict, *, error_name: str | None = None
+) -> None:
+    """Emit stage timings for slow or interrupted single-outcome history calls (#14002)."""
+    timings = so_state.get("timings")
+    outcome_id = so_state.get("outcome_id")
+    if timings is None or outcome_id is None:
+        return
+    try:
+        t_end = perf_counter()
+        total_ms = round((t_end - so_state["req_t0"]) * 1000)
+        if total_ms < _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS and error_name is None:
+            return
+        t_build0 = so_state.get("t_build0", 0.0)
+        build_ms = round((t_end - t_build0) * 1000) if t_build0 > 0 else 0
+        ext_timings = so_state.get("ext_timings")
+        db_ms = (
+            timings.get("instants_ms", 0)
+            + timings.get("max_field_ts_ms", 0)
+            + timings.get("dense_ms", 0)
+            + timings.get("field_ms", 0)
+        )
+        if ext_timings is not None:
+            db_ms += (
+                ext_timings.get("instants_ms", 0)
+                + ext_timings.get("max_field_ts_ms", 0)
+                + ext_timings.get("dense_ms", 0)
+                + ext_timings.get("field_ms", 0)
+            )
+        carry_ms = so_state.get("carry_ms", 0)
+        devig_ms = so_state.get("devig_ms", 0)
+        pre_fetch_ms = so_state.get("pre_fetch_ms", 0)
+        venue_archive_ms = so_state.get("venue_archive_ms", 0)
+        python_ms = max(
+            carry_ms + devig_ms + build_ms,
+            max(0, total_ms - pre_fetch_ms - db_ms - venue_archive_ms),
+        )
+        logger.warning(
+            "futures_history_single_outcome slow: %s",
+            _format_single_outcome_history_timings(
+                timings,
+                market_id=so_state["market_id"],
+                outcome_id=outcome_id,
+                hours=so_state["hours"],
+                n_outcomes=so_state.get("n_outcomes", 0),
+                points=so_state.get("points", 0),
+                total_ms=total_ms,
+                pre_fetch_ms=pre_fetch_ms,
+                venue_archive_ms=venue_archive_ms,
+                carry_ms=carry_ms,
+                devig_ms=devig_ms,
+                build_ms=build_ms,
+                python_ms=python_ms,
+                ext_meta=ext_timings,
+                error_name=error_name,
+            ),
+        )
+    except Exception as exc:
+        # Diagnostic logging must never break a served history response.
+        logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
+
+
 async def get_futures_history(
     market_id: int,
     outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
@@ -9061,6 +9123,57 @@ async def get_futures_history(
     ),
     db: AsyncSession = Depends(get_db),
     history_range: Optional[str] = None,
+):
+    """Get historical odds movement for a futures market."""
+    so_state: dict = {
+        "req_t0": perf_counter(),
+        "outcome_id": outcome_id,
+        "hours": hours,
+        "market_id": market_id,
+        "n_outcomes": 0,
+        "points": 0,
+        "timings": None,
+        "ext_timings": None,
+        "pre_fetch_ms": 0,
+        "venue_archive_ms": 0,
+        "carry_ms": 0,
+        "devig_ms": 0,
+        "t_build0": 0.0,
+    }
+    so_error: str | None = None
+    try:
+        return await _get_futures_history_impl(
+            market_id=market_id,
+            outcome_id=outcome_id,
+            hours=hours,
+            top_n=top_n,
+            champion=champion,
+            db=db,
+            history_range=history_range,
+            _so_state=so_state,
+        )
+    except BaseException as exc:
+        so_error = type(exc).__name__
+        raise
+    finally:
+        _emit_single_outcome_slow_log(so_state, error_name=so_error)
+
+
+async def _get_futures_history_impl(
+    market_id: int,
+    outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
+    hours: int = Query(168, description="Hours of history (default 7 days)"),
+    top_n: int = Query(10, description="Number of top outcomes to return (default 10, max 50)"),
+    champion: Optional[str] = Query(
+        None,
+        description="Settled winner-field champion NAME (#232). When the market carries "
+        "no is_winner grade (odds_api winner fields never do), resolve this outcome's "
+        "evolution line to 1.0. Callers pass the concept's authoritative structural crown.",
+    ),
+    db: AsyncSession = Depends(get_db),
+    history_range: Optional[str] = None,
+    *,
+    _so_state: Optional[dict] = None,
 ):
     """
     Get historical odds movement for a futures market.
@@ -9076,7 +9189,7 @@ async def get_futures_history(
         champion = None
     # #683 — the same resolution for `range`, so a direct call's sentinel is today's read.
     full_range = wants_full_range(history_range)
-    _so_req_t0 = perf_counter()
+    _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
     # Verify market exists
     result = await db.execute(
@@ -9103,6 +9216,9 @@ async def get_futures_history(
     charted_outcomes = drop_duplicate_legs(
         market.outcomes, lambda o: o.external_id
     )
+    if _so_state is not None:
+        _so_state["market_id"] = market.id
+        _so_state["n_outcomes"] = len(charted_outcomes)
 
     # #7747 — #7103'S GATE, WHICH THIS SIDE OF THE PAGE NEVER GOT. The detail
     # serializer passes `field_complete=prices_withheld == 0` into the same two
@@ -9212,934 +9328,893 @@ async def get_futures_history(
     _so_ext_timings: dict[str, int] | None = None
     _so_pre_fetch_ms = 0
     _so_venue_archive_ms = 0
-    _so_carry_ms = 0
-    _so_devig_ms = 0
-    _so_t_build0 = 0.0
-    total_data_points = 0
-    _so_error: str | None = None
-    try:
-        if (
-            outcome_id is not None
-            and hours > 168
-            and not full_range
-            and _session_is_postgres(db)
-        ):
-            _so_timings = {}
-            _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
-            field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
-                db,
-                target_outcome_id=outcome_id,
-                all_outcome_ids=_all_field_outcome_ids,
-                cutoff=cutoff,
-                hours=hours,
-                mutually_exclusive=getattr(market, "mutually_exclusive", True),
-                timings=_so_timings,
-            )
-        else:
-            snapshot_query = (
-                select(FuturesOddsSnapshot)
-                .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-                .where(
-                    FuturesOutcome.market_id == market.id,
-                    FuturesOddsSnapshot.captured_at >= cutoff,
-                )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
-            result = await db.execute(snapshot_query)
-            field_rows = list(result.scalars().all())
-        # #683 — `range=full` reaches OUR captures' lifetime too, not only the
-        # archive's (`full_range_live`). The older instants are prepended to the same
-        # field rows, so every rule below runs on them unchanged, and the window then
-        # starts at the first capture drawn. No extend tier runs under full: nothing
-        # older than the first capture exists for one to find.
-        older_live = None
-        _live_basis = None
-        if full_range:
-            older_live = await read_older_live(
-                db, [o.id for o in market.outcomes], before=cutoff
-            )
-            if older_live.rows:
-                field_rows = older_live.rows + field_rows
-                cutoff = older_live.first
-                actual_hours = full_range_hours_since(cutoff)
-                _live_basis = FULL_RANGE_BASIS_LIVE
-        # #5898 — filtered BEFORE the sparse-window decision below, never after. The
-        # tiers ask "does this outcome have enough points to draw", and a refused
-        # point is not a point: counting it can leave a chart thin rather than widen
-        # it. A market whose recent history is entirely fabricated now reaches back
-        # for real history instead of charting the fabrication.
-        #
-        # `field_rows` is deliberately left unfiltered, and that is the one place the
-        # two diverge. #5898 governs which points a reader is SHOWN; `field_rows` is
-        # the denominator of the book's own overround, and a book's quoted column is
-        # what it quoted. Dropping part of it would inflate every outcome that
-        # survived — a second error to cover the first.
-        _history_field_ids = _exclusive_field_outcome_ids([market])
-        _supported_field = _drop_unsupported_snapshot_points(
-            field_rows, charted_outcomes, _history_field_ids
+    if (
+        outcome_id is not None
+        and hours > 168
+        and not full_range
+        and _session_is_postgres(db)
+    ):
+        _so_timings = {}
+        _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
+        if _so_state is not None:
+            _so_state["timings"] = _so_timings
+            _so_state["pre_fetch_ms"] = _so_pre_fetch_ms
+        field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
+            db,
+            target_outcome_id=outcome_id,
+            all_outcome_ids=_all_field_outcome_ids,
+            cutoff=cutoff,
+            hours=hours,
+            mutually_exclusive=getattr(market, "mutually_exclusive", True),
+            timings=_so_timings,
         )
-
-        # #7546 — SPEND THE TEN SLOTS ON LEGS THAT CAN ACTUALLY DRAW.
-        #
-        # `current_probability` is not always a probability. On Kalshi's 133-leg
-        # FedEx Open de France winner board (61461681) every one of the 128 legs with
-        # `yes_bid = 0.0000` stores its ASK there — 127 of 133 have
-        # `current_probability == current_yes_ask` — and the column sums to 17.60 on a
-        # field the classifier proved single-winner. Ranking on it therefore ranks by
-        # the size of an untaken offer, so the ten slots went to the ten biggest
-        # unsupported asks and `_drop_unsupported_snapshot_points` below then refused
-        # them, exactly as the ladder does. Eight of the ten lost every point and the
-        # reader got two lines. The five legs that carry a real bid — Hovland, Pavon,
-        # Gerard, Cameron Smith, Michael Kim, the only names on the board a person
-        # could trade — rank 129th to 133rd on that column and were never candidates,
-        # while holding supported points the whole time. Measured on production
-        # 2026-09-20 19:2xZ; the served payload's 7 and 4 points reproduce exactly.
-        #
-        # THE FILTER WAS RIGHT AND STAYS UNTOUCHED. Nothing here overrides #5898 or
-        # shows a refused point: the legs below are ordered so that the slots go to
-        # legs with something honest to draw, and a leg with nothing honest to draw is
-        # demoted rather than rescued. A chart that cannot be filled honestly is still
-        # left empty.
-        #
-        # A PARTITION, NOT A NEW SCORE, so the common case cannot move. Legs are split
-        # on "does this leg keep at least one point in this window", each side keeps
-        # today's `current_probability` ordering, and the sides are concatenated. When
-        # every candidate is chartable — every healthy market — side B is empty and
-        # the resulting order is byte-for-byte today's. It can only differ on a market
-        # that was about to spend a slot on a leg that draws nothing.
-        #
-        # NO NEW QUERY AND NO SECOND PREDICATE: this reads the pass over `field_rows`
-        # already in hand, which the charted subset is then taken out of. The
-        # predicate is per row and independent of the rows beside it, so filtering the
-        # field and then subsetting is the same list as subsetting and then filtering
-        # — the identity that lets one pass serve both.
-        _chartable_ids = {r.outcome_id for r in _supported_field}
-
-        # #11493: a division the playoff grid has put out is not DRAWN (the legend
-        # listed "AL Central" beside the two live divisions). Both selections below
-        # choose from this list; `charted_outcomes` stays the whole field, so the
-        # scale contract divides and validates exactly as before. An explicit
-        # `outcome_id` is the caller's ask and is served.
-        drawable_outcomes = drop_out_division_legs(
-            charted_outcomes, (await out_legs_by_market([market])).get(market.id)
-        )
-        if is_grammy_song_of_the_year(market) and getattr(market, "status", None) == "open":
-            drawable_outcomes = [
-                outcome for outcome in drawable_outcomes
-                if is_grammy_song_contender(outcome.name, market.source)
-            ]
-
-        # Get outcome IDs to chart
-        if outcome_id:
-            outcome_ids = [outcome_id]
-        else:
-            outcome_ids = _select_charted_outcome_ids(
-                drawable_outcomes, _chartable_ids, top_n, champion
+    else:
+        snapshot_query = (
+            select(FuturesOddsSnapshot)
+            .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+            .where(
+                FuturesOutcome.market_id == market.id,
+                FuturesOddsSnapshot.captured_at >= cutoff,
             )
+            .order_by(FuturesOddsSnapshot.captured_at)
+        )
+        result = await db.execute(snapshot_query)
+        field_rows = list(result.scalars().all())
+    # #683 — `range=full` reaches OUR captures' lifetime too, not only the
+    # archive's (`full_range_live`). The older instants are prepended to the same
+    # field rows, so every rule below runs on them unchanged, and the window then
+    # starts at the first capture drawn. No extend tier runs under full: nothing
+    # older than the first capture exists for one to find.
+    older_live = None
+    _live_basis = None
+    if full_range:
+        older_live = await read_older_live(
+            db, [o.id for o in market.outcomes], before=cutoff
+        )
+        if older_live.rows:
+            field_rows = older_live.rows + field_rows
+            cutoff = older_live.first
+            actual_hours = full_range_hours_since(cutoff)
+            _live_basis = FULL_RANGE_BASIS_LIVE
+    # #5898 — filtered BEFORE the sparse-window decision below, never after. The
+    # tiers ask "does this outcome have enough points to draw", and a refused
+    # point is not a point: counting it can leave a chart thin rather than widen
+    # it. A market whose recent history is entirely fabricated now reaches back
+    # for real history instead of charting the fabrication.
+    #
+    # `field_rows` is deliberately left unfiltered, and that is the one place the
+    # two diverge. #5898 governs which points a reader is SHOWN; `field_rows` is
+    # the denominator of the book's own overround, and a book's quoted column is
+    # what it quoted. Dropping part of it would inflate every outcome that
+    # survived — a second error to cover the first.
+    _history_field_ids = _exclusive_field_outcome_ids([market])
+    _supported_field = _drop_unsupported_snapshot_points(
+        field_rows, charted_outcomes, _history_field_ids
+    )
 
-        charted_ids = set(outcome_ids)
-        snapshots = [
-            r
-            for r in _supported_field
-            if r.outcome_id in charted_ids
-            and (_single_outcome_target_ts is None or r.captured_at in _single_outcome_target_ts)
+    # #7546 — SPEND THE TEN SLOTS ON LEGS THAT CAN ACTUALLY DRAW.
+    #
+    # `current_probability` is not always a probability. On Kalshi's 133-leg
+    # FedEx Open de France winner board (61461681) every one of the 128 legs with
+    # `yes_bid = 0.0000` stores its ASK there — 127 of 133 have
+    # `current_probability == current_yes_ask` — and the column sums to 17.60 on a
+    # field the classifier proved single-winner. Ranking on it therefore ranks by
+    # the size of an untaken offer, so the ten slots went to the ten biggest
+    # unsupported asks and `_drop_unsupported_snapshot_points` below then refused
+    # them, exactly as the ladder does. Eight of the ten lost every point and the
+    # reader got two lines. The five legs that carry a real bid — Hovland, Pavon,
+    # Gerard, Cameron Smith, Michael Kim, the only names on the board a person
+    # could trade — rank 129th to 133rd on that column and were never candidates,
+    # while holding supported points the whole time. Measured on production
+    # 2026-09-20 19:2xZ; the served payload's 7 and 4 points reproduce exactly.
+    #
+    # THE FILTER WAS RIGHT AND STAYS UNTOUCHED. Nothing here overrides #5898 or
+    # shows a refused point: the legs below are ordered so that the slots go to
+    # legs with something honest to draw, and a leg with nothing honest to draw is
+    # demoted rather than rescued. A chart that cannot be filled honestly is still
+    # left empty.
+    #
+    # A PARTITION, NOT A NEW SCORE, so the common case cannot move. Legs are split
+    # on "does this leg keep at least one point in this window", each side keeps
+    # today's `current_probability` ordering, and the sides are concatenated. When
+    # every candidate is chartable — every healthy market — side B is empty and
+    # the resulting order is byte-for-byte today's. It can only differ on a market
+    # that was about to spend a slot on a leg that draws nothing.
+    #
+    # NO NEW QUERY AND NO SECOND PREDICATE: this reads the pass over `field_rows`
+    # already in hand, which the charted subset is then taken out of. The
+    # predicate is per row and independent of the rows beside it, so filtering the
+    # field and then subsetting is the same list as subsetting and then filtering
+    # — the identity that lets one pass serve both.
+    _chartable_ids = {r.outcome_id for r in _supported_field}
+
+    # #11493: a division the playoff grid has put out is not DRAWN (the legend
+    # listed "AL Central" beside the two live divisions). Both selections below
+    # choose from this list; `charted_outcomes` stays the whole field, so the
+    # scale contract divides and validates exactly as before. An explicit
+    # `outcome_id` is the caller's ask and is served.
+    drawable_outcomes = drop_out_division_legs(
+        charted_outcomes, (await out_legs_by_market([market])).get(market.id)
+    )
+    if is_grammy_song_of_the_year(market) and getattr(market, "status", None) == "open":
+        drawable_outcomes = [
+            outcome for outcome in drawable_outcomes
+            if is_grammy_song_contender(outcome.name, market.source)
         ]
 
-        # #7351 — same seam, same rules, as `get_probability_timeline` above: the
-        # identity-bound venue history for this market's own contracts, read from
-        # cache, support-filtered, and never displacing a capture. `[]` when cold.
-        _so_t_va0 = perf_counter() if _so_timings is not None else 0.0
-        venue = await _load_generic_venue_history(
-            market, charted_outcomes, _history_field_ids, db
-        )
-        # #8000 — VALIDATE ON THE WHOLE FIELD, THEN SELECT WHAT IS DRAWN. The scale
-        # contract below asks whether every leg of the BOARD was observed at a venue
-        # instant (`_venue_field_columns` is handed `charted_outcomes`, the deduped
-        # field, because the squeeze divides by the field's sum). This read used to
-        # narrow to the ten selected ids FIRST — `in_window(..., outcome_ids)` — so
-        # the validator never saw the two legs the chart does not draw, and a bank
-        # holding all twelve legs of a 12-leg exclusive field at one shared instant
-        # was whole at `top_n=12` and refused at the default `top_n=10`, the same
-        # bytes at the same instants. Codex constructed the counterexample on
-        # cdba3e9f; `test_supported_history_survives_display_selection_8000` runs it
-        # through this handler.
-        #
-        # So the venue rows are read for EVERY leg of the field, each leg
-        # claim-filtered against its OWN captures (`_supported_field` holds the
-        # whole field's supported captures; a capture still stands, and a drawn
-        # leg's rows are exactly what they were). The drawn subset is taken out of
-        # the SAME rows afterwards and is the only thing served. Nothing is
-        # loosened: a hole in an undrawn leg still refuses the series whole, and
-        # an undrawn leg that moves the field off the raw scale still refuses it.
-        #
-        # THE DRAWN SUBSET IS TAKEN ONCE, AT `venue_by_outcome` BELOW, AND NOWHERE
-        # ELSE. An earlier cut of this change also kept a `venue_rows` list here (the
-        # charted rows, narrowed off `field_venue_rows`) to mirror the old shape, but
-        # after the grouping below moved to `field_venue_by_outcome` nothing read it
-        # — ruff F841 — and a second, separately-maintained expression of "which rows
-        # are drawn" is exactly the drift this bug was: two populations that must
-        # agree, kept in two places. One selection, one place.
-        _field_outcome_ids = [o.id for o in charted_outcomes]
-        # `range=full`: the venue's own history is read from the lifetime floor, so a
-        # venue point older than our first capture still draws; under a thinned live
-        # read, one a skipped capture of its own outcome actually claims yields to
-        # it (rule 4), and one in a gap no capture reached stands.
-        field_venue_rows = venue.in_window(
-            ARCHIVE_LIFETIME_FLOOR if full_range else cutoff,
-            _supported_field, _field_outcome_ids,
-        )
-        # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
-        # observation, so it still claims the archive interval it sits in.
-        field_venue_unknown: list = []
-        if older_live is not None:
-            field_venue_rows, field_venue_unknown = await older_live.withhold_venue(
-                db, field_venue_rows,
-                supported=_support_filter(charted_outcomes, _history_field_ids),
-            )
-            _charted_unknown = [r for r in field_venue_unknown if r.outcome_id in charted_ids]
-            if _charted_unknown:
-                venue.refusals.append(
-                    {**ARCHIVE_OVERLAP_REFUSAL, "points": len(_charted_unknown)}
-                )
-        # #683 — the archive store's intervals for the whole field, read ONCE over
-        # the widest window the tiers below may adopt, then cut to the window that
-        # is actually served. Kalshi markets only; every other board issues no query.
-        archive = await load_archive_history(
-            db, market, _field_outcome_ids,
-            since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
-            full_range=full_range,
-        )
-        if _so_timings is not None:
-            _so_venue_archive_ms = round((perf_counter() - _so_t_va0) * 1000)
-        # The live rows an archive interval must yield to: the field's supported
-        # captures in the SERVED window (re-pointed if a wider window is adopted).
-        _archive_claims = _supported_field
-        _archive_window = cutoff
-        # #7936 second half — the count the TIERS below are allowed to read, which is
-        # not the same number as the rows served. See
-        # `_venue_points_countable_as_density`: a series this reader will refuse whole
-        # is density nobody draws, and counting it held the gate shut over the exact
-        # empty chart #7936's first half was built to fill.
-        # #11157: a pair bank this reader refuses below is no density either.
-        venue_density = 0 if venue.pair_refusal else _venue_points_countable_as_density(
-            market, charted_outcomes, field_venue_rows, charted_ids,
-            # #7954's flag, the same one the reader's refusal is asked with below.
-            field_complete=_field_complete,
-        )
-        # #7547 — the same two questions as the timeline route above: too FEW points,
-        # or enough points spaced too COARSELY to carry the movement the venue holds.
-        # #11162 — and the same third question, from the same helper, so the two
-        # readers cannot disagree about one market's captures.
-        _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
-        if _leg_absent:
-            venue.thin_basis = _LEG_ABSENT_BASIS
-        # #10955 — and the same fourth question as the timeline route, asked of the
-        # WHOLE field's captures, not the drawn `snapshots`: the rule judges every
-        # fillable line, so a team page's `outcome_id=` or a golf board's `top_n`
-        # would hand it no capture for an undrawn leg and turn every poll move into
-        # an ask. The timeline route's `snapshots` already span the field.
-        _moved = _headline_moved_past_history(venue, market, _supported_field)
-        if _moved:
-            venue.thin_basis = (
-                f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
-                if venue.thin_basis else _HEADLINE_MOVED_BASIS
-            )
-        await _consider_generic_history_fill(
-            venue, market, charted_outcomes,
-            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
-            chart_is_coarse=captures_are_coarse(
-                _capture_lines(snapshots), window_hours=actual_hours
-            ) or _leg_absent or _moved,
-            headline_moved=_moved,
+    # Get outcome IDs to chart
+    if outcome_id:
+        outcome_ids = [outcome_id]
+    else:
+        outcome_ids = _select_charted_outcome_ids(
+            drawable_outcomes, _chartable_ids, top_n, champion
         )
 
-        # Auto-extend if sparse
-        for threshold, extended_hours in _EXTEND_TIERS:
-            # #7351: an ADMITTED venue observation counts toward "is this sparse" —
-            # #7936 makes the count keep that word, so a refused series counts zero.
+    charted_ids = set(outcome_ids)
+    snapshots = [
+        r
+        for r in _supported_field
+        if r.outcome_id in charted_ids
+        and (_single_outcome_target_ts is None or r.captured_at in _single_outcome_target_ts)
+    ]
+
+    # #7351 — same seam, same rules, as `get_probability_timeline` above: the
+    # identity-bound venue history for this market's own contracts, read from
+    # cache, support-filtered, and never displacing a capture. `[]` when cold.
+    _so_t_va0 = perf_counter() if _so_timings is not None else 0.0
+    venue = await _load_generic_venue_history(
+        market, charted_outcomes, _history_field_ids, db
+    )
+    # #8000 — VALIDATE ON THE WHOLE FIELD, THEN SELECT WHAT IS DRAWN. The scale
+    # contract below asks whether every leg of the BOARD was observed at a venue
+    # instant (`_venue_field_columns` is handed `charted_outcomes`, the deduped
+    # field, because the squeeze divides by the field's sum). This read used to
+    # narrow to the ten selected ids FIRST — `in_window(..., outcome_ids)` — so
+    # the validator never saw the two legs the chart does not draw, and a bank
+    # holding all twelve legs of a 12-leg exclusive field at one shared instant
+    # was whole at `top_n=12` and refused at the default `top_n=10`, the same
+    # bytes at the same instants. Codex constructed the counterexample on
+    # cdba3e9f; `test_supported_history_survives_display_selection_8000` runs it
+    # through this handler.
+    #
+    # So the venue rows are read for EVERY leg of the field, each leg
+    # claim-filtered against its OWN captures (`_supported_field` holds the
+    # whole field's supported captures; a capture still stands, and a drawn
+    # leg's rows are exactly what they were). The drawn subset is taken out of
+    # the SAME rows afterwards and is the only thing served. Nothing is
+    # loosened: a hole in an undrawn leg still refuses the series whole, and
+    # an undrawn leg that moves the field off the raw scale still refuses it.
+    #
+    # THE DRAWN SUBSET IS TAKEN ONCE, AT `venue_by_outcome` BELOW, AND NOWHERE
+    # ELSE. An earlier cut of this change also kept a `venue_rows` list here (the
+    # charted rows, narrowed off `field_venue_rows`) to mirror the old shape, but
+    # after the grouping below moved to `field_venue_by_outcome` nothing read it
+    # — ruff F841 — and a second, separately-maintained expression of "which rows
+    # are drawn" is exactly the drift this bug was: two populations that must
+    # agree, kept in two places. One selection, one place.
+    _field_outcome_ids = [o.id for o in charted_outcomes]
+    # `range=full`: the venue's own history is read from the lifetime floor, so a
+    # venue point older than our first capture still draws; under a thinned live
+    # read, one a skipped capture of its own outcome actually claims yields to
+    # it (rule 4), and one in a gap no capture reached stands.
+    field_venue_rows = venue.in_window(
+        ARCHIVE_LIFETIME_FLOOR if full_range else cutoff,
+        _supported_field, _field_outcome_ids,
+    )
+    # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
+    # observation, so it still claims the archive interval it sits in.
+    field_venue_unknown: list = []
+    if older_live is not None:
+        field_venue_rows, field_venue_unknown = await older_live.withhold_venue(
+            db, field_venue_rows,
+            supported=_support_filter(charted_outcomes, _history_field_ids),
+        )
+        _charted_unknown = [r for r in field_venue_unknown if r.outcome_id in charted_ids]
+        if _charted_unknown:
+            venue.refusals.append(
+                {**ARCHIVE_OVERLAP_REFUSAL, "points": len(_charted_unknown)}
+            )
+    # #683 — the archive store's intervals for the whole field, read ONCE over
+    # the widest window the tiers below may adopt, then cut to the window that
+    # is actually served. Kalshi markets only; every other board issues no query.
+    archive = await load_archive_history(
+        db, market, _field_outcome_ids,
+        since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
+        full_range=full_range,
+    )
+    if _so_timings is not None:
+        _so_venue_archive_ms = round((perf_counter() - _so_t_va0) * 1000)
+        if _so_state is not None:
+            _so_state["venue_archive_ms"] = _so_venue_archive_ms
+    # The live rows an archive interval must yield to: the field's supported
+    # captures in the SERVED window (re-pointed if a wider window is adopted).
+    _archive_claims = _supported_field
+    _archive_window = cutoff
+    # #7936 second half — the count the TIERS below are allowed to read, which is
+    # not the same number as the rows served. See
+    # `_venue_points_countable_as_density`: a series this reader will refuse whole
+    # is density nobody draws, and counting it held the gate shut over the exact
+    # empty chart #7936's first half was built to fill.
+    # #11157: a pair bank this reader refuses below is no density either.
+    venue_density = 0 if venue.pair_refusal else _venue_points_countable_as_density(
+        market, charted_outcomes, field_venue_rows, charted_ids,
+        # #7954's flag, the same one the reader's refusal is asked with below.
+        field_complete=_field_complete,
+    )
+    # #7547 — the same two questions as the timeline route above: too FEW points,
+    # or enough points spaced too COARSELY to carry the movement the venue holds.
+    # #11162 — and the same third question, from the same helper, so the two
+    # readers cannot disagree about one market's captures.
+    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
+    if _leg_absent:
+        venue.thin_basis = _LEG_ABSENT_BASIS
+    # #10955 — and the same fourth question as the timeline route, asked of the
+    # WHOLE field's captures, not the drawn `snapshots`: the rule judges every
+    # fillable line, so a team page's `outcome_id=` or a golf board's `top_n`
+    # would hand it no capture for an undrawn leg and turn every poll move into
+    # an ask. The timeline route's `snapshots` already span the field.
+    _moved = _headline_moved_past_history(venue, market, _supported_field)
+    if _moved:
+        venue.thin_basis = (
+            f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
+            if venue.thin_basis else _HEADLINE_MOVED_BASIS
+        )
+    await _consider_generic_history_fill(
+        venue, market, charted_outcomes,
+        chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
+        chart_is_coarse=captures_are_coarse(
+            _capture_lines(snapshots), window_hours=actual_hours
+        ) or _leg_absent or _moved,
+        headline_moved=_moved,
+    )
+
+    # Auto-extend if sparse
+    for threshold, extended_hours in _EXTEND_TIERS:
+        # #7351: an ADMITTED venue observation counts toward "is this sparse" —
+        # #7936 makes the count keep that word, so a refused series counts zero.
+        if (
+            not full_range
+            and (len(snapshots) + venue_density) < threshold
+            and extended_hours > actual_hours
+        ):
+            extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
+            ext_target_ts: set[datetime] | None = None
             if (
-                not full_range
-                and (len(snapshots) + venue_density) < threshold
-                and extended_hours > actual_hours
+                outcome_id is not None
+                and extended_hours > 168
+                and not full_range
+                and _session_is_postgres(db)
             ):
-                extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
-                ext_target_ts: set[datetime] | None = None
-                if (
-                    outcome_id is not None
-                    and extended_hours > 168
-                    and not full_range
-                    and _session_is_postgres(db)
-                ):
-                    _so_ext_timings = {}
-                    extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
-                        db,
-                        target_outcome_id=outcome_id,
-                        all_outcome_ids=_all_field_outcome_ids,
-                        cutoff=extended_cutoff,
-                        hours=extended_hours,
-                        mutually_exclusive=getattr(market, "mutually_exclusive", True),
-                        timings=_so_ext_timings,
-                    )
-                else:
-                    ext_query = (
-                        select(FuturesOddsSnapshot)
-                        .join(
-                            FuturesOutcome,
-                            FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
-                        )
-                        .where(
-                            FuturesOutcome.market_id == market.id,
-                            FuturesOddsSnapshot.captured_at >= extended_cutoff,
-                        )
-                        .order_by(FuturesOddsSnapshot.captured_at)
-                    )
-                    ext_result = await db.execute(ext_query)
-                    extended_field = list(ext_result.scalars().all())
-                # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
-                # the selection is about to be re-derived and it needs to see every leg
-                # this window can honestly draw, not just the ones the narrow window
-                # happened to pick. Same list either way: `_drop_unsupported_snapshot_points`
-                # decides per POINT off that point's own row and the grades dict it is
-                # handed (`charted_outcomes`, unchanged here), never off the rows beside
-                # it — the identity #4992 already relies on where `_supported_field` is
-                # taken over the whole field and subsetted afterwards.
-                extended_supported = _drop_unsupported_snapshot_points(
-                    extended_field,
-                    charted_outcomes,
-                    _history_field_ids,
+                _so_ext_timings = {}
+                if _so_state is not None:
+                    _so_state["ext_timings"] = _so_ext_timings
+                extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
+                    db,
+                    target_outcome_id=outcome_id,
+                    all_outcome_ids=_all_field_outcome_ids,
+                    cutoff=extended_cutoff,
+                    hours=extended_hours,
+                    mutually_exclusive=getattr(market, "mutually_exclusive", True),
+                    timings=_so_ext_timings,
                 )
-                # THE SELECTION IS RE-DERIVED ON THE WINDOW WE ACTUALLY READ. Filtering
-                # the wider read through `charted_ids` asks "did the legs chosen from a
-                # window too sparse to choose from get any richer" — a question whose
-                # answer is no by construction on exactly the markets this tier exists
-                # to rescue. An EXPLICIT `outcome_id` is a caller pinning one line and
-                # is never re-selected; the tiers must not hand that caller a leg it
-                # did not ask for.
-                if outcome_id:
-                    ext_outcome_ids = outcome_ids
-                else:
-                    ext_outcome_ids = _select_charted_outcome_ids(
-                        drawable_outcomes,
-                        {r.outcome_id for r in extended_supported},
-                        top_n,
-                        champion,
-                    )
-                ext_charted_ids = set(ext_outcome_ids)
-                extended_snapshots = [
-                    r
-                    for r in extended_supported
-                    if r.outcome_id in ext_charted_ids
-                    and (ext_target_ts is None or r.captured_at in ext_target_ts)
-                ]
-                # #8000 — the field's whole population for the verdict, exactly as
-                # the first read does. The drawn subset is not taken here either: the
-                # grouping below re-selects from whichever `field_venue_rows` wins
-                # this comparison, so taking it now would be the same duplicated
-                # selection removed above.
-                extended_field_venue_rows = venue.in_window(
-                    extended_cutoff, extended_supported, _field_outcome_ids
-                )
-                # THE SAME RULE ON BOTH SIDES OF THE COMPARISON, or the widening is
-                # scored against a density the narrow window does not have either.
-                # The wider window re-selects, so its refusal verdict is its own.
-                extended_venue_density = 0 if venue.pair_refusal else (
-                    _venue_points_countable_as_density(
-                        market, charted_outcomes, extended_field_venue_rows, ext_charted_ids,
-                        field_complete=_field_complete,
-                    )
-                )
-                if (len(extended_snapshots) + extended_venue_density) > (
-                    len(snapshots) + venue_density
-                ):
-                    snapshots = extended_snapshots
-                    field_venue_rows = extended_field_venue_rows
-                    venue_density = extended_venue_density
-                    field_rows = extended_field
-                    actual_hours = extended_hours
-                    auto_extended = True
-                    _archive_claims = extended_supported
-                    _archive_window = extended_cutoff
-                    # ADOPTED TOGETHER OR NOT AT ALL, so this window's points are
-                    # never served under the other window's selection. `charted_ids`
-                    # gates the venue series below and that arm is live — a
-                    # re-selected leg's venue points vanish without it, which its
-                    # guard test asserts.
-                    #
-                    # `outcome_ids` is adopted for the same reason and is currently
-                    # UNOBSERVABLE, which is said here rather than left for the next
-                    # reader to re-derive. Its only remaining use below is the
-                    # venue-only branch of `_history_order`, which can only name a leg
-                    # holding no capture at all — and the non-chartable part of the
-                    # wider selection is always a subset of the narrower one (same
-                    # `current_probability` order, fewer or equal slots to fill), so
-                    # the two lists cannot differ there. Checked over 4,000 random
-                    # fields, zero counterexamples; a mutation that drops this line
-                    # survives the suite on purpose. It stays because the next
-                    # consumer of `outcome_ids` must get the window that was served.
-                    outcome_ids = ext_outcome_ids
-                    charted_ids = ext_charted_ids
-                    _single_outcome_target_ts = ext_target_ts
-
-        # Group snapshots by outcome, then aggregate per-bookmaker snapshots
-        # at the same timestamp into a single consensus value.
-        # This prevents chart jaggedness caused by plotting each bookmaker's
-        # slightly different probability as a separate data point.
-        # #6479 chart half — the reader-side club-name repair the DETAIL payload has
-        # applied since `_format_market_detail`, on the one reader path that never
-        # got it. `/history` feeds the Probability Trend legend, so board 40533
-        # printed `Los Angeles R` in its legend 800px below a hero reading
-        # `Los Angeles Rams`: one club, two spellings, one screen, one of them a club
-        # that does not exist. Measured on production before the fix — 8 truncated
-        # labels inside the charted top-10 across 5 boards.
-        #
-        # Display-only, and that is checked rather than assumed. Nothing in this
-        # route MATCHES on this dict: the champion lookup in
-        # `_apply_settled_winner_freeze` reads `FuturesOutcome.name` off the ORM
-        # (so the freeze still fires on the shipped spelling), and the web client
-        # keys line selection on `outcome_id`, never on the label. Both display
-        # sites read it — the per-outcome entry below and the champion entry the
-        # freeze injects — so a settled board's legend and its "Settled — X won."
-        # caption cannot drift into two spellings either.
-        #
-        # Per-row and id-anchored by construction: every rung carries its own Kalshi
-        # OUTCOME ticker, so a rung that resolves never depends on a sibling that did
-        # not, and an unresolved rung prints exactly what Kalshi sent.
-        #
-        # #8664 page half: a game container's legs are relabelled here too, with the
-        # same map the detail route uses, so the legend and the rows agree.
-        leg_sides = await _game_container_leg_sides(db, market)
-        outcome_names = {
-            o.id: (
-                _leg_side_label(leg_sides[o.external_id], o.name)
-                if o.external_id in leg_sides
-                else reader_outcome_name(
-                    getattr(o, "external_id", None),
-                    o.name,
-                    market_threshold_label(market),
-                    market_name=getattr(market, "name", None),
-                )
-                or o.name
-            )
-            for o in charted_outcomes
-        }
-
-        # Group: outcome_id -> captured_at -> [probabilities from different bookmakers]
-        outcome_time_groups: dict[int, dict[datetime, list[float]]] = defaultdict(
-            lambda: defaultdict(list)
-        )
-
-        for snapshot in snapshots:
-            if snapshot.probability is not None:
-                outcome_time_groups[snapshot.outcome_id][snapshot.captured_at].append(
-                    float(snapshot.probability)
-                )
-
-        # #4992 — THE HERO AND THE CHART UNDER IT, ON ONE SCALE. Keyed by BOOK, which
-        # `outcome_time_groups` above throws away: `remove_vig_nway` normalizes a
-        # book's column on that book's own outcome set, so a structure that has
-        # already averaged across books can never be de-vigged afterwards. Built
-        # from `field_rows` (the whole field) rather than `snapshots` (the ten
-        # charted lines) for the reason given where they are partitioned.
-        raw_by_time: dict[datetime, dict[str, dict[int, float]]] = defaultdict(
-            lambda: defaultdict(dict)
-        )
-        raw_kalshi_no_bid_by_time: dict[datetime, dict[str, dict[int, bool]]] = defaultdict(
-            lambda: defaultdict(dict)
-        )
-        # #8296 — every instant each leg wrote a row, refused or not: the endpoint
-        # arm below may not stand a carried price in for a row #5898 refused.
-        observed_at: dict[int, set] = defaultdict(set)
-        resolved_ids = {
-            o.id
-            for o in charted_outcomes
-            if row_carries_a_verdict(getattr(o, "resolution_source", None))
-        }
-        _kalshi_no_bid_exempt_ids = {
-            o.id
-            for o in (market.outcomes or ())
-            if row_carries_a_verdict(getattr(o, "resolution_source", None))
-            or getattr(o, "is_winner", None) is True
-        }
-        _market_is_open = getattr(market, "status", None) in {"open", "active"}
-        for row in field_rows:
-            if row.probability is not None:
-                raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
-                    row.probability
-                )
-                if (
-                    _market_is_open
-                    and row.bookmaker == "kalshi"
-                    and row.outcome_id not in _kalshi_no_bid_exempt_ids
-                ):
-                    _row_bid = getattr(row, "yes_bid", None)
-                    if _row_bid is not None:
-                        raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
-                            row.outcome_id
-                        ] = (float(_row_bid) == 0.0)
-                observed_at[row.outcome_id].add(row.captured_at)
-
-        # #7935: read the grades ONCE for the whole board rather than per line — 74
-        # outcomes on this market, and the mutex-contradiction check inside it is a
-        # property of the MARKET, so asking per outcome would answer it 74 times.
-        # Read HERE, above the squeeze, because #8296's carry needs the graded set.
-        _settled_grades = _settled_graded_values(market)
-        # #698 — the #7935 drop ERASES recorded points on the strength of a grade, so
-        # it may only use a grade the detail page states. A resolved Polymarket row
-        # the detail contract calls "Result unknown" (62134744: 0.5 / false /
-        # clob_authoritative) would otherwise read its sourced `false` as 0.0 and,
-        # on a line that touched 0 three times, prune every nonzero observation
-        # between the touches (Root's witness: [.4,0,.3,0,.6,0,.5,0,.465] served as
-        # [.4,0,0,0,0]). Such a line is drawn as recorded, like any ungraded line.
-        # `_never_carried` keeps the full set on purpose: not carrying a resolved
-        # leg only declines to INVENT presence between its own rows, it never
-        # removes one, so withholding the result is no reason to start carrying.
-        _republication_grades = {
-            _o.id: _settled_grades[_o.id]
-            for _o in market.outcomes
-            if _o.id in _settled_grades and not _detail_withholds_result(market, _o)
-        }
-
-        # #8296 — THE COLUMN IS THE FIELD, NOT THE LEGS THAT MOVED. Snapshots are
-        # de-duplicated at write time, so an instant's rows are the legs whose price
-        # changed; squeezing that partial column divided the chart by a different
-        # number from the hero above it (KBO 59698965: 7 of 10 legs, sum 0.89, printed
-        # raw under a hero squeezed by 1.268). Graded legs are not carried — see the
-        # helper for why neither their last price nor their grade may be.
-        # #9765 — A CLEARED PRICE IS NOT AN UNCHANGED ONE. A leg the writer has since
-        # nulled (DataGolf dropped 63 golfers off the Dunhill Links board) wrote no row
-        # when it went away, so the carry kept it alive and the chart divided by 1.587
-        # under a hero dividing by 1.000. It is carried up to the instant it was
-        # cleared and no further; with no stamp to bound it, not at all.
-        _cleared_until: dict[int, datetime] = {}
-        _never_carried = set(_settled_grades)
-        for _o in market.outcomes:
-            if _o.current_probability is not None or _o.id in _never_carried:
-                continue
-            _stamp = getattr(_o, "price_changed_at", None)
-            if _stamp is None:
-                _never_carried.add(_o.id)
             else:
-                _cleared_until[_o.id] = _stamp
-        supported_history_keys = {
-            (r.outcome_id, r.bookmaker, r.captured_at) for r in _archive_claims
-        }
-        incomplete_history_times = {
-            r.captured_at for r in field_rows
-            if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
-            and not (
-                _market_is_open
-                and r.bookmaker == "kalshi"
-                and r.outcome_id not in _kalshi_no_bid_exempt_ids
-                and getattr(r, "yes_bid", None) is not None
-                and float(r.yes_bid) == 0.0
+                ext_query = (
+                    select(FuturesOddsSnapshot)
+                    .join(
+                        FuturesOutcome,
+                        FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                    )
+                    .where(
+                        FuturesOutcome.market_id == market.id,
+                        FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at)
+                )
+                ext_result = await db.execute(ext_query)
+                extended_field = list(ext_result.scalars().all())
+            # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
+            # the selection is about to be re-derived and it needs to see every leg
+            # this window can honestly draw, not just the ones the narrow window
+            # happened to pick. Same list either way: `_drop_unsupported_snapshot_points`
+            # decides per POINT off that point's own row and the grades dict it is
+            # handed (`charted_outcomes`, unchanged here), never off the rows beside
+            # it — the identity #4992 already relies on where `_supported_field` is
+            # taken over the whole field and subsetted afterwards.
+            extended_supported = _drop_unsupported_snapshot_points(
+                extended_field,
+                charted_outcomes,
+                _history_field_ids,
             )
-        }
-        _so_carry_ms = 0
-        _so_devig_ms = 0
-        _so_t_carry0 = perf_counter() if _so_timings is not None else 0.0
-        _carried_quotes = carry_forward_quotes(
-            raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
-        )
-        if _so_timings is not None:
-            _so_t_devig0 = perf_counter()
-            _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
-        else:
-            _so_t_devig0 = 0.0
-        devigged = devigged_consensus_by_time(
-            _carried_quotes,
-            mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            field_complete=_field_complete,
-            incomplete_times=incomplete_history_times,
-            graded_outcome_ids=_settled_grades,
-            outcome_names={o.id: o.name for o in charted_outcomes},
-            question=market.name,
-            kalshi_no_bid_by_time=carry_forward_quotes(
-                raw_kalshi_no_bid_by_time,
-                do_not_carry=_never_carried,
-                carry_until=_cleared_until,
-            ),
-            no_bid_outcome_ids=_no_bid_ids,
-        )
-        if _so_timings is not None:
-            _so_t_build0 = perf_counter()
-            _so_devig_ms = round((_so_t_build0 - _so_t_devig0) * 1000)
-        else:
-            _so_t_build0 = 0.0
-
-        # Counted as the series is BUILT, not off `outcome_time_groups` above, and
-        # #4992 is why it moved. This number is the only input to the `sparse` flag
-        # the chart's own empty-state reads, and the skip below can now drop a
-        # timestamp the grouping still holds — so counting the raw grouping would
-        # promise points that are never drawn, and a market whose every timestamp
-        # was refused would render a blank chart while reporting itself dense
-        # (gotcha #53: an absence and a fact must not share a shape).
-        total_data_points = 0
-
-        # #11995: complete validated venue fields use the shared display rule at
-        # their own instants. An incomplete field still has no denominator. Ask
-        # about the FULL field before selecting the chart's drawn subset (#8000).
-        field_venue_by_outcome: dict[int, list] = defaultdict(list)
-        for row in sorted(field_venue_rows, key=lambda r: r.captured_at):
-            if row.probability is not None:
-                field_venue_by_outcome[row.outcome_id].append(row)
-        venue_by_outcome: dict[int, list] = defaultdict(list)
-        for oid, rows in field_venue_by_outcome.items():
-            if oid in charted_ids:
-                venue_by_outcome[oid] = rows
-        venue_scale_refusal: Optional[str] = None
-        if field_venue_by_outcome:
-            # #11157 — an identity-admitted pair whose annotations did not verify is
-            # refused HERE, on this reader only (lane1's R1).
-            venue_scale_refusal = venue.pair_refusal or _venue_scale_refusal(
-                market, charted_outcomes, field_venue_by_outcome, outcome_time_groups, devigged,
-                # #7954: the SAME flag the line above was printed with, never a
-                # re-derivation — a second predicate here would be free to answer
-                # differently from the arithmetic this has to agree with, which is
-                # the defect #7747 closed one rule up.
-                field_complete=_field_complete,
-            )
-            if venue_scale_refusal:
-                venue_by_outcome = defaultdict(list)
+            # THE SELECTION IS RE-DERIVED ON THE WINDOW WE ACTUALLY READ. Filtering
+            # the wider read through `charted_ids` asks "did the legs chosen from a
+            # window too sparse to choose from get any richer" — a question whose
+            # answer is no by construction on exactly the markets this tier exists
+            # to rescue. An EXPLICIT `outcome_id` is a caller pinning one line and
+            # is never re-selected; the tiers must not hand that caller a leg it
+            # did not ask for.
+            if outcome_id:
+                ext_outcome_ids = outcome_ids
             else:
-                # #11157 — an identity-admitted pair is served cell by cell: the
-                # halves the verdict above admitted, each at its own instant; a half
-                # with no partner in its cell is withheld and counted.
-                venue.pair_admission = _venue_pair_admission(
-                    market, charted_outcomes, field_venue_by_outcome,
+                ext_outcome_ids = _select_charted_outcome_ids(
+                    drawable_outcomes,
+                    {r.outcome_id for r in extended_supported},
+                    top_n,
+                    champion,
+                )
+            ext_charted_ids = set(ext_outcome_ids)
+            extended_snapshots = [
+                r
+                for r in extended_supported
+                if r.outcome_id in ext_charted_ids
+                and (ext_target_ts is None or r.captured_at in ext_target_ts)
+            ]
+            # #8000 — the field's whole population for the verdict, exactly as
+            # the first read does. The drawn subset is not taken here either: the
+            # grouping below re-selects from whichever `field_venue_rows` wins
+            # this comparison, so taking it now would be the same duplicated
+            # selection removed above.
+            extended_field_venue_rows = venue.in_window(
+                extended_cutoff, extended_supported, _field_outcome_ids
+            )
+            # THE SAME RULE ON BOTH SIDES OF THE COMPARISON, or the widening is
+            # scored against a density the narrow window does not have either.
+            # The wider window re-selects, so its refusal verdict is its own.
+            extended_venue_density = 0 if venue.pair_refusal else (
+                _venue_points_countable_as_density(
+                    market, charted_outcomes, extended_field_venue_rows, ext_charted_ids,
                     field_complete=_field_complete,
                 )
-                if venue.pair_admission is not None:
-                    _admitted = venue.pair_admission.admitted
-                    venue_by_outcome = defaultdict(list, {
-                        oid: [r for r in rows if (oid, r.captured_at) in _admitted]
-                        for oid, rows in venue_by_outcome.items()
-                    })
-        venue_rows_served: list = []
-        venue_display_values = _venue_display_probabilities(
-            market, charted_outcomes, field_venue_by_outcome,
-            field_complete=_field_complete, pair=venue.pair_admission,
-        ) if not venue_scale_refusal else {}
-
-        # Archive intervals follow the same full-field rule; live evidence still
-        # wins actual overlap only. Preserve interval provenance and its own close.
-        _field_claims = list(_archive_claims) + list(field_venue_rows) + field_venue_unknown
-        _field_unknown: list = []
-        if older_live is not None:
-            _field_claims, _field_unknown = await older_live.archive_claims(
-                db, archive, _field_claims, _field_outcome_ids,
-                supported=_support_filter(charted_outcomes, _history_field_ids),
             )
-        field_archive_by_outcome = archive.served(
-            ARCHIVE_LIFETIME_FLOOR if full_range else _archive_window,
-            claims=_field_claims,
-            outcome_ids=_field_outcome_ids,
-            unresolved=_field_unknown,
+            if (len(extended_snapshots) + extended_venue_density) > (
+                len(snapshots) + venue_density
+            ):
+                snapshots = extended_snapshots
+                field_venue_rows = extended_field_venue_rows
+                venue_density = extended_venue_density
+                field_rows = extended_field
+                actual_hours = extended_hours
+                if _so_state is not None:
+                    _so_state["hours"] = actual_hours
+                auto_extended = True
+                _archive_claims = extended_supported
+                _archive_window = extended_cutoff
+                # ADOPTED TOGETHER OR NOT AT ALL, so this window's points are
+                # never served under the other window's selection. `charted_ids`
+                # gates the venue series below and that arm is live — a
+                # re-selected leg's venue points vanish without it, which its
+                # guard test asserts.
+                #
+                # `outcome_ids` is adopted for the same reason and is currently
+                # UNOBSERVABLE, which is said here rather than left for the next
+                # reader to re-derive. Its only remaining use below is the
+                # venue-only branch of `_history_order`, which can only name a leg
+                # holding no capture at all — and the non-chartable part of the
+                # wider selection is always a subset of the narrower one (same
+                # `current_probability` order, fewer or equal slots to fill), so
+                # the two lists cannot differ there. Checked over 4,000 random
+                # fields, zero counterexamples; a mutation that drops this line
+                # survives the suite on purpose. It stays because the next
+                # consumer of `outcome_ids` must get the window that was served.
+                outcome_ids = ext_outcome_ids
+                charted_ids = ext_charted_ids
+                _single_outcome_target_ts = ext_target_ts
+
+    # Group snapshots by outcome, then aggregate per-bookmaker snapshots
+    # at the same timestamp into a single consensus value.
+    # This prevents chart jaggedness caused by plotting each bookmaker's
+    # slightly different probability as a separate data point.
+    # #6479 chart half — the reader-side club-name repair the DETAIL payload has
+    # applied since `_format_market_detail`, on the one reader path that never
+    # got it. `/history` feeds the Probability Trend legend, so board 40533
+    # printed `Los Angeles R` in its legend 800px below a hero reading
+    # `Los Angeles Rams`: one club, two spellings, one screen, one of them a club
+    # that does not exist. Measured on production before the fix — 8 truncated
+    # labels inside the charted top-10 across 5 boards.
+    #
+    # Display-only, and that is checked rather than assumed. Nothing in this
+    # route MATCHES on this dict: the champion lookup in
+    # `_apply_settled_winner_freeze` reads `FuturesOutcome.name` off the ORM
+    # (so the freeze still fires on the shipped spelling), and the web client
+    # keys line selection on `outcome_id`, never on the label. Both display
+    # sites read it — the per-outcome entry below and the champion entry the
+    # freeze injects — so a settled board's legend and its "Settled — X won."
+    # caption cannot drift into two spellings either.
+    #
+    # Per-row and id-anchored by construction: every rung carries its own Kalshi
+    # OUTCOME ticker, so a rung that resolves never depends on a sibling that did
+    # not, and an unresolved rung prints exactly what Kalshi sent.
+    #
+    # #8664 page half: a game container's legs are relabelled here too, with the
+    # same map the detail route uses, so the legend and the rows agree.
+    leg_sides = await _game_container_leg_sides(db, market)
+    outcome_names = {
+        o.id: (
+            _leg_side_label(leg_sides[o.external_id], o.name)
+            if o.external_id in leg_sides
+            else reader_outcome_name(
+                getattr(o, "external_id", None),
+                o.name,
+                market_threshold_label(market),
+                market_name=getattr(market, "name", None),
+            )
+            or o.name
         )
-        archive_by_outcome: dict[int, list] = {
-            oid: rows for oid, rows in field_archive_by_outcome.items() if oid in charted_ids
-        }
-        archive_scale_refusal: Optional[str] = None
-        if field_archive_by_outcome:
-            archive_scale_refusal = _venue_scale_refusal(
-                market, charted_outcomes, field_archive_by_outcome, outcome_time_groups,
-                devigged, field_complete=_field_complete,
-            )
-            if archive_scale_refusal:
-                archive_by_outcome = {}
-        archive_rows_served: list = []
-        archive_display_values = _venue_display_probabilities(
-            market, charted_outcomes, field_archive_by_outcome,
-            field_complete=_field_complete,
-        ) if not archive_scale_refusal else {}
+        for o in charted_outcomes
+    }
 
-        # Build aggregated history: one data point per timestamp per outcome
-        outcome_history = {}
-        # Captured outcomes first and in their existing order, so a response with no
-        # venue history is byte-for-byte what it was; an outcome our polls never
-        # reached inside the window follows.
-        _history_order = list(outcome_time_groups.keys()) + [
-            oid for oid in outcome_ids
-            if oid in venue_by_outcome and oid not in outcome_time_groups
-        ]
-        # #683: a leg the archive alone speaks for (no capture, no venue point) is
-        # drawn too — the zero-snapshot outcome this arm exists for.
-        _history_order += [
-            oid for oid in outcome_ids
-            if oid in archive_by_outcome and oid not in _history_order
-        ]
-        for oid in _history_order:
-            time_groups = outcome_time_groups.get(oid) or {}
-            history = []
-            for captured_at in sorted(time_groups.keys()):
-                # #4992: a timestamp whose books all refused normalization is
-                # SKIPPED, never drawn raw. A gap in a line is honest; a raw point
-                # sitting between de-vigged ones is the defect itself, and it would
-                # be invisible — it renders as movement (gotcha #53).
-                point = devigged.get(captured_at)
-                if point is None or oid not in point:
-                    continue
-                avg_prob = point[oid]
+    # Group: outcome_id -> captured_at -> [probabilities from different bookmakers]
+    outcome_time_groups: dict[int, dict[datetime, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+
+    for snapshot in snapshots:
+        if snapshot.probability is not None:
+            outcome_time_groups[snapshot.outcome_id][snapshot.captured_at].append(
+                float(snapshot.probability)
+            )
+
+    # #4992 — THE HERO AND THE CHART UNDER IT, ON ONE SCALE. Keyed by BOOK, which
+    # `outcome_time_groups` above throws away: `remove_vig_nway` normalizes a
+    # book's column on that book's own outcome set, so a structure that has
+    # already averaged across books can never be de-vigged afterwards. Built
+    # from `field_rows` (the whole field) rather than `snapshots` (the ten
+    # charted lines) for the reason given where they are partitioned.
+    raw_by_time: dict[datetime, dict[str, dict[int, float]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    raw_kalshi_no_bid_by_time: dict[datetime, dict[str, dict[int, bool]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    # #8296 — every instant each leg wrote a row, refused or not: the endpoint
+    # arm below may not stand a carried price in for a row #5898 refused.
+    observed_at: dict[int, set] = defaultdict(set)
+    resolved_ids = {
+        o.id
+        for o in charted_outcomes
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
+    }
+    _kalshi_no_bid_exempt_ids = {
+        o.id
+        for o in (market.outcomes or ())
+        if row_carries_a_verdict(getattr(o, "resolution_source", None))
+        or getattr(o, "is_winner", None) is True
+    }
+    _market_is_open = getattr(market, "status", None) in {"open", "active"}
+    for row in field_rows:
+        if row.probability is not None:
+            raw_by_time[row.captured_at][row.bookmaker][row.outcome_id] = float(
+                row.probability
+            )
+            if (
+                _market_is_open
+                and row.bookmaker == "kalshi"
+                and row.outcome_id not in _kalshi_no_bid_exempt_ids
+            ):
+                _row_bid = getattr(row, "yes_bid", None)
+                if _row_bid is not None:
+                    raw_kalshi_no_bid_by_time[row.captured_at][row.bookmaker][
+                        row.outcome_id
+                    ] = (float(_row_bid) == 0.0)
+            observed_at[row.outcome_id].add(row.captured_at)
+
+    # #7935: read the grades ONCE for the whole board rather than per line — 74
+    # outcomes on this market, and the mutex-contradiction check inside it is a
+    # property of the MARKET, so asking per outcome would answer it 74 times.
+    # Read HERE, above the squeeze, because #8296's carry needs the graded set.
+    _settled_grades = _settled_graded_values(market)
+    # #698 — the #7935 drop ERASES recorded points on the strength of a grade, so
+    # it may only use a grade the detail page states. A resolved Polymarket row
+    # the detail contract calls "Result unknown" (62134744: 0.5 / false /
+    # clob_authoritative) would otherwise read its sourced `false` as 0.0 and,
+    # on a line that touched 0 three times, prune every nonzero observation
+    # between the touches (Root's witness: [.4,0,.3,0,.6,0,.5,0,.465] served as
+    # [.4,0,0,0,0]). Such a line is drawn as recorded, like any ungraded line.
+    # `_never_carried` keeps the full set on purpose: not carrying a resolved
+    # leg only declines to INVENT presence between its own rows, it never
+    # removes one, so withholding the result is no reason to start carrying.
+    _republication_grades = {
+        _o.id: _settled_grades[_o.id]
+        for _o in market.outcomes
+        if _o.id in _settled_grades and not _detail_withholds_result(market, _o)
+    }
+
+    # #8296 — THE COLUMN IS THE FIELD, NOT THE LEGS THAT MOVED. Snapshots are
+    # de-duplicated at write time, so an instant's rows are the legs whose price
+    # changed; squeezing that partial column divided the chart by a different
+    # number from the hero above it (KBO 59698965: 7 of 10 legs, sum 0.89, printed
+    # raw under a hero squeezed by 1.268). Graded legs are not carried — see the
+    # helper for why neither their last price nor their grade may be.
+    # #9765 — A CLEARED PRICE IS NOT AN UNCHANGED ONE. A leg the writer has since
+    # nulled (DataGolf dropped 63 golfers off the Dunhill Links board) wrote no row
+    # when it went away, so the carry kept it alive and the chart divided by 1.587
+    # under a hero dividing by 1.000. It is carried up to the instant it was
+    # cleared and no further; with no stamp to bound it, not at all.
+    _cleared_until: dict[int, datetime] = {}
+    _never_carried = set(_settled_grades)
+    for _o in market.outcomes:
+        if _o.current_probability is not None or _o.id in _never_carried:
+            continue
+        _stamp = getattr(_o, "price_changed_at", None)
+        if _stamp is None:
+            _never_carried.add(_o.id)
+        else:
+            _cleared_until[_o.id] = _stamp
+    supported_history_keys = {
+        (r.outcome_id, r.bookmaker, r.captured_at) for r in _archive_claims
+    }
+    incomplete_history_times = {
+        r.captured_at for r in field_rows
+        if (r.outcome_id, r.bookmaker, r.captured_at) not in supported_history_keys
+        and not (
+            _market_is_open
+            and r.bookmaker == "kalshi"
+            and r.outcome_id not in _kalshi_no_bid_exempt_ids
+            and getattr(r, "yes_bid", None) is not None
+            and float(r.yes_bid) == 0.0
+        )
+    }
+    _so_carry_ms = 0
+    _so_devig_ms = 0
+    _so_t_carry0 = perf_counter() if _so_timings is not None else 0.0
+    _carried_quotes = carry_forward_quotes(
+        raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
+    )
+    if _so_timings is not None:
+        _so_t_devig0 = perf_counter()
+        _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
+        if _so_state is not None:
+            _so_state["carry_ms"] = _so_carry_ms
+    else:
+        _so_t_devig0 = 0.0
+    devigged = devigged_consensus_by_time(
+        _carried_quotes,
+        mutually_exclusive=getattr(market, "mutually_exclusive", True),
+        field_complete=_field_complete,
+        incomplete_times=incomplete_history_times,
+        graded_outcome_ids=_settled_grades,
+        outcome_names={o.id: o.name for o in charted_outcomes},
+        question=market.name,
+        kalshi_no_bid_by_time=carry_forward_quotes(
+            raw_kalshi_no_bid_by_time,
+            do_not_carry=_never_carried,
+            carry_until=_cleared_until,
+        ),
+        no_bid_outcome_ids=_no_bid_ids,
+    )
+    if _so_timings is not None:
+        _so_t_build0 = perf_counter()
+        _so_devig_ms = round((_so_t_build0 - _so_t_devig0) * 1000)
+        if _so_state is not None:
+            _so_state["t_build0"] = _so_t_build0
+            _so_state["devig_ms"] = _so_devig_ms
+    else:
+        _so_t_build0 = 0.0
+
+    # Counted as the series is BUILT, not off `outcome_time_groups` above, and
+    # #4992 is why it moved. This number is the only input to the `sparse` flag
+    # the chart's own empty-state reads, and the skip below can now drop a
+    # timestamp the grouping still holds — so counting the raw grouping would
+    # promise points that are never drawn, and a market whose every timestamp
+    # was refused would render a blank chart while reporting itself dense
+    # (gotcha #53: an absence and a fact must not share a shape).
+    total_data_points = 0
+
+    # #11995: complete validated venue fields use the shared display rule at
+    # their own instants. An incomplete field still has no denominator. Ask
+    # about the FULL field before selecting the chart's drawn subset (#8000).
+    field_venue_by_outcome: dict[int, list] = defaultdict(list)
+    for row in sorted(field_venue_rows, key=lambda r: r.captured_at):
+        if row.probability is not None:
+            field_venue_by_outcome[row.outcome_id].append(row)
+    venue_by_outcome: dict[int, list] = defaultdict(list)
+    for oid, rows in field_venue_by_outcome.items():
+        if oid in charted_ids:
+            venue_by_outcome[oid] = rows
+    venue_scale_refusal: Optional[str] = None
+    if field_venue_by_outcome:
+        # #11157 — an identity-admitted pair whose annotations did not verify is
+        # refused HERE, on this reader only (lane1's R1).
+        venue_scale_refusal = venue.pair_refusal or _venue_scale_refusal(
+            market, charted_outcomes, field_venue_by_outcome, outcome_time_groups, devigged,
+            # #7954: the SAME flag the line above was printed with, never a
+            # re-derivation — a second predicate here would be free to answer
+            # differently from the arithmetic this has to agree with, which is
+            # the defect #7747 closed one rule up.
+            field_complete=_field_complete,
+        )
+        if venue_scale_refusal:
+            venue_by_outcome = defaultdict(list)
+        else:
+            # #11157 — an identity-admitted pair is served cell by cell: the
+            # halves the verdict above admitted, each at its own instant; a half
+            # with no partner in its cell is withheld and counted.
+            venue.pair_admission = _venue_pair_admission(
+                market, charted_outcomes, field_venue_by_outcome,
+                field_complete=_field_complete,
+            )
+            if venue.pair_admission is not None:
+                _admitted = venue.pair_admission.admitted
+                venue_by_outcome = defaultdict(list, {
+                    oid: [r for r in rows if (oid, r.captured_at) in _admitted]
+                    for oid, rows in venue_by_outcome.items()
+                })
+    venue_rows_served: list = []
+    venue_display_values = _venue_display_probabilities(
+        market, charted_outcomes, field_venue_by_outcome,
+        field_complete=_field_complete, pair=venue.pair_admission,
+    ) if not venue_scale_refusal else {}
+
+    # Archive intervals follow the same full-field rule; live evidence still
+    # wins actual overlap only. Preserve interval provenance and its own close.
+    _field_claims = list(_archive_claims) + list(field_venue_rows) + field_venue_unknown
+    _field_unknown: list = []
+    if older_live is not None:
+        _field_claims, _field_unknown = await older_live.archive_claims(
+            db, archive, _field_claims, _field_outcome_ids,
+            supported=_support_filter(charted_outcomes, _history_field_ids),
+        )
+    field_archive_by_outcome = archive.served(
+        ARCHIVE_LIFETIME_FLOOR if full_range else _archive_window,
+        claims=_field_claims,
+        outcome_ids=_field_outcome_ids,
+        unresolved=_field_unknown,
+    )
+    archive_by_outcome: dict[int, list] = {
+        oid: rows for oid, rows in field_archive_by_outcome.items() if oid in charted_ids
+    }
+    archive_scale_refusal: Optional[str] = None
+    if field_archive_by_outcome:
+        archive_scale_refusal = _venue_scale_refusal(
+            market, charted_outcomes, field_archive_by_outcome, outcome_time_groups,
+            devigged, field_complete=_field_complete,
+        )
+        if archive_scale_refusal:
+            archive_by_outcome = {}
+    archive_rows_served: list = []
+    archive_display_values = _venue_display_probabilities(
+        market, charted_outcomes, field_archive_by_outcome,
+        field_complete=_field_complete,
+    ) if not archive_scale_refusal else {}
+
+    # Build aggregated history: one data point per timestamp per outcome
+    outcome_history = {}
+    # Captured outcomes first and in their existing order, so a response with no
+    # venue history is byte-for-byte what it was; an outcome our polls never
+    # reached inside the window follows.
+    _history_order = list(outcome_time_groups.keys()) + [
+        oid for oid in outcome_ids
+        if oid in venue_by_outcome and oid not in outcome_time_groups
+    ]
+    # #683: a leg the archive alone speaks for (no capture, no venue point) is
+    # drawn too — the zero-snapshot outcome this arm exists for.
+    _history_order += [
+        oid for oid in outcome_ids
+        if oid in archive_by_outcome and oid not in _history_order
+    ]
+    for oid in _history_order:
+        time_groups = outcome_time_groups.get(oid) or {}
+        history = []
+        for captured_at in sorted(time_groups.keys()):
+            # #4992: a timestamp whose books all refused normalization is
+            # SKIPPED, never drawn raw. A gap in a line is honest; a raw point
+            # sitting between de-vigged ones is the defect itself, and it would
+            # be invisible — it renders as movement (gotcha #53).
+            point = devigged.get(captured_at)
+            if point is None or oid not in point:
+                continue
+            avg_prob = point[oid]
+            history.append({
+                "timestamp": captured_at.isoformat(),
+                "probability": avg_prob,
+                # WITHHELD, NOT RECONVERTED (#5835's rule, two screens up in
+                # this file). A de-vigged, squeezed probability is not a price
+                # any book quoted, so running it back through
+                # `probability_to_american` would print exactly the thing #6757
+                # just stopped this surface doing. Nothing renders this field
+                # off /history — the chart reads `probability`, and the
+                # progression table reads the DETAIL payload's odds.
+                "american_odds": None,
+                "bookmaker": "consensus",
+            })
+        # #8296 — THE LINE REACHES THE HERO'S COLUMN TOO. The carry above completed
+        # the column, but this loop draws a line only at its own rows, so a leg
+        # that did not move at the last instant stopped short of it (KBO: Samsung
+        # ended at 0.160 under a hero of 0.126). One carried point closes it.
+        # Not on a line serving venue points: those admit only where the printed
+        # scale is the raw one, so the carried value restates the last capture and
+        # would sit stale beside the venue's fresher sample. And not on a RESOLVED
+        # leg of any source (`did_not_play`, `all_losers`, ...): how such a leg
+        # ends is the settled rules' call, and a squeezed carry printed a void
+        # leg at 0.333 beside a detail row reading 0.49 (#6757's control).
+        if (
+            not venue_by_outcome.get(oid)
+            and not archive_by_outcome.get(oid)
+            and oid not in resolved_ids
+        ):
+            _closing = carried_endpoint(
+                oid, devigged, own=time_groups.keys(),
+                observed=observed_at.get(oid, ()),
+                drawn_last=history[-1]["probability"] if history else None,
+            )
+            if _closing is not None:
                 history.append({
-                    "timestamp": captured_at.isoformat(),
-                    "probability": avg_prob,
-                    # WITHHELD, NOT RECONVERTED (#5835's rule, two screens up in
-                    # this file). A de-vigged, squeezed probability is not a price
-                    # any book quoted, so running it back through
-                    # `probability_to_american` would print exactly the thing #6757
-                    # just stopped this surface doing. Nothing renders this field
-                    # off /history — the chart reads `probability`, and the
-                    # progression table reads the DETAIL payload's odds.
+                    "timestamp": _closing[0].isoformat(),
+                    "probability": _closing[1],
                     "american_odds": None,
                     "bookmaker": "consensus",
                 })
-            # #8296 — THE LINE REACHES THE HERO'S COLUMN TOO. The carry above completed
-            # the column, but this loop draws a line only at its own rows, so a leg
-            # that did not move at the last instant stopped short of it (KBO: Samsung
-            # ended at 0.160 under a hero of 0.126). One carried point closes it.
-            # Not on a line serving venue points: those admit only where the printed
-            # scale is the raw one, so the carried value restates the last capture and
-            # would sit stale beside the venue's fresher sample. And not on a RESOLVED
-            # leg of any source (`did_not_play`, `all_losers`, ...): how such a leg
-            # ends is the settled rules' call, and a squeezed carry printed a void
-            # leg at 0.333 beside a detail row reading 0.49 (#6757's control).
-            if (
-                not venue_by_outcome.get(oid)
-                and not archive_by_outcome.get(oid)
-                and oid not in resolved_ids
-            ):
-                _closing = carried_endpoint(
-                    oid, devigged, own=time_groups.keys(),
-                    observed=observed_at.get(oid, ()),
-                    drawn_last=history[-1]["probability"] if history else None,
-                )
-                if _closing is not None:
-                    history.append({
-                        "timestamp": _closing[0].isoformat(),
-                        "probability": _closing[1],
-                        "american_odds": None,
-                        "bookmaker": "consensus",
-                    })
-            # #7351: the venue's own observations at the instants no capture claims.
-            # Original timestamp and provenance, plus the raw quote whenever full-field
-            # normalization changes its value; an old sample never becomes a fresh poll.
-            for row in venue_by_outcome.get(oid, ()):
-                venue_point = {
-                    "timestamp": row.captured_at.isoformat(),
-                    "probability": venue_display_values.get(
-                        (oid, row.captured_at), round(float(row.probability), 6)
-                    ),
-                    "american_odds": None,
-                    "bookmaker": row.bookmaker,
-                    "provenance": "venue_history",
-                }
-                if abs(venue_point["probability"] - float(row.probability)) > 1e-8:
-                    venue_point["raw_probability"] = float(row.probability)
-                # #11157: a half admitted beside a partner sampled at another second
-                # carries the pair's knowledge time AS ITS OWN FIELD; `timestamp`
-                # stays the quote's own instant.
-                _known = (
-                    venue.pair_admission.admitted.get((oid, row.captured_at))
-                    if venue.pair_admission is not None
-                    else None
-                )
-                if _known is not None:
-                    venue_point["pair_known_at"] = _known.isoformat()
-                history.append(venue_point)
-                venue_rows_served.append(row)
-            # #683: the archive's intervals, each drawn at its close with its
-            # interval and provenance — never as a polling instant.
-            for row in archive_by_outcome.get(oid, ()):
-                point = archive_history_point(row)
-                value = archive_display_values.get((oid, row.captured_at))
-                if value is not None and abs(value - float(row.probability)) > 1e-8:
-                    point["raw_probability"] = float(row.probability)
-                    point["probability"] = value
-                history.append(point)
-                archive_rows_served.append(row)
-            if venue_by_outcome.get(oid) or archive_by_outcome.get(oid):
-                history.sort(key=lambda pt: _parse_stamp(pt["timestamp"]))
-            # #7935 — the stale echo, dropped before anything downstream reads the
-            # line. Placed HERE, not after the loop with the freeze arms, for two
-            # reasons the ordering has to get right: `_detect_elimination` below
-            # infers its flag from the TAIL, so on a saw-toothing board it reported
-            # `eliminated: false` for all 74 golfers at BMW PGA — 64 of whom had
-            # missed the cut — and the chart drew every one of them as a live
-            # full-weight line instead of the eliminated grey it has a colour for.
-            # And `total_data_points` must count what is DRAWN (the reason it is
-            # accumulated here at all, per #4992's note above), so a dropped point
-            # may not be promised to the sparse flag.
-            _graded_value = _republication_grades.get(oid)
-            if _graded_value is not None:
-                history = _drop_post_decision_republication(history, _graded_value)
-            elim = _detect_elimination(history)
-            total_data_points += len(history)
-            outcome_history[oid] = {
-                "outcome_id": oid,
-                "name": outcome_names.get(oid, "Unknown"),
-                "history": history,
-                "eliminated": elim["eliminated"],
-                "eliminated_at": elim["eliminated_at"],
+        # #7351: the venue's own observations at the instants no capture claims.
+        # Original timestamp and provenance, plus the raw quote whenever full-field
+        # normalization changes its value; an old sample never becomes a fresh poll.
+        for row in venue_by_outcome.get(oid, ()):
+            venue_point = {
+                "timestamp": row.captured_at.isoformat(),
+                "probability": venue_display_values.get(
+                    (oid, row.captured_at), round(float(row.probability), 6)
+                ),
+                "american_odds": None,
+                "bookmaker": row.bookmaker,
+                "provenance": "venue_history",
             }
-
-        # Round boundaries: prefer DataGolf round_history, fall back to
-        # inferring rounds from simultaneous elimination patterns
-        explicit_boundaries = _derive_round_boundaries(market.market_metadata)
-        round_boundaries = _detect_round_boundaries_from_eliminations(
-            outcome_history, explicit_boundaries
-        )
-
-        # Settled-means-settled evolution freeze (#1177, Queue #230): resolve the
-        # graded champion's line to 1.0 at settlement time. Runs AFTER round-boundary
-        # detection (which reads real eliminations) so the injected terminal point
-        # never perturbs boundary inference. Source-independent: fires on the
-        # ``is_winner`` grade even while the winner market is stuck ``status='open'``.
-        #
-        # #7927 — BOTH ARMS, AND THE STAMP IS READ BEFORE EITHER OF THEM RUNS. The
-        # #6360 ladder's second witness is the chart's last real point, so an arm
-        # that read it after the other had appended would take a synthesized point
-        # as its evidence. Reading once here also means a settled board's winners
-        # and losers resolve at the same instant, not a second apart.
-        # #10955 Step 1 — the witness that answered is read in the same call and
-        # served on each settlement point as `settlement_basis`.
-        _settle_ts, _settle_basis = _settled_chart_stamp_basis(market, outcome_history)
-        _apply_settled_winner_freeze(
-            market, outcome_history, outcome_names, outcome_id, champion,
-            settle_ts=_settle_ts, settle_basis=_settle_basis,
-        )
-        # And the mirror: a leg the grader says LOST ends at 0.0, not at the last
-        # price the field happened to be trading it at (two golfers who missed the
-        # BMW PGA cut had their lines end at 84%).
-        _apply_settled_loser_freeze(
-            market, outcome_history, _settle_ts, outcome_id_filter=outcome_id,
-            settle_basis=_settle_basis,
-        )
-
-        # #11929 27-B: a stretch a live connection observed draws flat at 15-minute
-        # steps (`app/utils/observed_span_steps`; off unless SERVE_OBSERVED_SPANS).
-        # LAST, after the settled freezes (#7927: their witness is the last REAL
-        # point), and after coverage is measured: a step is drawn, never counted as
-        # a capture or a data point. Its tail stops at the settlement stamp, and a
-        # settled leg with no stamp gets no tail.
-        _history_coverage = _measure_history_coverage(outcome_history)
-        _steps_now = datetime.now(timezone.utc)
-        _market_settled_at = getattr(market, "settled_at", None)
-
-        def _step_until(oid: int):
-            if _settle_ts is not None:
-                return min(_settle_ts, _steps_now)
-            if _market_settled_at is not None:
-                return _market_settled_at
-            if oid in resolved_ids or (market.status or "").lower() == "resolved":
-                return None
-            return _steps_now
-
-        await add_history_steps(db, outcome_history, now=_steps_now, until_for=_step_until)
-
-        response: dict = {
-            "market_id": market_id,
-            "market_name": market.name,
-            "hours": requested_hours,
-            "actual_hours": actual_hours,
-            "outcomes": list(outcome_history.values()),
-            "round_boundaries": round_boundaries,
-            "leaderboard": (market.market_metadata or {}).get("leaderboard"),
-            "total_data_points": total_data_points,
-            # #7077 live half: what the points COVER, beside what we SEARCHED.
-            # `actual_hours` above stays exactly as it was — it is the search window
-            # and `auto_extended`'s caption is correct about it. These four are the
-            # separate, measured claim, so no existing reader's meaning moves.
-            **_history_coverage,
+            if abs(venue_point["probability"] - float(row.probability)) > 1e-8:
+                venue_point["raw_probability"] = float(row.probability)
+            # #11157: a half admitted beside a partner sampled at another second
+            # carries the pair's knowledge time AS ITS OWN FIELD; `timestamp`
+            # stays the quote's own instant.
+            _known = (
+                venue.pair_admission.admitted.get((oid, row.captured_at))
+                if venue.pair_admission is not None
+                else None
+            )
+            if _known is not None:
+                venue_point["pair_known_at"] = _known.isoformat()
+            history.append(venue_point)
+            venue_rows_served.append(row)
+        # #683: the archive's intervals, each drawn at its close with its
+        # interval and provenance — never as a polling instant.
+        for row in archive_by_outcome.get(oid, ()):
+            point = archive_history_point(row)
+            value = archive_display_values.get((oid, row.captured_at))
+            if value is not None and abs(value - float(row.probability)) > 1e-8:
+                point["raw_probability"] = float(row.probability)
+                point["probability"] = value
+            history.append(point)
+            archive_rows_served.append(row)
+        if venue_by_outcome.get(oid) or archive_by_outcome.get(oid):
+            history.sort(key=lambda pt: _parse_stamp(pt["timestamp"]))
+        # #7935 — the stale echo, dropped before anything downstream reads the
+        # line. Placed HERE, not after the loop with the freeze arms, for two
+        # reasons the ordering has to get right: `_detect_elimination` below
+        # infers its flag from the TAIL, so on a saw-toothing board it reported
+        # `eliminated: false` for all 74 golfers at BMW PGA — 64 of whom had
+        # missed the cut — and the chart drew every one of them as a live
+        # full-weight line instead of the eliminated grey it has a colour for.
+        # And `total_data_points` must count what is DRAWN (the reason it is
+        # accumulated here at all, per #4992's note above), so a dropped point
+        # may not be promised to the sparse flag.
+        _graded_value = _republication_grades.get(oid)
+        if _graded_value is not None:
+            history = _drop_post_decision_republication(history, _graded_value)
+        elim = _detect_elimination(history)
+        total_data_points += len(history)
+        outcome_history[oid] = {
+            "outcome_id": oid,
+            "name": outcome_names.get(oid, "Unknown"),
+            "history": history,
+            "eliminated": elim["eliminated"],
+            "eliminated_at": elim["eliminated_at"],
         }
+    if _so_state is not None:
+        _so_state["points"] = total_data_points
 
-        # Signal to the frontend when data is sparse so it can show appropriate UI
-        if auto_extended:
-            response["auto_extended"] = True
-        if total_data_points < 10:
-            response["sparse"] = True
-        # #7351 — additive, and only on a market whose venue publishes history.
-        if venue.applicable:
-            response["venue_history"] = venue.describe(
-                venue_rows_served, scale_refused=venue_scale_refusal
-            )
-            # #7807 acceptance — write down a durable-tier serve at the instant it
-            # happens. It cannot be sampled for afterwards: the fallback rehydrates
-            # Redis, so the next read says `cache` and the payload is identical
-            # either way. Fires ONLY when the durable tier answered, reads every
-            # field off the block above, and can neither raise nor change what is
-            # returned (see `app/utils/durable_venue_receipt`).
-            # `market.id`, not `market_id` — see the same call in
-            # `get_probability_timeline`: the loaded row's column, so a route
-            # parameter never reaches a log sink.
-            log_durable_venue_serve(
-                response["venue_history"],
-                market_id=market.id,
-                surface="futures_history",
-            )
-        # #683 — additive, and only when the archive store answered for this board.
-        if archive.state not in ("not_applicable", "absent"):
-            response["archive_history"] = archive.describe(
-                archive_rows_served, scale_refused=archive_scale_refusal
-            )
-        # #683 — additive, and only when the reader asked for the whole history.
-        if full_range:
-            response["history_range"] = archive.range_block(
-                _archive_window, archive_rows_served, charted_ids,
-                live_basis=_live_basis or ARCHIVE_BASIS_HOURS,
-                venue_first=min((r.captured_at for r in venue_rows_served), default=None),
-                live_thinned=bool(older_live and older_live.thinned),
-                venue_unresolved=field_venue_unknown,
-            )
+    # Round boundaries: prefer DataGolf round_history, fall back to
+    # inferring rounds from simultaneous elimination patterns
+    explicit_boundaries = _derive_round_boundaries(market.market_metadata)
+    round_boundaries = _detect_round_boundaries_from_eliminations(
+        outcome_history, explicit_boundaries
+    )
 
-    except BaseException as _so_exc:
-        _so_error = type(_so_exc).__name__
-        raise
-    finally:
-        if _so_timings is not None and outcome_id is not None:
-            try:
-                _so_t_end = perf_counter()
-                _so_total_ms = round((_so_t_end - _so_req_t0) * 1000)
-                if _so_total_ms >= _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS or _so_error is not None:
-                    _so_build_ms = round((_so_t_end - _so_t_build0) * 1000) if _so_t_build0 > 0 else 0
-                    _so_db_ms = (
-                        _so_timings.get("instants_ms", 0)
-                        + _so_timings.get("max_field_ts_ms", 0)
-                        + _so_timings.get("dense_ms", 0)
-                        + _so_timings.get("field_ms", 0)
-                    )
-                    if _so_ext_timings is not None:
-                        _so_db_ms += (
-                            _so_ext_timings.get("instants_ms", 0)
-                            + _so_ext_timings.get("max_field_ts_ms", 0)
-                            + _so_ext_timings.get("dense_ms", 0)
-                            + _so_ext_timings.get("field_ms", 0)
-                        )
-                    _so_python_ms = max(
-                        _so_carry_ms + _so_devig_ms + _so_build_ms,
-                        max(0, _so_total_ms - _so_pre_fetch_ms - _so_db_ms - _so_venue_archive_ms),
-                    )
-                    logger.warning(
-                        "futures_history_single_outcome slow: %s",
-                        _format_single_outcome_history_timings(
-                            _so_timings,
-                            market_id=market.id,
-                            outcome_id=outcome_id,
-                            hours=actual_hours,
-                            n_outcomes=len(charted_outcomes),
-                            points=total_data_points,
-                            total_ms=_so_total_ms,
-                            pre_fetch_ms=_so_pre_fetch_ms,
-                            venue_archive_ms=_so_venue_archive_ms,
-                            carry_ms=_so_carry_ms,
-                            devig_ms=_so_devig_ms,
-                            build_ms=_so_build_ms,
-                            python_ms=_so_python_ms,
-                            ext_meta=_so_ext_timings,
-                            error_name=_so_error,
-                        ),
-                    )
-            except Exception as exc:
-                # Diagnostic logging must never break a served history response.
-                logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
+    # Settled-means-settled evolution freeze (#1177, Queue #230): resolve the
+    # graded champion's line to 1.0 at settlement time. Runs AFTER round-boundary
+    # detection (which reads real eliminations) so the injected terminal point
+    # never perturbs boundary inference. Source-independent: fires on the
+    # ``is_winner`` grade even while the winner market is stuck ``status='open'``.
+    #
+    # #7927 — BOTH ARMS, AND THE STAMP IS READ BEFORE EITHER OF THEM RUNS. The
+    # #6360 ladder's second witness is the chart's last real point, so an arm
+    # that read it after the other had appended would take a synthesized point
+    # as its evidence. Reading once here also means a settled board's winners
+    # and losers resolve at the same instant, not a second apart.
+    # #10955 Step 1 — the witness that answered is read in the same call and
+    # served on each settlement point as `settlement_basis`.
+    _settle_ts, _settle_basis = _settled_chart_stamp_basis(market, outcome_history)
+    _apply_settled_winner_freeze(
+        market, outcome_history, outcome_names, outcome_id, champion,
+        settle_ts=_settle_ts, settle_basis=_settle_basis,
+    )
+    # And the mirror: a leg the grader says LOST ends at 0.0, not at the last
+    # price the field happened to be trading it at (two golfers who missed the
+    # BMW PGA cut had their lines end at 84%).
+    _apply_settled_loser_freeze(
+        market, outcome_history, _settle_ts, outcome_id_filter=outcome_id,
+        settle_basis=_settle_basis,
+    )
+
+    # #11929 27-B: a stretch a live connection observed draws flat at 15-minute
+    # steps (`app/utils/observed_span_steps`; off unless SERVE_OBSERVED_SPANS).
+    # LAST, after the settled freezes (#7927: their witness is the last REAL
+    # point), and after coverage is measured: a step is drawn, never counted as
+    # a capture or a data point. Its tail stops at the settlement stamp, and a
+    # settled leg with no stamp gets no tail.
+    _history_coverage = _measure_history_coverage(outcome_history)
+    _steps_now = datetime.now(timezone.utc)
+    _market_settled_at = getattr(market, "settled_at", None)
+
+    def _step_until(oid: int):
+        if _settle_ts is not None:
+            return min(_settle_ts, _steps_now)
+        if _market_settled_at is not None:
+            return _market_settled_at
+        if oid in resolved_ids or (market.status or "").lower() == "resolved":
+            return None
+        return _steps_now
+
+    await add_history_steps(db, outcome_history, now=_steps_now, until_for=_step_until)
+
+    response: dict = {
+        "market_id": market_id,
+        "market_name": market.name,
+        "hours": requested_hours,
+        "actual_hours": actual_hours,
+        "outcomes": list(outcome_history.values()),
+        "round_boundaries": round_boundaries,
+        "leaderboard": (market.market_metadata or {}).get("leaderboard"),
+        "total_data_points": total_data_points,
+        # #7077 live half: what the points COVER, beside what we SEARCHED.
+        # `actual_hours` above stays exactly as it was — it is the search window
+        # and `auto_extended`'s caption is correct about it. These four are the
+        # separate, measured claim, so no existing reader's meaning moves.
+        **_history_coverage,
+    }
+
+    # Signal to the frontend when data is sparse so it can show appropriate UI
+    if auto_extended:
+        response["auto_extended"] = True
+    if total_data_points < 10:
+        response["sparse"] = True
+    # #7351 — additive, and only on a market whose venue publishes history.
+    if venue.applicable:
+        response["venue_history"] = venue.describe(
+            venue_rows_served, scale_refused=venue_scale_refusal
+        )
+        # #7807 acceptance — write down a durable-tier serve at the instant it
+        # happens. It cannot be sampled for afterwards: the fallback rehydrates
+        # Redis, so the next read says `cache` and the payload is identical
+        # either way. Fires ONLY when the durable tier answered, reads every
+        # field off the block above, and can neither raise nor change what is
+        # returned (see `app/utils/durable_venue_receipt`).
+        # `market.id`, not `market_id` — see the same call in
+        # `get_probability_timeline`: the loaded row's column, so a route
+        # parameter never reaches a log sink.
+        log_durable_venue_serve(
+            response["venue_history"],
+            market_id=market.id,
+            surface="futures_history",
+        )
+    # #683 — additive, and only when the archive store answered for this board.
+    if archive.state not in ("not_applicable", "absent"):
+        response["archive_history"] = archive.describe(
+            archive_rows_served, scale_refused=archive_scale_refusal
+        )
+    # #683 — additive, and only when the reader asked for the whole history.
+    if full_range:
+        response["history_range"] = archive.range_block(
+            _archive_window, archive_rows_served, charted_ids,
+            live_basis=_live_basis or ARCHIVE_BASIS_HOURS,
+            venue_first=min((r.captured_at for r in venue_rows_served), default=None),
+            live_thinned=bool(older_live and older_live.thinned),
+            venue_unresolved=field_venue_unknown,
+        )
 
     return response
 
