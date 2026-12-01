@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -267,16 +268,330 @@ async def test_shared_redis_mget_skips_retired_clean_empty_and_out_of_window(mon
         rc.reset_roundup_cache_for_tests()
 
 
-async def test_flags_off_returns_empty_without_reading(monkeypatch):
-    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "false")
-    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
-    sets, total = await rc.list_public_sets(_FakeAsyncSession(), limit=10)
-    assert (sets, total) == ([], 0)
+def _seed_warm_set(
+    slug: str,
+    *,
+    title: str,
+    score: float = 90.0,
+    market_count: int = 3,
+    enabled: Any = None,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    now_ts: float | None = None,
+) -> rc.RoundupProducer:
+    prod = _register_test_producer(
+        slug,
+        title=title,
+        enabled=enabled,
+        valid_from=valid_from,
+        valid_until=valid_until,
+    )
+    bundle = _make_bundle(slug, title=title, score=score, market_count=market_count)
+    payload = _make_payload(slug, title)
+    rc._roundup_local_cache[(slug, "live")] = (
+        time.time() if now_ts is None else now_ts,
+        bundle,
+        payload,
+    )
+    return prod
 
+
+async def _assert_flag_off_returns_empty_without_reading(
+    monkeypatch: Any,
+    *,
+    containers_read: str,
+    machinery_slice1: str,
+) -> None:
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", containers_read)
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", machinery_slice1)
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        _seed_warm_set("machinery-warm-flag-check", title="Warm Set Under Flag")
+
+        redis_mock = MagicMock()
+        redis_mock.mget = AsyncMock(return_value=[])
+        db = _FakeAsyncSession()
+
+        with (
+            patch.object(rc, "ensure_optional_roundup_candidates") as mock_ensure,
+            patch(
+                "app.utils.request_cache.get_shared_async_redis",
+                new=AsyncMock(return_value=redis_mock),
+            ) as mock_get_redis,
+            patch.object(rc, "evaluate_roundup_producer", new=AsyncMock()) as mock_eval,
+        ):
+            sets, total = await rc.list_public_sets(db, limit=10, evaluate_uncached=True)
+
+        assert (sets, total) == ([], 0)
+        assert db.statements == []
+        mock_ensure.assert_not_called()
+        mock_get_redis.assert_not_awaited()
+        redis_mock.mget.assert_not_awaited()
+        mock_eval.assert_not_awaited()
+    finally:
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()
+
+
+async def test_containers_read_flag_off_returns_empty_without_reading(monkeypatch):
+    await _assert_flag_off_returns_empty_without_reading(
+        monkeypatch,
+        containers_read="false",
+        machinery_slice1="true",
+    )
+
+
+async def test_machinery_slice_flag_off_returns_empty_without_reading(monkeypatch):
+    await _assert_flag_off_returns_empty_without_reading(
+        monkeypatch,
+        containers_read="true",
+        machinery_slice1="false",
+    )
+
+
+async def test_switched_off_set_is_not_listed_even_when_warm(monkeypatch):
     monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
-    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "false")
-    sets, total = await rc.list_public_sets(_FakeAsyncSession(), limit=10)
-    assert (sets, total) == ([], 0)
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        now_ts = time.time()
+        _seed_warm_set("machinery-enabled-warm", title="Enabled Warm Set", now_ts=now_ts)
+        _seed_warm_set(
+            "machinery-disabled-warm",
+            title="Disabled Warm Set",
+            enabled=lambda: False,
+            now_ts=now_ts,
+        )
+
+        mget_keys: list[str] = []
+
+        class _SpyRedis:
+            async def mget(self, keys: list[str]) -> list[None]:
+                mget_keys.extend(keys)
+                return [None for _ in keys]
+
+        async def _eval_if_cold(producer: rc.RoundupProducer, *_args: Any, **_kwargs: Any) -> tuple[Any, Any]:
+            return (
+                _make_bundle(producer.slug, title=producer.name, score=80.0),
+                _make_payload(producer.slug, producer.name),
+            )
+
+        with (
+            patch.object(rc, "ensure_optional_roundup_candidates"),
+            patch("app.utils.request_cache.get_shared_async_redis", new=AsyncMock(return_value=_SpyRedis())),
+            patch.object(rc, "evaluate_roundup_producer", side_effect=_eval_if_cold) as mock_eval,
+        ):
+            sets, total = await rc.list_public_sets(
+                _FakeAsyncSession(),
+                limit=10,
+                now=now_ts,
+                evaluate_uncached=True,
+            )
+
+        assert total == 1
+        assert [s["slug"] for s in sets] == ["machinery-enabled-warm"]
+        assert rc._redis_cache_key("machinery-disabled-warm") not in mget_keys
+        mock_eval.assert_not_awaited()
+    finally:
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()
+
+
+async def test_out_of_window_warm_sets_before_start_and_past_end_are_excluded(monkeypatch):
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        now_dt = datetime.now(timezone.utc)
+        now_ts = now_dt.timestamp()
+        _seed_warm_set(
+            "machinery-in-window",
+            title="In-Window Warm Set",
+            valid_from=(now_dt - timedelta(days=2)).isoformat(),
+            valid_until=(now_dt + timedelta(days=2)).isoformat(),
+            now_ts=now_ts,
+        )
+        _seed_warm_set(
+            "machinery-before-start",
+            title="Before Start Set",
+            valid_from=(now_dt + timedelta(days=2)).isoformat(),
+            now_ts=now_ts,
+        )
+        _seed_warm_set(
+            "machinery-past-end",
+            title="Past End Set",
+            valid_until=(now_dt - timedelta(days=2)).isoformat(),
+            now_ts=now_ts,
+        )
+
+        mget_keys: list[str] = []
+
+        class _SpyRedis:
+            async def mget(self, keys: list[str]) -> list[None]:
+                mget_keys.extend(keys)
+                return [None for _ in keys]
+
+        async def _eval_if_cold(producer: rc.RoundupProducer, *_args: Any, **_kwargs: Any) -> tuple[Any, Any]:
+            return (
+                _make_bundle(producer.slug, title=producer.name, score=80.0),
+                _make_payload(producer.slug, producer.name),
+            )
+
+        with (
+            patch.object(rc, "ensure_optional_roundup_candidates"),
+            patch("app.utils.request_cache.get_shared_async_redis", new=AsyncMock(return_value=_SpyRedis())),
+            patch.object(rc, "evaluate_roundup_producer", side_effect=_eval_if_cold) as mock_eval,
+        ):
+            sets, total = await rc.list_public_sets(
+                _FakeAsyncSession(),
+                limit=10,
+                now=now_ts,
+                evaluate_uncached=True,
+            )
+
+        assert total == 1
+        assert [s["slug"] for s in sets] == ["machinery-in-window"]
+        assert rc._redis_cache_key("machinery-before-start") not in mget_keys
+        assert rc._redis_cache_key("machinery-past-end") not in mget_keys
+        mock_eval.assert_not_awaited()
+    finally:
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()
+
+
+async def test_warm_set_with_no_markets_is_not_listed(monkeypatch):
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        now_ts = time.time()
+        _seed_warm_set("machinery-has-markets", title="Set With Markets", market_count=3, now_ts=now_ts)
+        _seed_warm_set("machinery-zero-markets", title="Zero Market Set", market_count=0, now_ts=now_ts)
+
+        with patch.object(rc, "ensure_optional_roundup_candidates"):
+            sets, total = await rc.list_public_sets(
+                _FakeAsyncSession(),
+                limit=10,
+                now=now_ts,
+                evaluate_uncached=False,
+            )
+
+        assert total == 1
+        assert [s["slug"] for s in sets] == ["machinery-has-markets"]
+        zero_bundle = _make_bundle("machinery-zero-markets", title="Zero Market Set", market_count=0)
+        assert rc._project_public_set_summary(zero_bundle) is None
+    finally:
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()
+
+
+async def test_clean_empty_cached_set_is_not_reevaluated_cold(monkeypatch):
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        now_ts = time.time()
+        _register_test_producer("machinery-clean-empty-cold-check", title="Clean Empty Set")
+        raw_clean = rc._encode_roundup_cache_entry(
+            ts=now_ts,
+            ttl_s=600.0,
+            stale_ttl_s=3600.0,
+            feed_item=None,
+            container_payload=None,
+            clean_empty=True,
+            clean_empty_reason="all_members_settled",
+        )
+
+        class _FakeRedisClean:
+            async def mget(self, keys: list[str]) -> list[str | None]:
+                key = rc._redis_cache_key("machinery-clean-empty-cold-check")
+                return [raw_clean if k == key else None for k in keys]
+
+        with (
+            patch.object(rc, "ensure_optional_roundup_candidates"),
+            patch("app.utils.request_cache.get_shared_async_redis", new=AsyncMock(return_value=_FakeRedisClean())),
+            patch.object(rc, "evaluate_roundup_producer", new=AsyncMock()) as mock_eval,
+        ):
+            sets, total = await rc.list_public_sets(
+                _FakeAsyncSession(),
+                limit=10,
+                now=now_ts,
+                evaluate_uncached=True,
+            )
+
+        assert (sets, total) == ([], 0)
+        mock_eval.assert_not_awaited()
+    finally:
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()
+
+
+async def test_dedups_duplicate_slug_rejects_non_machinery_and_applies_opening_mix(monkeypatch):
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "true")
+    monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
+
+    non_mach = _make_bundle("roundup-non-machinery", title="Standing Roundup")
+    assert rc._project_public_set_summary(non_mach) is None
+
+    saved = dict(rc.ROUNDUP_PRODUCERS)
+    rc.reset_roundup_cache_for_tests()
+    try:
+        rc.ROUNDUP_PRODUCERS.clear()
+        now_ts = time.time()
+        _seed_warm_set("machinery-set-a", title="Set A", score=95.0, now_ts=now_ts)
+        _seed_warm_set("machinery-set-b", title="Set B", score=80.0, now_ts=now_ts)
+
+        def _mix_with_duplicate(items: list[dict[str, Any]], **_kwargs: Any) -> list[dict[str, Any]]:
+            # Reorder B before A and inject a duplicate B to exercise both mix order and slug dedup.
+            return [items[1], items[1], items[0]]
+
+        with (
+            patch.object(rc, "ensure_optional_roundup_candidates"),
+            patch(
+                "app.utils.discover_opening_mix.apply_discover_opening_mix",
+                side_effect=_mix_with_duplicate,
+            ) as mock_mix,
+        ):
+            sets, total = await rc.list_public_sets(
+                _FakeAsyncSession(),
+                limit=10,
+                now=now_ts,
+                evaluate_uncached=False,
+            )
+
+        mock_mix.assert_called_once()
+        assert total == 2
+        assert [s["slug"] for s in sets] == ["machinery-set-b", "machinery-set-a"]
+    finally:
+        rc.ROUNDUP_PRODUCERS.clear()
+        rc.ROUNDUP_PRODUCERS.update(saved)
+        rc.reset_roundup_cache_for_tests()
 
 
 async def test_cold_cache_timeout_fails_open(monkeypatch):
