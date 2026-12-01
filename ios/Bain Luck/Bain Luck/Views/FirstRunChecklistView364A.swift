@@ -522,11 +522,11 @@ struct MyStuffChecklistBanner364A: View {
                             HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 8) {
                                 Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(isDone ? DS.greenReadable : (lit ? DS.blueReadable : DS.textMuted))
+                                    .foregroundStyle(isDone ? DS.greenReadable : (lit ? DS.blueReadable : DS.textSecondaryReadable))
                                     .accessibilityHidden(true)
                                 Text(row.title)
                                     .font(.footnote.weight(isDone ? .medium : .semibold))
-                                    .foregroundStyle(isDone ? DS.textSecondaryReadable : (lit ? DS.textPrimary : DS.textMuted))
+                                    .foregroundStyle(isDone ? DS.textSecondaryReadable : (lit ? DS.textPrimary : DS.textSecondaryReadable))
                                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                                     .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.84)
                                     .multilineTextAlignment(.leading)
