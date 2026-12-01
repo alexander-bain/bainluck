@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models import Event, OddsSnapshot, Sport, ScoreSnapshot, EIPercentile, FuturesMarket, FuturesOutcome, Team, User
+from app.models.models import OpenFuturesOutcome
 from app.dependencies.auth import get_optional_user
 from app.services import get_db, get_db_rw, OddsAPIService, fetch_current_odds
 from app.services.anchor_channel import (
@@ -286,6 +287,8 @@ from app.utils.search_cache import (
 )
 from app.utils.open_futures_outcomes import (
     market_ids_with_outcome,
+    on_open_outcomes,
+    open_outcomes_floor,
     outcome_ids_named,
     outcome_ids_named_for_markets,
 )
@@ -5560,11 +5563,15 @@ async def _fetch_futures_window(
     nested = await db.begin_nested()
     _arm_t0 = time.perf_counter()
     try:
-        outcome_rows = (
-            (await db.execute(window_query(candidates_in([outcome_arm]))))
-            .scalars()
-            .unique()
-            .all()
+        _outcome_stmt = window_query(candidates_in([outcome_arm]))
+        outcome_rows = await _search_sliced_window_rows(
+            db,
+            _outcome_stmt,
+            None if slice_query is None else slice_query([outcome_arm]),
+            lambda ids: window_query(
+                FuturesMarket.id == any_(literal(ids, ARRAY(Integer)))
+            ).limit(_SEARCH_FUTURES_WINDOW),
+            _SEARCH_FUTURES_WINDOW,
         )
     except Exception as exc:  # noqa: BLE001 — re-raised below unless it is the bound
         _arm_done("outcome")
@@ -7671,14 +7678,27 @@ def _multi_term_outcome_match(expanded: list[tuple[str, str | None]]):
     if not long_terms:
         return and_(*[_some_outcome(t, e) for t, e in expanded])
     if not short_terms:
-        # The substring arm still drives (two trigram arrays, unchanged), and the
-        # rule judges only the markets it returned, through correlated EXISTS by
-        # `market_id`. Under an OR Postgres cannot pull an EXISTS up into a
-        # semi-join, so each probe reads one candidate's own outcomes. A second
-        # trigram scan instead (all terms in one outcome, then each whole word)
-        # read 2-2.7x the substring arm on production 2026-10-02: `aaron rodgers`
-        # 435 ms median against 207 ms.
+        # Use open_futures_outcomes (+ tail above reader_floor) when servable so
+        # multi-word entity searches avoid probing the 8.8M-row futures_outcomes
+        # table below the floor. Fall back to FuturesOutcome when stale/absent.
+        floor = open_outcomes_floor()
+
         def _in_one_outcome(*where):
+            if floor is not None:
+                moved = [on_open_outcomes(w) for w in where]
+                if all(m is not None for m in moved):
+                    return or_(
+                        select(literal(1))
+                        .where(OpenFuturesOutcome.market_id == FuturesMarket.id, *moved)
+                        .exists(),
+                        select(literal(1))
+                        .where(
+                            FuturesOutcome.market_id == FuturesMarket.id,
+                            FuturesOutcome.id > floor,
+                            *where,
+                        )
+                        .exists(),
+                    )
             return (
                 select(FuturesOutcome.id)
                 .where(FuturesOutcome.market_id == FuturesMarket.id, *where)
@@ -7694,6 +7714,14 @@ def _multi_term_outcome_match(expanded: list[tuple[str, str | None]]):
                 )
                 for t, e in expanded
             ]
+        )
+        same_outcome_where = [
+            _build_expanded_ilike(FuturesOutcome.name, t, e) for t, e in expanded
+        ]
+        same_outcome_arm = (
+            _market_has_outcome(*same_outcome_where)
+            if floor is not None
+            else _in_one_outcome(*same_outcome_where)
         )
         # Aliased, or SQLAlchemy correlates it to the outer `futures_markets` and
         # it asks whether THIS market's name holds the phrase.
@@ -7713,12 +7741,7 @@ def _multi_term_outcome_match(expanded: list[tuple[str, str | None]]):
         return and_(
             *[_some_outcome(t, e) for t, e in expanded],
             or_(
-                _in_one_outcome(
-                    *[
-                        _build_expanded_ilike(FuturesOutcome.name, t, e)
-                        for t, e in expanded
-                    ]
-                ),
+                same_outcome_arm,
                 and_(~phrase_names_a_market, whole_words),
             ),
         )
@@ -10825,6 +10848,7 @@ async def _run_parallel_search_futures(
             1 for m in probe_admitted if not _is_teamless_sport(m, team_sport_categories)
         )
 
+        prefetch_targets = list(probe_admitted)
         if (
             probe_answers < _SEARCH_FUTURES_PAGE
             and len(res.futures_markets_raw) >= _SEARCH_FUTURES_WINDOW
@@ -10833,7 +10857,8 @@ async def _run_parallel_search_futures(
             in_hand = _futures_refill_in_hand(
                 res.futures_outcome_arm, res.futures_spare_rows, futures_row_is_traded
             )
-            if in_hand is None:
+            refill_rows = in_hand
+            if refill_rows is None:
                 t_r0 = time.perf_counter()
                 await _apply_search_statement_timeout(pf_db, deadline)
                 refill_sp = await pf_db.begin_nested()
@@ -10844,6 +10869,7 @@ async def _run_parallel_search_futures(
                         )
                     )
                     res.prefetched_refill_rows = refill_res.scalars().unique().all()
+                    refill_rows = res.prefetched_refill_rows
                 except Exception as exc:  # noqa: BLE001
                     await refill_sp.rollback()
                     if not _is_query_timeout(exc):
@@ -10855,13 +10881,25 @@ async def _run_parallel_search_futures(
                 res.stage_ms["futures_refill"] = round(
                     (time.perf_counter() - t_r0) * 1000
                 )
-        elif probe_admitted and time.monotonic() < deadline:
+            if refill_rows and not res.refill_degraded:
+                existing_mids = {m.id for m in reranked}
+                for m in _rerank_search_futures(
+                    refill_rows,
+                    expanded,
+                    resolved_sport_category,
+                    team_sport_categories,
+                ):
+                    if m.id not in existing_mids and _admit_search_future(
+                        m, probe_seen, probe_kept, probe_boards
+                    ):
+                        prefetch_targets.append(m)
+        if prefetch_targets and not res.refill_degraded and time.monotonic() < deadline:
             t_c0 = time.perf_counter()
             res.container_parent_ids = await _search_container_parent_ids(
-                pf_db, probe_admitted, deadline
+                pf_db, prefetch_targets, deadline
             )
             res.container_checked_ids = {
-                m.id for m in probe_admitted if getattr(m, "id", None) is not None
+                m.id for m in prefetch_targets if getattr(m, "id", None) is not None
             }
             res.stage_ms["futures_containers"] = round(
                 (time.perf_counter() - t_c0) * 1000
@@ -10869,7 +10907,7 @@ async def _run_parallel_search_futures(
             if _can_batch_search_withheld_prices() and time.monotonic() < deadline:
                 t_w0 = time.perf_counter()
                 res.withheld_by_market = await _batch_search_withheld_prices(
-                    pf_db, probe_admitted, res.withheld_shed
+                    pf_db, prefetch_targets, res.withheld_shed
                 )
                 res.stage_ms["withheld"] = round((time.perf_counter() - t_w0) * 1000)
 
@@ -26324,6 +26362,61 @@ def _venue_typed_hit(outcome) -> Optional[bool]:
     return None
 
 
+def _resolve_prop_box_actual(ctx, market, outcome) -> tuple[Optional[float], Optional[list]]:
+    """Resolve the ESPN box-score statistic total and stat keys for one prop row.
+
+    Shared by ``_grade_settled_prop`` and finished one-step ladder thinning so
+    box-score player/stat resolution never drifts between the two callers.
+    Returns ``(None, None)`` whenever ``ctx`` is absent, a live-capture box, or
+    unresolvable.
+    """
+    if ctx is None or ctx.get("live_capture"):
+        return None, None
+    normalize = ctx["normalize"]
+    norm_box = ctx["norm_box"]
+
+    def _name_candidates() -> list:
+        cands = []
+        oname = getattr(outcome, "name", None) or ""
+        colon = oname.find(":")
+        if colon > 0:
+            cands.append(oname[:colon].strip())
+        elif oname.strip() and oname.strip().lower() not in _NON_PLAYER_OUTCOME_NAMES:
+            # A bare outcome name can BE the player, but "Over"/"Under"/"Yes"/
+            # "No" never are — looking those up is what silently missed.
+            cands.append(oname.strip())
+        mname = getattr(market, "name", None) or ""
+        mcolon = mname.find(":")
+        if mcolon > 0:
+            cands.append(mname[:mcolon].strip())
+        return [c for c in cands if c]
+
+    player_stats = None
+    for player_name in _name_candidates():
+        player_stats = norm_box.get(normalize(player_name))
+        # Flipped "Last, First" fallback (mirrors the authoritative resolver).
+        if player_stats is None and "," in player_name:
+            parts = player_name.split(",", 1)
+            player_stats = norm_box.get(normalize(f"{parts[1].strip()} {parts[0].strip()}"))
+        if isinstance(player_stats, dict):
+            break
+    if not isinstance(player_stats, dict):
+        return None, None
+    stat_keys = _prop_stat_keys(market, ctx, player_stats)
+    if not stat_keys:
+        return None, None
+    total = ctx["sum_stats"](player_stats, stat_keys)
+    if total is None:
+        return None, None
+    return total, stat_keys
+
+
+def _resolve_prop_actual(ctx, market, outcome) -> Optional[float]:
+    """Resolve only the scalar ESPN box-score value for a prop row."""
+    total, _ = _resolve_prop_box_actual(ctx, market, outcome)
+    return total
+
+
 def _grade_settled_prop(event_finished, ctx, market, outcome, threshold, is_under) -> dict:
     """Compute {actual, hit, is_winner, resolution_source} for a settled prop.
 
@@ -26398,45 +26491,7 @@ def _grade_settled_prop(event_finished, ctx, market, outcome, threshold, is_unde
     # "Resolved · grading unavailable" while the box score held the answer.
     # Candidates are tried in order and the OUTCOME still wins, so no prop that
     # grades today can change: this is strictly a fallback.
-    normalize = ctx["normalize"]
-    norm_box = ctx["norm_box"]
-
-    def _name_candidates() -> list:
-        cands = []
-        oname = getattr(outcome, "name", None) or ""
-        colon = oname.find(":")
-        if colon > 0:
-            cands.append(oname[:colon].strip())
-        elif oname.strip() and oname.strip().lower() not in _NON_PLAYER_OUTCOME_NAMES:
-            # A bare outcome name can BE the player, but "Over"/"Under"/"Yes"/
-            # "No" never are — looking those up is what silently missed.
-            cands.append(oname.strip())
-        mname = getattr(market, "name", None) or ""
-        mcolon = mname.find(":")
-        if mcolon > 0:
-            cands.append(mname[:mcolon].strip())
-        return [c for c in cands if c]
-
-    player_stats = None
-    for player_name in _name_candidates():
-        player_stats = norm_box.get(normalize(player_name))
-        # Flipped "Last, First" fallback (mirrors the authoritative resolver).
-        if player_stats is None and "," in player_name:
-            parts = player_name.split(",", 1)
-            player_stats = norm_box.get(normalize(f"{parts[1].strip()} {parts[0].strip()}"))
-        if isinstance(player_stats, dict):
-            break
-    if not isinstance(player_stats, dict):
-        return _finish(result)
-    stat_keys = _prop_stat_keys(market, ctx, player_stats)
-    if not stat_keys:
-        return _finish(result)
-    # #1728: `found = any leg resolved` published a PARTIAL sum as a confident
-    # actual — a "Hits + Runs + RBIs" prop whose rbis leg was missing rendered
-    # the hits+runs subtotal and a red MISS off it. A composite grades only
-    # when every leg resolves; otherwise `result` is returned untouched, so
-    # `actual`/`hit` stay None and the client renders the withheld state.
-    total = ctx["sum_stats"](player_stats, stat_keys)
+    total, stat_keys = _resolve_prop_box_actual(ctx, market, outcome)
     if total is None:
         return _finish(result)
     result["actual"] = total
@@ -28709,6 +28764,45 @@ async def _build_game_markets(
         for market_id, outs in outcomes_by_market.items()
         if any(o.is_winner is True for o in outs)
     }
+
+    # #14022 / Ruling 487: A — on finished games only, thin one-step player-prop
+    # ladders in assembly BEFORE building or grading individual rungs. Live and
+    # upcoming games keep every step untouched.
+    if event_is_finished and outcomes_by_market:
+        from app.utils.finished_ladder_thinning import thin_finished_one_step_prop_outcomes
+        from app.utils.game_prop_sources import _PROTECTED_SERIES
+
+        def _is_protected_prop_market(mkt) -> bool:
+            raw_ext = getattr(mkt, "external_id", None)
+            ticker = raw_ext if isinstance(raw_ext, str) else ""
+            return (
+                getattr(mkt, "source", None) == "kalshi"
+                and ticker.split("-", 1)[0] in _PROTECTED_SERIES
+            )
+
+        outcomes_by_market = thin_finished_one_step_prop_outcomes(
+            markets,
+            outcomes_by_market,
+            classify_market=_classify_game_market,
+            is_team_stat_market=_is_team_stat_market,
+            is_team_stat_line=_is_team_stat_line,
+            player_prop_re=_PLAYER_PROP_RE,
+            player_outcome_re=_PLAYER_OUTCOME_RE,
+            is_scoring_race_market=_is_scoring_race_market,
+            is_kalshi_game_winner_series=_is_kalshi_game_winner_series,
+            is_extra_innings_market=_is_extra_innings_market,
+            leg_names_its_own_subject=_leg_names_its_own_subject,
+            placeholder_team_re=_PLACEHOLDER_TEAM_RE,
+            extract_threshold=_extract_threshold,
+            prop_player_and_stat=_prop_player_and_stat,
+            prop_side=_prop_side,
+            resolve_actual=lambda m, o: _resolve_prop_actual(_prop_ctx, m, o),
+            authority_tier=authority_tier,
+            is_protected_market=_is_protected_prop_market,
+            is_empty_book_midpoint=is_empty_book_midpoint,
+            leg_price_refuted_by_its_book=_leg_price_refuted_by_its_book,
+            has_no_real_price=has_no_real_price,
+        )
 
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()

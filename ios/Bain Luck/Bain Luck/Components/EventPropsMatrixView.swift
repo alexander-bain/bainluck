@@ -922,17 +922,17 @@ struct AfterPropsMatrixView: View {
                         .fontWeight(expectation.valueText == nil ? .regular : .semibold)
                         .foregroundStyle(expectation.valueText == nil ? Color.secondary : Color.primary)
                     if mark != .unknown {
-                        Text(PropExpectationActualDisplay.markText(mark))
+                        Text(PropExpectationActualDisplay.markSymbol(mark))
                             .font(.caption2)
-                            .fontWeight(mark == .reached ? .semibold : .regular)
-                            .foregroundStyle(mark == .reached ? Color.green : Color.secondary)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(mark == .reached ? Color.green : Color.red)
                     }
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(width: thresholdWidth, height: rowHeight)
                 .background(RoundedRectangle(cornerRadius: 8)
-                    .fill(mark == .reached ? Color.green.opacity(0.12) : Color.secondary.opacity(0.08)))
+                    .fill(mark == .reached ? Color.green.opacity(0.12) : (mark == .below ? Color.red.opacity(0.08) : Color.secondary.opacity(0.08))))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1021,8 +1021,8 @@ struct AfterPropsMatrixView: View {
                         if let chance { Text(chance).monospacedDigit().fontWeight(.semibold) }
                         if mark != .unknown {
                             Text(PropExpectationActualDisplay.markText(mark))
-                                .fontWeight(mark == .reached ? .semibold : .regular)
-                                .foregroundStyle(mark == .reached ? Color.green : Color.secondary)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(mark == .reached ? Color.green : Color.red)
                         }
                     }
                     .font(.caption)
@@ -1030,7 +1030,7 @@ struct AfterPropsMatrixView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(RoundedRectangle(cornerRadius: 8)
-                        .fill(mark == .reached ? Color.green.opacity(0.12) : Color.secondary.opacity(0.08)))
+                        .fill(mark == .reached ? Color.green.opacity(0.12) : (mark == .below ? Color.red.opacity(0.08) : Color.secondary.opacity(0.08))))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1139,8 +1139,8 @@ struct AfterPropsDetailView: View {
                 if !typeSize.isAccessibilitySize { Spacer() }
                 Text(PropExpectationActualDisplay.markText(mark))
                     .font(.subheadline)
-                    .fontWeight(mark == .reached ? .semibold : .regular)
-                    .foregroundStyle(mark == .reached ? Color.green : Color.secondary)
+                    .fontWeight(mark == .unknown ? .regular : .semibold)
+                    .foregroundStyle(mark == .reached ? Color.green : (mark == .below ? Color.red : Color.secondary))
             }
             .accessibilityElement(children: .combine)
         }

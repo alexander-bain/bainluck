@@ -29,7 +29,7 @@
 
 import { isFinishedStatus } from "./eventState";
 import { isRecentQuote } from "./nflEventCardDeck";
-import { propVerdictMark } from "./propGrade";
+import { propMarkAriaLabel, propVerdictMark } from "./propGrade";
 
 export const NBA_SPORT_KEY = "basketball_nba";
 export const MATRIX_CONTRACT = "10238.v1";
@@ -421,27 +421,88 @@ export function isFinishedLadderWithoutPregame(card: LadderCard): boolean {
   return card.phase === "after" && !card.points.some((p) => p.chance !== null);
 }
 
+const SINGULAR_LADDER_UNITS: Record<string, string> = {
+  goals: "goal",
+  runs: "run",
+  games: "game",
+  points: "point",
+};
+
+/** Singularizes count units when `value === 1` (`1 run`, `1 game`, `1 goal`, `1 point`). */
+export function formatLadderUnit(value: number, unit: string | undefined): string {
+  const plural = unit ?? "points";
+  if (value !== 1) return plural;
+  return SINGULAR_LADDER_UNITS[plural] ?? plural;
+}
+
+export interface FinishedLadderSummaryParts {
+  actualText: string | null;
+  verdictMark: string | null;
+  verdictLabel: string | null;
+  verdictSpoken: string | null;
+  text: string;
+  accessibleText: string;
+}
+
+/**
+ * Structured visible + screen-reader pieces for a finished ladder with no
+ * pregame chance on any line (`Final: 1 run · ✗ Over 7.5`, read aloud as
+ * `Final: 1 run, Over 7.5 did not happen`).
+ */
+export function finishedLadderSummaryParts(card: LadderCard): FinishedLadderSummaryParts | null {
+  if (!isFinishedLadderWithoutPregame(card)) return null;
+  const actualText =
+    card.actual !== null
+      ? card.family === "margin"
+        ? marginWords(card, card.actual)
+        : `${card.actual} ${formatLadderUnit(card.actual, card.unit)}`
+      : null;
+  const idx = defaultLadderIndex(card);
+  const point = idx !== null ? card.points[idx] : undefined;
+  const hasVerdict = Boolean(point && point.result !== null);
+  const verdictMark = hasVerdict && point ? propVerdictMark(point.result as boolean) : null;
+  const verdictLabel = hasVerdict && point ? point.label : null;
+  const verdictSpoken = hasVerdict && point ? propMarkAriaLabel(point.result as boolean) : null;
+
+  if (actualText && verdictMark && verdictLabel && verdictSpoken) {
+    return {
+      actualText,
+      verdictMark,
+      verdictLabel,
+      verdictSpoken,
+      text: `Final: ${actualText} · ${verdictMark} ${verdictLabel}`,
+      accessibleText: `Final: ${actualText}, ${verdictLabel} ${verdictSpoken}`,
+    };
+  }
+  if (actualText) {
+    const line = `Final: ${actualText}`;
+    return { actualText, verdictMark: null, verdictLabel: null, verdictSpoken: null, text: line, accessibleText: line };
+  }
+  if (verdictMark && verdictLabel && verdictSpoken) {
+    return {
+      actualText: null,
+      verdictMark,
+      verdictLabel,
+      verdictSpoken,
+      text: `${verdictMark} ${verdictLabel}`,
+      accessibleText: `${verdictLabel} ${verdictSpoken}`,
+    };
+  }
+  return {
+    actualText: null,
+    verdictMark: null,
+    verdictLabel: null,
+    verdictSpoken: null,
+    text: "Finished",
+    accessibleText: "Finished",
+  };
+}
+
 /**
  * One-line summary for a finished ladder with no pregame chance on any line.
  * Uses `propVerdictMark` so the website matches the app (`✓ <line>` / `✗ <line>`)
  * and keeps the web settled-vocabulary census closed.
  */
 export function finishedLadderSummary(card: LadderCard): string | null {
-  if (!isFinishedLadderWithoutPregame(card)) return null;
-  const actualText =
-    card.actual !== null
-      ? card.family === "margin"
-        ? marginWords(card, card.actual)
-        : `${card.actual} ${card.actual === 1 && card.unit === "goals" ? "goal" : (card.unit ?? "points")}`
-      : null;
-  const idx = defaultLadderIndex(card);
-  const point = idx !== null ? card.points[idx] : undefined;
-  const verdict =
-    point && point.result !== null
-      ? `${propVerdictMark(point.result)} ${point.label}`
-      : null;
-  if (actualText && verdict) return `Final: ${actualText} · ${verdict}`;
-  if (actualText) return `Final: ${actualText}`;
-  if (verdict) return verdict;
-  return "Finished";
+  return finishedLadderSummaryParts(card)?.text ?? null;
 }

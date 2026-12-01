@@ -659,8 +659,8 @@ struct NFLMilestoneCardView9483: View {
         }
         let more = expanded ? " · details" : ""
         switch rung.hit {
-        case true?: return "Reached" + more
-        case false?: return "Not reached" + more
+        case true?: return "✓ Happened" + more
+        case false?: return "✗ Did not happen" + more
         case nil:
             if rung.chance == nil { return !expanded ? "" : card.basis == .pregamePrice ? "Last quote in details" : "Details" }
             return (card.basis == .pregamePrice ? "Pregame chance" : "Before kickoff") + more

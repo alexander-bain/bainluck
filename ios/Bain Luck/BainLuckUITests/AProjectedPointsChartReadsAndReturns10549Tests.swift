@@ -78,7 +78,7 @@ final class AProjectedPointsChartReadsAndReturns10549Tests: XCTestCase {
         sleep(3)
 
         // 1. The heading, as a reader scrolls to it.
-        let heading = app.staticTexts["Projected final points"]
+        let heading = app.staticTexts["Projected final score"]
         var sawDifferential = false
         for _ in 0..<40 where !heading.exists {
             sawDifferential = sawDifferential || app.staticTexts["Score Differential"].exists
@@ -95,7 +95,7 @@ final class AProjectedPointsChartReadsAndReturns10549Tests: XCTestCase {
 
         // 2. The chart speaks its markers.
         let chart = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "Projected final points chart")).firstMatch
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Projected final score chart")).firstMatch
         XCTAssertTrue(chart.waitForExistence(timeout: 5), "The plot has no spoken element.")
         let spoken = (chart.value as? String) ?? ""
         print("N10549_SPOKEN label='\(chart.label)' value='\(spoken)'")
@@ -115,7 +115,7 @@ final class AProjectedPointsChartReadsAndReturns10549Tests: XCTestCase {
         XCTAssertTrue(bring(heading, in: page, window: window, low: 0.12, high: 0.2))
         sleep(1)
         let headingY = heading.frame.minY
-        let expand = app.buttons["Expand projected final points"]
+        let expand = app.buttons["Expand projected final score"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5), "No expand control.")
         // The control is a 44×44 pt target, not the bare glyph, and still sits
         // level with the heading; the tap lands near its left edge, outside

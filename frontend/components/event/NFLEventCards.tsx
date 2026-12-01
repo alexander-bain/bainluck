@@ -33,7 +33,7 @@ import {
 } from "@/lib/nflEventCardDeck";
 import {
   defaultLadderIndex,
-  finishedLadderSummary,
+  finishedLadderSummaryParts,
   ladderCaption,
   ladderTitle,
   marginWords,
@@ -827,7 +827,7 @@ export function LadderCardView({
   expanded?: boolean;
   atlasMode?: boolean;
 }) {
-  const noPregameSummary = finishedLadderSummary(card);
+  const noPregameSummary = finishedLadderSummaryParts(card);
   if (noPregameSummary !== null) {
     return (
       <div
@@ -837,7 +837,24 @@ export function LadderCardView({
         data-actual={card.actual !== null ? String(card.actual) : undefined}
       >
         <p className="text-xs font-bold uppercase tracking-wide text-text-secondary">{ladderTitle(card)}</p>
-        <p className="text-sm font-semibold tabular-nums text-text-primary">{noPregameSummary}</p>
+        <p className="text-sm font-semibold tabular-nums text-text-primary">
+          {noPregameSummary.verdictMark && noPregameSummary.verdictLabel && noPregameSummary.verdictSpoken ? (
+            <>
+              {noPregameSummary.actualText && (
+                <>
+                  <span>Final: {noPregameSummary.actualText}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span className="sr-only">, </span>
+                </>
+              )}
+              <span aria-hidden="true">{noPregameSummary.verdictMark} </span>
+              <span>{noPregameSummary.verdictLabel}</span>
+              <span className="sr-only"> {noPregameSummary.verdictSpoken}</span>
+            </>
+          ) : (
+            noPregameSummary.text
+          )}
+        </p>
       </div>
     );
   }

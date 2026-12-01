@@ -1041,3 +1041,647 @@ async def test_kalshi_zero_bid_field_parity_and_stretch_bound_real_pg():
                 f_vals = full_buckets[b]
                 assert abs(max(f_vals) - max(s_vals)) <= 0.025
                 assert abs(min(f_vals) - min(s_vals)) <= 0.025
+
+
+def _aligned_dense_start(now: datetime, *, hours: int = 720, days_back: int = 20) -> tuple[datetime, int]:
+    """Return a bucket-aligned start timestamp at least ``days_back`` before ``now``."""
+    bucket_sec = max(3600, int((hours * 3600) // 120))
+    raw_epoch = int((now - timedelta(days=days_back)).timestamp())
+    aligned_epoch = (raw_epoch // bucket_sec) * bucket_sec
+    return datetime.fromtimestamp(aligned_epoch, tz=UTC), bucket_sec
+
+
+def _row(
+    oid: int,
+    bookmaker: str,
+    prob: float,
+    ts: datetime,
+    *,
+    yes_bid: float | None = None,
+    yes_ask: float | None = None,
+) -> dict:
+    return {
+        "outcome_id": oid,
+        "bookmaker": bookmaker,
+        "probability": prob,
+        "yes_bid": yes_bid,
+        "yes_ask": yes_ask,
+        "last_price": prob if (yes_bid is None or yes_bid > 0) else None,
+        "captured_at": ts,
+        "reading_count": 1,
+    }
+
+
+async def _seed_market_and_rows(
+    session: AsyncSession,
+    *,
+    market_id: int,
+    source: str,
+    mutually_exclusive: bool,
+    outcome_probs: list[float],
+    rows: list[dict],
+    now: datetime,
+) -> list[int]:
+    market = FuturesMarket(
+        id=market_id,
+        source=source,
+        external_id=f"fault-{market_id}",
+        name=f"Fault Regression Market {market_id}",
+        category="politics",
+        status="open",
+        mutually_exclusive=mutually_exclusive,
+        volume=500000,
+    )
+    session.add(market)
+    await session.flush()
+
+    oids: list[int] = []
+    for idx, prob in enumerate(outcome_probs):
+        oid = market_id * 100 + idx
+        session.add(
+            FuturesOutcome(
+                id=oid,
+                market_id=market.id,
+                external_id=f"ext-{oid}",
+                name=f"Outcome {idx}",
+                current_probability=prob,
+                current_yes_bid=prob,
+                current_yes_ask=prob,
+                last_updated=now,
+            )
+        )
+        oids.append(oid)
+    await session.flush()
+
+    insert_stmt = text(
+        """
+        INSERT INTO futures_odds_snapshots
+            (outcome_id, bookmaker, probability, yes_bid, yes_ask, last_price, captured_at, reading_count)
+        VALUES
+            (:outcome_id, :bookmaker, :probability, :yes_bid, :yes_ask, :last_price, :captured_at, :reading_count)
+        """
+    )
+    for offset in range(0, len(rows), 10000):
+        await session.execute(insert_stmt, rows[offset : offset + 10000])
+    await session.commit()
+    return oids
+
+
+async def test_14117_fault1_incomplete_field_not_divided_before_late_entrant_real_pg():
+    """Fault 1 (#14117): removing ``seen_outcomes >= :n_outcomes`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800100, 9800101, 9800102
+
+        # Bucket 0 (incomplete, only A & B -> stay raw) vs Bucket >= 1 (A, B, C present).
+        bucket0_specs = [
+            (0.36, 0.44),  # +0h: div 0.45, raw 0.36
+            (0.45, 0.70),  # +1h (t_raw_hi): div 0.3913, raw 0.45 (bucket-0 raw max!)
+            (0.44, 0.44),  # +2h: div 0.50, raw 0.44
+            (0.15, 0.60),  # +3h: div 0.20, raw 0.15
+            (0.30, 0.50),  # +4h: div 0.375, raw 0.30
+            (0.36, 0.44),  # +5h: div 0.45, raw 0.36
+        ]
+        t_raw_hi = start + timedelta(hours=1)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if step < 6:
+                pa, pb = bucket0_specs[step]
+                rows.append(_row(a_id, "draftkings", pa, ts, yes_bid=pa))
+                rows.append(_row(b_id, "draftkings", pb, ts, yes_bid=pb))
+                continue
+            if step == 6:  # Global max_p, sup_max_p, max_field_sum
+                pa, pb, pc = 0.60, 0.70, 0.70
+            elif step == 7:  # Global max avg_ratio = 0.96
+                pa, pb, pc = 0.48, 0.01, 0.01
+            elif step == 8:  # Global min_p, min_field_sum
+                pa, pb, pc = 0.05, 0.20, 0.15
+            elif step == 9:  # Global min avg_ratio
+                pa, pb, pc = 0.10, 0.90, 0.90
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            rows.append(_row(a_id, "draftkings", pa, ts, yes_bid=pa))
+            rows.append(_row(b_id, "draftkings", pb, ts, yes_bid=pb))
+            rows.append(_row(c_id, "draftkings", pc, ts, yes_bid=pc))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98001,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            full_s = _series_map(await _run_history(s, 98001, hours=720, outcome_id=None), a_id)
+            single_s = _series_map(await _run_history(s, 98001, hours=720, outcome_id=a_id), a_id)
+            assert t_raw_hi.isoformat() in full_s
+            assert t_raw_hi.isoformat() in single_s
+            assert single_s[t_raw_hi.isoformat()] == pytest.approx(full_s[t_raw_hi.isoformat()], abs=1e-9)
+
+
+async def test_14117_fault2_cap_160_percent_not_relaxed_to_1600_percent_real_pg():
+    """Fault 2 (#14117): relaxing ``field_sum <= 1.6`` to ``<= 16.0`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800200, 9800201, 9800202
+
+        # Target Bucket 2 (steps 12..17) interior +1h has sum=1.80 > 1.60 -> raw 0.45 beats +2h (0.42).
+        b2_specs = [
+            (0.38, 0.31, 0.31),  # +0h: sum=1.00, est=0.38
+            (0.45, 0.70, 0.65),  # +1h (t_over): sum=1.80 -> raw=0.45, Fault2 est=0.25!
+            (0.42, 0.30, 0.28),  # +2h: sum=1.00, est=0.42
+            (0.15, 0.45, 0.40),  # +3h: sum=1.00, est=0.15 (< 0.25)
+            (0.32, 0.34, 0.34),  # +4h: sum=1.00, est=0.32
+            (0.38, 0.31, 0.31),  # +5h: sum=1.00, est=0.38
+        ]
+        t_over = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if 12 <= step < 18:
+                pa, pb, pc = b2_specs[step - 12]
+            elif step == 2:  # Global max_p, max_field_sum
+                pa, pb, pc = 0.65, 0.75, 0.70
+            elif step == 3:  # Global max avg_ratio
+                pa, pb, pc = 0.45, 0.03, 0.02
+            elif step == 4:  # Global min_p, min_field_sum
+                pa, pb, pc = 0.05, 0.20, 0.15
+            elif step == 5:  # Global min avg_ratio
+                pa, pb, pc = 0.10, 0.90, 0.90
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            rows.append(_row(a_id, "kalshi", pa, ts, yes_bid=pa, yes_ask=pa))
+            rows.append(_row(b_id, "kalshi", pb, ts, yes_bid=pb, yes_ask=pb))
+            rows.append(_row(c_id, "kalshi", pc, ts, yes_bid=pc, yes_ask=pc))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98002,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            full_s = _series_map(await _run_history(s, 98002, hours=720, outcome_id=None), a_id)
+            single_s = _series_map(await _run_history(s, 98002, hours=720, outcome_id=a_id), a_id)
+            assert t_over.isoformat() in full_s
+            assert t_over.isoformat() in single_s
+            assert single_s[t_over.isoformat()] == pytest.approx(0.45, abs=1e-9)
+
+
+async def test_14117_fault3_lag_partitioned_by_outcome_and_book_real_pg():
+    """Fault 3 (#14117): dropping ``bookmaker`` from ``LAG PARTITION BY`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800300, 9800301, 9800302
+
+        # Step 0 has book1 ("draftkings"); Bucket 2 (steps 12..17) has only book2 ("fanduel").
+        # Dropping book from LAG gives fanduel prev_p from draftkings -> seen_outcomes=0 -> stays raw,
+        # so +2h (raw 0.48, norm 0.32) falsely beats +1h (norm 0.45) on fanduel!
+        b2_specs = [
+            (0.38, 0.31, 0.31),  # +0h: sum=1.00, norm=0.38
+            (0.45, 0.27, 0.28),  # +1h (t_norm_hi): sum=1.00, norm=0.45
+            (0.48, 0.52, 0.50),  # +2h: sum=1.50, norm=0.32, raw=0.48!
+            (0.20, 0.40, 0.40),  # +3h: sum=1.00, norm=0.20
+            (0.30, 0.35, 0.35),  # +4h: sum=1.00, norm=0.30
+            (0.38, 0.31, 0.31),  # +5h: sum=1.00, norm=0.38
+        ]
+        t_norm_hi = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if step == 0:
+                for oid, p in ((a_id, 0.05), (b_id, 0.05), (c_id, 0.05)):
+                    rows.append(_row(oid, "draftkings", p, ts, yes_bid=p))
+                continue
+            if 12 <= step < 18:
+                pa, pb, pc = b2_specs[step - 12]
+            elif step == 2:
+                pa, pb, pc = 0.65, 0.70, 0.70  # global max_p & max_field_sum
+            elif step == 3:
+                pa, pb, pc = 0.46, 0.02, 0.02  # global max avg_ratio = 0.92
+            elif step == 4:
+                pa, pb, pc = 0.06, 0.20, 0.14  # global min_p & min_field_sum = 0.40
+            elif step == 5:
+                pa, pb, pc = 0.10, 0.90, 0.90  # global min avg_ratio
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            for oid, p in ((a_id, pa), (b_id, pb), (c_id, pc)):
+                rows.append(_row(oid, "fanduel", p, ts, yes_bid=p))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98003,
+                source="odds_api",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            full_s = _series_map(await _run_history(s, 98003, hours=720, outcome_id=None), a_id)
+            single_s = _series_map(await _run_history(s, 98003, hours=720, outcome_id=a_id), a_id)
+            assert t_norm_hi.isoformat() in full_s
+            assert t_norm_hi.isoformat() in single_s
+            assert single_s[t_norm_hi.isoformat()] == pytest.approx(0.45, abs=1e-9)
+
+
+async def test_14117_fault4_running_field_sum_partitioned_by_book_real_pg():
+    """Fault 4 (#14117): removing ``PARTITION BY book`` from ``running_field`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800400, 9800401, 9800402
+
+        # Both books quote at every step. Without PARTITION BY book, combined field_sum ~2.0+ > 1.60,
+        # forcing est_printed to fall back to raw -> +2h (raw 0.48, norm 0.32) beats +1h (norm 0.45).
+        b2_specs = [
+            (0.38, 0.31, 0.31),  # +0h: per-book sum=1.00, norm=0.38
+            (0.45, 0.27, 0.28),  # +1h (t_norm_hi): per-book sum=1.00, norm=0.45
+            (0.48, 0.52, 0.50),  # +2h: per-book sum=1.50, norm=0.32, raw=0.48!
+            (0.20, 0.40, 0.40),  # +3h: per-book sum=1.00, norm=0.20
+            (0.30, 0.35, 0.35),  # +4h: per-book sum=1.00, norm=0.30
+            (0.38, 0.31, 0.31),  # +5h: per-book sum=1.00, norm=0.38
+        ]
+        t_norm_hi = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if 12 <= step < 18:
+                pa, pb, pc = b2_specs[step - 12]
+            elif step == 2:
+                pa, pb, pc = 0.65, 0.70, 0.70
+            elif step == 3:
+                pa, pb, pc = 0.46, 0.02, 0.02
+            elif step == 4:
+                pa, pb, pc = 0.06, 0.20, 0.14
+            elif step == 5:
+                pa, pb, pc = 0.10, 0.90, 0.90
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            for book in ("draftkings", "fanduel"):
+                for oid, p in ((a_id, pa), (b_id, pb), (c_id, pc)):
+                    rows.append(_row(oid, book, p, ts, yes_bid=p))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98004,
+                source="odds_api",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            full_s = _series_map(await _run_history(s, 98004, hours=720, outcome_id=None), a_id)
+            single_s = _series_map(await _run_history(s, 98004, hours=720, outcome_id=a_id), a_id)
+            assert t_norm_hi.isoformat() in full_s
+            assert t_norm_hi.isoformat() in single_s
+            assert single_s[t_norm_hi.isoformat()] == pytest.approx(0.45, abs=1e-9)
+
+
+async def test_14117_fault5_stretch_high_of_estimate_preserved_real_pg():
+    """Fault 5 (#14117): dropping per-bucket ``avg_est_printed DESC`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800500, 9800501, 9800502
+
+        # +1h has yes_bid=0 so sup_avg_est_printed is NULL; only avg_est_printed DESC picks it.
+        t_est_hi = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            bid_a = 0.30
+            if step == 13:
+                pa, pb, pc, bid_a = 0.45, 0.275, 0.275, 0.0
+            elif 12 <= step < 18:
+                pa = 0.35 if step in (12, 17) else (0.18 if step == 15 else 0.32)
+                pb = pc = (1.0 - pa) / 2.0
+                bid_a = pa
+            elif step == 2:
+                pa, pb, pc, bid_a = 0.65, 0.70, 0.70, 0.65
+            elif step == 3:
+                pa, pb, pc, bid_a = 0.48, 0.01, 0.01, 0.48
+            elif step == 4:
+                pa, pb, pc, bid_a = 0.05, 0.20, 0.15, 0.05
+            elif step == 5:
+                pa, pb, pc, bid_a = 0.10, 0.90, 0.90, 0.10
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            rows.append(_row(a_id, "draftkings", pa, ts, yes_bid=bid_a))
+            rows.append(_row(b_id, "draftkings", pb, ts, yes_bid=pb))
+            rows.append(_row(c_id, "draftkings", pc, ts, yes_bid=pc))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98005,
+                source="odds_api",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            _, target_ts = await fetch_single_outcome_window_snapshots(
+                s,
+                target_outcome_id=a_id,
+                all_outcome_ids=[a_id, b_id, c_id],
+                cutoff=now - timedelta(hours=720),
+                hours=720,
+                mutually_exclusive=True,
+            )
+            assert t_est_hi in target_ts
+
+
+async def test_14117_fault6_stretch_low_of_estimate_preserved_real_pg():
+    """Fault 6 (#14117): dropping per-bucket ``avg_est_printed ASC`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800600, 9800601, 9800602
+
+        # +1h has yes_bid=0 so sup_avg_est_printed is NULL; only avg_est_printed ASC picks it.
+        t_est_lo = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            bid_a = 0.30
+            if step == 13:
+                pa, pb, pc, bid_a = 0.14, 0.43, 0.43, 0.0
+            elif 12 <= step < 18:
+                pa = 0.32 if step in (12, 17) else (0.45 if step == 15 else 0.25)
+                pb = pc = (1.0 - pa) / 2.0
+                bid_a = pa
+            elif step == 2:
+                pa, pb, pc, bid_a = 0.65, 0.70, 0.70, 0.65
+            elif step == 3:
+                pa, pb, pc, bid_a = 0.48, 0.01, 0.01, 0.48
+            elif step == 4:
+                pa, pb, pc, bid_a = 0.05, 0.20, 0.15, 0.05
+            elif step == 5:
+                pa, pb, pc, bid_a = 0.10, 0.90, 0.90, 0.10
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            rows.append(_row(a_id, "draftkings", pa, ts, yes_bid=bid_a))
+            rows.append(_row(b_id, "draftkings", pb, ts, yes_bid=pb))
+            rows.append(_row(c_id, "draftkings", pc, ts, yes_bid=pc))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98006,
+                source="odds_api",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            _, target_ts = await fetch_single_outcome_window_snapshots(
+                s,
+                target_outcome_id=a_id,
+                all_outcome_ids=[a_id, b_id, c_id],
+                cutoff=now - timedelta(hours=720),
+                hours=720,
+                mutually_exclusive=True,
+            )
+            assert t_est_lo in target_ts
+
+
+async def test_14117_fault7_window_raw_high_one_winner_preserved_real_pg():
+    """Fault 7 (#14117): dropping global ``max_p DESC`` in one-winner dense SQL must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800700, 9800701, 9800702
+
+        # At step 13 (+1h): draftkings=0.72, fanduel=0.10, both yes_bid=0 -> avg=0.25625 (interior),
+        # sup_max_p=NULL, max_p=0.72 (global raw high!).
+        t_raw_hi = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if step == 13:
+                for oid, p in ((a_id, 0.72), (b_id, 0.44), (c_id, 0.44)):
+                    rows.append(_row(oid, "draftkings", p, ts, yes_bid=0.0))
+                for oid, p in ((a_id, 0.10), (b_id, 0.75), (c_id, 0.75)):
+                    rows.append(_row(oid, "fanduel", p, ts, yes_bid=0.0))
+                continue
+            if 12 <= step < 18:
+                pa = 0.32 if step in (12, 17) else (0.45 if step == 15 else 0.14)
+                pb = pc = (1.0 - pa) / 2.0
+            elif step == 2:
+                pa, pb, pc = 0.62, 0.64, 0.64  # global sup_max_p=0.62 < 0.72, max_field_sum=1.90
+            elif step == 3:
+                pa, pb, pc = 0.48, 0.01, 0.01  # global max avg_ratio=0.96
+            elif step == 4:
+                pa, pb, pc = 0.05, 0.20, 0.15  # global min_p, min_field_sum
+            elif step == 5:
+                pa, pb, pc = 0.10, 0.90, 0.90  # global min avg_ratio
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            for book in ("draftkings", "fanduel"):
+                for oid, p in ((a_id, pa), (b_id, pb), (c_id, pc)):
+                    rows.append(_row(oid, book, p, ts, yes_bid=p))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98007,
+                source="odds_api",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            _, target_ts = await fetch_single_outcome_window_snapshots(
+                s,
+                target_outcome_id=a_id,
+                all_outcome_ids=[a_id, b_id, c_id],
+                cutoff=now - timedelta(hours=720),
+                hours=720,
+                mutually_exclusive=True,
+            )
+            assert t_raw_hi in target_ts
+
+
+async def test_14117_fault8_window_ratio_high_preserved_real_pg():
+    """Fault 8 (#14117): dropping global ``avg_ratio DESC`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800800, 9800801, 9800802
+
+        # Bucket 0 (incomplete, only A & B -> est_printed=raw): step 1 has A=0.45, B=0.05 ->
+        # avg_ratio=0.90 (global max!), while step 2 has A=0.48 (bucket-0 avg_est_printed max) and
+        # step 3 has A=0.20 (bucket-0 avg_est_printed min).
+        bucket0_specs = [
+            (0.32, 0.28),  # +0h
+            (0.45, 0.05),  # +1h (t_ratio_hi): ratio=0.90, field_sum=0.50, raw=0.45
+            (0.48, 0.12),  # +2h: ratio=0.80, raw=0.48
+            (0.20, 0.25),  # +3h: raw=0.20
+            (0.30, 0.30),  # +4h: raw=0.30
+            (0.32, 0.28),  # +5h
+        ]
+        t_ratio_hi = start + timedelta(hours=1)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if step < 6:
+                pa, pb = bucket0_specs[step]
+                rows.append(_row(a_id, "draftkings", pa, ts, yes_bid=pa))
+                rows.append(_row(b_id, "draftkings", pb, ts, yes_bid=pb))
+                continue
+            if step == 6:
+                pa, pb, pc = 0.65, 0.65, 0.65  # global max_p, sup_max_p, max_field_sum
+            elif step == 7:
+                pa, pb, pc = 0.04, 0.18, 0.18  # global min_p, min_field_sum=0.40, ratio=0.10
+            elif step == 8:
+                pa, pb, pc = 0.10, 0.90, 0.90  # global min avg_ratio
+            else:
+                pa, pb, pc = 0.30, 0.35, 0.35
+            rows.append(_row(a_id, "draftkings", pa, ts, yes_bid=pa))
+            rows.append(_row(b_id, "draftkings", pb, ts, yes_bid=pb))
+            rows.append(_row(c_id, "draftkings", pc, ts, yes_bid=pc))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98008,
+                source="odds_api",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            _, target_ts = await fetch_single_outcome_window_snapshots(
+                s,
+                target_outcome_id=a_id,
+                all_outcome_ids=[a_id, b_id, c_id],
+                cutoff=now - timedelta(hours=720),
+                hours=720,
+                mutually_exclusive=True,
+            )
+            assert t_ratio_hi in target_ts
+
+
+async def test_14117_fault9_stretch_supported_high_preserved_real_pg():
+    """Fault 9 (#14117): dropping per-bucket ``sup_avg_est_printed DESC`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id, c_id = 9800900, 9800901, 9800902
+
+        # Bucket 2 has supported high +1h (0.40, yes_bid=0.39) shadowed in avg_est_printed DESC
+        # by unsupported +2h (0.50, yes_bid=0.0).
+        t_sup_hi = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            bid_a = 0.30
+            if step == 13:
+                pa, pb, pc, bid_a = 0.40, 0.30, 0.30, 0.39
+            elif step == 14:
+                pa, pb, pc, bid_a = 0.50, 0.25, 0.25, 0.0
+            elif 12 <= step < 18:
+                pa = 0.32 if step in (12, 17) else (0.15 if step == 15 else 0.28)
+                pb = pc = (1.0 - pa) / 2.0
+                bid_a = pa - 0.01
+            elif step == 2:
+                pa, pb, pc, bid_a = 0.65, 0.65, 0.65, 0.64  # global max_p, sup_max_p, max_field_sum
+            elif step == 3:
+                pa, pb, pc, bid_a = 0.48, 0.01, 0.01, 0.47  # global max avg_ratio
+            elif step == 4:
+                pa, pb, pc, bid_a = 0.05, 0.20, 0.15, 0.04  # global min_p, min_field_sum
+            elif step == 5:
+                pa, pb, pc, bid_a = 0.10, 0.90, 0.90, 0.09  # global min avg_ratio
+            else:
+                pa, pb, pc, bid_a = 0.30, 0.35, 0.35, 0.29
+            rows.append(_row(a_id, "kalshi", pa, ts, yes_bid=bid_a, yes_ask=pa + 0.01))
+            rows.append(_row(b_id, "kalshi", pb, ts, yes_bid=pb - 0.01, yes_ask=pb + 0.01))
+            rows.append(_row(c_id, "kalshi", pc, ts, yes_bid=pc - 0.01, yes_ask=pc + 0.01))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98009,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.30, 0.35, 0.35],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            full_s = _series_map(await _run_history(s, 98009, hours=720, outcome_id=None), a_id)
+            single_s = _series_map(await _run_history(s, 98009, hours=720, outcome_id=a_id), a_id)
+            assert t_sup_hi.isoformat() in full_s
+            assert t_sup_hi.isoformat() in single_s
+            assert single_s[t_sup_hi.isoformat()] == pytest.approx(0.40, abs=1e-9)
+
+
+async def test_14117_fault10_non_exclusive_window_raw_high_preserved_real_pg():
+    """Fault 10 (#14117): dropping global ``max_p DESC`` in ``_NON_EXCLUSIVE_TARGET_DENSE_SQL`` must fail."""
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        start, _ = _aligned_dense_start(now)
+        rows: list[dict] = []
+        a_id, b_id = 9801000, 9801001
+
+        # Non-exclusive dense branch: step 13 has draftkings=0.78 (bid=0), fanduel=0.10 (bid=0) ->
+        # max_p=0.78 (global high), avg_p=0.44 (interior to bucket [0.15, 0.55]), sup_*=NULL.
+        t_raw_hi = start + timedelta(hours=13)
+        for step in range(420):
+            ts = start + timedelta(hours=step)
+            if step == 13:
+                rows.append(_row(a_id, "draftkings", 0.78, ts, yes_bid=0.0))
+                rows.append(_row(a_id, "fanduel", 0.10, ts, yes_bid=0.0))
+                rows.append(_row(b_id, "draftkings", 0.20, ts, yes_bid=0.20))
+                continue
+            if 12 <= step < 18:
+                pa = 0.30 if step in (12, 17) else (0.55 if step == 15 else 0.15)
+            elif step == 2:
+                pa = 0.65  # global sup_max_p < 0.78
+            elif step == 3:
+                pa = 0.05  # global min_p & sup_min_p
+            else:
+                pa = 0.25
+            rows.append(_row(a_id, "draftkings", pa, ts, yes_bid=pa))
+            rows.append(_row(a_id, "fanduel", pa, ts, yes_bid=pa))
+            rows.append(_row(b_id, "draftkings", 0.20, ts, yes_bid=0.20))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98010,
+                source="odds_api",
+                mutually_exclusive=False,
+                outcome_probs=[0.25, 0.20],
+                rows=rows,
+                now=now,
+            )
+        async with Session() as s:
+            _, target_ts = await fetch_single_outcome_window_snapshots(
+                s,
+                target_outcome_id=a_id,
+                all_outcome_ids=[a_id, b_id],
+                cutoff=now - timedelta(hours=720),
+                hours=720,
+                mutually_exclusive=False,
+            )
+            assert t_raw_hi in target_ts

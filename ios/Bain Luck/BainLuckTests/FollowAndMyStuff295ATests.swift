@@ -602,7 +602,7 @@ final class FollowAndMyStuff295ATests: XCTestCase {
         )
     }
 
-    func testFollowedSubjectHydrationCapsConcurrencyAtTwoAndPublishesIncrementally() async throws {
+    func testFollowedSubjectHydrationCapsConcurrencyAtTwoAndPublishesWithoutMidStreamReshuffle() async throws {
         let lock = NSLock()
         var currentInFlight = 0
         var peakInFlight = 0
@@ -691,7 +691,8 @@ final class FollowAndMyStuff295ATests: XCTestCase {
             discoverFetcher: {
                 emptyDiscover
             },
-            nowProvider: { nov21 }
+            nowProvider: { nov21 },
+            coldOpenSettleWindow: 0
         )
 
         let refreshTask = Task {
@@ -706,16 +707,14 @@ final class FollowAndMyStuff295ATests: XCTestCase {
 
         await firstFastDone.wait()
         for _ in 0..<20 {
-            if !vm.nextEvents.isEmpty { break }
             await Task.yield()
         }
 
         XCTAssertTrue(
-            vm.nextEvents.contains { $0.event.id == 880100 },
-            "Fast team-0 section must publish incrementally while team-1 is still in flight"
+            vm.nextEvents.isEmpty,
+            "Coalesced cold open must hold sections in place until settled instead of streaming partial stacks (#14107)"
         )
-        XCTAssertFalse(vm.loading, "Loading spinner must clear once team-0 is on screen")
-        XCTAssertGreaterThan(vm.hydratingRemainingCount, 0)
+        XCTAssertTrue(vm.loading)
 
         slowTeamGate.open()
         await refreshTask.value
@@ -728,6 +727,7 @@ final class FollowAndMyStuff295ATests: XCTestCase {
         XCTAssertEqual(startedSlugs.count, 6)
         XCTAssertEqual(vm.hydratingRemainingCount, 0)
         XCTAssertEqual(vm.nextEvents.count, 6)
+        XCTAssertFalse(vm.loading)
         XCTAssertFalse(vm.loadFailed)
     }
 

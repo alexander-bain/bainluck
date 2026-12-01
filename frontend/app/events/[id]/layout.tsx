@@ -19,6 +19,7 @@ import {
   unresolvedPath,
   type ResolutionFailure,
 } from "@/lib/unresolvedShareMeta";
+import { withMetadataTimeout } from "@/lib/metadataFetch";
 
 /** The event, or WHY there is no event — #5840 needs the two apart. */
 type EventLookup =
@@ -43,12 +44,17 @@ async function fetchEvent(id: string): Promise<EventLookup> {
   }
 
   try {
-    const response = await fetch(`${API_URL}/api/events/${eventId}`, {
-      next: { revalidate: 60 },
+    // #14065: never serve a stale previous-visit Data Cache entry on a quiet
+    // game; `cache: "no-store"` reads live on first visit within a 2s budget.
+    return await withMetadataTimeout(async (signal) => {
+      const response = await fetch(`${API_URL}/api/events/${eventId}`, {
+        cache: "no-store",
+        signal,
+      });
+      if (response.status === 404) return { ok: false, failure: "not-found" };
+      if (!response.ok) return { ok: false, failure: "unavailable" };
+      return { ok: true, event: await response.json() };
     });
-    if (response.status === 404) return { ok: false, failure: "not-found" };
-    if (!response.ok) return { ok: false, failure: "unavailable" };
-    return { ok: true, event: await response.json() };
   } catch {
     return { ok: false, failure: "unavailable" };
   }
@@ -73,13 +79,15 @@ async function fetchTournamentResult(
   if (!isTournamentSportKey(event.sport)) return null;
 
   try {
-    const response = await fetch(
-      `${API_URL}/api/tournaments/by-event/${event.id}`,
-      { next: { revalidate: 300 } },
-    );
-    if (!response.ok) return null;
-    const payload: EventTournamentResponse = await response.json();
-    return payload?.result ?? null;
+    return await withMetadataTimeout(async (signal) => {
+      const response = await fetch(
+        `${API_URL}/api/tournaments/by-event/${event.id}`,
+        { cache: "no-store", signal },
+      );
+      if (!response.ok) return null;
+      const payload: EventTournamentResponse = await response.json();
+      return payload?.result ?? null;
+    });
   } catch {
     return null;
   }

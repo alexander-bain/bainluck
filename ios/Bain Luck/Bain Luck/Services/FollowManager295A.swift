@@ -307,6 +307,9 @@ final class FollowManager295A: ObservableObject {
     typealias TeamFavoriteSync = @Sendable (_ teamId: Int, _ following: Bool) async -> Void
 
     @Published private(set) var subjects: [FollowedSubject295A] = []
+    /// Incremented only on explicit reader follow/unfollow actions (`toggle`),
+    /// never on background server-favorites sync (`mergeServerFavorites`).
+    @Published private(set) var userActionRevision: Int = 0
 
     private let defaults: UserDefaults
     private let teamSync: TeamFavoriteSync?
@@ -390,6 +393,7 @@ final class FollowManager295A: ObservableObject {
                 defaults.set(false, forKey: Self.serverFavoritesFlagName)
             }
             save()
+            userActionRevision &+= 1
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             #endif
@@ -403,6 +407,7 @@ final class FollowManager295A: ObservableObject {
             }
             subjects.insert(added, at: 0)
             save()
+            userActionRevision &+= 1
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             #endif

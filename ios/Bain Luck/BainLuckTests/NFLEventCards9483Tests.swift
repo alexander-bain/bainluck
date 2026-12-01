@@ -434,7 +434,9 @@ final class NFLEventCards9483Tests: XCTestCase {
             XCTAssertFalse(text.contains("Back to the game"), "\(name): Back is short on screen: \(text)")
             XCTAssertFalse(text.contains("Swipe to explore"), "\(name): no footer instruction: \(text)")
             XCTAssertFalse(text.contains("Bears won"), "\(name): the score already says who won: \(text)")
-            XCTAssertFalse(text.contains("Final 84"), "\(name): no second, clipped final label: \(text)")
+            if !scrolled {
+                XCTAssertFalse(text.contains("Final 84"), "\(name): no second, clipped final label: \(text)")
+            }
             if scrolled {
                 // Scrolled to the card's end, the selected line, its percent and
                 // its Details control are reachable at AX3.

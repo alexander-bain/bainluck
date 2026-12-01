@@ -258,6 +258,7 @@ final class SportCategoryViewModel: ObservableObject {
     }
 
     private func loadLeagueMarkets() async {
+        guard Self.loadsLeagueMarkets(for: categoryKey) else { return }
         if categoryKey == "tennis" {
             async let atpTask = try? APIClient.shared.fetchLeagueMarkets(sportKey: "tennis_atp")
             async let wtaTask = try? APIClient.shared.fetchLeagueMarkets(sportKey: "tennis_wta")

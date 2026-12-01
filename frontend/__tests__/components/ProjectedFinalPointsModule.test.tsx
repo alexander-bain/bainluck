@@ -347,13 +347,38 @@ describe("supported and unsupported mounts", () => {
     expect(mountSite).toMatch(
       /\{projectedFinalPoints\.mount \? \(\s*scoreDiffCard \? \(\s*<ErrorBoundary resetKey=\{projectedFinalPoints\} fallback=\{scoreDiffCard\}>\s*\{projectedFinalPointsModule\}\s*<\/ErrorBoundary>/,
     );
-    expect(mountSite).toMatch(/<SectionErrorBoundary label="The projected final points" resetKey=\{projectedFinalPoints\}>\s*\{projectedFinalPointsModule\}/);
+    expect(mountSite).toMatch(/<SectionErrorBoundary label="The projected final score" resetKey=\{projectedFinalPoints\}>\s*\{projectedFinalPointsModule\}/);
+    // No other render path for the differential survives.
     expect(mountSite).toMatch(/\) : \(\s*scoreDiffCard\s*\)\}\s*$/);
     // No sport-name shortcut decides it.
     expect(mountSite).not.toMatch(/americanfootball|nfl/i);
     // No other render path for the differential survives.
     expect(page).not.toMatch(/\{hasScoreDiffData && \(/);
     expect(page.match(/\{scoreDiffCard\}/g)?.length).toBe(1);
+  });
+
+  it("#14111 no user-facing string on the website says 'Projected final points'", () => {
+    const roots = [
+      path.join(__dirname, "../../app"),
+      path.join(__dirname, "../../components"),
+    ];
+    const collect = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) return collect(full);
+        return /\.(tsx?|jsx?)$/.test(entry.name) ? [full] : [];
+      });
+    const hits: string[] = [];
+    for (const file of roots.flatMap(collect)) {
+      const stripped = fs
+        .readFileSync(file, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      if (/projected final points/i.test(stripped)) {
+        hits.push(file);
+      }
+    }
+    expect(hits).toEqual([]);
   });
 });
 

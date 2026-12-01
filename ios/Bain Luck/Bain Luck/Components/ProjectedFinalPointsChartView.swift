@@ -28,6 +28,7 @@ struct ProjectedFinalPointsChartView: View {
     /// `114`), printed above the chart before and during the game so the card
     /// never disagrees with the headline while the lines show one book's movement.
     var pageProjectedPair: (away: Int, home: Int)? = nil
+    var renderExpandedBodyOnly: Bool = false
 
     @State private var expanded = false
     // The card and the full-screen sheet open their details apart, so Done
@@ -50,6 +51,7 @@ struct ProjectedFinalPointsChartView: View {
         (isLatest && differentiateWithoutColor) ? 80 : 22
     }
 
+    static let title = "Projected final score"
     static let inlinePlotHeight: CGFloat = 300
     static let expandedPlotHeight: CGFloat = 400
     static let defaultInlinePlotWidth: CGFloat = 295
@@ -67,50 +69,97 @@ struct ProjectedFinalPointsChartView: View {
         if let full {
             let markers = Self.gameStateMarkers(periodMarkers, sportKey: sportKey, series: full,
                                                 floor: input.kickoffAt ?? input.scoreObservationStartAt)
-            content(full: full, markers: markers, height: Self.inlinePlotHeight, details: $detailsShown)
-                .sheet(isPresented: $expanded) {
-                    NavigationStack {
-                        ScrollView { content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown).padding() }
-                            .navigationTitle("Projected final points")
-                            #if os(iOS)
-                            .navigationBarTitleDisplayMode(.inline)
-                            #endif
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { expanded = false }
-                                }
-                            }
+            if renderExpandedBodyOnly {
+                fullscreenChart(full: full, markers: markers)
+            } else {
+                content(full: full, markers: markers, height: Self.inlinePlotHeight, details: $detailsShown)
+                    #if os(iOS)
+                    .fullScreenCover(isPresented: $expanded) {
+                        fullscreenChart(full: full, markers: markers)
                     }
-                }
+                    #else
+                    .sheet(isPresented: $expanded) {
+                        fullscreenChart(full: full, markers: markers)
+                            .frame(minWidth: 800, minHeight: 500)
+                    }
+                    #endif
+            }
         }
     }
 
-    private func content(full: ProjectedFinalPointsSeries, markers: [GameStateMarker], height: CGFloat,
-                         details: Binding<Bool>) -> some View {
+    func fullscreenViewForTesting() -> some View {
+        var copy = self
+        copy.renderExpandedBodyOnly = true
+        return copy
+    }
+
+    @ViewBuilder
+    private func fullscreenChart(full: ProjectedFinalPointsSeries, markers: [GameStateMarker]) -> some View {
+        NavigationStack {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    ScrollView {
+                        content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown, isExpandedSurface: true)
+                            .padding()
+                    }
+                } else {
+                    content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown, isExpandedSurface: true, fillsHeight: true)
+                        .padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+            .navigationTitle(Self.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { expanded = false }
+                        .accessibilityHint("Closes the fullscreen chart")
+                }
+            }
+        }
+    }
+
+    private func content(
+        full: ProjectedFinalPointsSeries,
+        markers: [GameStateMarker],
+        height: CGFloat,
+        details: Binding<Bool>,
+        isExpandedSurface: Bool = false,
+        fillsHeight: Bool = false
+    ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                Text("Projected final points").font(.headline).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if !expanded {
-                    // #10549 — the glyph keeps its place in the header while the
-                    // button around it is at least 44×44 pt, so the tap target is
-                    // not the 20×19 pt icon and the header does not grow.
-                    Image(systemName: Self.expandSymbol)
-                        .hidden()
-                        .overlay {
-                            Button { expanded = true } label: {
-                                Image(systemName: Self.expandSymbol)
-                                    .frame(minWidth: Self.minimumTapTarget, minHeight: Self.minimumTapTarget)
-                                    .contentShape(Rectangle())
+            if !isExpandedSurface {
+                HStack(alignment: .top) {
+                    Text(Self.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if !expanded {
+                        // #10549 — the glyph keeps its place in the header while the
+                        // button around it is at least 44×44 pt, so the tap target is
+                        // not the 20×19 pt icon and the header does not grow.
+                        Image(systemName: Self.expandSymbol)
+                            .hidden()
+                            .overlay {
+                                Button { expanded = true } label: {
+                                    Image(systemName: Self.expandSymbol)
+                                        .frame(minWidth: Self.minimumTapTarget, minHeight: Self.minimumTapTarget)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Expand projected final score")
                             }
-                            .accessibilityLabel("Expand projected final points")
-                        }
+                    }
                 }
             }
             readout(full)
             // The chip strip is added on top, so it never eats the plot's height.
-            plot(full, markers: markers)
-                .frame(height: height + (markers.isEmpty ? 0 : Self.markerStripHeight))
+            if fillsHeight {
+                plot(full, markers: markers)
+                    .frame(minHeight: height + (markers.isEmpty ? 0 : Self.markerStripHeight), maxHeight: .infinity)
+            } else {
+                plot(full, markers: markers)
+                    .frame(height: height + (markers.isEmpty ? 0 : Self.markerStripHeight))
+            }
             // #12578 — the method notes and the recorded times live behind
             // "How to read this"; the card itself carries no grey sentence.
             DisclosureGroup("How to read this", isExpanded: details) {
@@ -149,14 +198,14 @@ struct ProjectedFinalPointsChartView: View {
     /// names a dashed line the chart does not draw.
     static func legend(for full: ProjectedFinalPointsSeries) -> String {
         full.actualSteps.isEmpty
-            ? "Solid: projected final points. Forecasts are not results."
-            : "Solid: projected final points. Dashed: points actually scored. Forecasts are not results."
+            ? "Solid: projected final score. Forecasts are not results."
+            : "Solid: projected final score. Dashed: actual score. Forecasts are not results."
     }
 
     /// #10549 — the one sportsbook, named where it is explained. True
     /// one-book semantics: never a blend, an average or our own forecast.
     static func sourceExplanation(for full: ProjectedFinalPointsSeries) -> String {
-        "Projection source: \(full.sourceName). Each team's projected final points come from that one sportsbook's "
+        "Projection source: \(full.sourceName). Each team's projected final score comes from that one sportsbook's "
             + "expected winning margin and total points for the full game, recorded together. It is not the Bain Luck "
             + "probability above and not an average of sources. The last projection is never joined to the score."
     }
@@ -537,7 +586,7 @@ struct ProjectedFinalPointsChartView: View {
         // element speaks the span and the game-state markers it draws.
         .accessibilityElement(children: .ignore)
         // #12578 (Builder C's review): the span spoken is the span drawn, from kickoff once started.
-        .accessibilityLabel("Projected final points chart, \(Self.windowStart(series).formatted(date: .omitted, time: .shortened)) to \(series.end.formatted(date: .omitted, time: .shortened))")
+        .accessibilityLabel("Projected final score chart, \(Self.windowStart(series).formatted(date: .omitted, time: .shortened)) to \(series.end.formatted(date: .omitted, time: .shortened))")
         .accessibilityValue(Self.markersSpoken(markers))
     }
 

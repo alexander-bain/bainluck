@@ -9,7 +9,8 @@ import XCTest
 /// "did not happen" for the marks.
 final class NoGamblingPropVerdictWords488Tests: XCTestCase {
 
-    private static let bannedWords = ["hit", "miss", "missed"]
+    private static let bannedWords = ["hit", "miss", "missed", "reached", "below", "push"]
+    private static let bannedPhrases = ["not reached"]
 
     private func assertNoBannedWords(_ text: String, context: String, file: StaticString = #filePath, line: UInt = #line) {
         let lower = text.lowercased()
@@ -17,7 +18,15 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
         for bad in Self.bannedWords {
             XCTAssertFalse(
                 tokens.contains(bad),
-                "\(context) must not print banned gambling word '\(bad)': got '\(text)'",
+                "\(context) must not print banned gambling/legacy word '\(bad)': got '\(text)'",
+                file: file,
+                line: line
+            )
+        }
+        for phrase in Self.bannedPhrases {
+            XCTAssertFalse(
+                lower.contains(phrase),
+                "\(context) must not print banned phrase '\(phrase)': got '\(text)'",
                 file: file,
                 line: line
             )
@@ -100,12 +109,53 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
         // 4. MarketMapRail settled totals ladder + VoiceOver
         XCTAssertEqual(MarketMapRail.totalLadderResultLabel(.over), "✓")
         XCTAssertEqual(MarketMapRail.totalLadderResultLabel(.under), "✗")
+        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(.push), "TIE")
         XCTAssertEqual(MarketMapRail.totalLadderResultAccessibilityLabel(.over), "happened")
         XCTAssertEqual(MarketMapRail.totalLadderResultAccessibilityLabel(.under), "did not happen")
+        XCTAssertEqual(MarketMapRail.totalLadderResultAccessibilityLabel(.push), "exactly on the line")
         for r: MarketMapRail.TotalLadderResult in [.over, .under, .push] {
             assertNoBannedWords(MarketMapRail.totalLadderResultLabel(r), context: "market map verdict mark")
             assertNoBannedWords(MarketMapRail.totalLadderResultAccessibilityLabel(r), context: "market map VoiceOver")
         }
+
+        // 4b. PropExpectationActualDisplay (#14098 — 489: A)
+        XCTAssertEqual(PropExpectationActualDisplay.markSymbol(.reached), "✓")
+        XCTAssertEqual(PropExpectationActualDisplay.markSymbol(.below), "✗")
+        XCTAssertEqual(PropExpectationActualDisplay.markText(.reached), "✓ Happened")
+        XCTAssertEqual(PropExpectationActualDisplay.markText(.below), "✗ Did not happen")
+        for mark: PropExpectationActualDisplay.Mark in [.reached, .below, .unknown] {
+            assertNoBannedWords(PropExpectationActualDisplay.markSymbol(mark), context: "prop matrix markSymbol")
+            assertNoBannedWords(PropExpectationActualDisplay.markText(mark), context: "prop matrix markText")
+            assertNoBannedWords(PropExpectationActualDisplay.spokenMark(mark), context: "prop matrix spokenMark")
+        }
+
+        // 4c. PlayerMilestoneComparison9483 (#14098 — 489: A)
+        let wonMilestone = NFLMilestoneCard9483(
+            id: "pass-yards",
+            player: "Patrick Mahomes",
+            stat: "Passing Yards",
+            side: .home,
+            basis: .pregameMark,
+            rungs: [
+                .init(threshold: 250, chance: 0.65, observedAt: nil, rowID: "r250", hit: true),
+                .init(threshold: 300, chance: 0.35, observedAt: nil, rowID: "r300", hit: false),
+            ],
+            actual: 280,
+            isFinal: true
+        )
+        let wonReadout = PlayerMilestoneComparison9483.readout(card: wonMilestone, selectedRowID: "r250", isFinal: true)
+        let lostReadout = PlayerMilestoneComparison9483.readout(card: wonMilestone, selectedRowID: "r300", isFinal: true)
+        XCTAssertEqual(wonReadout.resultText, "✓ Happened")
+        XCTAssertEqual(lostReadout.resultText, "✗ Did not happen")
+        XCTAssertEqual(wonReadout.resultSpoken, "Line result, happened")
+        XCTAssertEqual(lostReadout.resultSpoken, "Line result, did not happen")
+        for text in [wonReadout.resultText, lostReadout.resultText, wonReadout.resultSpoken, lostReadout.resultSpoken].compactMap({ $0 }) {
+            assertNoBannedWords(text, context: "player milestone comparison")
+        }
+
+        // 4d. MLBFinalReader11284 (#14098 — 489: A)
+        XCTAssertEqual(MLBMilestoneResult11284.result(actual: 2, milestone: 2), "✓ Happened")
+        assertNoBannedWords(MLBMilestoneResult11284.result(actual: 2, milestone: 2), context: "MLB milestone exact match")
 
         // 5. Finished player-prop rungs draw a check or cross, never a grey minus (489: A follow-up)
         XCTAssertEqual(PlayerPropsCardView.rungVerdictSystemName(isHit: true), "checkmark")
@@ -235,12 +285,23 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
             "\"Missed\"",
             "result: hit",
             "result: missed",
+            // #14098 — Rulings 488 & 489: A
+            "\"PUSH\"",
+            "\"Reached\"",
+            "\"Not reached\"",
+            "\"Below\"",
+            "Reached \\(",
+            "Below \\(",
+            "\"Reached the milestone\"",
         ]
 
-        // Non-prop-verdict literals explicitly left untouched (sport term, guess game, stats, telemetry, college abbrev)
+        // Non-prop-verdict literals explicitly left untouched (sport term, guess game, stats, telemetry, college abbrev, threshold prompt)
         let allowedLiteralsByFile: [String: Set<String>] = [
             "EventAtlasGolfTournament11666.swift": ["case \"makeCut\": return \"Missed cut\""],
-            "DiscoverView.swift": ["let result = correct ? \"Got it right\" : \"Missed it\""],
+            "DiscoverView.swift": [
+                "let result = correct ? \"Got it right\" : \"Missed it\"",
+                "\"Below \\(likely)\"",
+            ],
             "PlayerStatCardView.swift": ["\"hits\": (\"H\", \"Hits\"),"],
             "CalibrationStaleness.swift": ["return \"\\(count(missed)) \\(noun) come and gone without a new snapshot.\""],
             "EventPropsMatrixCurrentnessActivation10236.swift": ["Button(\"Run changes, then open Judge 2+ hits\") { model.start() }"],
@@ -273,4 +334,133 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
             "Found banned HIT/MISS verdict string(s) in non-test Swift code:\n\(violations.joined(separator: "\n"))"
         )
     }
+
+    #if os(iOS)
+    @MainActor
+    func testRenderSettledLanguage14098Sheets() throws {
+        let env = ProcessInfo.processInfo.environment
+        let exportPath = env["TEST_RUNNER_BUILDER_C_RENDER_14098_DIR"] ?? env["BUILDER_C_RENDER_14098_DIR"]
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        // 1. Settled MarketMapView with exact tie (`TIE` on 6.0 when total = 6)
+        let totalMarkets: [[String: Any]] = [2.5, 4.5, 6.0, 6.5, 8.5].enumerated().map { idx, line in
+            [
+                "outcome_id": 77100 + idx,
+                "market_name": "Total runs",
+                "outcome_name": "Over \(line) runs scored",
+                "threshold": line,
+                "probability": line < 6.0 ? 0.99 : 0.01,
+                "source": "kalshi",
+                "market_type": "game_total",
+                "_market_id": 77100,
+            ]
+        }
+        let mmDict: [String: Any] = [
+            "event_id": 15305475,
+            "home_team": "Chicago White Sox",
+            "away_team": "Minnesota Twins",
+            "status": "completed",
+            "home_score": 4,
+            "away_score": 2,
+            "totals": totalMarkets,
+        ]
+        let mmGM = try decoder.decode(GameMarketsResponse.self, from: JSONSerialization.data(withJSONObject: mmDict))
+        let ladderView = MarketMapView(
+            gameMarkets: mmGM,
+            eventStatus: "completed",
+            homeTeam: "Chicago White Sox",
+            awayTeam: "Minnesota Twins",
+            homeAbbr: "CHW",
+            awayAbbr: "MIN",
+            homeColor: Color(hex: "#27251F"),
+            awayColor: Color(hex: "#002B5C"),
+            sportKey: "baseball_mlb",
+            overUnder: 5.5,
+            openingOverUnder: 5.5,
+            homeScore: 4,
+            awayScore: 2,
+            absenceStatedAbove: true
+        )
+        .padding()
+        .background(Color.pageBackground)
+
+        // 2. AfterPropsMatrixView from route fixture with both ✓ (.reached) and ✗ (.below)
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/game-markets-10237-after.route.json")
+        var fixtureDict = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any])
+        if var afterDict = fixtureDict["after_player_props"] as? [String: Any],
+           var questions = afterDict["questions"] as? [[String: Any]],
+           let idx = questions.firstIndex(where: { ($0["question_key"] as? String) == "s:ben rice|home_runs|full_game|ge:2|over" }) {
+            questions[idx]["comparison"] = ["state": "below", "reason": NSNull()]
+            afterDict["questions"] = questions
+            fixtureDict["after_player_props"] = afterDict
+        }
+        let gmAfter = try decoder.decode(GameMarketsResponse.self, from: JSONSerialization.data(withJSONObject: fixtureDict))
+        let afterProps = try XCTUnwrap(gmAfter.afterPlayerProps)
+        let afterView = AfterPropsMatrixView(props: afterProps)
+            .padding()
+            .background(Color.pageBackground)
+
+        // 3. PlayerMilestoneComparison9483 showing both "✓ Happened" and "✗ Did not happen"
+        let milestoneCard = NFLMilestoneCard9483(
+            id: "pass-yards",
+            player: "Patrick Mahomes",
+            stat: "Passing Yards",
+            side: .home,
+            basis: .pregameMark,
+            rungs: [
+                .init(threshold: 250, chance: 0.65, observedAt: nil, rowID: "r250", hit: true),
+                .init(threshold: 300, chance: 0.35, observedAt: nil, rowID: "r300", hit: false),
+            ],
+            actual: 280,
+            isFinal: true
+        )
+        let comparisonPairView = VStack(alignment: .leading, spacing: 14) {
+            PlayerMilestoneComparison9483(card: milestoneCard, selectedRowID: "r250", isFinal: true, color: Color(hex: "#E31837"))
+                .padding()
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+            PlayerMilestoneComparison9483(card: milestoneCard, selectedRowID: "r300", isFinal: true, color: Color(hex: "#E31837"))
+                .padding()
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .padding()
+        .background(Color.pageBackground)
+
+        for (tag, size) in [("default", DynamicTypeSize.large), ("ax5", .accessibility5)] {
+            for (panelName, contentView) in [
+                ("01-market-map-tie", AnyView(ScrollView { ladderView })),
+                ("02-after-props-matrix", AnyView(ScrollView { afterView })),
+                ("03-milestone-comparison", AnyView(ScrollView { comparisonPairView })),
+            ] {
+                let host = hostForMeasurement(
+                    contentView.environment(\.colorScheme, .light).environment(\.scenePhase, .active),
+                    at: size
+                )
+                host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+                let window = UIWindow(frame: host.view.frame)
+                window.rootViewController = host
+                window.isHidden = false
+                defer { window.isHidden = true }
+
+                let until = Date().addingTimeInterval(0.35)
+                repeat {
+                    host.view.setNeedsLayout(); host.view.layoutIfNeeded()
+                    RunLoop.current.run(until: min(until, Date().addingTimeInterval(0.01)))
+                } while Date() < until
+
+                if let exportPath, !exportPath.isEmpty {
+                    let dir = URL(fileURLWithPath: exportPath, isDirectory: true)
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let img = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                        host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+                    }
+                    try XCTUnwrap(img.pngData()).write(to: dir.appendingPathComponent("\(tag)-\(panelName).png"))
+                }
+            }
+        }
+    }
+    #endif
 }

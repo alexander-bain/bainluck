@@ -176,3 +176,126 @@ async def test_the_array_form_returns_the_in_forms_set(maker, pattern):
     if pattern == "%ohtani%":
         # The two MVP boards + the two-outcome market once (NAMED is a title match).
         assert len(want) == 3, want
+
+
+async def test_multi_term_open_copy_reads_tail_above_floor_14102(maker, search, monkeypatch):
+    """#14102 / #14058: when `open_futures_outcomes` is servable, multi-word
+    entity search reads BOTH the open copy (<= reader_floor) AND newer
+    `futures_outcomes.id > reader_floor` rows, while excluding closed boards."""
+    import time
+
+    from app.models.models import FuturesMarket, FuturesOutcome, OpenFuturesOutcome
+    from app.utils import open_futures_outcomes as ofo
+
+    mvp_market_name = "NFL Season MVP"
+    comeback_market_name = "NFL Comeback Player"
+    split_market_name = "NFL Offensive Star"
+    closed_market_name = "2025 NFL Season MVP"
+
+    async with maker() as session:
+        m_copied = FuturesMarket(
+            source="kalshi",
+            external_id="KXNFLMVP-26",
+            name=mvp_market_name,
+            status="open",
+            resolution_date=datetime.now(timezone.utc) + timedelta(days=90),
+        )
+        session.add(m_copied)
+        await session.flush()
+        o_copied = FuturesOutcome(
+            market_id=m_copied.id,
+            external_id="KXNFLMVP-26:MAHOMES",
+            name="Patrick Mahomes",
+            current_probability=0.25,
+        )
+        session.add(o_copied)
+        await session.flush()
+
+        # Copy row up to reader_floor = o_copied.id (market added earlier).
+        session.add(
+            OpenFuturesOutcome(
+                outcome_id=o_copied.id,
+                market_id=m_copied.id,
+                name="Patrick Mahomes",
+                external_id="KXNFLMVP-26:MAHOMES",
+            )
+        )
+
+        # Market added AFTER the copy pass: only in futures_outcomes with id > floor.
+        m_tail = FuturesMarket(
+            source="kalshi",
+            external_id="KXNFLCPOTY-26",
+            name=comeback_market_name,
+            status="open",
+            resolution_date=datetime.now(timezone.utc) + timedelta(days=90),
+        )
+        # Split whole-word outcomes above floor (exercises `_in_one_outcome`'s `id > floor` half
+        # directly when `same_outcome_arm` is False).
+        m_split_tail = FuturesMarket(
+            source="kalshi",
+            external_id="KXNFLSTAR-26",
+            name=split_market_name,
+            status="open",
+            resolution_date=datetime.now(timezone.utc) + timedelta(days=90),
+        )
+        m_closed = FuturesMarket(
+            source="kalshi",
+            external_id="KXNFLMVP-25",
+            name=closed_market_name,
+            status="closed",
+            resolution_date=datetime.now(timezone.utc) - timedelta(days=30),
+        )
+        session.add_all([m_tail, m_split_tail, m_closed])
+        await session.flush()
+        session.add_all([
+            FuturesOutcome(
+                market_id=m_tail.id,
+                external_id="KXNFLCPOTY-26:MAHOMES",
+                name="Patrick Mahomes",
+                current_probability=0.15,
+            ),
+            FuturesOutcome(
+                market_id=m_split_tail.id,
+                external_id="KXNFLSTAR-26:PATRICK",
+                name="Patrick Queen",
+                current_probability=0.35,
+            ),
+            FuturesOutcome(
+                market_id=m_split_tail.id,
+                external_id="KXNFLSTAR-26:MAHOMES",
+                name="Jackson Mahomes",
+                current_probability=0.30,
+            ),
+            FuturesOutcome(
+                market_id=m_closed.id,
+                external_id="KXNFLMVP-25:MAHOMES",
+                name="Patrick Mahomes",
+                current_probability=0.05,
+            ),
+        ])
+        await session.commit()
+        floor = o_copied.id
+
+    state = {
+        "watermark": floor,
+        "reader_floor": floor,
+        "pass_at": time.time(),
+        "cycle_complete": True,
+        "version": 2,
+    }
+    monkeypatch.setattr(ofo, "_fetch_state", lambda: state)
+    ofo._memo["at"] = None
+    try:
+        assert ofo.open_outcomes_floor() == floor
+        payload = await search("patrick mahomes", debug_timing="1")
+        names = [f.get("name") for f in payload["futures"]]
+        assert mvp_market_name in names, f"missing copied market <= floor: {names}"
+        assert comeback_market_name in names, (
+            f"missing new market > floor (tail id > {floor} broken): {names}"
+        )
+        assert split_market_name in names, (
+            f"missing whole_words tail market > floor (_in_one_outcome id > {floor} broken): {names}"
+        )
+        assert closed_market_name not in names, f"closed board leaked: {names}"
+    finally:
+        ofo._memo["at"] = None
