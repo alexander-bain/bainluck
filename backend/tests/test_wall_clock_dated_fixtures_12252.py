@@ -1,60 +1,138 @@
-"""#12252 item 3: a test file that writes a calendar date within 30 days of today, and never
-controls the clock, fails here — before the calendar reaches that date and turns master red.
+"""#12252 item 3 / #14091: a test file that writes a near or future calendar date, and never
+controls the process clock, fails on the pull request that adds it — never months later
+when the calendar moves and turns master red with no code change.
 
-The class, twice in one week:
-  * Nov 2 — `#4079`'s "by October 31" market name aged past its own date
+History (#12252 -> #14091):
+  * Nov 2  — `#4079`'s "by October 31" market name aged past its own date
     (`test_card_keeps_non_exclusive_field_raw_7586.py`);
-  * Nov 6 — `OBS_FRESH` aged past a 48 h bound (`test_yardstick_pair.py`, shard 7).
-Neither file read the clock itself: the product code they called did. So a date literal
-near today, in a file with NO freeze, is the shape this refuses.
+  * Nov 6  — `OBS_FRESH` aged past a 48 h bound (`test_yardstick_pair.py`, shard 7);
+  * Dec 1  — Six post-Nov 7 files with "December 31" entered the old 30-day lookahead
+    on Dec 1 UTC and blocked master deploys (`#14087` / `#14091`).
+  * `#14091` — Fixed two holes:
+    1. Lookback stays 30 days (`d >= today - 30d`), with NO future ceiling for explicit-year
+       dates, and yearless month-day literals (`"March 31"`, `"February 29"`) always resolve
+       against `(today.year, today.year + 1, next_leap_year)` so no file can silently enter
+       the window later as the calendar advances.
+    2. Removed `\\bnow\\s*=` from `_FREEZE`: passing `now=` to one helper call did not freeze
+       other calls in the same test/file (the hole that missed
+       `tests/test_container_proposer_12221.py::test_13696_fable_nov26_rework_six_invariants`).
+    3. Master release runs (`GITHUB_EVENT_NAME == "push"` on `refs/heads/master`) that do not
+       touch `backend/tests/` (and do not touch this guard or allowlist) skip scanning
+       existing unlisted files, so a commit without test edits can never be blocked by
+       today's calendar.
 
-  near date   an ISO date (``2026-11-20``), a ``datetime(2026, 11, 20, ...)`` /
-              ``date(...)`` call, or a full month-name date (``November 20``), within
-              30 days either side of today.
-  a freeze    ``freezegun`` / ``freeze_time`` / ``time_machine``, an explicit ``now=``,
-              or a ``monkeypatch.setattr`` on a clock name (``now``, ``utcnow``,
-              ``today``, ``time``, ``datetime``, ``clock``).
+Definitions:
+  dated literal  an ISO date (`2026-11-20`), a `datetime(2026, 11, 20, ...)` /
+                 `date(...)` call, or a full month-name date (`November 20` or
+                 `November 20, 2027`) whose next occurrence is >= `today - 30d`.
+  process freeze `freezegun` / `freeze_time` / `time_machine`, or a `monkeypatch.setattr`
+                 on a clock name (`now`, `utcnow`, `today`, `time`, `_now`, `datetime`,
+                 `clock`).
 
-**The allowlist (`wall_clock_allowlist.txt`) is every file that ALREADY carried a date
-from Oct 8, 2026 on when this guard landed** (404 files), each with a one-line reason
-from a measurement: ``scripts/timebomb_confirm.py`` ran them at +1, +31 and +60 days on
-2026-11-07. Listing every dated file, and not only today's near ones, is deliberate: the
-window moves with the calendar, and a guard that pulled an old file in on the day its
-date came near would turn master red with no code change — the very failure it exists
-to stop. So the guard bites at authoring time: a NEW file, or a file not on the list,
-that writes a near date without a freeze.
-
-Fix a finding by freezing the clock in that file (the usual answer), or, when the date
-is genuinely data that no clock reads, add the file to the allowlist with its reason.
-A listed file that no longer exists fails, so the list cannot rot.
-
-**The coverage hole, said plainly:** a file already on the list that later gains a NEW
-near date without a freeze is not caught here. The backstop for those is the measurement
-itself: ``python3 scripts/timebomb_confirm.py --offsets 1,31,60 --whole-clock <files>``
-(tracked in this repo since #8835), run over the listed files on a sweep.
+Fix a finding by freezing the process clock in the test (or test module), or, when the date
+is genuinely static fixture data that no clock reads (verified with `scripts/timebomb_confirm.py`),
+add the file to `tests/wall_clock_allowlist.txt` with a one-line reason.
 """
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
-import re
+import json
+import os
 from pathlib import Path
+import re
+import subprocess
+from typing import Callable, Mapping
 
 BACKEND = Path(__file__).resolve().parents[1]
+REPO_ROOT = BACKEND.parent
 TESTS = BACKEND / "tests"
 ALLOWLIST = TESTS / "wall_clock_allowlist.txt"
 WINDOW_DAYS = 30
+_ZERO_SHA = "0" * 40
+_SELF_REL = "backend/tests/test_wall_clock_dated_fixtures_12252.py"
+_ALLOWLIST_REL = "backend/tests/wall_clock_allowlist.txt"
 
-MONTHS = {m: i for i, m in enumerate(
-    ["january", "february", "march", "april", "may", "june", "july", "august",
-     "september", "october", "november", "december"], 1)}
+MONTHS = {
+    m: i
+    for i, m in enumerate(
+        [
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+        ],
+        1,
+    )
+}
 _ISO = re.compile(r"(?<!\d)(20\d\d)-(\d\d)-(\d\d)(?!\d)")
 _CTOR = re.compile(r"\b(?:datetime|date)\(\s*(20\d\d)\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})")
-_MONTH = re.compile(r"\b(" + "|".join(MONTHS) + r")\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(20\d\d))?", re.I)
+_MONTH = re.compile(
+    r"\b(" + "|".join(MONTHS) + r")\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s*(20\d\d))?",
+    re.I,
+)
 _FREEZE = re.compile(
-    r"freezegun|freeze_time|time_machine|\bnow\s*="
+    r"freezegun|freeze_time|time_machine"
     r"|monkeypatch\.setattr\([^)\n]*\b(?:now|utcnow|today|time|_now|datetime|clock)\b"
 )
+
+
+def _next_leap_year(year: int) -> int:
+    while not calendar.isleap(year):
+        year += 1
+    return year
+
+
+def _extract_date_specs(source: str) -> tuple[tuple[dt.date, ...], tuple[tuple[int, int], ...]]:
+    """Extract explicit-year dates and yearless `(month, day)` tuples once per file."""
+    explicit: set[dt.date] = set()
+    yearless: set[tuple[int, int]] = set()
+    for y, m, d in _ISO.findall(source) + _CTOR.findall(source):
+        try:
+            explicit.add(dt.date(int(y), int(m), int(d)))
+        except ValueError:
+            pass
+    for name, d, y in _MONTH.findall(source):
+        mon = MONTHS[name.lower()]
+        day_i = int(d)
+        if y:
+            try:
+                explicit.add(dt.date(int(y), mon, day_i))
+            except ValueError:
+                pass
+        elif 1 <= day_i <= 31:
+            yearless.add((mon, day_i))
+    return tuple(sorted(explicit)), tuple(sorted(yearless))
+
+
+def _near_from_specs(
+    explicit: tuple[dt.date, ...],
+    yearless: tuple[tuple[int, int], ...],
+    today: dt.date,
+) -> list[dt.date]:
+    """Return every explicit date >= `today - 30d` plus next occurrence of yearless month-days."""
+    cutoff = today - dt.timedelta(days=WINDOW_DAYS)
+    out = {d for d in explicit if d >= cutoff}
+    years = (today.year, today.year + 1, _next_leap_year(today.year))
+    for mon, day_i in yearless:
+        for yr in years:
+            try:
+                cand = dt.date(yr, mon, day_i)
+            except ValueError:
+                continue
+            if cand >= cutoff:
+                out.add(cand)
+                break
+    return sorted(out)
 
 
 def dates_in(source: str, year: int) -> list[dt.date]:
@@ -73,10 +151,11 @@ def dates_in(source: str, year: int) -> list[dt.date]:
 
 
 def near_unfrozen(source: str, today: dt.date) -> list[dt.date]:
-    """The near dates of a file that never controls the clock; [] when it is safe."""
+    """Dates from `today - 30d` onward in a file with no process-clock freeze; [] when safe."""
     if _FREEZE.search(source):
         return []
-    return sorted({d for d in dates_in(source, today.year) if abs((d - today).days) <= WINDOW_DAYS})
+    explicit, yearless = _extract_date_specs(source)
+    return _near_from_specs(explicit, yearless, today)
 
 
 def allowlist() -> dict[str, str]:
@@ -88,23 +167,94 @@ def allowlist() -> dict[str, str]:
     return out
 
 
-def test_no_unlisted_file_writes_a_near_date_without_a_freeze():
-    today = dt.datetime.now(dt.timezone.utc).date()
+def _unlisted_file_specs() -> list[tuple[str, tuple[dt.date, ...], tuple[tuple[int, int], ...]]]:
     listed = allowlist()
-    found = {}
+    self_path = Path(__file__).resolve()
+    specs: list[tuple[str, tuple[dt.date, ...], tuple[tuple[int, int], ...]]] = []
     for path in sorted(TESTS.rglob("*.py")):
         rel = str(path.relative_to(BACKEND))
-        if rel in listed or path == Path(__file__):
+        if rel in listed or path.resolve() == self_path:
             continue
-        near = near_unfrozen(path.read_text(errors="replace"), today)
+        src = path.read_text(errors="replace")
+        if _FREEZE.search(src):
+            continue
+        explicit, yearless = _extract_date_specs(src)
+        if explicit or yearless:
+            specs.append((rel, explicit, yearless))
+    return specs
+
+
+def _release_run_target_files(
+    env: Mapping[str, str] | None = None,
+    repo_root: Path | None = None,
+    diff_runner: Callable[[Path, str, str], list[str]] | None = None,
+) -> set[str] | None:
+    """Scope master push runs to touched test files so non-test commits never fail by calendar.
+
+    Returns ``None`` when the full corpus must be scanned (all PRs, local runs, or master
+    pushes that touch the guard or allowlist), or a set of ``backend/...``-relative paths
+    (possibly empty) on a master push.
+    """
+    eff_env = os.environ if env is None else env
+    if eff_env.get("GITHUB_EVENT_NAME") != "push" or eff_env.get("GITHUB_REF") != "refs/heads/master":
+        return None
+
+    root = REPO_ROOT if repo_root is None else repo_root
+    before = ""
+    after = ""
+    event_path = eff_env.get("GITHUB_EVENT_PATH")
+    if event_path:
+        try:
+            payload = json.loads(Path(event_path).read_text(encoding="utf-8"))
+            before = str(payload.get("before") or "").strip()
+            after = str(payload.get("after") or "").strip()
+        except (OSError, ValueError, TypeError):
+            pass
+
+    head = (eff_env.get("GITHUB_SHA") or after or "HEAD").strip()
+    base = before if before and before != _ZERO_SHA else f"{head}~1"
+
+    def _default_diff(r: Path, b: str, h: str) -> list[str]:
+        out = subprocess.check_output(
+            ["git", "-C", str(r), "diff", "--name-only", b, h],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        return [ln.strip() for ln in out.splitlines() if ln.strip()]
+
+    runner = _default_diff if diff_runner is None else diff_runner
+    try:
+        changed = runner(root, base, head)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    if _SELF_REL in changed or _ALLOWLIST_REL in changed:
+        return None
+    return {
+        p[len("backend/"):]
+        for p in changed
+        if p.startswith("backend/tests/") and p.endswith(".py")
+    }
+
+
+def test_no_unlisted_file_writes_a_near_date_without_a_freeze():
+    today = dt.datetime.now(dt.timezone.utc).date()
+    targets = _release_run_target_files()
+    if targets is not None and not targets:
+        return
+    found = {}
+    for rel, explicit, yearless in _unlisted_file_specs():
+        if targets is not None and rel not in targets:
+            continue
+        near = _near_from_specs(explicit, yearless, today)
         if near:
             found[rel] = [str(d) for d in near[:3]]
     assert not found, (
-        "These test files write a date within 30 days of today and never freeze the clock, so "
-        "they can turn red when the calendar reaches it (#12252 item 3). Freeze the clock in the "
-        "file (freezegun / time_machine / an explicit now= / monkeypatch the clock), or, if no "
-        "clock ever reads the date, add the file to tests/wall_clock_allowlist.txt with a "
-        f"one-line reason:\n{found}"
+        "These test files write a near or future date and never freeze the process clock, so "
+        "they can fail when the calendar moves (#12252 item 3 / #14091). Freeze the clock in "
+        "the file (freezegun / time_machine / monkeypatch the clock), or, if no clock ever "
+        "reads the date (verified via scripts/timebomb_confirm.py), add the file to "
+        f"tests/wall_clock_allowlist.txt with a one-line reason:\n{found}"
     )
 
 
@@ -120,23 +270,136 @@ TODAY = dt.date(2026, 11, 7)
 
 
 def test_an_unpinned_near_dated_fixture_is_refused_in_every_spelling():
-    for spelling in ('OBS_AT = "2026-11-05T12:00:00Z"',
-                     "NOW = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)",
-                     'name = "Will it happen by November 30?"',
-                     'name = "by October 31, 2026"'):
+    for spelling in (
+        'OBS_AT = "2026-11-05T12:00:00Z"',
+        "NOW = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)",
+        'name = "Will it happen by November 30?"',
+        'name = "by October 31, 2026"',
+    ):
         assert near_unfrozen(spelling, TODAY), spelling
 
 
 def test_the_same_fixture_passes_once_the_clock_is_frozen():
     fixture = 'OBS_AT = "2026-11-05T12:00:00Z"\n'
-    for freeze in ("from freezegun import freeze_time\n",
-                   "result = producer(rows, now=OBS_AT)\n",
-                   'monkeypatch.setattr(module, "utcnow", lambda: OBS_AT)\n',
-                   "import time_machine\n"):
+    for freeze in (
+        "from freezegun import freeze_time\n",
+        'monkeypatch.setattr(module, "utcnow", lambda: OBS_AT)\n',
+        'monkeypatch.setattr(kcpb, "datetime", _FrozenDateTime)\n',
+        "import time_machine\n",
+    ):
         assert near_unfrozen(fixture + freeze, TODAY) == [], freeze
 
 
 def test_dates_outside_the_window_or_not_dates_are_left_alone():
-    for source in ('KICKOFF = "2026-08-01T00:00:00Z"', "datetime(2027, 3, 1)",
-                   'version = "2026-11-99"', 'label = "May 2"', "sha = 1202611070"):
+    for source in (
+        'KICKOFF = "2026-08-01T00:00:00Z"',
+        'HISTORICAL = "on July 4, 2026"',
+        'version = "2026-11-99"',
+        'sha = 1202611070',
+    ):
         assert near_unfrozen(source, TODAY) == [], source
+
+
+def test_far_future_and_yearless_dates_are_refused_immediately_and_monotonically_14091():
+    dec1 = dt.date(2026, 12, 1)
+    for spelling in (
+        'KICKOFF = "2027-06-15T00:00:00Z"',
+        "EXPIRES = date(2028, 2, 15)",
+        'name = "Resolved by March 31?"',
+        'name = "Happens by May 2?"',
+        'name = "Bonus by February 29?"',
+    ):
+        assert near_unfrozen(spelling, dec1), f"must refuse immediately: {spelling}"
+
+    # Monotonicity: a date that is >30d in the past on t1 can never newly enter on t2 > t1.
+    past_src = 'KICKOFF = "2026-08-01T00:00:00Z"\nHISTORICAL = "July 4, 2026"\n'
+    assert near_unfrozen(past_src, dec1) == []
+    for offset in range(1, 401):
+        assert near_unfrozen(past_src, dec1 + dt.timedelta(days=offset)) == []
+
+
+def test_partial_now_kwarg_does_not_exempt_unfrozen_calls_14091():
+    # Exact failure shape from test_container_proposer_12221.py::test_13696_fable_nov26_rework_six_invariants:
+    # one helper receives `now=REF_NOW` while another call uses a date literal without freezing `datetime`.
+    sample = (
+        "res = _build_countdown_section('x', 'POLITICS', mkts, set(), now=REF_NOW)\n"
+        "hl = _derive_section_headline('dated_tiles', ['A'], rows_meta=[{'deadline_dt': datetime(2027, 12, 31)}])\n"
+    )
+    assert near_unfrozen(sample, dt.date(2026, 12, 1)), "partial now= must not exempt the file"
+    assert near_unfrozen(sample, dt.date(2027, 1, 1)), "must stay refused on Jan 1, 2027"
+    frozen = sample + 'monkeypatch.setattr(kcpb, "datetime", _FrozenDateTime)\n'
+    assert near_unfrozen(frozen, dt.date(2026, 12, 1)) == []
+
+
+def test_release_run_without_test_changes_cannot_fail_calendar_check_14091(tmp_path):
+    ev = tmp_path / "event.json"
+    ev.write_text(json.dumps({"before": "a" * 40, "after": "b" * 40}))
+
+    master_env = {
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_REF": "refs/heads/master",
+        "GITHUB_SHA": "b" * 40,
+        "GITHUB_EVENT_PATH": str(ev),
+    }
+
+    # 1. Master push touching only app code -> empty set (calendar check cannot fail release).
+    assert _release_run_target_files(
+        env=master_env,
+        repo_root=tmp_path,
+        diff_runner=lambda _r, _b, _h: ["backend/app/routes/events.py", "backend/app/services/example.py"],
+    ) == set()
+
+    # 2. Master push touching a test file -> only that test file.
+    assert _release_run_target_files(
+        env=master_env,
+        repo_root=tmp_path,
+        diff_runner=lambda _r, _b, _h: ["backend/tests/test_new_example.py"],
+    ) == {"tests/test_new_example.py"}
+
+    # 3. Master push touching the guard or allowlist -> full scan (None).
+    assert _release_run_target_files(
+        env=master_env,
+        repo_root=tmp_path,
+        diff_runner=lambda _r, _b, _h: [_ALLOWLIST_REL],
+    ) is None
+    assert _release_run_target_files(
+        env=master_env,
+        repo_root=tmp_path,
+        diff_runner=lambda _r, _b, _h: [_SELF_REL],
+    ) is None
+
+    # 4. PR runs always scan the full corpus (None).
+    assert _release_run_target_files(
+        env={**master_env, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/14091/merge"},
+        repo_root=tmp_path,
+        diff_runner=lambda _r, _b, _h: ["backend/app/routes/events.py"],
+    ) is None
+
+    # 5. Local runs always scan the full corpus (None).
+    assert _release_run_target_files(env={}, repo_root=tmp_path) is None
+
+
+def test_master_stays_green_for_400_days_forward_14091():
+    start = dt.datetime.now(dt.timezone.utc).date()
+    specs = _unlisted_file_specs()
+    tripped: dict[str, tuple[str, list[str]]] = {}
+    for offset in range(401):
+        day = start + dt.timedelta(days=offset)
+        for rel, explicit, yearless in specs:
+            if rel in tripped:
+                continue
+            near = _near_from_specs(explicit, yearless, day)
+            if near:
+                tripped[rel] = (str(day), [str(d) for d in near[:3]])
+    assert not tripped, f"Files that would trip within +400d with no code change: {tripped}"
+
+
+def test_freeze_week_dec_7_8_9_2026_clean_14091():
+    specs = _unlisted_file_specs()
+    for day in (dt.date(2026, 12, 7), dt.date(2026, 12, 8), dt.date(2026, 12, 9)):
+        hits = {}
+        for rel, explicit, yearless in specs:
+            near = _near_from_specs(explicit, yearless, day)
+            if near:
+                hits[rel] = [str(d) for d in near[:3]]
+        assert not hits, f"Freeze-week regression on {day}: {hits}"
