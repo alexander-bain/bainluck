@@ -235,6 +235,7 @@ describe("/evals S1 renders the shell", () => {
       expect(row).not.toBeNull();
       const planText = expectedPlans[id];
       expect(planText.length).toBeGreaterThan(10);
+      expect(planText.endsWith(".")).toBe(false);
       expect(row?.textContent).toContain(planText);
       const link = row?.querySelector("a[data-evals-ref]");
       expect(link?.getAttribute("href")).toBe(
@@ -252,7 +253,7 @@ describe("/evals S1 renders the shell", () => {
     }
   });
 
-  it("program top calibration & code rows render chips, dynamic error, and no present-tense reporting (#14082)", async () => {
+  it("program top calibration & code rows render chips, dynamic error, and dated watchers reporting (#14082)", async () => {
     const firstPayload = calibrationFixture();
     const firstExpected = forwardRecordView(firstPayload).proof!;
     freezeClockAt(firstPayload.generated_at as string);
@@ -274,7 +275,8 @@ describe("/evals S1 renders the shell", () => {
     const codeRow = page1.querySelector('[data-evals-program-row="code-checks"]');
     expect(codeRow?.querySelector('[data-truth-chip][data-truth="last_run"]')?.getAttribute("data-as-of")).toBeTruthy();
     expect(codeRow?.querySelector('[data-truth-chip][data-truth="reviewed"]')?.getAttribute("data-as-of")).toBeTruthy();
-    expect(codeRow?.textContent).not.toMatch(/\breporting\b/i);
+    expect(codeRow?.textContent).toContain("site watchers reporting");
+    expect(codeRow?.textContent).not.toContain("site watchers reporting.");
 
     await act(async () => root?.unmount());
     host?.remove();
