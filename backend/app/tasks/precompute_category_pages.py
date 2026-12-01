@@ -467,6 +467,11 @@ async def _precompute_discover_candidate_base():
         logger.exception("Discover feed response pre-warm failed")
         prewarm_result = "error"
 
+    if isinstance(base_result, int) and not isinstance(base_result, bool) and base_result > 0:
+        from app.utils.heartbeat import ping_heartbeat_async
+
+        await ping_heartbeat_async("HEARTBEAT_URL_DISCOVER_BASE")
+
     return {
         "candidate_base": base_result,
         "champ_probs": champ_result,
