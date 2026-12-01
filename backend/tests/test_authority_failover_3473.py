@@ -1054,7 +1054,7 @@ async def test_the_full_espn_pass_serves_a_dark_sport_and_the_score_advances(
     live_row.fixture_id = "sp-42"
 
     class _ESPN:
-        async def get_scoreboard(self, sport_key, date=None):
+        async def get_scoreboard(self, sport_key, date=None, groups=None):
             return None  # AUTHORITY DARK — ESPN did not answer.
 
         async def close(self):
@@ -1126,7 +1126,7 @@ async def test_a_quiet_day_writes_nothing_through_the_full_pass(
     now = datetime.now(timezone.utc)
 
     class _ESPN:
-        async def get_scoreboard(self, sport_key, date=None):
+        async def get_scoreboard(self, sport_key, date=None, groups=None):
             return []  # ANSWERED, and has nothing.
 
         async def close(self):
