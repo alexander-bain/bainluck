@@ -679,6 +679,7 @@ struct OddsChartView: View {
     @Environment(\.chartScrubSurfaces) private var scrubSurfaces
     /// #12628 — one timezone shared across x-axis ticks, scrub/tap readouts, and VoiceOver speech.
     @Environment(\.timeZone) private var chartTimeZone
+    @Environment(\.colorScheme) private var colorScheme
 
     private var chartCalendar: Calendar {
         var c = Calendar.current
@@ -1678,6 +1679,10 @@ struct OddsChartView: View {
         }
     }
 
+    static func selectedRangeLabelInk(isDark: Bool) -> Color {
+        isDark ? Color(hex: "#93C5FD") : DS.blueReadable
+    }
+
     private var timeRangePicker: some View {
         let pill = HStack(spacing: 0) {
             ForEach(OddsTimeRange.allCases) { range in
@@ -1692,9 +1697,13 @@ struct OddsChartView: View {
                         .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize, vertical: false)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        // #12364 — both chips read at 4.5:1 or better (system blue and grey did not).
+                        // #12364 / #12317 — both chips read at >= 4.5:1 across Light and Dark surfaces.
                         .background(selectedRange == range ? DS.blueReadable.opacity(0.15) : Color.clear)
-                        .foregroundStyle(selectedRange == range ? DS.blueReadable : DS.textSecondaryReadable)
+                        .foregroundStyle(
+                            selectedRange == range
+                                ? Self.selectedRangeLabelInk(isDark: colorScheme == .dark)
+                                : DS.textSecondaryReadable
+                        )
                 }
             }
         }

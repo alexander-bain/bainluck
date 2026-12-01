@@ -56,7 +56,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
                         Text(Self.countText(groups.count))
                             .font(.caption)
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -134,7 +134,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if let venue = group.venue {
-                    Text(venue).font(.caption).foregroundStyle(.secondary)
+                    Text(venue).font(.caption).foregroundStyle(DS.textSecondaryReadable)
                 }
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { _, outcome in
@@ -171,7 +171,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
                 .padding(.top, 2)
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DS.textSecondaryReadable)
         }
         .padding(.vertical, 8)
     }

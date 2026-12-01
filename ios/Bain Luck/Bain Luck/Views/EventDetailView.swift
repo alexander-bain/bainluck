@@ -291,6 +291,7 @@ struct EventDetailView: View {
                         Text(full.text).font(.headline).lineLimit(1)
                     }
                     Text(rungs.labelled.text).font(.headline).lineLimit(1)
+                    Text(rungs.compact.text).font(.headline).lineLimit(1)
                     scoreProtectedTitle(rungs.compact)
                 }
                 .accessibilityElement(children: .ignore)
