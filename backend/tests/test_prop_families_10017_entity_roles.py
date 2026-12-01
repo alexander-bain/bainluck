@@ -83,6 +83,32 @@ def _families(fams):
     return {f["family_key"]: f for f in fams}
 
 
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.fixture(autouse=True)
+def _pin_clock(monkeypatch):
+    from datetime import datetime as _real_datetime, timezone as _tz
+
+    from app.utils import prop_families as pf
+
+    _pinned = _real_datetime(2026, 11, 1, 12, 0, tzinfo=_tz.utc)
+
+    class _FrozenMeta(type(_real_datetime)):
+        pass
+
+    class _FrozenDateTime(_real_datetime, metaclass=_FrozenMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return _pinned if tz is not None else _pinned.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return _pinned.replace(tzinfo=None)
+
+    monkeypatch.setattr(pf, "datetime", _FrozenDateTime)
+
+
 # --- the field titles are not family-shaped ---------------------------------
 
 

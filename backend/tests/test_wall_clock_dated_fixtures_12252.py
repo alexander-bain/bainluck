@@ -167,6 +167,21 @@ def allowlist() -> dict[str, str]:
     return out
 
 
+_MEASURED_RUN = re.compile(r"\b(?:clock_sweep|timebomb_confirm|swept)\s+20\d\d-\d\d-\d\d\b", re.I)
+_PG_TEST_PATH = re.compile(r"(?:_pg(?:_\d+)?|_real_postgres|search_recall_contract)\.py$")
+_PG_SKIPPED = re.compile(
+    r"\breal-Postgres\b.*\bskipped off CI\b|\bskipped off CI\b.*\breal-Postgres\b",
+    re.I,
+)
+
+
+def allowlist_reason_is_measured(path: str, reason: str) -> bool:
+    return bool(
+        _MEASURED_RUN.search(reason)
+        or (_PG_TEST_PATH.search(path) and _PG_SKIPPED.search(reason))
+    )
+
+
 def _unlisted_file_specs() -> list[tuple[str, tuple[dt.date, ...], tuple[tuple[int, int], ...]]]:
     listed = allowlist()
     self_path = Path(__file__).resolve()
@@ -253,8 +268,8 @@ def test_no_unlisted_file_writes_a_near_date_without_a_freeze():
         "These test files write a near or future date and never freeze the process clock, so "
         "they can fail when the calendar moves (#12252 item 3 / #14091). Freeze the clock in "
         "the file (freezegun / time_machine / monkeypatch the clock), or, if no clock ever "
-        "reads the date (verified via scripts/timebomb_confirm.py), add the file to "
-        f"tests/wall_clock_allowlist.txt with a one-line reason:\n{found}"
+        "reads the date (verified via scripts/timebomb_confirm.py --whole-clock), add the file "
+        f"to tests/wall_clock_allowlist.txt with a measured sweep tag (timebomb_confirm YYYY-MM-DD or clock_sweep YYYY-MM-DD):\n{found}"
     )
 
 
@@ -262,6 +277,11 @@ def test_every_allowlist_entry_exists_and_gives_a_reason():
     for path, reason in allowlist().items():
         assert (BACKEND / path).is_file(), f"{path} is listed but gone — remove its line"
         assert reason, f"{path} has no reason"
+        assert allowlist_reason_is_measured(path, reason), (
+            f"{path} allowlist reason must cite a measured clock sweep "
+            "(timebomb_confirm / clock_sweep / swept YYYY-MM-DD) or be a real-Postgres test "
+            f"explicitly skipped off CI, not unmeasured prose: {reason!r}"
+        )
 
 
 # --- the guard's own control: red on an unpinned fixture, green once pinned ----------
@@ -391,7 +411,39 @@ def test_master_stays_green_for_400_days_forward_14091():
             near = _near_from_specs(explicit, yearless, day)
             if near:
                 tripped[rel] = (str(day), [str(d) for d in near[:3]])
-    assert not tripped, f"Files that would trip within +400d with no code change: {tripped}"
+    assert not tripped, (
+        "Files that would trip within +400d with no code change (freeze the clock or record a "
+        "measured sweep tag timebomb_confirm / clock_sweep YYYY-MM-DD on the allowlist): "
+        f"{tripped}"
+    )
+
+
+def test_allowlist_refuses_unmeasured_prose_reason_14091():
+    # #14160 regression guard: prose reasons without a measured clock sweep cannot pass.
+    assert not allowlist_reason_is_measured(
+        "tests/test_no_blank_market_titles_13387.py",
+        "static title strings never read by a clock",
+    )
+    assert not allowlist_reason_is_measured(
+        "tests/test_some_unit.py",
+        "real-Postgres/Redis test, skipped off CI",
+    )
+    assert allowlist_reason_is_measured(
+        "tests/test_some_unit.py",
+        "fixture dates only (timebomb_confirm 2026-12-01)",
+    )
+    assert allowlist_reason_is_measured(
+        "tests/test_some_unit.py",
+        "fixture dates only (clock_sweep 2026-12-01)",
+    )
+    assert allowlist_reason_is_measured(
+        "tests/integration/test_foo_pg.py",
+        "real-Postgres/Redis test, skipped off CI so not clock-measured here",
+    )
+    assert allowlist_reason_is_measured(
+        "tests/integration/test_search_recall_contract.py",
+        "real-Postgres/Redis test, skipped off CI so not clock-measured here",
+    )
 
 
 def test_freeze_week_dec_7_8_9_2026_clean_14091():

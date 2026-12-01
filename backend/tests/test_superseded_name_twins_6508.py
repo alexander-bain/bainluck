@@ -355,13 +355,32 @@ def test_three_twins_lose_only_the_graded_ones_6508():
 # ── The served payload, not just the helper ──────────────────────────────────
 
 
-def test_the_detail_payload_serves_one_row_per_label_6508():
+def test_the_detail_payload_serves_one_row_per_label_6508(monkeypatch):
     """A pure function nothing calls is inert — assert the SERIALIZER.
 
     Built as the Zelenskyy board (`113486`), whose two `December 31` rows are
     the cleanest specimen: 10% above 0%, six rungs, nothing else repeated.
     """
+    from datetime import datetime as _real_datetime, timezone as _tz
+
+    from app.routes import futures as futures_route
     from app.routes.futures import _format_market_detail
+
+    _pinned = _real_datetime(2026, 9, 16, 12, 0, tzinfo=_tz.utc)
+
+    class _FrozenMeta(type(_real_datetime)):
+        pass
+
+    class _FrozenDateTime(_real_datetime, metaclass=_FrozenMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return _pinned if tz is not None else _pinned.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return _pinned.replace(tzinfo=None)
+
+    monkeypatch.setattr(futures_route, "datetime", _FrozenDateTime)
 
     def outcome(oid, name, ext, prob, winner=None, source=None):
         return SimpleNamespace(
