@@ -207,6 +207,7 @@ import {
   isFinishedStatus,
   playedBeforeItsClock,
   startBadgeLabel,
+  isWithinScheduledTipoffGrace,
   venueSettledSummary,
   isVenueVoided,
   scoresShowPlay,
@@ -485,6 +486,12 @@ export default function EventPage({ params }: EventPageProps) {
   const hasStarted = event?.commence_time
     ? new Date(event.commence_time).getTime() <= Date.now()
     : false;
+  // #14116 / Ruling 504: A — inside the 25m tipoff grace while still scheduled,
+  // the game page says "Starting soon" like the card and holds off "Since Start".
+  const withinTipoffGrace = isWithinScheduledTipoffGrace(
+    event?.status,
+    event?.commence_time,
+  );
 
   // Only consider "live" if the status is "live" AND the game has actually started
   // This guards against cases where the backend status might be incorrect
@@ -1548,9 +1555,10 @@ export default function EventPage({ params }: EventPageProps) {
   // served only while the row is scheduled, so first play restores the cut.
   const authorityHasNotStarted =
     event?.status === "scheduled" && event?.authority_not_started === true;
-  const commenceTimeIsKickoff = heroScoreIsStoppageFiller || authorityHasNotStarted
-    ? false
-    : historyData?.commence_time_is_kickoff;
+  const commenceTimeIsKickoff =
+    heroScoreIsStoppageFiller || authorityHasNotStarted || withinTipoffGrace
+      ? false
+      : historyData?.commence_time_is_kickoff;
 
 
   // The shared range both charts run on. `history` arrives async, so this is a
@@ -3123,6 +3131,7 @@ export default function EventPage({ params }: EventPageProps) {
               event?.authority_not_started,
             ),
             playedBeforeClock,
+            withinTipoffGrace,
           ),
           liveClockLabel,
           bestHomeScore,

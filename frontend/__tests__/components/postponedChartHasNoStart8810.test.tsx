@@ -111,9 +111,9 @@ describe("#8810 — the event page wires it", () => {
 
   it("derives the flag from the stoppage filler, passing the served value through otherwise", () => {
     expect(src).toMatch(
-      // #6158 adds one `||` arm (a game the authority still reads pregame); the
+      // #6158 / #14116 add pregame-grace arms; the
       // stoppage filler stays the first operand.
-      /const commenceTimeIsKickoff = heroScoreIsStoppageFiller(?:\s*\|\|\s*authorityHasNotStarted)?\s*\?\s*false\s*:\s*historyData\?\.commence_time_is_kickoff;/,
+      /const commenceTimeIsKickoff\s*=\s*heroScoreIsStoppageFiller(?:\s*\|\|\s*authorityHasNotStarted)?(?:\s*\|\|\s*withinTipoffGrace)?\s*\?\s*false\s*:\s*historyData\?\.commence_time_is_kickoff;/,
     );
   });
 
