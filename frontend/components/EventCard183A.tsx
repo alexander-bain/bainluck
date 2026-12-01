@@ -45,12 +45,10 @@ import {
   formatTbdStartLabel,
 } from "@/lib/gameTimeLabel";
 import {
-  hasNoReportedResult,
   isFinishedStatus,
   isSilentGameWithinLiveWindow,
   isSuspendedStatus,
   suspendedSummary,
-  SUSPENDED_LABEL,
   venueSettledSummary,
 } from "@/lib/eventState";
 import { shippableCrestBadge, teamShortNames } from "@/lib/teamShortName";
