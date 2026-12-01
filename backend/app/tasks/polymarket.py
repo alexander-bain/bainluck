@@ -1248,6 +1248,9 @@ async def _poll_polymarket_markets():
                 orphan_ids = (await session.execute(orphan_sub)).scalars().all()
                 if orphan_ids:
                     logger.info("Cleanup: deleting %d Polymarket orphan outcomes with NULL external_id", len(orphan_ids))
+                    from app.services.futures_chart_cache import mark_futures_chart_cache_dirty
+
+                    await mark_futures_chart_cache_dirty(session, orphan_ids, earliest_ts=None)
                     await session.execute(
                         sa_delete(FuturesOddsSnapshot).where(
                             FuturesOddsSnapshot.outcome_id.in_(orphan_ids)
@@ -1294,6 +1297,11 @@ async def _poll_polymarket_markets():
                     logger.info(
                         "Cleanup: deleting %d Polymarket 'Player XX' placeholder outcomes (#953)",
                         len(placeholder_ids),
+                    )
+                    from app.services.futures_chart_cache import mark_futures_chart_cache_dirty
+
+                    await mark_futures_chart_cache_dirty(
+                        session, placeholder_ids, earliest_ts=None
                     )
                     await session.execute(
                         sa_delete(FuturesOddsSnapshot).where(
@@ -5862,6 +5870,18 @@ async def _backfill_polymarket_price_history(
                                         },
                                     )
                                     rowcount = getattr(written, "rowcount", None)
+                                if new_batch_values:
+                                    from app.services.futures_chart_cache import (
+                                        mark_futures_chart_cache_dirty,
+                                    )
+
+                                    await mark_futures_chart_cache_dirty(
+                                        session,
+                                        [outcome["outcome_id"]],
+                                        earliest_ts=min(
+                                            v["captured_at"] for v in new_batch_values
+                                        ),
+                                    )
                                 await session.commit()
                             except Exception as e:
                                 await session.rollback()

@@ -1,0 +1,482 @@
+"""Unit & AST-guard tests for ``futures_chart_cache`` (#14002 Order #3, Ruling 517: A)."""
+
+from __future__ import annotations
+
+import ast
+import pathlib
+import re
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session as _SASession
+
+from app.models.models import Base, FuturesChartCache, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+from app.services.futures_chart_cache import (
+    CHART_CACHE_SCHEMA_VERSION,
+    MAX_FAIL_STREAK,
+    bin_start_utc,
+    compute_market_fingerprint,
+    decode_cached_rows_payload,
+    decode_carry_state,
+    dt_to_us,
+    encode_cached_rows_payload,
+    encode_carry_state,
+    enforce_futures_chart_cache_limits,
+    fill_futures_chart_cache_scope_async,
+    is_statement_timeout,
+    maintain_futures_chart_cache_async,
+    mark_futures_chart_cache_dirty,
+    market_is_settled_past_grace,
+    market_scope_key,
+    parse_scope_key,
+    single_outcome_bucket_seconds,
+    single_outcome_scope_key,
+    us_to_dt,
+)
+from app.utils.folded_futures_snapshots import FoldedSnapshotPoint
+from app.utils.task_verdict import COMPLETE, FAILED, PARTIAL, verdict_for
+
+UTC = timezone.utc
+BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+# Every FuturesOddsSnapshot / futures_odds_snapshots write or delete site in
+# backend/app/ must live in ONE of these two explicit maps:
+# 1. Live-now writers (current timestamps covered by tail reads >= tail_from)
+#    plus retention/orphan-outcome-less deletes where FuturesChartCache isn't kept.
+_ALLOWED_LIVE_OR_EXEMPT_SITES: dict[tuple[str, str], str] = {
+    ("app/tasks/futures.py", "_poll_futures_odds"): "live poll writer (now)",
+    ("app/tasks/futures_price_refresh.py", "_write_prices"): "live refresh writer (now)",
+    ("app/tasks/datagolf.py", "_poll_datagolf_markets"): "live poll writer (now)",
+    ("app/tasks/datagolf.py", "_poll_datagolf_live"): "live in-play writer (now)",
+    ("app/tasks/kalshi.py", "_refresh_linked_game_books"): "live poll writer (now)",
+    ("app/tasks/polymarket.py", "_process_event_batch"): "live poll writer (now)",
+    ("app/tasks/polymarket.py", "_refresh_linked_polymarket_books"): "live poll writer (now)",
+    (
+        "app/tasks/prediction_market_matching.py",
+        "_write_live_polymarket_child",
+    ): "live child writer (now)",
+    (
+        "app/tasks/prediction_market_matching.py",
+        "_poll_live_prediction_market_prices",
+    ): "live poll writer (now)",
+    ("app/tasks/tournament_price_refresh.py", "_write_refreshed_prices"): "live refresh writer (now)",
+    ("app/tasks/venue_poll_30s.py", "write_market"): "30s live poll writer (now)",
+    (
+        "app/tasks/retention.py",
+        "_cleanup_crypto_impl",
+    ): "crypto retention deletes futures_markets right after (ON DELETE CASCADE)",
+    (
+        "app/routes/admin_data_quality.py",
+        "delete_orphan_futures_snapshots",
+    ): "outcome-less orphan snapshots have no FuturesOutcome/FuturesMarket",
+}
+
+# 2. Historical backfills, repairs, and orphan deletes touching existing markets:
+#    EVERY one must call mark_futures_chart_cache_dirty in its transaction.
+_REQUIRED_DIRTY_MARK_SITES: set[tuple[str, str]] = {
+    ("app/routes/admin_data_quality.py", "purge_orphan_pm_events"),
+    ("app/tasks/kalshi.py", "_poll_kalshi_markets"),
+    ("app/tasks/kalshi.py", "_backfill_trade_history"),
+    ("app/tasks/kalshi.py", "_backfill_candlestick_snapshots"),
+    ("app/tasks/kalshi.py", "_backfill_from_settled_events"),
+    ("app/tasks/kalshi.py", "_backfill_kalshi_price_history"),
+    ("app/tasks/kalshi_cliff.py", "_drain_one"),
+    ("app/tasks/polymarket.py", "_poll_polymarket_markets"),
+    ("app/tasks/polymarket.py", "_backfill_polymarket_price_history"),
+    ("app/tasks/repair_pm_under_inverted_history.py", "_apply_leg"),
+    ("app/tasks/repair_pm_under_inverted_history.py", "restore"),
+}
+
+_WRITE_SITE_PATTERN = re.compile(
+    r"(pg_insert|insert|sa_delete|delete)\s*\(\s*FuturesOddsSnapshot\b"
+    r"|(INSERT\s+INTO|DELETE\s+FROM)\s+futures_odds_snapshots\b"
+    r"|FuturesOddsSnapshot\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _docstring_lines(tree: ast.AST) -> set[int]:
+    out: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(
+            node,
+            (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+        ):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                s_node = node.body[0].value
+                end_ln = getattr(s_node, "end_lineno", s_node.lineno)
+                out.update(range(s_node.lineno, end_ln + 1))
+    return out
+
+
+def _enclosing_func(tree: ast.AST, lineno: int) -> tuple[str, str] | None:
+    spans: list[tuple[int, int, str, str]] = []
+    src_lines: dict[str, tuple[int, int]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            end_ln = getattr(node, "end_lineno", node.lineno)
+            spans.append((node.lineno, end_ln, node.name, ""))
+        _ = src_lines
+    matches = [(a, b, name) for a, b, name, _ in spans if a <= lineno <= b]
+    if not matches:
+        return None
+    a, b, name = max(matches, key=lambda x: x[0])
+    return name, f"{a}:{b}"
+
+
+def test_every_snapshot_write_or_delete_site_is_classified_and_guarded():
+    """Guard every FuturesOddsSnapshot write/delete site in backend/app/.
+
+    Any historical/repair/delete site must invoke ``mark_futures_chart_cache_dirty``,
+    and any newly added writer must be explicitly classified here rather than
+    silently drifting out of cache invalidation coverage.
+    """
+    app_dir = BACKEND_ROOT / "app"
+    discovered: dict[tuple[str, str], str] = {}
+
+    for py_path in sorted(app_dir.rglob("*.py")):
+        rel = py_path.relative_to(BACKEND_ROOT).as_posix()
+        src = py_path.read_text()
+        tree = ast.parse(src, filename=rel)
+        doc_lines = _docstring_lines(tree)
+        lines = src.splitlines()
+        class_lines: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                class_lines.add(node.lineno)
+
+        for idx, line in enumerate(lines, 1):
+            if idx in doc_lines or idx in class_lines or line.lstrip().startswith("#"):
+                continue
+            if not _WRITE_SITE_PATTERN.search(line):
+                continue
+
+            owner = _enclosing_func(tree, idx)
+            if owner is None:
+                # Module-level SQL templates in repair_pm_under_inverted_history.py
+                # are executed inside `_apply_leg` and `restore`.
+                if rel == "app/tasks/repair_pm_under_inverted_history.py":
+                    continue
+                pytest.fail(
+                    f"Unenclosed snapshot write/delete at {rel}:{idx}: {line.strip()}"
+                )
+            func_name, span = owner
+            a_str, b_str = span.split(":")
+            func_src = "\n".join(lines[int(a_str) - 1 : int(b_str)])
+            discovered[(rel, func_name)] = func_src
+
+    # Explicitly assert repair script callers are present in AST as well.
+    repair_src = (
+        BACKEND_ROOT / "app/tasks/repair_pm_under_inverted_history.py"
+    ).read_text()
+    repair_tree = ast.parse(repair_src)
+    repair_lines = repair_src.splitlines()
+    for node in ast.walk(repair_tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name in ("_apply_leg", "restore"):
+            discovered[("app/tasks/repair_pm_under_inverted_history.py", node.name)] = (
+                "\n".join(repair_lines[node.lineno - 1 : (node.end_lineno or node.lineno)])
+            )
+
+    expected_keys = set(_ALLOWED_LIVE_OR_EXEMPT_SITES) | _REQUIRED_DIRTY_MARK_SITES
+    actual_keys = set(discovered.keys())
+    unknown = actual_keys - expected_keys
+    assert not unknown, f"Unclassified snapshot write/delete functions: {sorted(unknown)}"
+    missing = expected_keys - actual_keys
+    assert not missing, f"Expected snapshot writer/delete functions missing: {sorted(missing)}"
+
+    for site in sorted(_REQUIRED_DIRTY_MARK_SITES):
+        body = discovered[site]
+        assert "mark_futures_chart_cache_dirty" in body, (
+            f"Historical/delete writer {site} must call mark_futures_chart_cache_dirty"
+        )
+
+
+def test_time_scope_fingerprint_and_codec_roundtrip():
+    t0 = datetime(2025, 4, 1, 12, 34, 56, 789012, tzinfo=UTC)
+    assert us_to_dt(dt_to_us(t0)) == t0
+
+    bucket_s = single_outcome_bucket_seconds(4320)
+    assert bucket_s == 129600  # 36h
+    assert bin_start_utc(t0, 3600) == datetime(2025, 4, 1, 12, 0, 0, tzinfo=UTC)
+
+    assert parse_scope_key(single_outcome_scope_key(42, 4320)).outcome_id == 42
+    assert parse_scope_key(market_scope_key(hours=720)).hours == 720
+    assert parse_scope_key(market_scope_key(full_range=True)).full_range is True
+    with pytest.raises(ValueError):
+        parse_scope_key("bad:scope")
+
+    fp1 = compute_market_fingerprint([3, 1, 2], mutually_exclusive=True, source="kalshi")
+    fp2 = compute_market_fingerprint([1, 2, 3], mutually_exclusive=True, source="kalshi")
+    fp3 = compute_market_fingerprint([1, 2, 3, 4], mutually_exclusive=True, source="kalshi")
+    fp4 = compute_market_fingerprint([1, 2, 3], mutually_exclusive=False, source="kalshi")
+    fp5 = compute_market_fingerprint([1, 2, 3], mutually_exclusive=True, source="polymarket")
+    assert fp1 == fp2
+    assert len({fp1, fp3, fp4, fp5}) == 4
+
+    pts = [
+        FoldedSnapshotPoint(
+            id=11,
+            outcome_id=2,
+            bookmaker="kalshi",
+            probability=0.4125,
+            captured_at=t0,
+            american_odds=142,
+            yes_bid=0.41,
+            yes_ask=0.42,
+            last_price=0.412,
+            valid_until=t0 + timedelta(hours=6),
+            reading_count=7,
+        )
+    ]
+    blob = encode_cached_rows_payload(
+        pts,
+        dense_mode=True,
+        bucket_sec=bucket_s,
+        target_timestamps=[t0],
+    )
+    decoded = decode_cached_rows_payload(blob)
+    assert decoded.dense_mode is True
+    assert decoded.bucket_sec == bucket_s
+    assert decoded.target_timestamps == [t0]
+    assert decoded.rows == pts
+
+    carry = {(2, "kalshi"): {"outcome_id": 2, "bookmaker": "kalshi", "probability": 0.4125}}
+    assert decode_carry_state(encode_carry_state(carry)) == carry
+
+
+def test_settled_past_grace_stop_refresh_and_task_verdicts():
+    now = datetime.now(UTC)
+
+    class _Market:
+        def __init__(self, settled_at):
+            self.settled_at = settled_at
+
+    assert market_is_settled_past_grace(_Market(None), now, now=now) is False
+    # Settled only 12h ago (< 24h) -> still refreshes
+    assert market_is_settled_past_grace(_Market(now - timedelta(hours=12)), now, now=now) is False
+    # Settled 30h ago, watermark older than settled_at -> must still refresh once
+    assert (
+        market_is_settled_past_grace(
+            _Market(now - timedelta(hours=30)),
+            now - timedelta(hours=35),
+            now=now,
+        )
+        is False
+    )
+    # Settled 30h ago, watermark >= settled_at -> permanently done
+    assert (
+        market_is_settled_past_grace(
+            _Market(now - timedelta(hours=30)),
+            now - timedelta(hours=29),
+            now=now,
+        )
+        is True
+    )
+
+    assert verdict_for("maintain_futures_chart_cache", {"terminal": "complete"}).verdict == COMPLETE
+    assert verdict_for("maintain_futures_chart_cache", {"terminal": "partial"}).verdict == PARTIAL
+    assert verdict_for("maintain_futures_chart_cache", {"terminal": "failed"}).verdict == FAILED
+    assert verdict_for("fill_futures_chart_cache_scope", {"terminal": "complete"}).verdict == COMPLETE
+    assert verdict_for("fill_futures_chart_cache_scope", {"terminal": "failed"}).verdict == FAILED
+
+
+def test_statement_timeout_detection():
+    class _FakePgErr(Exception):
+        sqlstate = "57014"
+
+    assert is_statement_timeout(_FakePgErr("canceling statement due to statement timeout")) is True
+    assert is_statement_timeout(RuntimeError("unrelated error")) is False
+
+
+@compiles(JSONB, "sqlite")
+def _jsonb_sqlite_compile(type_, compiler, **kw):  # pragma: no cover
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _array_sqlite_compile(type_, compiler, **kw):  # pragma: no cover
+    return "JSON"
+
+
+class _AsyncSqliteShim:
+    """Minimal sync-SQLite-backed async session shim for unit tests."""
+
+    def __init__(self, maker):
+        self._maker = maker
+        self._s = None
+
+    async def __aenter__(self):
+        self._s = self._maker()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self._s is not None:
+            self._s.close()
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+    async def execute(self, statement, params=None):
+        if params is None:
+            return self._s.execute(statement)
+        return self._s.execute(statement, params)
+
+    async def flush(self):
+        self._s.flush()
+
+    async def commit(self):
+        self._s.commit()
+
+    async def rollback(self):
+        self._s.rollback()
+
+    def begin_nested(self):
+        tx = self._s.begin_nested()
+
+        class _Nested:
+            async def __aenter__(self_inner):
+                return tx
+
+            async def __aexit__(self_inner, exc_type, exc, tb):
+                if exc_type is not None:
+                    tx.rollback()
+                else:
+                    tx.commit()
+
+        return _Nested()
+
+
+@asynccontextmanager
+async def _sqlite_session_maker():
+    engine = create_engine("sqlite://")
+    tables = [
+        Base.metadata.tables[n]
+        for n in ("futures_markets", "futures_outcomes", "futures_odds_snapshots", "futures_chart_cache")
+    ]
+    Base.metadata.create_all(engine, tables=tables)
+
+    def _maker():
+        return _SASession(engine, expire_on_commit=False)
+
+    try:
+        yield lambda: _AsyncSqliteShim(_maker)
+    finally:
+        engine.dispose()
+
+
+async def test_slice_halving_three_fail_streak_and_ruling_519_eviction(monkeypatch):
+    """Simulate SQL 57014 timeouts: verify 14->7->3->1 halving, streak=3 failure, & eviction."""
+    async with _sqlite_session_maker() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        async with Session() as s:
+            m = FuturesMarket(
+                id=501,
+                source="kalshi",
+                external_id="m-501",
+                name="Test Market 501",
+                status="open",
+                mutually_exclusive=True,
+                volume=1000,
+            )
+            o = FuturesOutcome(
+                id=5011,
+                market_id=501,
+                external_id="o-5011",
+                name="Contender A",
+                current_probability=0.5,
+                last_updated=now,
+            )
+            s.add_all([m, o])
+            s.add(
+                FuturesOddsSnapshot(
+                    outcome_id=5011,
+                    bookmaker="kalshi",
+                    probability=0.5,
+                    captured_at=now - timedelta(days=5),
+                )
+            )
+            await s.commit()
+
+        class _Timeout57014(Exception):
+            sqlstate = "57014"
+
+        seen_spans_days: list[int] = []
+
+        async def _always_timeout(db, *, all_oids, slice_start, slice_end, row_limit):
+            _ = (db, all_oids, row_limit)
+            seen_spans_days.append(round((slice_end - slice_start).total_seconds() / 86400))
+            raise _Timeout57014("canceling statement due to statement timeout")
+
+        monkeypatch.setattr(
+            "app.services.futures_chart_cache._execute_market_slice_query",
+            _always_timeout,
+        )
+
+        # First non-advancing run halves 14 -> 7 -> 3 -> 1 then yields partial (streak=1).
+        async with Session() as s:
+            r1 = await fill_futures_chart_cache_scope_async(s, 501, "market:h720", now=now)
+            assert r1["terminal"] == "partial"
+            assert r1["fills_timed_out"] == 4
+            assert seen_spans_days[:4] == [14, 7, 3, 1]
+
+        async with Session() as s:
+            r2 = await fill_futures_chart_cache_scope_async(s, 501, "market:h720", now=now)
+            assert r2["terminal"] == "partial"
+
+        async with Session() as s:
+            r3 = await fill_futures_chart_cache_scope_async(s, 501, "market:h720", now=now)
+            assert r3["terminal"] == "failed"
+            assert r3["scopes_failed_after_3_tries"] == 1
+
+        monkeypatch.undo()
+
+        # Verify mark_futures_chart_cache_dirty resets fail_streak and status to pending.
+        async with Session() as s:
+            marked = await mark_futures_chart_cache_dirty(
+                s, [5011], earliest_ts=now - timedelta(days=10)
+            )
+            await s.commit()
+            assert marked == 1
+            row = (
+                await s.execute(
+                    select(FuturesChartCache).where(FuturesChartCache.market_id == 501)
+                )
+            ).scalar_one()
+            assert row.dirty is True
+            assert row.fill_fail_streak == 0
+            assert row.fill_status == "pending"
+
+        # Rebuild normally & verify enforce_futures_chart_cache_limits leaves futures_odds_snapshots untouched.
+        async with Session() as s:
+            summary = await maintain_futures_chart_cache_async(s, now=now, force_prune=True)
+            assert summary["terminal"] == "complete"
+            # Add an idle 40-day-old row and test eviction under Ruling 519.
+            s.add(
+                FuturesChartCache(
+                    market_id=501,
+                    scope_key="market:h168",
+                    schema_version=CHART_CACHE_SCHEMA_VERSION,
+                    market_fingerprint="x",
+                    fill_status="ready",
+                    rows_zlib=b"abc",
+                    last_read_at=now - timedelta(days=40),
+                    dirty=False,
+                )
+            )
+            await s.commit()
+            evict = await enforce_futures_chart_cache_limits(s, now=now)
+            assert evict["evicted_cache_rows"] == 1
+            snap_count = (
+                await s.execute(text("SELECT COUNT(*) FROM futures_odds_snapshots"))
+            ).scalar_one()
+            assert snap_count == 1

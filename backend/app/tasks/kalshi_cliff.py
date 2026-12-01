@@ -1493,6 +1493,15 @@ async def _drain_one(
         stmt = pg_insert(FuturesOddsSnapshot).values(new_batch[i : i + 100])
         await session.execute(stmt.on_conflict_do_nothing())
 
+    if new_batch:
+        from app.services.futures_chart_cache import mark_futures_chart_cache_dirty
+
+        await mark_futures_chart_cache_dirty(
+            session,
+            [outcome_id],
+            earliest_ts=min(v["captured_at"] for v in new_batch),
+        )
+
     run["snapshots_created"] += len(new_batch)
     run["snapshots_skipped_duplicate"] = run.get("snapshots_skipped_duplicate", 0) + (
         len(batch) - len(new_batch)

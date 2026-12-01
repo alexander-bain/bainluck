@@ -2520,6 +2520,10 @@ jobs:
       id: db_14164_futures_snapshot_dedup_pg
       if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
       run: bash ../.github/scripts/run-12612-pg-gates.sh dedup14164 tests/integration/test_futures_snapshot_dedup_14164_pg.py
+    - name: "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)"
+      id: db_14002_futures_chart_cache_pg
+      if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+      run: bash ../.github/scripts/run-12612-pg-gates.sh ccache14002 tests/integration/test_futures_chart_cache_14002_pg.py
 
     - name: "#12252 shared tail \u2014 upload this attempt's 55-A retries for the flake sentinel"
       id: db_flaky_retries_upload

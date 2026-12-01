@@ -21,6 +21,10 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot, Sport, Team
 from app.services import get_db, OddsAPIService
+from app.services.futures_chart_cache import (
+    read_cached_market_rows as _read_cached_market_rows,
+    read_cached_single_outcome_history as _read_cached_single_outcome_history,
+)
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils import futures_price_screen, movement_pool, probability_to_american
 from app.utils.futures_chart_budget import (
@@ -8104,33 +8108,57 @@ async def get_probability_timeline(
     top_outcome_ids = set(top_outcome_id_list)
 
     # Fetch all snapshots
-    snapshot_query = (
-        select(FuturesOddsSnapshot)
-        .where(
-            FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
-            FuturesOddsSnapshot.captured_at >= cutoff,
-        )
-        .order_by(FuturesOddsSnapshot.captured_at)
-    )
-
-    result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-    _timeline_rows = list(result.scalars().all())
-    # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
-    # (`full_range_live`), never on an in-play market, whose window is pinned to
-    # the start for its own reason (#1138). Prepended before the support filter
-    # so every rule below runs on the older rows unchanged.
     full_range = wants_full_range(history_range) and not clamped_to_start
     older_live = None
     _live_basis = None
-    if full_range:
-        older_live = await read_older_live(db, all_outcome_ids, before=cutoff)
-        if older_live.rows:
-            _timeline_rows = older_live.rows + _timeline_rows
-            cutoff = older_live.first
-            actual_hours = full_range_hours_since(cutoff, now)
-            _live_basis = FULL_RANGE_BASIS_LIVE
-    _timeline_bucket_seconds = 900 if in_play else 3600
+    _timeline_rows: list = []
+    _tl_from_cache = False
+    _tl_oid_set = set(all_outcome_ids)
+    _tl_market_oids = [o.id for o in (market.outcomes or ())]
     if _session_is_postgres(db):
+        _tl_cache_res = await _read_cached_market_rows(
+            db,
+            market=market,
+            all_outcome_ids=_tl_market_oids,
+            cutoff=None if full_range else cutoff,
+            hours=None if full_range else hours,
+            full_range=full_range,
+        )
+        if _tl_cache_res.hit:
+            _tl_from_cache = True
+            _timeline_rows = [r for r in _tl_cache_res.rows if r.outcome_id in _tl_oid_set]
+            if full_range and _timeline_rows:
+                _first_tl = min(r.captured_at for r in _timeline_rows)
+                if _first_tl < cutoff:
+                    cutoff = _first_tl
+                    actual_hours = full_range_hours_since(cutoff, now)
+                    _live_basis = FULL_RANGE_BASIS_LIVE
+
+    if not _tl_from_cache:
+        snapshot_query = (
+            select(FuturesOddsSnapshot)
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                FuturesOddsSnapshot.captured_at >= cutoff,
+            )
+            .order_by(FuturesOddsSnapshot.captured_at)
+        )
+
+        result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
+        _timeline_rows = list(result.scalars().all())
+        # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
+        # (`full_range_live`), never on an in-play market, whose window is pinned to
+        # the start for its own reason (#1138). Prepended before the support filter
+        # so every rule below runs on the older rows unchanged.
+        if full_range:
+            older_live = await read_older_live(db, all_outcome_ids, before=cutoff)
+            if older_live.rows:
+                _timeline_rows = older_live.rows + _timeline_rows
+                cutoff = older_live.first
+                actual_hours = full_range_hours_since(cutoff, now)
+                _live_basis = FULL_RANGE_BASIS_LIVE
+    _timeline_bucket_seconds = 900 if in_play else 3600
+    if _session_is_postgres(db) and not _tl_from_cache:
         _timeline_straddling = await _chart_db_stage(
             db,
             lambda: _fetch_straddling_folded_rows(
@@ -8245,25 +8273,42 @@ async def get_probability_timeline(
         # points, and `actual_hours` keeps describing the window served.
         if (len(snapshots) + len(venue_rows)) < threshold and extended_hours > actual_hours:
             extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
-            ext_query = (
-                select(FuturesOddsSnapshot)
-                .where(
-                    FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
-                    FuturesOddsSnapshot.captured_at >= extended_cutoff,
-                )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
-            ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-            _ext_timeline_rows = list(ext_result.scalars().all())
+            _ext_tl_from_cache = False
+            _ext_timeline_rows = []
             if _session_is_postgres(db):
-                _ext_straddling = await _chart_db_stage(
+                _ext_tl_cache = await _read_cached_market_rows(
                     db,
-                    lambda: _fetch_straddling_folded_rows(
-                        db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
-                    ),
+                    market=market,
+                    all_outcome_ids=_tl_market_oids,
+                    cutoff=extended_cutoff,
+                    hours=extended_hours,
+                    full_range=False,
                 )
-                if _ext_straddling:
-                    _ext_timeline_rows = list(_ext_straddling) + _ext_timeline_rows
+                if _ext_tl_cache.hit:
+                    _ext_tl_from_cache = True
+                    _ext_timeline_rows = [
+                        r for r in _ext_tl_cache.rows if r.outcome_id in _tl_oid_set
+                    ]
+            if not _ext_tl_from_cache:
+                ext_query = (
+                    select(FuturesOddsSnapshot)
+                    .where(
+                        FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
+                        FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at)
+                )
+                ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
+                _ext_timeline_rows = list(ext_result.scalars().all())
+                if _session_is_postgres(db):
+                    _ext_straddling = await _chart_db_stage(
+                        db,
+                        lambda: _fetch_straddling_folded_rows(
+                            db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
+                        ),
+                    )
+                    if _ext_straddling:
+                        _ext_timeline_rows = list(_ext_straddling) + _ext_timeline_rows
             if _ext_timeline_rows:
                 _ext_timeline_rows = _expand_folded_snapshot_rows(
                     _ext_timeline_rows,
@@ -9553,47 +9598,80 @@ async def get_futures_history(
     _so_ext_timings: dict[str, int] | None = None
     _so_pre_fetch_ms = 0
     _so_venue_archive_ms = 0
+    _hist_from_cache = False
+    older_live = None
+    _live_basis = None
     if (
         outcome_id is not None
         and hours > 168
         and not full_range
         and _session_is_postgres(db)
     ):
-        _so_timings = {}
-        _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
-        if _so_state is not None:
-            _so_state["timings"] = _so_timings
-            _so_state["pre_fetch_ms"] = _so_pre_fetch_ms
-        field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
+        _so_cache_res = await _read_cached_single_outcome_history(
             db,
+            market=market,
             target_outcome_id=outcome_id,
             all_outcome_ids=_all_field_outcome_ids,
             cutoff=cutoff,
             hours=hours,
-            mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            timings=_so_timings,
-            omit_over_sum_cap=_board_uses_scaled,
         )
-    else:
-        snapshot_query = (
-            select(FuturesOddsSnapshot)
-            .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-            .where(
-                FuturesOutcome.market_id == market.id,
-                FuturesOddsSnapshot.captured_at >= cutoff,
+        if _so_cache_res.hit:
+            _hist_from_cache = True
+            field_rows = _so_cache_res.field_rows
+            _single_outcome_target_ts = _so_cache_res.target_ts
+        else:
+            _so_timings = {}
+            _so_pre_fetch_ms = round((perf_counter() - _so_req_t0) * 1000)
+            if _so_state is not None:
+                _so_state["timings"] = _so_timings
+                _so_state["pre_fetch_ms"] = _so_pre_fetch_ms
+            field_rows, _single_outcome_target_ts = await _fetch_single_outcome_window_snapshots(
+                db,
+                target_outcome_id=outcome_id,
+                all_outcome_ids=_all_field_outcome_ids,
+                cutoff=cutoff,
+                hours=hours,
+                mutually_exclusive=getattr(market, "mutually_exclusive", True),
+                timings=_so_timings,
+                omit_over_sum_cap=_board_uses_scaled,
             )
-            .order_by(FuturesOddsSnapshot.captured_at)
-        )
-        result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-        field_rows = list(result.scalars().all())
+    else:
+        if _session_is_postgres(db):
+            _hist_cache_res = await _read_cached_market_rows(
+                db,
+                market=market,
+                all_outcome_ids=_all_field_outcome_ids,
+                cutoff=None if full_range else cutoff,
+                hours=None if full_range else hours,
+                full_range=full_range,
+            )
+            if _hist_cache_res.hit:
+                _hist_from_cache = True
+                field_rows = _hist_cache_res.rows
+                if full_range and field_rows:
+                    _first_hist = min(r.captured_at for r in field_rows)
+                    if _first_hist < cutoff:
+                        cutoff = _first_hist
+                        actual_hours = full_range_hours_since(cutoff)
+                        _live_basis = FULL_RANGE_BASIS_LIVE
+        if not _hist_from_cache:
+            snapshot_query = (
+                select(FuturesOddsSnapshot)
+                .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+                .where(
+                    FuturesOutcome.market_id == market.id,
+                    FuturesOddsSnapshot.captured_at >= cutoff,
+                )
+                .order_by(FuturesOddsSnapshot.captured_at)
+            )
+            result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
+            field_rows = list(result.scalars().all())
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
     # starts at the first capture drawn. No extend tier runs under full: nothing
     # older than the first capture exists for one to find.
-    older_live = None
-    _live_basis = None
-    if full_range:
+    if full_range and not _hist_from_cache:
         older_live = await read_older_live(
             db, [o.id for o in market.outcomes], before=cutoff
         )
@@ -9603,7 +9681,7 @@ async def get_futures_history(
             actual_hours = full_range_hours_since(cutoff)
             _live_basis = FULL_RANGE_BASIS_LIVE
     if _single_outcome_target_ts is None:
-        if _session_is_postgres(db):
+        if _session_is_postgres(db) and not _hist_from_cache:
             _hist_straddling = await _chart_db_stage(
                 db,
                 lambda: _fetch_straddling_folded_rows(
@@ -9827,42 +9905,69 @@ async def get_futures_history(
         ):
             extended_cutoff = datetime.now(timezone.utc) - timedelta(hours=extended_hours)
             ext_target_ts: set[datetime] | None = None
+            _ext_from_cache = False
             if (
                 outcome_id is not None
                 and extended_hours > 168
                 and not full_range
                 and _session_is_postgres(db)
             ):
-                _so_ext_timings = {}
-                if _so_state is not None:
-                    _so_state["ext_timings"] = _so_ext_timings
-                extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
+                _so_ext_cache = await _read_cached_single_outcome_history(
                     db,
+                    market=market,
                     target_outcome_id=outcome_id,
                     all_outcome_ids=_all_field_outcome_ids,
                     cutoff=extended_cutoff,
                     hours=extended_hours,
-                    mutually_exclusive=getattr(market, "mutually_exclusive", True),
-                    timings=_so_ext_timings,
-                    omit_over_sum_cap=_board_uses_scaled,
                 )
+                if _so_ext_cache.hit:
+                    _ext_from_cache = True
+                    extended_field = _so_ext_cache.field_rows
+                    ext_target_ts = _so_ext_cache.target_ts
+                else:
+                    _so_ext_timings = {}
+                    if _so_state is not None:
+                        _so_state["ext_timings"] = _so_ext_timings
+                    extended_field, ext_target_ts = await _fetch_single_outcome_window_snapshots(
+                        db,
+                        target_outcome_id=outcome_id,
+                        all_outcome_ids=_all_field_outcome_ids,
+                        cutoff=extended_cutoff,
+                        hours=extended_hours,
+                        mutually_exclusive=getattr(market, "mutually_exclusive", True),
+                        timings=_so_ext_timings,
+                        omit_over_sum_cap=_board_uses_scaled,
+                    )
             else:
-                ext_query = (
-                    select(FuturesOddsSnapshot)
-                    .join(
-                        FuturesOutcome,
-                        FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
-                    )
-                    .where(
-                        FuturesOutcome.market_id == market.id,
-                        FuturesOddsSnapshot.captured_at >= extended_cutoff,
-                    )
-                    .order_by(FuturesOddsSnapshot.captured_at)
-                )
-                ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-                extended_field = list(ext_result.scalars().all())
-            if ext_target_ts is None:
                 if _session_is_postgres(db):
+                    _ext_hist_cache = await _read_cached_market_rows(
+                        db,
+                        market=market,
+                        all_outcome_ids=_all_field_outcome_ids,
+                        cutoff=extended_cutoff,
+                        hours=extended_hours,
+                        full_range=False,
+                    )
+                    if _ext_hist_cache.hit:
+                        _ext_from_cache = True
+                        extended_field = _ext_hist_cache.rows
+                if not _ext_from_cache:
+                    ext_query = (
+                        select(FuturesOddsSnapshot)
+                        .join(
+                            FuturesOutcome,
+                            FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                        )
+                        .where(
+                            FuturesOutcome.market_id == market.id,
+                            FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                        )
+                        .order_by(FuturesOddsSnapshot.captured_at)
+                    )
+                    ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
+                    extended_field = list(ext_result.scalars().all())
+            if ext_target_ts is None:
+                if _session_is_postgres(db) and not _ext_from_cache:
                     _ext_hist_straddling = await _chart_db_stage(
                         db,
                         lambda: _fetch_straddling_folded_rows(
