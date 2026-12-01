@@ -111,7 +111,7 @@ export default function EvalsPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-12" data-testid="evals-page">
-      <TopScreen forward={forward} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} watchers={WATCHERS} />
+      <TopScreen forward={forward} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} watchers={WATCHERS} board={SCOREBOARD} />
 
       {/* The story, one chapter per step of the stack, in plain words with at
           most a picture each (Alex, Nov 6, 2:04 PM). Every record behind the

@@ -1,5 +1,5 @@
 {
-  "as_of": "2026-11-27",
+  "as_of": "2026-12-01",
   "project_id": "PVT_kwHOC0ai9c4Bp5gq",
   "gaps": {
     "combined-probability": {
@@ -21,6 +21,18 @@
     "ranking-grades": {
       "issue": 12095,
       "target": "2026-12-21"
+    },
+    "biggest-first": {
+      "issue": 11937,
+      "target": "2026-12-04"
+    },
+    "discover-mix": {
+      "issue": 14075,
+      "target": "2026-12-11"
+    },
+    "numbers-fresh": {
+      "issue": 14076,
+      "target": "2026-12-11"
     },
     "matching-audit": {
       "issue": 12516,
