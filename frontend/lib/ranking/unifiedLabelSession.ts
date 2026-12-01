@@ -166,7 +166,7 @@ export function formatPeerMatchLine(summary: UnifiedLabelSummaryResponse): strin
     return "No saved answers yet on this batch.";
   }
   if (summary.peer_overlap_items === 0 || summary.peer_agreement_rate == null) {
-    return "You are the first person to label these cards — check back once another labeler finishes a set.";
+    return "You are the first person to label these cards, so there are no shared peer answers to compare against.";
   }
   const pct = Math.round(summary.peer_agreement_rate * 100);
   return `Matched other labelers on ${summary.peer_matched_items} of ${summary.peer_overlap_items} shared cards (${pct}%).`;
