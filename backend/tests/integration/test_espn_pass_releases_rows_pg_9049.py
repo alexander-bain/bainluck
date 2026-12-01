@@ -901,7 +901,7 @@ class TestTheStragglerArmsHoldNoRowAcrossAnEspnRead:
         probes: list = []
 
         class _Espn:
-            async def get_scoreboard(self, sport_key, date=None):
+            async def get_scoreboard(self, sport_key, date=None, groups=None):
                 probes.append([await _is_free(engine, r) for r in written])
                 return [SimpleNamespace(espn_id=date)]
 
