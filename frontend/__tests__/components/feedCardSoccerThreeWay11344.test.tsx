@@ -176,9 +176,11 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
     );
     expect(liveHtml).toContain('data-testid="feed-card-away-withheld"');
     expect(liveHtml).toContain('data-testid="feed-card-away-withheld-note"');
+    expect(liveHtml).not.toContain('data-testid="feed-card-prob-unavailable"');
     const withheldSlot = liveHtml.match(/data-testid="feed-card-away-withheld"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "";
     expect(withheldSlot).not.toContain("—");
     expect(stripText(liveHtml)).toContain(NO_RECENT_PROBABILITY_250A);
+    expect(stripText(liveHtml).split(NO_RECENT_PROBABILITY_250A).length - 1).toBe(1);
     expect(stripText(liveHtml)).toContain("61%");
 
     // Scheduled game whose kickoff already passed -> "No recent probability"
@@ -227,7 +229,9 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
       />,
     );
     expect(liveBlank).toContain('data-testid="feed-card-prob-unavailable"');
+    expect(liveBlank).not.toContain('data-testid="feed-card-away-withheld-note"');
     expect(stripText(liveBlank)).toContain(NO_RECENT_PROBABILITY_250A);
+    expect(stripText(liveBlank).split(NO_RECENT_PROBABILITY_250A).length - 1).toBe(1);
 
     const futureStartIso = new Date(Date.now() + 86_400_000).toISOString();
     const schedBlank = renderToStaticMarkup(
@@ -243,7 +247,9 @@ describe("#11344 FeedCard (/sports) three-way live soccer & settled draws", () =
       />,
     );
     expect(schedBlank).toContain('data-testid="feed-card-prob-unavailable"');
+    expect(schedBlank).not.toContain('data-testid="feed-card-away-withheld-note"');
     expect(stripText(schedBlank)).toContain(NO_PROBABILITY_YET_250A);
+    expect(stripText(schedBlank).split(NO_PROBABILITY_YET_250A).length - 1).toBe(1);
   });
 
   it("finished soccer cards print pregame Draw %, mark Draw bold on ties, and print neither Tie nor bare dash", () => {

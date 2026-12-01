@@ -1202,7 +1202,7 @@ function EventFeedCard({
           )}
         </div>
 
-        {!isFinished && !isSuspended && awayWithheld && (
+        {!isFinished && !isSuspended && displayHomeProb !== null && awayWithheld && (
           <p className="mt-1 text-[11px] text-text-muted" data-testid="feed-card-away-withheld-note">
             {unavailableLabel250A}
           </p>
