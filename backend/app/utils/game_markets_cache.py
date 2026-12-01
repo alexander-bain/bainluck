@@ -185,7 +185,7 @@ BUILD_FIELD = "build_id"
 #: Bump whenever `/api/events/{id}/game-markets` response shape or scoring changes
 #: so cached payloads built for an older shape/formula are bypassed without
 #: cold-starting caches on unrelated code releases.
-GAME_MARKETS_CACHE_VERSION: int = 1
+GAME_MARKETS_CACHE_VERSION: int = 2
 
 
 def current_cache_version() -> str:

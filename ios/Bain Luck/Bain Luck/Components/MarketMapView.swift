@@ -88,6 +88,11 @@ struct MarketMapView: View {
     /// poised on (or the result decided) and one tap reaches the rest.
     @State private var expandedLadders: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
     /// `-launch_expand_sections` (LaunchRig) starts every ladder open for the
     /// camera, which cannot tap "All N lines". Off for every reader.
     private static let rigOpensLadders = LaunchRig.expandsCollapsedSections()
@@ -1533,9 +1538,18 @@ struct MarketMapView: View {
                 // The axis row now carries one label for zero and this draws
                 // only the rule itself.
                 if let zeroPct = zeroPosition {
+                    if differentiateWithoutColor && drawsDistribution {
+                        HStack(spacing: 0) {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                                .frame(width: max(0, geo.size.width * zeroPct / 100.0))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(height: 36)
+                        .clipShape(Capsule())
+                    }
                     Rectangle()
-                        .fill(Color.secondary.opacity(0.3))
-                        .frame(width: 2)
+                        .fill(differentiateWithoutColor ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.3))
+                        .frame(width: differentiateWithoutColor ? 2.5 : 2)
                         .offset(x: geo.size.width * zeroPct / 100.0 - 1)
                         .frame(height: 40)
                         .offset(y: -5)
@@ -1635,6 +1649,10 @@ struct MarketMapView: View {
         }
     }
 
+    /// Settled ladder verdict mark (`✓`, `✗`, `PUSH`) font, matched to `.caption`
+    /// so the mark matches row labels and scales with Dynamic Type.
+    static let ladderVerdictFont = Font.caption.weight(.bold)
+
     private func ladderView(entries: [LadderRow]) -> some View {
         VStack(spacing: 5) {
             ForEach(entries.indices, id: \.self) { i in
@@ -1661,18 +1679,20 @@ struct MarketMapView: View {
                     // so it was never the thing making a false claim; the number
                     // beside it was, by stating a settlement price in a forecast's
                     // tense.
-                    Group {
-                        if let result = entry.result {
-                            Text(MarketMapRail.totalLadderResultLabel(result))
-                                .foregroundStyle(Self.ladderResultColor(result))
-                                .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
-                        } else {
-                            // #9392 — `>99%` like the hero, not `100%`.
-                            Text(MarketMapRail.rungPercentText(entry.prob))
-                        }
+                    if let result = entry.result {
+                        Text(MarketMapRail.totalLadderResultLabel(result))
+                            .font(Self.ladderVerdictFont)
+                            .foregroundStyle(Self.ladderResultColor(result))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: MarketMapLadderLayout.valueColumnWidth, alignment: .trailing)
+                            .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
+                    } else {
+                        // #9392 — `>99%` like the hero, not `100%`.
+                        Text(MarketMapRail.rungPercentText(entry.prob))
+                            .font(.system(size: 10, weight: .black, design: .monospaced))
+                            .frame(width: MarketMapLadderLayout.valueColumnWidth, alignment: .trailing)
                     }
-                    .font(.system(size: 10, weight: .black, design: .monospaced))
-                    .frame(width: MarketMapLadderLayout.valueColumnWidth, alignment: .trailing)
                 }
             }
         }

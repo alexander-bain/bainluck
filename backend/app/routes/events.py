@@ -27338,7 +27338,9 @@ def _build_props_script(player_props):
             if isinstance(actual, float) and actual.is_integer():
                 actual = int(actual)
             if actual is not None:
-                graded_label = f"{actual} — {graded_result}"
+                graded_label = (
+                    f"{actual} — {'Happened' if hit else 'Did not happen'}"
+                )
         # #4390: `_inverted` is set by the endpoint's own over/under
         # classification, so this never re-derives orientation from the label —
         # the two would drift the moment either list of prefixes changed.

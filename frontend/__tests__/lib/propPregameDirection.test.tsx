@@ -249,7 +249,7 @@ describe("every pregame number is the chance the question HAPPENS", () => {
     const settled = renderToStaticMarkup(
       React.createElement(PropDivergenceDetail, { playerProps: DODGERS, status: "completed" }),
     );
-    expect(settled).toMatch(/Script said \d+%; it (hit|missed)/);
+    expect(settled).toMatch(/Script said \d+%; it (happened|did not happen)/);
   });
 });
 
@@ -266,9 +266,9 @@ describe("the settled card is ranked by surprise and no longer annotated with it
     expect(settledRail).not.toMatch(/\d+\s*pts/);
   });
 
-  it("suppresses opening-value prose on settled rows while keeping HIT/MISS outcomes (#13953)", () => {
+  it("suppresses opening-value prose on settled rows while keeping Happened / Did not happen (#13953)", () => {
     expect(settledRail).not.toContain("was marked");
-    expect(settledRail).toMatch(/\b(HIT|MISS)\b/);
+    expect(settledRail).toMatch(/\b(Happened|Did not happen)\b/);
   });
 
   it("THE RANKING IS UNTOUCHED — the key is still surprise, it is just not printed", () => {

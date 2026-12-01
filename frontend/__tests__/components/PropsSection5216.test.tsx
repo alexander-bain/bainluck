@@ -109,12 +109,12 @@ describe("#5216 an open window explains nothing and shows its price", () => {
 
   test("the open and the settled row read correctly IN ONE SECTION", () => {
     const html = live([CLOSED_FIRST_FIVE, OPEN_SIXTH]);
-    expect(html).toContain("6–1 — hit");
+    expect(html).toContain("6–1 — Happened");
     expect(html).toContain("40%");
     expect(html).not.toContain("script pending");
   });
 
   test("CONTROL: the settled sibling still prints its verdict", () => {
-    expect(live([CLOSED_FIRST_FIVE])).toContain("6–1 — hit");
+    expect(live([CLOSED_FIRST_FIVE])).toContain("6–1 — Happened");
   });
 });

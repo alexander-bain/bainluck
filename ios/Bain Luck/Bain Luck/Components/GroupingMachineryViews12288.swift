@@ -905,8 +905,13 @@ private struct MachineryCoinFlipSectionView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
     @ScaledMetric(relativeTo: .subheadline) private var teamSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var metaSize: CGFloat = 12
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     private var cardBgColor: Color {
         colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : DS.cardBg
@@ -1041,6 +1046,11 @@ private struct MachineryCoinFlipSectionView: View {
                             HStack(spacing: 2) {
                                 Rectangle()
                                     .fill(Color(hex: colors.away))
+                                    .overlay {
+                                        if differentiateWithoutColor {
+                                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                                        }
+                                    }
                                     .frame(width: max(6, geo.size.width * awayFrac - 1))
                                 Rectangle()
                                     .fill(Color(hex: colors.home))

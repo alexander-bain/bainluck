@@ -989,9 +989,9 @@ export function divergenceSentence(
   // is the sentence half of the same defect as the bar that ends there.
   if (settled && resolution != null) {
     // Same vocabulary as the badge beside it and the prop card below it —
-    // `hit` / `missed` is the verb form of PROP_HIT_LABEL / PROP_MISS_LABEL,
-    // not a third word (see `resolutionLabel`, and #1650).
-    const verdict = resolution === 1 ? "and it hit." : "and it missed.";
+    // `happened` / `did not happen` is the verb form of PROP_HIT_LABEL /
+    // PROP_MISS_LABEL, not a third word (see `resolutionLabel`, and #1650).
+    const verdict = resolution === 1 ? "and it happened." : "and it did not happen.";
     return `${possessive(player, matchup)} ${question} was marked ${pct(pregameMark)} — ${verdict}`;
   }
 

@@ -55,7 +55,9 @@ describe("a graded tile with no published count", () => {
   });
 
   it("still states the verdict and the line", () => {
-    expect(html).toContain("MISS");
+    expect(html).toContain("✗");
+    expect(html).toContain("Did not happen");
+    expect(html).not.toContain("MISS");
     expect(html).toContain("needed 1+");
   });
 
@@ -72,8 +74,8 @@ describe("a split ladder with no published count", () => {
 
   it("still prints both verdicts", () => {
     expect(html).toContain('data-settled-ladder="split"');
-    expect(html).toMatch(/HIT<\/span><span[^>]*>1\+/);
-    expect(html).toMatch(/MISS<\/span><span[^>]*>2\+/);
+    expect(html).toMatch(/aria-label="happened"[^>]*>✓<\/span><span[^>]*>1\+/);
+    expect(html).toMatch(/aria-label="did not happen"[^>]*>✗<\/span><span[^>]*>2\+/);
   });
 
   it("draws no number row", () => {

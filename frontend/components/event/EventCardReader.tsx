@@ -20,7 +20,7 @@
 
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type Ref } from "react";
 import { formatProbability } from "@/lib/api";
-import { propVerdictLabel } from "@/lib/propGrade";
+import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
 import { formatSourceStamp } from "@/lib/sourceAge";
 import { sourceLabel } from "@/lib/sourceLabels";
 import {
@@ -399,7 +399,10 @@ export function LineDetails({
                 {typeof row.hit === "boolean" && (
                   <>
                     <dt className="text-text-secondary">Graded</dt>
-                    <dd className="text-text-primary">{propVerdictLabel(row.hit)}</dd>
+                    <dd className="text-text-primary">
+                      <span aria-hidden="true">{propVerdictMark(row.hit)} </span>
+                      {propVerdictLabel(row.hit)}
+                    </dd>
                   </>
                 )}
               </dl>
@@ -474,7 +477,10 @@ function OptionDetails({ row, onDone, doneRef }: { row: OptionDetail; onDone: ()
             <>
               <dt className="col-span-2 pt-2 font-semibold text-text-primary">Result</dt>
               <dt className="text-text-secondary">Graded</dt>
-              <dd className="text-text-primary">{propVerdictLabel(row.result)}</dd>
+              <dd className="text-text-primary">
+                <span aria-hidden="true">{propVerdictMark(row.result)} </span>
+                {propVerdictLabel(row.result)}
+              </dd>
             </>
           )}
         </dl>

@@ -139,7 +139,8 @@ describe("#9483 the deck under the chart", () => {
     expect(html).toContain("Chance before kickoff to reach each line");
     // The selected line (nearest even odds: 59.5+ at the 53% mark) reads its pregame mark and the grade.
     expect(html).toContain("59.5+ · 53%");
-    expect(html).toContain("HIT");
+    expect(html).toContain("✓ Happened");
+    expect(html).not.toContain("HIT");
     // A final never prints the terminal quote as the chance.
     expect(html).not.toContain("59.5+ · 58%");
   });
@@ -211,7 +212,8 @@ describe("#9483 a line's exact details", () => {
     expect(html).toContain("Kalshi");
     expect(html).toContain("Result");
     expect(html).toContain("Graded");
-    expect(html).toContain(">HIT<");
+    expect(html).toContain("✓ </span>Happened");
+    expect(html).not.toContain(">HIT<");
     const undated = renderToStaticMarkup(<LineDetails row={{ ...PROPS[2], observed_at: null }} onDone={noop} />);
     expect(undated).toContain("Time unknown");
   });
@@ -374,7 +376,8 @@ describe("#9483 NBA ladder cards", () => {
     expect(html).toContain('data-actual="205"');
     expect(html).toContain('data-actual="3"');
     expect(html).toContain("Over 204.5");
-    expect(html).toContain("HIT");
+    expect(html).toContain("✓ Over 204.5");
+    expect(html).not.toContain("HIT");
     expect(html).not.toContain("Pregame chance unavailable for these lines");
     expect(html).not.toContain("<svg");
     expect(html).not.toContain("Previous line");
@@ -392,15 +395,15 @@ describe("#9483 NBA ladder cards", () => {
     expect(html).toContain("Chance before tip-off of finishing above each line");
     expect((html.match(/<circle/g) ?? []).length).toBe(1);
     expect(html).toContain("Over 206.5 · 61%");
-    expect(html).toContain("Before tip-off · MISS");
+    expect(html).toContain("Before tip-off · ✗ Did not happen");
     expect(html).toContain('data-actual="205"');
     expect(html).not.toMatch(/>Pregame chance unavailable for these lines</);
     // A line beside it with no reading (Over 204.5, won) says so itself, and keeps its verdict.
     const selected = renderToStaticMarkup(
       <NFLEventCardDeck cards={[total]} teams={TEAMS} selection={{ total: "o:240505186" }} onSelect={noop} onOpen={noop} openerRef={noop} />,
     );
-    expect(selected).toContain("Pregame chance unavailable · HIT");
-    expect(selected).not.toContain("Before tip-off · MISS");
+    expect(selected).toContain("Pregame chance unavailable · ✓ Happened");
+    expect(selected).not.toContain("Before tip-off · ✗ Did not happen");
     // Details: the reading is the pregame baseline, dated; the result stays its own row.
     const line = total.points.find((x) => x.optionKey === "o:240505185")!;
     const details = renderToStaticMarkup(<LineDetails row={line.detail} onDone={noop} />);
@@ -410,19 +413,22 @@ describe("#9483 NBA ladder cards", () => {
     expect(details).not.toContain("Last quote");
   });
 
-  // Lane1's review (19:11Z): the line-level "Pregame chance unavailable" belongs only to a
-  // final where a sibling line has a chance. An all-null final says it once, in the caption;
-  // during play the line says nothing about it.
-  const LINE_UNAVAILABLE = /Pregame chance unavailable(?! for these lines)/;
-
   it("an all-null final collapses to one line with the verdict and omits unavailable copy and stepper", () => {
     const total = totalLadderCard(nbaInputs(nbaFinal, {}))!;
     const selected = renderToStaticMarkup(
       <NFLEventCardDeck cards={[total]} teams={TEAMS} selection={{ total: "o:240505186" }} onSelect={noop} onOpen={noop} openerRef={noop} />,
     );
-    expect(selected).toContain("Final: 205 points · Over 204.5 · HIT");
+    expect(selected).toContain("Final: 205 points · ✓ Over 204.5");
+    expect(selected).not.toContain("HIT");
     expect(selected).not.toContain("Pregame chance unavailable");
     expect(selected).not.toContain("<svg");
+    expect(selected).not.toContain("Previous line");
+    expect(selected).not.toContain("Next line");
+
+    const missedCard = { ...total, points: total.points.map((p) => ({ ...p, result: false })) };
+    const missedHtml = deck([missedCard]);
+    expect(missedHtml).toContain("Final: 205 points · ✗ Over 204.5");
+    expect(missedHtml).not.toContain("MISS");
   });
 
   it("during play beside a pinned sibling: an unpinned line says nothing about unavailability", () => {

@@ -29,7 +29,7 @@
 
 import { isFinishedStatus } from "./eventState";
 import { isRecentQuote } from "./nflEventCardDeck";
-import { propVerdictLabel } from "./propGrade";
+import { propVerdictMark } from "./propGrade";
 
 export const NBA_SPORT_KEY = "basketball_nba";
 export const MATRIX_CONTRACT = "10238.v1";
@@ -423,7 +423,8 @@ export function isFinishedLadderWithoutPregame(card: LadderCard): boolean {
 
 /**
  * One-line summary for a finished ladder with no pregame chance on any line.
- * Uses `propVerdictLabel` so the web settled-vocabulary census stays closed.
+ * Uses `propVerdictMark` so the website matches the app (`✓ <line>` / `✗ <line>`)
+ * and keeps the web settled-vocabulary census closed.
  */
 export function finishedLadderSummary(card: LadderCard): string | null {
   if (!isFinishedLadderWithoutPregame(card)) return null;
@@ -437,7 +438,7 @@ export function finishedLadderSummary(card: LadderCard): string | null {
   const point = idx !== null ? card.points[idx] : undefined;
   const verdict =
     point && point.result !== null
-      ? `${point.label} · ${propVerdictLabel(point.result)}`
+      ? `${propVerdictMark(point.result)} ${point.label}`
       : null;
   if (actualText && verdict) return `Final: ${actualText} · ${verdict}`;
   if (actualText) return `Final: ${actualText}`;

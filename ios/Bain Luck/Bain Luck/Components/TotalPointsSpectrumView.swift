@@ -607,6 +607,10 @@ struct TotalPointsSpectrumView: View {
     /// above: the test that sizes its column measures THIS font.
     static let percentFont = Font.system(size: 11).monospacedDigit().weight(.semibold)
 
+    /// The settled rung's verdict mark (`✓`, `✗`, `PUSH`), matched to the row
+    /// label's `.caption` text style so it scales with Dynamic Type.
+    static let verdictMarkFont = Font.caption.weight(.bold)
+
     /// How much room the ungraded rung's number gets.
     ///
     /// #9392. It was a bare `.frame(width: 32)` with no `lineLimit`, which
@@ -734,14 +738,16 @@ struct TotalPointsSpectrumView: View {
 
                 if let result {
                     Text(MarketMapRail.totalLadderResultLabel(result))
-                        .font(.system(size: 9, weight: .bold))
+                        .font(Self.verdictMarkFont)
                         .tracking(0.3)
                         .foregroundStyle(Self.verdictColor(result))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Self.verdictColor(result).opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .frame(width: 50)
+                        .frame(minWidth: 50)
                         .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
                 } else {
                     // #9392 — `>99%` like the hero, on ONE line. The old bare
