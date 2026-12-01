@@ -20444,6 +20444,7 @@ async def _candidate_tag_counts(
     # hand-written SQL duplication, while preserving the `text(...)` literal
     # shape required by `test_tag_counts_category_vocabulary.py` and
     # `scripts/evals/tag_counts_group_by_mutations.py`.
+    from sqlalchemy import bindparam
     from sqlalchemy.dialects import postgresql
 
     candidate_conditions = candidate_window_conditions(
@@ -20454,16 +20455,32 @@ async def _candidate_tag_counts(
         marquee_upcoming_cutoff=now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS),
         marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
     )
-    candidate_where_sql = str(
-        and_(*candidate_conditions).compile(
-            dialect=postgresql.dialect(),
-            compile_kwargs={"literal_binds": True},
-        )
+    compiled_where = and_(*candidate_conditions).compile(
+        dialect=postgresql.dialect(paramstyle="named"),
     )
+    candidate_where_sql = re.sub(
+        r"\(__\[POSTCOMPILE_([a-zA-Z0-9_]+)\]\)",
+        r":\1",
+        str(compiled_where),
+    )
+    expanding_binds = [
+        bindparam(compiled_where.bind_names[bp], expanding=True)
+        for bp in compiled_where.binds.values()
+        if bp.expanding
+    ]
+    candidate_where_params = {
+        name: (
+            sorted(val)
+            if isinstance(val, (set, frozenset))
+            else list(val)
+            if isinstance(val, tuple)
+            else val
+        )
+        for name, val in compiled_where.params.items()
+    }
 
     # Count events by sport key prefix (first segment before '_')
-    event_counts_result = await db.execute(
-        text(f"""
+    event_counts_stmt = text(f"""
             SELECT
                 CASE
                     WHEN sports.key LIKE 'americanfootball_%' THEN 'football'
@@ -20489,8 +20506,10 @@ async def _candidate_tag_counts(
             JOIN sports ON events.sport_id = sports.id
             WHERE ({candidate_where_sql})
             GROUP BY 1
-        """),
-    )
+        """)
+    if expanding_binds:
+        event_counts_stmt = event_counts_stmt.bindparams(*expanding_binds)
+    event_counts_result = await db.execute(event_counts_stmt, candidate_where_params)
     event_counts: dict[str, int] = {}
     for row in event_counts_result.all():
         event_counts[row.category] = row.cnt
