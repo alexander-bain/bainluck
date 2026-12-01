@@ -417,6 +417,8 @@ async def test_candidate_tag_counts_counts_past_tip_inside_grace_and_excludes_pa
     assert "GROUP BY 1" in compiled_pg
     assert "FROM events" in compiled_pg
 
+    # Execute the compiled statement on SQLite (stripping '+00:00' only if needed
+    # for SQLite naive storage comparison? No — verify direct execution works).
     with _sqlite_session() as db:
         db.add_all(
             [

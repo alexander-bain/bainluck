@@ -38,7 +38,6 @@ from sqlalchemy import (
     column,
     exists,
     literal,
-    literal_column,
     true,
     values,
     String,
@@ -20440,10 +20439,13 @@ async def _candidate_tag_counts(
     # and `tests/integration/test_tag_counts_real_postgres.py` (this handler's
     # own statements, prepared by a real PostgreSQL).
 
-    # #14086: share `candidate_window_conditions` directly instead of keeping
-    # a second hand-written status/time predicate that drops scheduled games
-    # past their nominal start or drifts when candidate arms change. Both
-    # `_score_events` and `_candidate_tag_counts` now evaluate ONE predicate.
+    # #14086: compile `candidate_window_conditions` directly so `_score_events`
+    # and `_candidate_tag_counts` evaluate ONE predicate definition with zero
+    # hand-written SQL duplication, while preserving the `text(...)` literal
+    # shape required by `test_tag_counts_category_vocabulary.py` and
+    # `scripts/evals/tag_counts_group_by_mutations.py`.
+    from sqlalchemy.dialects import postgresql
+
     candidate_conditions = candidate_window_conditions(
         now=now,
         live_start_cutoff=now + timedelta(hours=1),
@@ -20452,48 +20454,43 @@ async def _candidate_tag_counts(
         marquee_upcoming_cutoff=now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS),
         marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
     )
-
-    category_expr = case(
-        (Sport.key.like("americanfootball_%"), "football"),
-        (Sport.key.like("basketball_%"), "basketball"),
-        (Sport.key.like("baseball_%"), "baseball"),
-        (Sport.key.like("icehockey_%"), "hockey"),
-        (Sport.key.like("soccer_%"), "soccer"),
-        (Sport.key.like("mma_%"), "mma"),
-        (Sport.key.like("boxing_%"), "boxing"),
-        (Sport.key.like("golf_%"), "golf"),
-        (Sport.key.like("tennis_%"), "tennis"),
-        (Sport.key.like("cricket_%"), "cricket"),
-        (
-            or_(
-                Sport.key.like("rugbyleague_%"),
-                Sport.key.like("rugbyunion_%"),
-            ),
-            "rugby",
-        ),
-        (Sport.key.like("aussierules_%"), "aussierules"),
-        (Sport.key.like("esports_%"), "esports"),
-        (Sport.key.like("lacrosse_%"), "lacrosse"),
-        # 'motorsports', PLURAL — matches `llm_sport_category` (#2627).
-        (
-            or_(
-                Sport.key.like("motorsport_%"),
-                Sport.key.like("racing_%"),
-            ),
-            "motorsports",
-        ),
-        else_="other",
-    ).label("category")
-
-    # Group by ordinal 1, never by the `category` alias (#4920 / PostgreSQL alias rule).
-    event_counts_stmt = (
-        select(category_expr, func.count().label("cnt"))
-        .select_from(Event)
-        .join(Sport, Event.sport_id == Sport.id)
-        .where(*candidate_conditions)
-        .group_by(literal_column("1"))
+    candidate_where_sql = str(
+        and_(*candidate_conditions).compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
     )
-    event_counts_result = await db.execute(event_counts_stmt)
+
+    # Count events by sport key prefix (first segment before '_')
+    event_counts_result = await db.execute(
+        text(f"""
+            SELECT
+                CASE
+                    WHEN sports.key LIKE 'americanfootball_%' THEN 'football'
+                    WHEN sports.key LIKE 'basketball_%' THEN 'basketball'
+                    WHEN sports.key LIKE 'baseball_%' THEN 'baseball'
+                    WHEN sports.key LIKE 'icehockey_%' THEN 'hockey'
+                    WHEN sports.key LIKE 'soccer_%' THEN 'soccer'
+                    WHEN sports.key LIKE 'mma_%' THEN 'mma'
+                    WHEN sports.key LIKE 'boxing_%' THEN 'boxing'
+                    WHEN sports.key LIKE 'golf_%' THEN 'golf'
+                    WHEN sports.key LIKE 'tennis_%' THEN 'tennis'
+                    WHEN sports.key LIKE 'cricket_%' THEN 'cricket'
+                    WHEN sports.key LIKE 'rugbyleague_%' OR sports.key LIKE 'rugbyunion_%' THEN 'rugby'
+                    WHEN sports.key LIKE 'aussierules_%' THEN 'aussierules'
+                    WHEN sports.key LIKE 'esports_%' THEN 'esports'
+                    WHEN sports.key LIKE 'lacrosse_%' THEN 'lacrosse'
+                    -- 'motorsports', PLURAL — matches `llm_sport_category` (#2627).
+                    WHEN sports.key LIKE 'motorsport_%' OR sports.key LIKE 'racing_%' THEN 'motorsports'
+                    ELSE 'other'
+                END AS category,
+                COUNT(*) AS cnt
+            FROM events
+            JOIN sports ON events.sport_id = sports.id
+            WHERE ({candidate_where_sql})
+            GROUP BY 1
+        """),
+    )
     event_counts: dict[str, int] = {}
     for row in event_counts_result.all():
         event_counts[row.category] = row.cnt
