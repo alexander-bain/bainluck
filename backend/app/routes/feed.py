@@ -20443,7 +20443,9 @@ async def _candidate_tag_counts(
     # and `_candidate_tag_counts` evaluate ONE predicate definition with zero
     # hand-written SQL duplication, while preserving the `text(...)` literal
     # shape required by `test_tag_counts_category_vocabulary.py` and
-    # `scripts/evals/tag_counts_group_by_mutations.py`.
+    # `scripts/evals/tag_counts_group_by_mutations.py`. Bind the time
+    # parameters instead of inlining literals so PostgreSQL reuses one plan.
+    from sqlalchemy import bindparam
     from sqlalchemy.dialects import postgresql
 
     candidate_conditions = candidate_window_conditions(
@@ -20454,16 +20456,24 @@ async def _candidate_tag_counts(
         marquee_upcoming_cutoff=now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS),
         marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
     )
-    candidate_where_sql = str(
-        and_(*candidate_conditions).compile(
-            dialect=postgresql.dialect(),
-            compile_kwargs={"literal_binds": True},
-        )
+    candidate_compiled = and_(*candidate_conditions).compile(
+        dialect=postgresql.dialect(paramstyle="named"),
     )
+    candidate_where_sql = candidate_compiled.string
+    candidate_bindparams = []
+    candidate_params = dict(candidate_compiled.params)
+    for param_name, param_value in candidate_params.items():
+        postcompile_token = f"(__[POSTCOMPILE_{param_name}])"
+        if postcompile_token in candidate_where_sql:
+            candidate_where_sql = candidate_where_sql.replace(
+                postcompile_token, f":{param_name}"
+            )
+            candidate_bindparams.append(bindparam(param_name, expanding=True))
+            if isinstance(param_value, (tuple, set, frozenset)):
+                candidate_params[param_name] = list(param_value)
 
     # Count events by sport key prefix (first segment before '_')
-    event_counts_result = await db.execute(
-        text(f"""
+    event_counts_stmt = text(f"""
             SELECT
                 CASE
                     WHEN sports.key LIKE 'americanfootball_%' THEN 'football'
@@ -20489,8 +20499,10 @@ async def _candidate_tag_counts(
             JOIN sports ON events.sport_id = sports.id
             WHERE ({candidate_where_sql})
             GROUP BY 1
-        """),
-    )
+        """)
+    if candidate_bindparams:
+        event_counts_stmt = event_counts_stmt.bindparams(*candidate_bindparams)
+    event_counts_result = await db.execute(event_counts_stmt, candidate_params)
     event_counts: dict[str, int] = {}
     for row in event_counts_result.all():
         event_counts[row.category] = row.cnt
