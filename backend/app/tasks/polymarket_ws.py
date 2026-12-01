@@ -4196,7 +4196,6 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                     },
                 ),
             )
-            legs = None
         except Exception:
             logger.exception(
                 "Polymarket WS: incremental held open-contract read failed; "
