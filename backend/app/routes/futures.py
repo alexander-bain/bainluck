@@ -1159,7 +1159,7 @@ def _movers_payload(outcomes, hours: int) -> dict:
                 ),
                 "market_id": o.market_id,
                 "market_name": o.market.name if o.market else None,
-                "current_probability": float(o.current_probability),
+                "current_probability": float(o.current_probability) if o.current_probability is not None else None,
                 "probability_change_24h": chg,
                 # ANNOTATED — queue 333, C272/B4 zero-read census (#1620).
                 # Deliberately present and deliberately unrendered. The standing
