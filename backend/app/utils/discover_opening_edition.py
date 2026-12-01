@@ -305,6 +305,7 @@ def compose_opening_edition(
     requested_policy: str,
     now: datetime,
     lease_seconds: float = EDITION_LEASE_SECONDS,
+    defer_odd_from_first_three: bool = False,
 ) -> OpeningEditionOutcome:
     """Serve, hold or retire-and-recompose one section-aware Discover edition.
 
@@ -408,6 +409,33 @@ def compose_opening_edition(
         )
     deck = deck_seating.items
     start = deck_seating.continuation_start
+    if defer_odd_from_first_three and deck:
+        from app.utils.discover_opening_mix import (
+            NEW_READER_ODD_PROTECTED_SEATS,
+            TOPIC_PWM,
+            classify_discover_opening_topic,
+            defer_odd_cards_from_first_seats,
+        )
+        from app.utils.discover_opening_seating import OPENING_SEATS
+
+        opening_end = min(
+            OPENING_SEATS,
+            start if start is not None else len(deck),
+            len(deck),
+        )
+        opening_slice = deck[:opening_end]
+        pwm_tail = (
+            [opening_slice[-1]]
+            if len(opening_slice) == OPENING_SEATS
+            and classify_discover_opening_topic(opening_slice[-1]) == TOPIC_PWM
+            else []
+        )
+        head = opening_slice[:-1] if pwm_tail else opening_slice
+        deferred_head = defer_odd_cards_from_first_seats(
+            head,
+            protected_seats=min(NEW_READER_ODD_PROTECTED_SEATS, len(head)),
+        )
+        deck = [*deferred_head, *pwm_tail, *deck[opening_end:]]
     token = feed_edition_token(deck, start)
     replacement = (
         build_edition_manifest(

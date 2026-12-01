@@ -182,6 +182,34 @@ def is_returning_reader(ctx: Optional[PersonalizationContext]) -> bool:
     )
 
 
+def is_new_discover_reader(ctx: Optional[PersonalizationContext]) -> bool:
+    """Return True when ``ctx`` carries no picks, follows, pins, swipes, or impressions (#14204, 528: A)."""
+    if ctx is None:
+        return True
+    return not bool(
+        ctx.team_relations
+        or ctx.team_weights
+        or ctx.sport_affinities
+        or ctx.pinned_event_ids
+        or ctx.pinned_futures_ids
+        or ctx.roster_player_names
+        or ctx.discover_category_affinities
+        or ctx.discover_category_negative_counts
+        or ctx.discover_feature_affinities
+        or ctx.recent_dismissed_feature_token_sets
+        or ctx.recent_dismissed_event_ids
+        or ctx.recent_dismissed_futures_ids
+        or ctx.recent_dismissed_keys
+        or ctx.recent_dismissed_story_keys
+        or ctx.recent_dismissed_group_ids
+        or ctx.recent_seen_event_ids
+        or ctx.recent_seen_futures_ids
+        or ctx.recent_seen_keys
+        or ctx.recent_seen_event_at
+        or ctx.recent_seen_futures_at
+    )
+
+
 @dataclass
 class PersonalizationResult:
     """Result of personalization scoring for a single feed item."""

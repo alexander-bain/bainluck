@@ -63,6 +63,7 @@ OPENING_MIX_SINGLE_CAP = 1
 OPENING_MIX_MAX_PER_FORM = 2
 OPENING_MIX_DEFAULT_SINGLE_SEAT = 4  # 0-based index -> seat 5
 OPENING_MIX_LIVE_SPORTS_FLAG = "opening_mix_live_sports_seat"
+NEW_READER_ODD_PROTECTED_SEATS = 3
 
 
 def card_visual_form_id(item: Mapping[str, Any]) -> Optional[str]:
@@ -710,6 +711,49 @@ def is_conflict_or_pwm_card(item: Mapping[str, Any]) -> bool:
     return classify_discover_opening_topic(item) == TOPIC_PWM
 
 
+def is_odd_discover_card(item: Mapping[str, Any]) -> bool:
+    """Return True when ``item`` is marked as the ``Odd`` kind (#14204, 528: A)."""
+    if not isinstance(item, Mapping):
+        return False
+    data = item.get("data") if isinstance(item.get("data"), Mapping) else {}
+    roundup = data.get("roundup") if isinstance(data.get("roundup"), Mapping) else {}
+    kicker = str(roundup.get("kicker") or data.get("kicker") or "").strip().lower()
+    tag = str(roundup.get("tag") or data.get("tag") or "").strip().lower()
+    if tag == "odd" or kicker == "odd" or kicker.startswith(("odd ", "odd·", "odd ·")):
+        return True
+    if classify_discover_opening_topic(item) == TOPIC_ODD:
+        return True
+    cat = str(data.get("llm_sport_category") or data.get("category") or "").strip().lower()
+    return cat == "odd"
+
+
+def defer_odd_cards_from_first_seats(
+    items: Sequence[dict[str, Any]],
+    *,
+    protected_seats: int = NEW_READER_ODD_PROTECTED_SEATS,
+) -> list[dict[str, Any]]:
+    """Defer ``Odd`` cards out of the first ``protected_seats`` positions without dropping any card (#14204)."""
+    item_list = list(items)
+    if protected_seats <= 0 or len(item_list) <= 1:
+        return item_list
+    window_end = min(protected_seats, len(item_list))
+    if not any(is_odd_discover_card(card) for card in item_list[:window_end]):
+        return item_list
+
+    leading: list[dict[str, Any]] = []
+    deferred_odd: list[dict[str, Any]] = []
+    rest_start = len(item_list)
+    for idx, card in enumerate(item_list):
+        if is_odd_discover_card(card):
+            deferred_odd.append(card)
+        else:
+            leading.append(card)
+            if len(leading) >= window_end:
+                rest_start = idx + 1
+                break
+    return [*leading, *deferred_odd, *item_list[rest_start:]]
+
+
 def discover_opening_pwm_kind_for_date(now: Optional[datetime] = None) -> str:
     """Alternate Seat 10's preferred PWM kind every Pacific calendar day."""
     effective = (
@@ -955,11 +999,13 @@ def _order_opening_ten(
     seat_count: int,
     anchor: Optional[Mapping[str, Any]],
     live_sports_idx: Optional[int] = None,
+    defer_odd_from_first_three: bool = False,
 ) -> list[dict[str, Any]]:
     """Arrange selected opening cards across seats 1..10.
 
     - Seat 1 is never conflict / politics / world / money unless nothing else exists.
-    - Pure ODD leads Seat 1 when present.
+    - Pure ODD leads Seat 1 when present, unless ``defer_odd_from_first_three`` is True
+      (528: A, new readers see no ``Odd`` card in seats 1..3).
     - Remaining non-PWM groups alternate across topics where possible.
     - At-most-1 PWM card sits near the back of seats 1..10.
     - Single futures card is interleaved cleanly inside seats 1..10 (default around seat 5).
@@ -970,14 +1016,30 @@ def _order_opening_ten(
     pwm_singles = [p for p in single_pairs if classify_discover_opening_topic(p[1]) == TOPIC_PWM]
 
     # Seat 1: pure ODD -> ODD -> entertainment -> tech_business -> sports -> fallback
+    # (528: A: when defer_odd_from_first_three is True, start with non-Odd topics first.)
     first_group: Optional[tuple[int, dict[str, Any]]] = None
-    for pred in (
-        is_pure_odd_grouped_card,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_ODD,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_ENTERTAINMENT,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_TECH_BUSINESS,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_SPORTS,
-    ):
+    seat1_preds = (
+        (
+            lambda it: not is_odd_discover_card(it)
+            and classify_discover_opening_topic(it) == TOPIC_ENTERTAINMENT,
+            lambda it: not is_odd_discover_card(it)
+            and classify_discover_opening_topic(it) == TOPIC_SPORTS,
+            lambda it: not is_odd_discover_card(it)
+            and classify_discover_opening_topic(it) == TOPIC_TECH_BUSINESS,
+            lambda it: not is_odd_discover_card(it),
+            is_pure_odd_grouped_card,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_ODD,
+        )
+        if defer_odd_from_first_three
+        else (
+            is_pure_odd_grouped_card,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_ODD,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_ENTERTAINMENT,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_TECH_BUSINESS,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_SPORTS,
+        )
+    )
+    for pred in seat1_preds:
         match = next((p for p in non_pwm_groups if pred(p[1])), None)
         if match is not None:
             first_group = match
@@ -986,8 +1048,18 @@ def _order_opening_ten(
     remaining_non_pwm = [p for p in non_pwm_groups if first_group is None or p[0] != first_group[0]]
     interleaved: list[tuple[int, dict[str, Any]]] = [first_group] if first_group is not None else []
     pool = list(remaining_non_pwm)
+    protected_group_seats = min(NEW_READER_ODD_PROTECTED_SEATS, seat_count) if defer_odd_from_first_three else 0
     while pool:
         last_topic = classify_discover_opening_topic(interleaved[-1][1]) if interleaved else ""
+        if defer_odd_from_first_three and len(interleaved) < protected_group_seats:
+            non_odd_indices = [i for i, (_, it) in enumerate(pool) if not is_odd_discover_card(it)]
+            if non_odd_indices:
+                pick_idx = next(
+                    (i for i in non_odd_indices if classify_discover_opening_topic(pool[i][1]) != last_topic),
+                    non_odd_indices[0],
+                )
+                interleaved.append(pool.pop(pick_idx))
+                continue
         pick_idx = next(
             (i for i, (_, it) in enumerate(pool) if classify_discover_opening_topic(it) != last_topic),
             0,
@@ -1003,14 +1075,19 @@ def _order_opening_ten(
     max_single_pos = max(0, len(opening_pairs) - len(pwm_groups))
     for offset_idx, s_pair in enumerate(ordered_singles):
         target_pos = min(OPENING_MIX_DEFAULT_SINGLE_SEAT + offset_idx * 2, max_single_pos)
+        min_single_pos = (
+            min(NEW_READER_ODD_PROTECTED_SEATS, max_single_pos)
+            if defer_odd_from_first_three and is_odd_discover_card(s_pair[1])
+            else 1
+        )
         if not interleaved:
             target_pos = min(offset_idx, max_single_pos)
         else:
-            target_pos = max(1, target_pos)
+            target_pos = max(min_single_pos, target_pos)
             # Nudge by +/- 1 if adjacent group shares the same topic
             s_topic = classify_discover_opening_topic(s_pair[1])
             for cand_pos in (target_pos, target_pos - 1, target_pos + 1):
-                if 1 <= cand_pos <= max_single_pos:
+                if min_single_pos <= cand_pos <= max_single_pos:
                     left_t = classify_discover_opening_topic(opening_pairs[cand_pos - 1][1])
                     right_t = (
                         classify_discover_opening_topic(opening_pairs[cand_pos][1])
@@ -1117,6 +1194,7 @@ def apply_discover_opening_mix(
     now: Optional[datetime] = None,
     seat_count: int = OPENING_MIX_SIZE,
     page_window: int = 20,
+    defer_odd_from_first_three: bool = False,
 ) -> list[dict[str, Any]]:
     """Compose Discover seats 1..10 under Decisions 329: A, 333: A, and 342: B.
 
@@ -1536,6 +1614,7 @@ def apply_discover_opening_mix(
         live_sports_idx=(
             chosen_live_sports_group[0] if chosen_live_sports_group is not None else None
         ),
+        defer_odd_from_first_three=defer_odd_from_first_three,
     )
     if len(opening) < seat_count:
         insert_before_pwm = max(0, len(opening) - (1 if chosen_pwm_seat10 is not None else 0))
@@ -1568,6 +1647,21 @@ def apply_discover_opening_mix(
                     marked = _mark_opening_mix_card(it, anchor=anchor)
                     opening.insert(insert_before_pwm, marked)
                     insert_before_pwm += 1
+
+    if defer_odd_from_first_three and opening:
+        # Preserve Seat 10 PWM reservation if present while pushing any Odd card out of seats 1..3.
+        pwm_tail: list[dict[str, Any]] = (
+            [opening[-1]]
+            if chosen_pwm_seat10 is not None
+            and len(opening) >= 2
+            and classify_discover_opening_topic(opening[-1]) == TOPIC_PWM
+            else []
+        )
+        head = opening[:-1] if pwm_tail else opening
+        non_pwm_deferred = defer_odd_cards_from_first_seats(
+            head, protected_seats=min(NEW_READER_ODD_PROTECTED_SEATS, len(head))
+        )
+        opening = [*non_pwm_deferred, *pwm_tail]
 
     remainder = [
         _clear_opening_mix_marker(it) if isinstance(it, Mapping) and it.get("type") == "bundle" else it
