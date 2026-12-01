@@ -122,6 +122,9 @@ async def _collapse_snapshots_impl(
     table: str = "odds",
     limit: int | None = None,
     time_budget_seconds: float | None = None,
+    mode: str = "id_walk",
+    max_days: float | None = None,
+    slice_hours: float = 1.0,
 ):
     if table not in _TABLE_CONFIG:
         return {
@@ -140,6 +143,22 @@ async def _collapse_snapshots_impl(
         if time_budget_seconds is None
         else float(time_budget_seconds)
     )
+    if mode == "day_walk":
+        return await _collapse_day_walk_progress(
+            table,
+            cfg,
+            cutoff,
+            limit=limit,
+            time_budget_seconds=budget_s,
+            max_days=max_days,
+            slice_hours=slice_hours,
+        )
+    if mode != "id_walk":
+        return {
+            "terminal": "failed",
+            "alert_reason": "unknown_mode",
+            "error": f"Unknown collapse mode: {mode!r}. Use 'id_walk' or 'day_walk'.",
+        }
     return await _collapse_id_walk_progress(
         table,
         cfg,
@@ -149,15 +168,17 @@ async def _collapse_snapshots_impl(
     )
 
 
-def _run_boundary_sql(cfg: dict) -> tuple[str, str]:
+def _run_boundary_sql(
+    cfg: dict, *, partition_cols: tuple[str, ...] | None = None
+) -> tuple[str, str]:
     """The ``ordered`` CTE's comparison columns and the ``is_new_run`` expression.
 
     A table with ``run_cols`` (odds, #11286) starts a new run at its first row
     and wherever any listed column IS DISTINCT FROM the previous row's. Every
     other table keeps the single-``value_col`` comparison unchanged.
     """
-    scol = cfg["sub_partition_col"]
-    window = f"OVER (PARTITION BY {scol} ORDER BY captured_at, id)"
+    part_expr = ", ".join(partition_cols or (cfg["sub_partition_col"],))
+    window = f"OVER (PARTITION BY {part_expr} ORDER BY captured_at, id)"
     run_cols = cfg.get("run_cols")
     if not run_cols:
         vcol = cfg["value_col"]
@@ -288,6 +309,101 @@ def _build_collapse_update_and_delete_sql(
         WHERE id IN (SELECT id FROM to_delete)
     """
     return update_sql, delete_sql
+
+
+def _build_window_collapse_sql(cfg: dict) -> str:
+    """Single-scan atomic writable-CTE SQL collapsing one ``[win_start, win_end)`` window (#14164)."""
+    tbl = cfg["table"]
+    pcol = cfg["partition_col"]
+    scol = cfg["sub_partition_col"]
+    compare_sql, new_run_sql = _run_boundary_sql(cfg, partition_cols=(pcol, scol))
+    return f"""
+        WITH ordered AS (
+            SELECT
+                id,
+                {pcol},
+                {scol},
+                captured_at,
+                valid_until,
+                reading_count,
+                {compare_sql}
+            FROM {tbl}
+            WHERE captured_at >= :win_start
+              AND captured_at < :win_end
+        ),
+        run_marked AS (
+            SELECT
+                *,
+                {new_run_sql} AS is_new_run
+            FROM ordered
+        ),
+        run_grouped AS (
+            SELECT
+                *,
+                SUM(is_new_run) OVER (
+                    PARTITION BY {pcol}, {scol}
+                    ORDER BY captured_at, id
+                ) AS run_group
+            FROM run_marked
+        ),
+        keepers AS (
+            SELECT
+                {pcol} AS part_key,
+                {scol} AS sub_key,
+                run_group,
+                (ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id,
+                MAX(COALESCE(valid_until, captured_at)) AS last_time,
+                SUM(COALESCE(reading_count, 1)) AS total_readings
+            FROM run_grouped
+            GROUP BY {pcol}, {scol}, run_group
+            HAVING COUNT(*) > 1
+        ),
+        updated AS (
+            UPDATE {tbl} t
+            SET valid_until = k.last_time,
+                reading_count = k.total_readings
+            FROM keepers k
+            WHERE t.id = k.keeper_id
+            RETURNING t.{pcol} AS part_id
+        ),
+        to_delete AS (
+            SELECT rg.id
+            FROM run_grouped rg
+            JOIN keepers k
+              ON rg.{pcol} = k.part_key
+             AND rg.{scol} = k.sub_key
+             AND rg.run_group = k.run_group
+             AND rg.id <> k.keeper_id
+        ),
+        deleted AS (
+            DELETE FROM {tbl}
+            WHERE id IN (SELECT id FROM to_delete)
+            RETURNING id
+        )
+        SELECT
+            (SELECT COUNT(*) FROM deleted) AS rows_deleted,
+            (SELECT COUNT(*) FROM updated) AS keepers_updated,
+            COALESCE(
+                (SELECT ARRAY_AGG(DISTINCT part_id) FROM updated),
+                CAST('{{}}' AS bigint[])
+            ) AS updated_part_ids
+    """
+
+
+async def _collapse_window_sql(
+    session, cfg: dict, win_start: datetime, win_end: datetime
+) -> tuple[int, int]:
+    """Collapse consecutive identical rows across all partitions in ``[win_start, win_end)``."""
+    sql = text(_build_window_collapse_sql(cfg))
+    row = (await session.execute(sql, {"win_start": win_start, "win_end": win_end})).one()
+    rows_deleted = int(row[0] or 0)
+    keepers_updated = int(row[1] or 0)
+    updated_part_ids = list(row[2] or []) if len(row) > 2 else []
+    if updated_part_ids and cfg["partition_col"] == "event_id":
+        from app.services.finished_event_history import invalidate_finished_event_history
+
+        await invalidate_finished_event_history(session, [int(pid) for pid in updated_part_ids])
+    return rows_deleted, keepers_updated
 
 
 async def _collapse_partition_window_sql(
@@ -597,6 +713,10 @@ _MAX_CONSECUTIVE_FAILURES = 3
 _MAX_RETRY_QUEUE = 500
 _INITIAL_CHUNK_DELTA = timedelta(days=7)
 _MIN_CHUNK_DELTA = timedelta(hours=6)
+_DAY_WALK_CURSOR_PREFIX = "retention:day_cursor:"
+_DAY_WALK_INITIAL_SLICE = timedelta(hours=1)
+_DAY_WALK_MIN_SLICE = timedelta(minutes=5)
+_DAY_WALK_STMT_TIMEOUT_MS = _PARTITION_STMT_TIMEOUT_MS
 
 _ID_WALK_CONFIG: dict[str, dict] = {
     "odds": {
@@ -1303,6 +1423,279 @@ async def _collapse_id_walk_progress(
     if id_field == "event_id":
         summary["failed_event_ids"] = failed[:20]
     return summary
+
+
+# ---------------------------------------------------------------------------
+# Chronological time-window walk (b) for backlog drain (#14164)
+# ---------------------------------------------------------------------------
+
+
+def _day_cursor_key(table: str) -> str:
+    return f"{_DAY_WALK_CURSOR_PREFIX}{table}"
+
+
+def _read_day_cursor(table: str, key: str) -> tuple[datetime | None, str]:
+    """Read the persisted UTC ISO day-walk cursor (None when absent/malformed)."""
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        raw = get_redis_client().get(key)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s day collapse: cursor read failed (%s)", table, exc)
+        return None, "cursor:redis-error"
+    if not raw:
+        return None, "cursor:absent"
+    try:
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        if isinstance(raw, str) and raw.lstrip().startswith("{"):
+            cursor_str = json.loads(raw)["cursor_at"]
+        else:
+            cursor_str = str(raw)
+        parsed = datetime.fromisoformat(cursor_str)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc), "redis"
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning("%s day collapse: malformed cursor %r (%s)", table, raw, exc)
+        return None, "cursor:malformed"
+
+
+def _write_day_cursor(table: str, key: str, cursor_at: datetime) -> bool:
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        utc_ts = (
+            cursor_at.replace(tzinfo=timezone.utc)
+            if cursor_at.tzinfo is None
+            else cursor_at.astimezone(timezone.utc)
+        )
+        get_redis_client().set(
+            key,
+            json.dumps({"cursor_at": utc_ts.isoformat()}),
+        )  # ← keep indented comment per scan_mutation_residue
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s day collapse: cursor write failed (%s)", table, exc)
+        return False
+    return True
+
+
+async def _select_oldest_aged_timestamp(
+    session, cfg: dict, cutoff: datetime
+) -> datetime | None:
+    tbl = cfg["table"]
+    row = (
+        await session.execute(
+            text(f"SELECT MIN(captured_at) FROM {tbl} WHERE captured_at < :cutoff"),
+            {"cutoff": cutoff},
+        )
+    ).first()
+    oldest = row[0] if row else None
+    if oldest is None:
+        return None
+    if oldest.tzinfo is None:
+        return oldest.replace(tzinfo=timezone.utc)
+    return oldest.astimezone(timezone.utc)
+
+
+async def _collapse_day_walk_progress(
+    table: str,
+    cfg: dict,
+    cutoff: datetime,
+    *,
+    limit: int | None,
+    time_budget_seconds: float,
+    max_days: float | None = None,
+    slice_hours: float = 1.0,
+) -> dict:
+    """Collapse backlog chronologically across time slices using the captured_at index (#14164)."""
+    from collections import deque
+
+    started_at = time.monotonic()
+    deadline = started_at + max(0.0, time_budget_seconds)
+    cutoff_utc = (
+        cutoff.replace(tzinfo=timezone.utc)
+        if cutoff.tzinfo is None
+        else cutoff.astimezone(timezone.utc)
+    )
+    ckey = _day_cursor_key(table)
+    cursor_at, source = _read_day_cursor(table, ckey)
+
+    if cursor_at is None:
+        async with get_task_session(
+            statement_timeout_ms=_SELECTOR_STMT_TIMEOUT_MS
+        ) as session:
+            oldest = await _select_oldest_aged_timestamp(session, cfg, cutoff_utc)
+        if oldest is None:
+            elapsed_s = round(time.monotonic() - started_at, 3)
+            return {
+                "mode": "day_walk",
+                "table": table,
+                "terminal": "complete",
+                "alert_reason": None,
+                "rows_deleted": 0,
+                "keepers_updated": 0,
+                "slices_processed": 0,
+                "slices_bisected": 0,
+                "slices_failed": 0,
+                "cursor_at": cutoff_utc.isoformat(),
+                "cutoff": cutoff_utc.isoformat(),
+                "caught_up": True,
+                "stopped_on_budget": False,
+                "elapsed_seconds": elapsed_s,
+                "resumed_from": f"{source}:empty",
+            }
+        cursor_at = oldest.replace(minute=0, second=0, microsecond=0)
+        if source == "cursor:absent":
+            source = "oldest:init"
+
+    if cursor_at >= cutoff_utc:
+        elapsed_s = round(time.monotonic() - started_at, 3)
+        return {
+            "mode": "day_walk",
+            "table": table,
+            "terminal": "complete",
+            "alert_reason": None,
+            "rows_deleted": 0,
+            "keepers_updated": 0,
+            "slices_processed": 0,
+            "slices_bisected": 0,
+            "slices_failed": 0,
+            "cursor_at": cursor_at.isoformat(),
+            "cutoff": cutoff_utc.isoformat(),
+            "caught_up": True,
+            "stopped_on_budget": False,
+            "elapsed_seconds": elapsed_s,
+            "resumed_from": source,
+        }
+
+    base_delta = max(_DAY_WALK_MIN_SLICE, timedelta(hours=float(slice_hours)))
+    end_limit = (
+        cutoff_utc
+        if max_days is None
+        else min(cutoff_utc, cursor_at + timedelta(days=float(max_days)))
+    )
+
+    total_deleted = 0
+    total_updated = 0
+    processed = 0
+    bisected = 0
+    failed_windows: list[str] = []
+    stopped_on_budget = False
+    pending: deque[tuple[datetime, datetime]] = deque()
+    next_start = cursor_at
+
+    while pending or next_start < end_limit:
+        if limit is not None and processed >= limit:
+            break
+        if time.monotonic() >= deadline:
+            stopped_on_budget = True
+            break
+        if not pending:
+            w_end = min(end_limit, next_start + base_delta)
+            pending.append((next_start, w_end))
+            next_start = w_end
+
+        w_start, w_end = pending.popleft()
+        try:
+            async with get_task_session(
+                statement_timeout_ms=_DAY_WALK_STMT_TIMEOUT_MS
+            ) as session:
+                deleted, updated = await _collapse_window_sql(
+                    session, cfg, w_start, w_end
+                )
+        except SoftTimeLimitExceeded:
+            logger.warning(
+                "collapse_snapshots_alert table=%s mode=day_walk reason=soft_time_limit "
+                "processed=%d rows_deleted=%d keepers_updated=%d cursor_at=%s",
+                table,
+                processed,
+                total_deleted,
+                total_updated,
+                cursor_at.isoformat(),
+            )
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if _is_statement_timeout(exc) and (w_end - w_start) > _DAY_WALK_MIN_SLICE:
+                mid = w_start + (w_end - w_start) / 2
+                pending.appendleft((mid, w_end))
+                pending.appendleft((w_start, mid))
+                bisected += 1
+                logger.warning(
+                    "%s day collapse: slice [%s, %s) timed out; bisecting at %s",
+                    table,
+                    w_start.isoformat(),
+                    w_end.isoformat(),
+                    mid.isoformat(),
+                )
+                continue
+            logger.exception(
+                "%s day collapse: slice [%s, %s) failed",
+                table,
+                w_start.isoformat(),
+                w_end.isoformat(),
+            )
+            failed_windows.append(f"{w_start.isoformat()}..{w_end.isoformat()}")
+            break
+
+        total_deleted += deleted
+        total_updated += updated
+        processed += 1
+        cursor_at = w_end
+        _write_day_cursor(table, ckey, cursor_at)
+
+    caught_up = (
+        not failed_windows
+        and not stopped_on_budget
+        and not pending
+        and cursor_at >= cutoff_utc
+    )
+    if failed_windows and processed == 0:
+        terminal = "failed"
+        alert_reason = "slice_failed"
+    elif failed_windows:
+        terminal = "partial"
+        alert_reason = "partial_failures"
+    elif stopped_on_budget:
+        terminal = "partial"
+        alert_reason = "stopped_on_budget"
+    else:
+        terminal = "complete"
+        alert_reason = None
+
+    if alert_reason is not None:
+        logger.warning(
+            "collapse_snapshots_alert table=%s mode=day_walk reason=%s terminal=%s "
+            "rows_deleted=%d keepers_updated=%d slices_processed=%d slices_bisected=%d cursor_at=%s",
+            table,
+            alert_reason,
+            terminal,
+            total_deleted,
+            total_updated,
+            processed,
+            bisected,
+            cursor_at.isoformat(),
+        )
+
+    elapsed_s = round(time.monotonic() - started_at, 3)
+    return {
+        "mode": "day_walk",
+        "table": table,
+        "terminal": terminal,
+        "alert_reason": alert_reason,
+        "rows_deleted": total_deleted,
+        "keepers_updated": total_updated,
+        "slices_processed": processed,
+        "slices_bisected": bisected,
+        "slices_failed": len(failed_windows),
+        "failed_windows": failed_windows[:10],
+        "cursor_at": cursor_at.isoformat(),
+        "cutoff": cutoff_utc.isoformat(),
+        "caught_up": caught_up,
+        "stopped_on_budget": stopped_on_budget,
+        "elapsed_seconds": elapsed_s,
+        "resumed_from": source,
+    }
 
 
 # ---------------------------------------------------------------------------
