@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -15,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from app.main import app
 from app.models.models import GuessDailyEdition, GuessGroupEntry
 from app.routes import guess as guess_routes
-from app.routes.admin_utils import admin_account_identity
+from app.routes.admin_utils import ACCOUNT_ADMIN_STATE_ATTR, admin_account_identity
 from app.services.database import get_db
 from app.utils.guess_daily import DUO_BASE, summarize_guess_eval_window
 
@@ -180,9 +181,17 @@ def test_summarize_window_exact_boundaries_and_missing_answers():
     out = summarize_guess_eval_window(editions, entries, end_day=end_day, days=7)
     assert out["window_days"] == 7
     assert len(out["per_day"]) == 7
-    assert out["finished_games_7d"] == 6
-    assert out["boards_with_two_or_more_7d"] == 1
+    assert out["finished_games_in_window"] == 6
+    assert out["boards_with_two_or_more_in_window"] == 1
     assert out["yesterday"]["day"] == "2026-11-29"
+
+    # When days=14, window summary covers 14 days cleanly
+    out_14 = summarize_guess_eval_window(editions, entries, end_day=end_day, days=14)
+    assert out_14["window_days"] == 14
+    assert len(out_14["per_day"]) == 14
+    assert out_14["finished_games_in_window"] == 6
+    assert out_14["boards_with_two_or_more_in_window"] == 1
+    assert out_14["total_boards_in_window"] == 5
     assert out["yesterday"]["finished_games_joined_board"] == 3
     assert out["yesterday"]["boards_with_two_or_more"] == 1
     assert out["today"]["day"] == "2026-11-30"
@@ -256,12 +265,30 @@ def test_summarize_window_when_frozen_set_lacks_slider_answers():
 async def test_guess_admin_eval_summary_route_auth_and_payload(guess_summary_env):
     client, db_session = guess_summary_env
 
-    # Auth failures: missing token, query secret rejected, rejected admin_account_identity
+    # Auth failures: missing token, query secret rejected (alone, with bearer, OR with valid admin account), rejected identity
+    assert "secret" not in inspect.signature(guess_routes.get_guess_admin_eval_summary).parameters
+
     res_no_auth = await client.get("/api/guess/admin/eval-summary")
     assert res_no_auth.status_code in (401, 403)
 
     res_query_secret = await client.get("/api/guess/admin/eval-summary?secret=test")
     assert res_query_secret.status_code in (401, 403)
+
+    res_bearer_plus_query = await client.get(
+        "/api/guess/admin/eval-summary?secret=test",
+        headers={"Authorization": "Bearer test"},
+    )
+    assert res_bearer_plus_query.status_code == 403
+
+    async def _allow_account_admin(request: Request):
+        setattr(request.state, ACCOUNT_ADMIN_STATE_ATTR, "admin@example.com")
+
+    app.dependency_overrides[admin_account_identity] = _allow_account_admin
+    res_account_query_secret = await client.get("/api/guess/admin/eval-summary?secret=test")
+    assert res_account_query_secret.status_code == 403
+    res_account_ok = await client.get("/api/guess/admin/eval-summary")
+    assert res_account_ok.status_code == 200
+    app.dependency_overrides.pop(admin_account_identity, None)
 
     async def _deny_identity():
         raise HTTPException(status_code=403, detail="Not an admin account.")
@@ -342,8 +369,8 @@ async def test_guess_admin_eval_summary_route_auth_and_payload(guess_summary_env
     assert res.status_code == 200
     body = res.json()
     assert body["authorized"] is True
-    assert body["finished_games_7d"] == 3
-    assert body["boards_with_two_or_more_7d"] == 1
+    assert body["finished_games_in_window"] == 3
+    assert body["boards_with_two_or_more_in_window"] == 1
     assert body["within_10_points"]["within_10_count"] == 2
     assert body["within_10_points"]["evaluable_guesses"] == 3
     assert body["same_nickname_next_day"]["count"] == 1

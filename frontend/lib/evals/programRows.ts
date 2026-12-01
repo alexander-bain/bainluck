@@ -34,6 +34,7 @@ export type ProgramRowId =
   | "words-on-page"
   | "right-picture"
   | "chart-covers-life"
+  | "judge-earns-job"
   | "cu-facts";
 
 export interface ProgramRowSpec {
@@ -52,6 +53,8 @@ export interface ProgramRowSpec {
   plannedOnEvals?: boolean;
   /** Optional anchor link on `/admin` to the full breakdown panel already on the page. */
   adminSectionHref?: string;
+  /** Optional anchor label on `/admin`. */
+  adminSectionLabel?: string;
 }
 
 const TARGETS = GAP_TARGETS.gaps;
@@ -84,17 +87,18 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "comes-true",
     promise: "When we say 70%, it happens about 70% of the time",
-    bar: "Average error at or below 2.0 points across graded cohorts",
+    bar: "Average error at or below 2.0 points across finished groups",
     issue: 12108,
     expectedDate: "2026-12-07",
   },
   {
     id: "at-least-once",
     promise: "Everything our sources list appears on Bain Luck",
-    bar: "Every active sport shows Odds API, prediction, and sportsbook coverage",
+    bar: "Every non-crypto game and market a source lists is listed, held, and shown",
     issue: 14070,
     expectedDate: "2026-12-07",
     adminSectionHref: "#source-coverage",
+    adminSectionLabel: "Source table below",
   },
   {
     id: "code-checks",
@@ -106,9 +110,11 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "pages-open-fast",
     promise: "Pages open fast",
-    bar: "At most 5% of reads over 2 seconds, then 1% (512: A)",
+    bar: "At most 5% of all reads over 2 seconds across seven nights, then 1%",
     issue: 14074,
     expectedDate: null,
+    adminSectionHref: "#latency-sample",
+    adminSectionLabel: "60-minute sample below",
   },
   {
     id: "search-finds-it",
@@ -120,7 +126,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "guessing-game",
     promise: "People finish the daily guessing game at /guess and come back",
-    bar: "Track 7d finished games on boards, 2+ boards, 10pt guess spread, next-day floor",
+    bar: "No bar set yet",
     issue: 12619,
     expectedDate: "2026-12-07",
   },
@@ -145,7 +151,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "discover-mix",
     promise: "Discover is not all one thing",
-    bar: "Balanced mix by topic, form and source in the top 10 with zero stale items",
+    bar: "Balanced mix by topic, form and source in the top 10 with zero outdated items",
     issue: 14075,
     expectedDate: "2026-12-11",
     plannedSummary: "Kinds of card in the first ten, and a blind sample graded keep, fix or drop",
@@ -186,7 +192,7 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
   {
     id: "sets-hold-together",
     promise: "Sets and groups hold together without strays",
-    bar: "Every outcome on a board belongs to the same question frame",
+    bar: "Every outcome on a board belongs to the same market",
     issue: 14077,
     expectedDate: null,
   },
@@ -219,6 +225,13 @@ export const PROGRAM_ROWS: readonly ProgramRowSpec[] = [
     expectedDate: null,
   },
   {
+    id: "judge-earns-job",
+    promise: "The checkers themselves: a judge earns its job",
+    bar: "As good as a second person and catches planted faults (#12515, #13906)",
+    issue: 13906,
+    expectedDate: TARGETS["code-reviewer"]?.target ?? "2026-12-04",
+  },
+  {
     id: "cu-facts",
     promise: "Content understanding: we know what every card is about",
     bar: "Two-rater fact agreement and scorecard on the sealed set",
@@ -240,7 +253,7 @@ export interface EvalRowBreakdown {
   footnote?: string;
 }
 
-export type EvalRowStatus = "met" | "missed" | "unmeasured";
+export type EvalRowStatus = "met" | "missed" | "no_bar" | "unmeasured";
 
 export interface AdminEvalRowView {
   id: ProgramRowId;
@@ -248,7 +261,13 @@ export interface AdminEvalRowView {
   bar: string;
   todayText: string;
   status: EvalRowStatus;
-  statusLabel: "Met" | "Missed" | "Not measured yet";
+  statusLabel:
+    | "Met"
+    | "Missed"
+    | "No bar set"
+    | "Not measured yet"
+    | "Loading"
+    | "Could not be read";
   lastMeasured: string;
   sincePriorDay: string;
   sinceLastWeek: string;
@@ -257,6 +276,7 @@ export interface AdminEvalRowView {
   expectedDate: string | null;
   expectedLabel: string;
   adminSectionHref?: string;
+  adminSectionLabel?: string;
   breakdown?: EvalRowBreakdown;
 }
 
@@ -323,9 +343,9 @@ export interface GuessEvalSummaryInput {
     boards_with_two_or_more: number;
     total_boards: number;
   } | null;
-  finished_games_7d: number;
-  boards_with_two_or_more_7d: number;
-  total_boards_7d: number;
+  finished_games_in_window: number;
+  boards_with_two_or_more_in_window: number;
+  total_boards_in_window: number;
   within_10_points: {
     label: string;
     share: number | null;
@@ -352,8 +372,11 @@ export interface GuessEvalSummaryInput {
 export interface BuildAdminEvalsInput {
   forward: { status: "loading" | "ready" | "unavailable"; view?: ForwardRecordView };
   dashboard?: AdminDashboardCoverageInput | null;
+  dashboardStatus?: "loading" | "ready" | "unavailable";
   latency?: AdminLatencyStatsInput | null;
+  latencyStatus?: "loading" | "ready" | "unavailable";
   guessSummary?: GuessEvalSummaryInput | null;
+  guessStatus?: "loading" | "ready" | "unavailable";
   scoreboard?: Scoreboard | null;
   reviewerResults?: ReviewerResults | null;
   reviewerStudy?: ReviewerStudy | null;
@@ -364,15 +387,27 @@ const CALIBRATION_BAR_PP = 2.0;
 
 function unmeasuredRow(
   spec: ProgramRowSpec,
-  reason?: string
+  state: "unmeasured" | "loading" | "unavailable" = "unmeasured"
 ): AdminEvalRowView {
+  const statusLabel =
+    state === "loading"
+      ? "Loading"
+      : state === "unavailable"
+        ? "Could not be read"
+        : "Not measured yet";
+  const todayText =
+    state === "loading"
+      ? "loading"
+      : state === "unavailable"
+        ? "could not be read"
+        : "not measured yet";
   return {
     id: spec.id,
     promise: spec.promise,
     bar: spec.bar,
-    todayText: reason ? `not measured yet (${reason})` : "not measured yet",
+    todayText,
     status: "unmeasured",
-    statusLabel: "Not measured yet",
+    statusLabel,
     lastMeasured: "—",
     sincePriorDay: "—",
     sinceLastWeek: "—",
@@ -381,25 +416,36 @@ function unmeasuredRow(
     expectedDate: spec.expectedDate,
     expectedLabel: formatExpectedDate(spec.expectedDate),
     adminSectionHref: spec.adminSectionHref,
+    adminSectionLabel: spec.adminSectionLabel,
   };
+}
+
+function resolveReadStatus<T>(
+  explicit: "loading" | "ready" | "unavailable" | undefined,
+  data: T | null | undefined
+): "loading" | "ready" | "unavailable" | "unmeasured" {
+  if (explicit) return explicit;
+  if (data === null) return "unavailable";
+  if (data === undefined) return "unmeasured";
+  return "ready";
 }
 
 function buildCalibrationRow(
   spec: ProgramRowSpec,
   forward: BuildAdminEvalsInput["forward"]
 ): AdminEvalRowView {
+  if (forward.status === "loading") {
+    return unmeasuredRow(spec, "loading");
+  }
   if (forward.status !== "ready" || !forward.view?.proof) {
-    return unmeasuredRow(
-      spec,
-      forward.status === "loading" ? "loading live record" : "unavailable"
-    );
+    return unmeasuredRow(spec, "unavailable");
   }
   const { proof, generatedAt, categories, categorySlices } = forward.view;
   const barPp = categories?.barPp ?? CALIBRATION_BAR_PP;
   const met = proof.errorPp <= barPp;
   const items: BreakdownItem[] = categorySlices.map((slice) => ({
     label: slice.label,
-    value: `${slice.missText} pts off (${compactOutcomeCount(slice.outcomes)} outcomes)`,
+    value: `${slice.missText} points off (${compactOutcomeCount(slice.outcomes)} outcomes)`,
     tone:
       slice.status === "at_bar"
         ? "good"
@@ -408,7 +454,7 @@ function buildCalibrationRow(
           : "warning",
     note:
       slice.status === "over_bar"
-        ? `Above ${barPp.toFixed(1)} pt bar (+/- ${slice.uncertaintyText})`
+        ? `Above ${barPp.toFixed(1)} point bar (+/- ${slice.uncertaintyText})`
         : slice.status === "uncertain"
           ? `Too few outcomes (+/- ${slice.uncertaintyText})`
           : slice.status === "partly_ungraded"
@@ -419,8 +465,8 @@ function buildCalibrationRow(
   return {
     id: spec.id,
     promise: spec.promise,
-    bar: `<= ${barPp.toFixed(1)} pts off`,
-    todayText: `${proof.errorText} pts off across ${compactOutcomeCount(proof.outcomes)} outcomes`,
+    bar: `<= ${barPp.toFixed(1)} points off`,
+    todayText: `${proof.errorText} points off across ${compactOutcomeCount(proof.outcomes)} outcomes`,
     status: met ? "met" : "missed",
     statusLabel: met ? "Met" : "Missed",
     lastMeasured: formatMeasuredStamp(generatedAt),
@@ -433,7 +479,7 @@ function buildCalibrationRow(
     breakdown:
       items.length > 0
         ? {
-            summary: `${categories?.atBar ?? 0}/${categories?.total ?? items.length} categories at or below ${barPp.toFixed(1)} pts`,
+            summary: `${categories?.atBar ?? 0}/${categories?.total ?? items.length} categories at or below ${barPp.toFixed(1)} points`,
             items,
           }
         : undefined,
@@ -442,47 +488,20 @@ function buildCalibrationRow(
 
 function buildSourceCoverageRow(
   spec: ProgramRowSpec,
-  dashboard: AdminDashboardCoverageInput | null | undefined
+  dashboard: AdminDashboardCoverageInput | null | undefined,
+  explicitStatus?: "loading" | "ready" | "unavailable"
 ): AdminEvalRowView {
-  const sc = dashboard?.source_coverage;
-  if (!sc || sc.length === 0) {
-    return unmeasuredRow(spec);
+  const readStatus = resolveReadStatus(explicitStatus, dashboard);
+  if (readStatus === "loading") {
+    return unmeasuredRow(spec, "loading");
   }
-  const activeSports = sc.filter((s) => s.total > 0);
-  const darkOddsSports = activeSports.filter((s) => s.odds_api === 0);
-  const totalEvents = activeSports.reduce((acc, s) => acc + s.total, 0);
-  const totalFutures = (dashboard?.futures_coverage ?? []).reduce(
-    (acc, f) => acc + (f.total_markets || 0),
-    0
-  );
-  const met = darkOddsSports.length === 0 && activeSports.length > 0;
-  const items: BreakdownItem[] = activeSports.map((s) => ({
-    label: s.sport,
-    value: `${s.total} events (${s.live} live) · Odds API ${s.odds_api}, ESPN ${s.espn}, Kalshi ${s.kalshi}, Poly ${s.polymarket}`,
-    tone: s.odds_api === 0 ? "danger" : s.kalshi === 0 && s.polymarket === 0 ? "warning" : "good",
-    note: s.odds_api === 0 ? "0 Odds API events covered" : undefined,
-  }));
-
-  return {
-    id: spec.id,
-    promise: spec.promise,
-    bar: spec.bar,
-    todayText: `${activeSports.length} sports · ${totalEvents} events · ${totalFutures} futures (${darkOddsSports.length} dark Odds API)`,
-    status: met ? "met" : "missed",
-    statusLabel: met ? "Met" : "Missed",
-    lastMeasured: formatMeasuredStamp(dashboard?.generated_at),
-    sincePriorDay: "Not saved yet",
-    sinceLastWeek: "Not saved yet",
-    issue: spec.issue,
-    issueUrl: issueHref(spec.issue),
-    expectedDate: spec.expectedDate,
-    expectedLabel: formatExpectedDate(spec.expectedDate),
-    adminSectionHref: spec.adminSectionHref,
-    breakdown: {
-      summary: `${activeSports.length - darkOddsSports.length}/${activeSports.length} active sports with Odds API coverage`,
-      items,
-    },
-  };
+  if (readStatus === "unavailable") {
+    return unmeasuredRow(spec, "unavailable");
+  }
+  // #14070's approved measure ("listed, held, and shown") has no automated
+  // reading yet, so never mark Met/Missed from non-zero source counts; keep the
+  // existing #source-coverage table linked below with no verdict.
+  return unmeasuredRow(spec, "unmeasured");
 }
 
 function buildCodeChecksRow(
@@ -563,59 +582,21 @@ function buildCodeChecksRow(
   };
 }
 
-const KEY_LATENCY_ENDPOINTS = ["/api/feed", "/api/events/search", "/api/events"] as const;
-
 function buildSpeedRow(
   spec: ProgramRowSpec,
-  latency: AdminLatencyStatsInput | null | undefined
+  latency: AdminLatencyStatsInput | null | undefined,
+  explicitStatus?: "loading" | "ready" | "unavailable"
 ): AdminEvalRowView {
-  const endpoints = latency?.endpoints ?? [];
-  const measurable = endpoints.filter(
-    (ep) => !ep.no_samples_in_window && (ep.p95_ms !== null || ep.max_ms !== null)
-  );
-  if (measurable.length === 0) {
-    return unmeasuredRow(spec);
+  const readStatus = resolveReadStatus(explicitStatus, latency);
+  if (readStatus === "loading") {
+    return unmeasuredRow(spec, "loading");
   }
-  const keyRows = KEY_LATENCY_ENDPOINTS.map((path) =>
-    measurable.find((ep) => ep.endpoint === path)
-  ).filter((row): row is NonNullable<typeof row> => Boolean(row));
-  const focusRows = keyRows.length > 0 ? keyRows : measurable.slice(0, 4);
-  const withP95 = focusRows.filter((r) => r.p95_ms !== null);
-  if (withP95.length === 0) {
-    return unmeasuredRow(spec, "too few 60m samples for p95");
+  if (readStatus === "unavailable") {
+    return unmeasuredRow(spec, "unavailable");
   }
-  const worstP95 = Math.max(...withP95.map((r) => r.p95_ms ?? 0));
-  const met = worstP95 <= 2000;
-  const summaryParts = withP95
-    .slice(0, 3)
-    .map((r) => `${r.endpoint.replace("/api/", "")} p95 ${Math.round(r.p95_ms ?? 0)} ms`);
-
-  return {
-    id: spec.id,
-    promise: spec.promise,
-    bar: spec.bar,
-    todayText: `60m sample: ${summaryParts.join(" · ")}`,
-    status: met ? "met" : "missed",
-    statusLabel: met ? "Met" : "Missed",
-    lastMeasured: formatMeasuredStamp(latency?.generated_at),
-    sincePriorDay: "Not saved yet",
-    sinceLastWeek: "Not saved yet",
-    issue: spec.issue,
-    issueUrl: issueHref(spec.issue),
-    expectedDate: spec.expectedDate,
-    expectedLabel: formatExpectedDate(spec.expectedDate),
-    breakdown: {
-      summary: `Last ${latency?.window_minutes ?? 60}m sampled endpoints (p95 <= 2000 ms aligns with 5% over 2s bar)`,
-      items: measurable.slice(0, 8).map((ep) => ({
-        label: ep.endpoint,
-        value:
-          ep.p95_ms !== null
-            ? `p95 ${Math.round(ep.p95_ms)} ms · p50 ${ep.p50_ms != null ? Math.round(ep.p50_ms) : "—"} ms (n=${ep.samples})`
-            : `max ${ep.max_ms != null ? Math.round(ep.max_ms) : "—"} ms (n=${ep.samples}, p95 needs 20+)`,
-        tone: ep.p95_ms == null ? "neutral" : ep.p95_ms <= 2000 ? "good" : "danger",
-      })),
-    },
-  };
+  // #14074's bar (share of all reads over 2 seconds across seven nights) has
+  // no reading yet; keep the 60-minute sample linked below without a verdict.
+  return unmeasuredRow(spec, "unmeasured");
 }
 
 function formatDayDelta(todayVal: number, yesterdayVal: number | undefined): string {
@@ -627,10 +608,18 @@ function formatDayDelta(todayVal: number, yesterdayVal: number | undefined): str
 
 function buildGuessRow(
   spec: ProgramRowSpec,
-  guess: GuessEvalSummaryInput | null | undefined
+  guess: GuessEvalSummaryInput | null | undefined,
+  explicitStatus?: "loading" | "ready" | "unavailable"
 ): AdminEvalRowView {
+  const readStatus = resolveReadStatus(explicitStatus, guess);
+  if (readStatus === "loading") {
+    return unmeasuredRow(spec, "loading");
+  }
+  if (readStatus === "unavailable") {
+    return unmeasuredRow(spec, "unavailable");
+  }
   if (!guess) {
-    return unmeasuredRow(spec);
+    return unmeasuredRow(spec, "unmeasured");
   }
   const w10 = guess.within_10_points;
   const w10Text =
@@ -673,14 +662,13 @@ function buildGuessRow(
     },
   ];
 
-  const hasActivity = guess.finished_games_7d > 0;
   return {
     id: spec.id,
     promise: spec.promise,
     bar: spec.bar,
-    todayText: `7d: ${guess.finished_games_7d} finished games · ${guess.boards_with_two_or_more_7d} boards 2+ (today ${guess.today.finished_games_joined_board})`,
-    status: hasActivity ? "met" : "missed",
-    statusLabel: hasActivity ? "Met" : "Missed",
+    todayText: `${guess.window_days} days: ${guess.finished_games_in_window} finished games · ${guess.boards_with_two_or_more_in_window} boards 2+ (today ${guess.today.finished_games_joined_board})`,
+    status: "no_bar",
+    statusLabel: "No bar set",
     lastMeasured: formatMeasuredStamp(guess.generated_at ?? guess.end_day),
     sincePriorDay: formatDayDelta(
       guess.today.finished_games_joined_board,
@@ -692,7 +680,7 @@ function buildGuessRow(
     expectedDate: spec.expectedDate,
     expectedLabel: formatExpectedDate(spec.expectedDate),
     breakdown: {
-      summary: `Per-day board counts (${guess.start_day} to ${guess.end_day}), 10pt guess spread, and same-nickname floor`,
+      summary: `Per-day board counts (${guess.start_day} to ${guess.end_day}), 10 points guess spread, and same-nickname floor`,
       items,
       footnote: guess.cannot_count_note,
     },
@@ -705,7 +693,7 @@ export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowVie
       case "comes-true":
         return buildCalibrationRow(spec, input.forward);
       case "at-least-once":
-        return buildSourceCoverageRow(spec, input.dashboard);
+        return buildSourceCoverageRow(spec, input.dashboard, input.dashboardStatus);
       case "code-checks":
         return buildCodeChecksRow(
           spec,
@@ -715,9 +703,9 @@ export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowVie
           input.watchers
         );
       case "pages-open-fast":
-        return buildSpeedRow(spec, input.latency);
+        return buildSpeedRow(spec, input.latency, input.latencyStatus);
       case "guessing-game":
-        return buildGuessRow(spec, input.guessSummary);
+        return buildGuessRow(spec, input.guessSummary, input.guessStatus);
       default:
         return unmeasuredRow(spec);
     }

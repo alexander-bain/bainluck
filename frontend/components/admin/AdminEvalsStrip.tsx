@@ -20,8 +20,9 @@ import { loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadWatchers } from "@/lib/evals/watchers";
 
 const STATUS_BADGE: Record<EvalRowStatus, string> = {
-  met: "bg-green-500/10 text-green-700 border-green-500/20",
-  missed: "bg-accent-danger/10 text-red-700 border-accent-danger/30",
+  met: "bg-accent-live/10 text-accent-live border-accent-live/25",
+  missed: "bg-accent-danger/10 text-accent-danger border-accent-danger/30",
+  no_bar: "bg-surface-elevated text-text-primary border-surface-border",
   unmeasured: "bg-surface-elevated text-text-secondary border-surface-border",
 };
 
@@ -32,29 +33,53 @@ const TONE_DOT: Record<"good" | "warning" | "danger" | "neutral", string> = {
   neutral: "bg-text-muted",
 };
 
+function resolveSwrStatus<T>(
+  data: T | null | undefined,
+  error: unknown,
+  isLoading?: boolean
+): "loading" | "ready" | "unavailable" {
+  if (error) return "unavailable";
+  if (data !== undefined && data !== null) return "ready";
+  if (isLoading || data === undefined) return "loading";
+  return "unavailable";
+}
+
+function useAdminEvalLatency(secret: string) {
+  return useSWR<AdminLatencyStatsInput>(
+    ["admin-evals-latency", secret],
+    () => adminFetchJSON<AdminLatencyStatsInput>("/api/admin/latency-stats?minutes=60", secret),
+    { refreshInterval: 300000, shouldRetryOnError: false }
+  );
+}
+
 export interface AdminEvalsStripProps {
   dashboardData?: AdminDashboardCoverageInput | null;
+  dashboardLoading?: boolean;
+  dashboardError?: boolean;
   secret: string;
 }
 
-export default function AdminEvalsStrip({ dashboardData, secret }: AdminEvalsStripProps) {
+export default function AdminEvalsStrip({
+  dashboardData,
+  dashboardLoading = false,
+  dashboardError = false,
+  secret,
+}: AdminEvalsStripProps) {
   const forward = useForwardRecord();
 
-  const { data: latencyData } = useSWR<AdminLatencyStatsInput | null>(
-    ["admin-evals-latency", secret],
-    () =>
-      adminFetchJSON<AdminLatencyStatsInput>("/api/admin/latency-stats?minutes=60", secret).catch(
-        () => null
-      ),
-    { refreshInterval: 300000, shouldRetryOnError: false }
-  );
+  const {
+    data: latencyData,
+    error: latencyError,
+    isLoading: latencyLoading,
+  } = useAdminEvalLatency(secret);
 
-  const { data: guessData } = useSWR<GuessEvalSummaryInput | null>(
+  const {
+    data: guessData,
+    error: guessError,
+    isLoading: guessLoading,
+  } = useSWR<GuessEvalSummaryInput>(
     ["admin-evals-guess-summary", secret],
-    () =>
-      adminFetchJSON<GuessEvalSummaryInput>("/api/guess/admin/eval-summary?days=7", secret).catch(
-        () => null
-      ),
+    () => adminFetchJSON<GuessEvalSummaryInput>("/api/guess/admin/eval-summary?days=7", secret),
     { refreshInterval: 300000, shouldRetryOnError: false }
   );
 
@@ -66,6 +91,16 @@ export default function AdminEvalsStrip({ dashboardData, secret }: AdminEvalsStr
     return { scoreboard, reviewerStudy, reviewerResults, watchers };
   }, []);
 
+  const dashboardStatus: "loading" | "ready" | "unavailable" = dashboardError
+    ? "unavailable"
+    : dashboardData
+      ? "ready"
+      : dashboardLoading
+        ? "loading"
+        : "unavailable";
+  const latencyStatus = resolveSwrStatus(latencyData, latencyError, latencyLoading);
+  const guessStatus = resolveSwrStatus(guessData, guessError, guessLoading);
+
   const rows: AdminEvalRowView[] = useMemo(
     () =>
       buildAdminEvalRows({
@@ -74,20 +109,33 @@ export default function AdminEvalsStrip({ dashboardData, secret }: AdminEvalsStr
             ? { status: "ready", view: forward.view }
             : { status: forward.status },
         dashboard: dashboardData,
+        dashboardStatus,
         latency: latencyData,
+        latencyStatus,
         guessSummary: guessData,
+        guessStatus,
         scoreboard: staticRecords.scoreboard,
         reviewerResults: staticRecords.reviewerResults,
         reviewerStudy: staticRecords.reviewerStudy,
         watchers: staticRecords.watchers,
       }),
-    [forward, dashboardData, latencyData, guessData, staticRecords]
+    [
+      forward,
+      dashboardData,
+      dashboardStatus,
+      latencyData,
+      latencyStatus,
+      guessData,
+      guessStatus,
+      staticRecords,
+    ]
   );
 
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const measuredCount = rows.filter((r) => r.status !== "unmeasured").length;
   const metCount = rows.filter((r) => r.status === "met").length;
   const missedCount = rows.filter((r) => r.status === "missed").length;
+  const noBarCount = rows.filter((r) => r.status === "no_bar").length;
 
   return (
     <section
@@ -101,8 +149,9 @@ export default function AdminEvalsStrip({ dashboardData, secret }: AdminEvalsStr
             How We Are Doing (Evals)
           </h2>
           <p className="text-xs text-text-secondary">
-            {measuredCount} of {rows.length} rows measured today ({metCount} met, {missedCount} missed).
-            Click any measured row to see which group moved it.
+            {measuredCount} of {rows.length} rows measured today ({metCount} met, {missedCount} missed
+            {noBarCount > 0 ? `, ${noBarCount} with no bar set` : ""}). Click any measured row to
+            see which group moved it.
           </p>
         </div>
         <a
@@ -148,6 +197,56 @@ export default function AdminEvalsStrip({ dashboardData, secret }: AdminEvalsStr
       <p className="text-[11px] text-text-muted">
         Daily saved-reading history (since yesterday / since last week across all rows) is held for owner approval on #14082.
       </p>
+    </section>
+  );
+}
+
+/** Verdict-free 60-minute endpoint sample panel linked from `#pages-open-fast` (#14082, #14074). */
+export function AdminLatencySampleSection({ secret }: { secret: string }) {
+  const { data, error, isLoading } = useAdminEvalLatency(secret);
+  const endpoints = (data?.endpoints ?? []).filter(
+    (ep) => !ep.no_samples_in_window && (ep.p95_ms !== null || ep.max_ms !== null)
+  );
+
+  return (
+    <section
+      id="latency-sample"
+      data-testid="admin-latency-sample"
+      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-2"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold text-text-primary">
+          60-Minute Endpoint Sample (No Bar Verdict)
+        </h3>
+        <span className="text-micro text-text-muted">
+          In-memory sample; #14074 tracks all reads over 2 seconds across seven nights
+        </span>
+      </div>
+      {isLoading && <p className="text-xs text-text-secondary">loading</p>}
+      {Boolean(error) && !isLoading && (
+        <p className="text-xs text-accent-danger">could not be read</p>
+      )}
+      {!isLoading && !error && endpoints.length === 0 && (
+        <p className="text-xs text-text-secondary">No sampled reads recorded in this 60-minute window.</p>
+      )}
+      {endpoints.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {endpoints.slice(0, 12).map((ep) => (
+            <div
+              key={ep.endpoint}
+              className="rounded-lg border border-surface-border bg-surface-elevated/40 px-2.5 py-1.5 text-xs"
+            >
+              <div className="font-medium text-text-primary truncate">{ep.endpoint}</div>
+              <div className="text-[11px] text-text-secondary">
+                {ep.p95_ms !== null
+                  ? `p95 ${Math.round(ep.p95_ms)} ms · p50 ${ep.p50_ms != null ? Math.round(ep.p50_ms) : "—"} ms`
+                  : `max ${ep.max_ms != null ? Math.round(ep.max_ms) : "—"} ms (p95 needs 20+)`}{" "}
+                ({ep.samples} reads)
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -198,7 +297,7 @@ function RowGroup({
                 </a>
                 {row.adminSectionHref && (
                   <a href={row.adminSectionHref} className="text-text-secondary hover:underline">
-                    Full table below
+                    {row.adminSectionLabel ?? "Full table below"}
                   </a>
                 )}
               </div>
@@ -208,18 +307,22 @@ function RowGroup({
         <td className="py-2 pr-3 text-text-secondary min-w-[150px]">{row.bar}</td>
         <td className="py-2 pr-3 text-text-primary min-w-[180px]">
           {row.status === "unmeasured" ? (
-            <span className="text-text-secondary">
-              {row.todayText} ·{" "}
-              <a
-                href={row.issueUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-accent-brand hover:underline"
-              >
-                #{row.issue}
-              </a>{" "}
-              · Expected {row.expectedLabel}
-            </span>
+            row.statusLabel === "Not measured yet" ? (
+              <span className="text-text-secondary">
+                {row.todayText} ·{" "}
+                <a
+                  href={row.issueUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-accent-brand hover:underline"
+                >
+                  #{row.issue}
+                </a>{" "}
+                · {row.expectedDate ? `Expected ${row.expectedLabel}` : row.expectedLabel}
+              </span>
+            ) : (
+              <span className="text-text-secondary">{row.todayText}</span>
+            )
           ) : (
             <span>{row.todayText}</span>
           )}

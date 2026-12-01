@@ -1663,9 +1663,9 @@ def summarize_guess_eval_window(
             }
         )
 
-    finished_7d = sum(item["finished_games_joined_board"] for item in per_day)
-    boards_2plus_7d = sum(item["boards_with_two_or_more"] for item in per_day)
-    total_boards_7d = sum(item["total_boards"] for item in per_day)
+    finished_in_window = sum(item["finished_games_joined_board"] for item in per_day)
+    boards_2plus_in_window = sum(item["boards_with_two_or_more"] for item in per_day)
+    total_boards_in_window = sum(item["total_boards"] for item in per_day)
 
     # Metric 2: share of guesses within 10 percentage points on frozen chance/duo cards.
     within_10_count = 0
@@ -1784,9 +1784,9 @@ def summarize_guess_eval_window(
         "per_day": per_day,
         "today": per_day[-1],
         "yesterday": per_day[-2] if len(per_day) >= 2 else None,
-        "finished_games_7d": finished_7d,
-        "boards_with_two_or_more_7d": boards_2plus_7d,
-        "total_boards_7d": total_boards_7d,
+        "finished_games_in_window": finished_in_window,
+        "boards_with_two_or_more_in_window": boards_2plus_in_window,
+        "total_boards_in_window": total_boards_in_window,
         "within_10_points": {
             "label": "share of guesses within 10 points",
             "share": share_within_10,
