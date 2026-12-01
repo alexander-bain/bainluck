@@ -679,3 +679,155 @@ class TestMarket181ProductionShapeParity:
         runner_pts = next(e["history"] for e in settled_history["outcomes"] if e["outcome_id"] == 11)
         assert len(runner_pts) == 2
         assert runner_pts[0]["probability"] == pytest.approx(0.01, abs=1e-7)
+
+
+class TestUnscaledOneWinnerRenderedPercent14017:
+    """Fable #14017 follow-up: unscaled open one-winner fields allocate to floor(raw_mass * 100)."""
+
+    @staticmethod
+    def _prod_181_twelve_halves_market():
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        priced_specs = [
+            (973, "Georgia", 0.385),
+            (988, "Notre Dame", 0.185),
+            (977, "Texas", 0.125),
+            (994, "Miami (FL)", 0.075),
+            (969, "Utah", 0.045),
+            (1000, "Indiana", 0.045),
+            (978, "Tennessee", 0.035),
+            (1015, "Wake Forest", 0.035),
+            (1008, "BYU", 0.015),
+            (1014, "Alabama", 0.015),
+            (976, "Texas Tech", 0.015),
+            (999, "Iowa", 0.015),
+        ]
+        outcomes = [
+            _outcome(
+                oid,
+                name,
+                prob,
+                yes_bid=round(prob - 0.005, 4),
+                yes_ask=round(prob + 0.005, 4),
+                last_updated=now,
+                resolution_source="ungradeable_result" if oid != 1015 else None,
+                is_winner=False if oid != 1015 else None,
+            )
+            for oid, name, prob in priced_specs
+        ]
+        for idx in range(39):
+            outcomes.append(
+                _outcome(
+                    2000 + idx,
+                    f"Team {idx}",
+                    0.01,
+                    yes_bid=0.0,
+                    yes_ask=0.01,
+                    last_updated=now,
+                    resolution_source="ungradeable_result",
+                    is_winner=False,
+                )
+            )
+        for oid, name in ((235955303, "Mississippi St."), (254415640, "UCLA")):
+            outcomes.append(
+                _outcome(
+                    oid,
+                    name,
+                    0.01,
+                    yes_bid=0.0,
+                    yes_ask=0.01,
+                    last_updated=now,
+                    resolution_source=None,
+                    is_winner=None,
+                )
+            )
+        market = _market(outcomes)
+        market.market_type = "field"
+        return market
+
+    @staticmethod
+    async def _route_detail(monkeypatch, market):
+        _patch_history_io(monkeypatch)
+
+        async def _no_board(*_a, **_kw):
+            return None
+
+        async def _kalshi_only(*_a, **_kw):
+            return ["kalshi"], []
+
+        async def _empty_set(*_a, **_kw):
+            return set()
+
+        async def _empty_dict(*_a, **_kw):
+            return {}
+
+        async def _no_none(*_a, **_kw):
+            return None
+
+        monkeypatch.setattr(futures_route, "grammy_pre_nomination_board", _no_board)
+        monkeypatch.setattr(futures_route, "_load_market_sources", _kalshi_only)
+        monkeypatch.setattr(futures_route, "load_unsupported_opening_ids", _empty_set)
+        monkeypatch.setattr(futures_route, "_fleet_newest_observation", _no_none)
+        monkeypatch.setattr(futures_route, "_game_container_leg_sides", _empty_dict)
+        monkeypatch.setattr(futures_route, "_game_container_lead_leg", _no_none)
+        monkeypatch.setattr(futures_route, "_game_container_of_event_id", _no_none)
+        return await futures_route.get_futures_market(
+            market.id, db=_Session(market), representation="source"
+        )
+
+    async def test_market_181_twelve_halves_totals_99_and_drops_independent_flag(
+        self, monkeypatch
+    ):
+        market = self._prod_181_twelve_halves_market()
+        detail = await self._route_detail(monkeypatch, market)
+
+        priced = [r for r in detail["outcomes"] if r["probability"] is not None]
+        withheld = [r for r in detail["outcomes"] if r["probability"] is None]
+        assert len(priced) == 12
+        assert len(withheld) == 41
+        assert sum(r["probability"] for r in priced) == pytest.approx(0.990, abs=1e-9)
+
+        by_name = {r["name"]: r for r in priced}
+        assert by_name["Georgia"]["rendered_percent"] == 39
+        assert [r["rendered_percent"] for r in priced] == [
+            39, 19, 13, 8, 5, 5, 3, 3, 1, 1, 1, 1,
+        ]
+        assert sum(r["rendered_percent"] for r in priced) == 99
+        assert all("rendered_percent" not in r for r in withheld)
+        assert not detail.get("outcome_prices_are_independent", False)
+
+    async def test_non_exclusive_and_incomplete_controls_stay_independent(
+        self, monkeypatch
+    ):
+        non_me = self._prod_181_twelve_halves_market()
+        non_me.mutually_exclusive = False
+        non_me_detail = await self._route_detail(monkeypatch, non_me)
+        assert non_me_detail["outcome_prices_are_independent"] is True
+        assert all("rendered_percent" not in r for r in non_me_detail["outcomes"])
+
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        incomplete = _market([
+            _outcome(1, "Alpha", 0.52, yes_bid=0.51, yes_ask=0.53, last_updated=now),
+            _outcome(2, "Beta", 0.31, yes_bid=0.30, yes_ask=0.32, last_updated=now),
+            _outcome(3, "Gamma", None, yes_bid=None, yes_ask=None, last_updated=now),
+        ])
+        incomplete.market_type = "field"
+        inc_detail = await self._route_detail(monkeypatch, incomplete)
+        assert inc_detail["outcome_prices_are_independent"] is True
+        assert all("rendered_percent" not in r for r in inc_detail["outcomes"])
+
+    async def test_fractional_996_total_caps_allocated_percents_at_99(
+        self, monkeypatch
+    ):
+        now = datetime.now(timezone.utc) - timedelta(minutes=2)
+        market = _market([
+            _outcome(1, "Alpha", 0.498, yes_bid=0.49, yes_ask=0.50, last_updated=now),
+            _outcome(2, "Beta", 0.498, yes_bid=0.49, yes_ask=0.50, last_updated=now),
+            _outcome(3, "Longshot", 0.01, yes_bid=0.0, yes_ask=0.01, last_updated=now),
+        ])
+        market.market_type = "field"
+        detail = await self._route_detail(monkeypatch, market)
+        priced = [r for r in detail["outcomes"] if r["probability"] is not None]
+        assert sum(r["probability"] for r in priced) == pytest.approx(0.996, abs=1e-9)
+        assert sum(r["rendered_percent"] for r in priced) == 99
+        assert sorted(r["rendered_percent"] for r in priced) == [49, 50]
+        assert not detail.get("outcome_prices_are_independent", False)
