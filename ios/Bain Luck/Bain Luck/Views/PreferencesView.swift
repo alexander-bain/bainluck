@@ -1210,8 +1210,17 @@ struct PreferencesView: View {
 
     // MARK: - Notifications
 
+    /// Decision 532: A (#14224) — Morning Digest shows only to the owner account
+    /// (`GroupingMachineryGate12288.isOwnerUser`) until the digest is rebuilt.
+    static func shouldShowMorningDigestRow14224(
+        isAuthenticated: Bool,
+        user: AuthUser?
+    ) -> Bool {
+        isAuthenticated && GroupingMachineryGate12288.isOwnerUser(user)
+    }
+
     /// Notification preferences. On iPhone, "Game alerts" is kept on-device (262: A)
-    /// and shown signed in or signed out (177: A); "Morning Digest" stays per-account.
+    /// and shown signed in or signed out (177: A); "Morning Digest" is owner-only (#14224).
     @ViewBuilder
     private var notificationsSection: some View {
         #if os(iOS)
@@ -1219,13 +1228,19 @@ struct PreferencesView: View {
             sectionHeader(emoji: "\u{1F514}", title: "Notifications", count: nil)
             gameAlertsRow
                 .padding(.horizontal)
-            if authManager.isAuthenticated {
+            if Self.shouldShowMorningDigestRow14224(
+                isAuthenticated: authManager.isAuthenticated,
+                user: authManager.user
+            ) {
                 morningDigestRow
                     .padding(.horizontal)
             }
         }
         #else
-        if authManager.isAuthenticated {
+        if Self.shouldShowMorningDigestRow14224(
+            isAuthenticated: authManager.isAuthenticated,
+            user: authManager.user
+        ) {
             VStack(spacing: 10) {
                 sectionHeader(emoji: "\u{1F514}", title: "Notifications", count: nil)
                 morningDigestRow
@@ -1326,6 +1341,7 @@ struct PreferencesView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+        .accessibilityIdentifier("preferences.morningDigestToggle")
     }
 
     // MARK: - Owner-Only Grouping Machinery Preview (#12288)
