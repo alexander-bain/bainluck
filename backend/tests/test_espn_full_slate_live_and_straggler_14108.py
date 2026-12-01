@@ -301,3 +301,211 @@ async def test_live_widening_passes_groups_50_for_wbb_without_creating_unmatched
     assert updated_calls == [(15349758, "401999111")]
     # Unmatched creation still receives ONLY the original undated featured board (#8682 invariant).
     assert created_boards == [("basketball_wncaab", featured_board)]
+
+
+def _wire_whole_sync_task(
+    monkeypatch,
+    espn_factory,
+    *,
+    live_sport_hook=None,
+    scheduled_prefetch_hook=None,
+):
+    """Stub dependencies around `_sync_espn_live_events` so its real closures run."""
+    import app.services.espn_api as espn_api
+    import app.tasks.espn_sync as espn_sync
+    import app.utils.espn_helpers as helpers
+
+    async def _nothing(*a, **k):
+        return None
+
+    async def _no_rows(*a, **k):
+        return SimpleNamespace(all=lambda: [])
+
+    class _Ctx:
+        async def __aenter__(self):
+            return SimpleNamespace(
+                begin_nested=_Ctx,
+                flush=_nothing,
+                execute=_no_rows,
+                commit=_nothing,
+                info={},
+            )
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def _keys(_session):
+        return ["basketball_wncaab"], ["basketball_wncaab"]
+
+    async def _decide(*a, **k):
+        return {}
+
+    async def _default_live(*a, **k):
+        return None
+
+    monkeypatch.setattr(espn_sync, "get_task_session", lambda: _Ctx())
+    monkeypatch.setattr(espn_api, "ESPNAPIService", espn_factory)
+    monkeypatch.setattr(espn_sync, "_find_sport_keys_to_sync", _keys)
+    for name in (
+        "_settle_authority_stragglers",
+        "_settle_deep_authority_stragglers",
+        "_recover_unstarted_authority_fixtures",
+        "_act_on_failovers",
+    ):
+        monkeypatch.setattr(espn_sync, name, _nothing)
+    monkeypatch.setattr(espn_sync, "_decide_failovers", _decide)
+    monkeypatch.setattr(
+        espn_sync, "_process_live_sport", live_sport_hook or _default_live
+    )
+    if scheduled_prefetch_hook is not None:
+        monkeypatch.setattr(
+            espn_sync, "_prefetch_scheduled_dated_boards", scheduled_prefetch_hook
+        )
+    monkeypatch.setattr(helpers, "sync_scheduled_events", _nothing)
+    for name in (
+        "fetch_completed_box_scores",
+        "fetch_live_box_scores",
+        "backfill_missing_scores",
+    ):
+        monkeypatch.setattr(helpers, name, _nothing)
+
+
+class _SyncScoreboardESPN(_GroupAwareESPN):
+    rate_limit_delay = 0.0
+
+    def __init__(self, full_slate_map, featured=None):
+        super().__init__(full_slate_map)
+        self._featured = list(featured) if featured is not None else [
+            _espn_event("401900001", home_score=60, away_score=58, status="in")
+        ]
+
+    async def get_scoreboard(self, sport_key: str, date: str | None = None, groups: str | None = None):
+        if date is None:
+            return list(self._featured)
+        return await super().get_scoreboard(sport_key, date=date, groups=groups)
+
+
+@pytest.mark.asyncio
+async def test_sync_espn_live_events_fetch_dated_board_closure_passes_groups_50(monkeypatch):
+    """Pin #14128 fault 1: `_fetch_dated_board` inside `_sync_espn_live_events` must ask groups='50'."""
+    from app.tasks.espn_sync import _sync_espn_live_events
+
+    live_ee = _espn_event("401999112", home_score=51, away_score=48, status="in")
+    espn = _SyncScoreboardESPN({("basketball_wncaab", "20280215", "50"): [live_ee]})
+    fetched_via_closure: list[list[ESPNEvent]] = []
+
+    async def _capture_live(
+        _session, _sport_key, _espn_events, _stats, *args, dated_board_fetcher=None, **kwargs
+    ):
+        assert dated_board_fetcher is not None
+        fetched_via_closure.append(
+            await dated_board_fetcher("basketball_wncaab", "20280215")
+        )
+
+    _wire_whole_sync_task(monkeypatch, lambda: espn, live_sport_hook=_capture_live)
+    await _sync_espn_live_events()
+
+    assert fetched_via_closure == [[live_ee]]
+    assert ("basketball_wncaab", "20280215", "50") in espn.calls
+    assert ("basketball_wncaab", "20280215", None) not in espn.calls
+
+
+@pytest.mark.asyncio
+async def test_backfill_espn_ids_queries_groups_50_for_wbb(monkeypatch):
+    """Pin #14128 fault 2: `_backfill_espn_ids` must pass groups='50' when fetching dated boards."""
+    import app.services.espn_api as espn_api
+    import app.tasks.espn_sync as espn_sync
+    import app.utils.espn_id_stamp as id_stamp
+
+    row = _FakeEvent(
+        15349220,
+        None,
+        "Arkansas State Red Wolves",
+        "Central Arkansas Bears",
+        datetime(2028, 2, 15, 21, 30, tzinfo=timezone.utc),
+        status="completed",
+        sport_key="basketball_wncaab",
+    )
+    row.home_team_normalized = None
+    row.away_team_normalized = None
+    row.home_team_alt_names = None
+    row.away_team_alt_names = None
+    final_ee = _espn_event(
+        "401999222",
+        home_score=70,
+        away_score=64,
+        status="post",
+        commence=datetime(2028, 2, 15, 21, 30, tzinfo=timezone.utc),
+    )
+    espn = _GroupAwareESPN({("basketball_wncaab", "20280215", "50"): [final_ee]})
+
+    class _BackfillSession:
+        def __init__(self, target):
+            self._call = 0
+            self._target = target
+            self.committed = False
+
+        async def execute(self, _stmt):
+            self._call += 1
+            if self._call == 1:
+                return SimpleNamespace(all=lambda: [(10,)])
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(all=lambda: [self._target])
+            )
+
+        async def commit(self):
+            self.committed = True
+
+    session = _BackfillSession(row)
+
+    class _Ctx:
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def _stamp_direct(_sess, event, espn_id, *, context, claimed):
+        event.espn_id = espn_id
+        claimed.add(espn_id)
+        return id_stamp.STAMPED, None
+
+    monkeypatch.setattr(espn_sync, "get_task_session", lambda: _Ctx())
+    monkeypatch.setattr(espn_api, "ESPNAPIService", lambda: espn)
+    monkeypatch.setattr(id_stamp, "stamp_espn_id_if_unheld", _stamp_direct)
+
+    stats = await espn_sync._backfill_espn_ids(limit=10)
+
+    assert espn.calls == [("basketball_wncaab", "20280215", "50")]
+    assert stats["events_matched"] == 1
+    assert row.espn_id == "401999222"
+    assert session.committed is True
+
+
+@pytest.mark.asyncio
+async def test_sync_espn_live_events_fetch_scheduled_dated_closure_passes_groups_50(monkeypatch):
+    """Pin #14128 fault 3: `_fetch_scheduled_dated` inside `_sync_espn_live_events` must ask groups='50'."""
+    from app.tasks.espn_sync import _sync_espn_live_events
+
+    sched_ee = _espn_event("401999333", home_score=None, away_score=None, status="pre", detail="7:00 PM")
+    espn = _SyncScoreboardESPN({("basketball_wncaab", "20280216", "50"): [sched_ee]})
+    fetched_via_closure: list[list[ESPNEvent]] = []
+
+    async def _capture_scheduled_dated(
+        _session, _sport_keys, _espn_data, _full_slate, fetch_dated_board, _now, _stats
+    ):
+        fetched_via_closure.append(
+            await fetch_dated_board("basketball_wncaab", "20280216")
+        )
+        return {}
+
+    _wire_whole_sync_task(
+        monkeypatch,
+        lambda: espn,
+        scheduled_prefetch_hook=_capture_scheduled_dated,
+    )
+    await _sync_espn_live_events()
+
+    assert fetched_via_closure == [[sched_ee]]
+    assert ("basketball_wncaab", "20280216", "50") in espn.calls
+    assert ("basketball_wncaab", "20280216", None) not in espn.calls
