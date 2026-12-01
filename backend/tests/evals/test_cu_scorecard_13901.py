@@ -568,3 +568,138 @@ def test_sealed_scorecard_reports_every_card_and_family_deduped_numbers():
     table = format_scorecard_table(res)
     assert "1. Every card (300 cards):" in table
     assert "2. Each repeated family counted once (249 families across 300 cards):" in table
+
+
+def test_blanks_and_said_not_known_count_against_accuracy():
+    """Pin #14096 fault 1: accuracy must be right / total, not right / (right + wrong)."""
+    answers = [
+        {"market_id": 5001, "source": "kalshi", "title": "Will Alpha make the 2028 NHL playoffs?", "answers": {"topic": "sports"}},
+        {"market_id": 5002, "source": "kalshi", "title": "Single blank card A", "answers": {"topic": "politics"}},
+        {"market_id": 5003, "source": "kalshi", "title": "Single wrong card B", "answers": {"topic": "politics"}},
+        {"market_id": 5004, "source": "kalshi", "title": "Single idk card C", "answers": {"topic": "economics"}},
+    ]
+    preds = [
+        {"market_id": 5001, "profile": {"topic": "sports"}},       # right
+        {"market_id": 5002, "profile": {"topic": None}},           # blank
+        {"market_id": 5003, "profile": {"topic": "economics"}},    # wrong
+        {"market_id": 5004, "profile": {"topic": "unknown"}},      # said_not_known
+    ]
+    res = score_cu_eval_run(answers, preds, as_of="2026-06-15", dataset="sealed")
+    for unit_key in ("every_card", "family_deduped"):
+        overall = res[unit_key]["decider_totals"]["overall"]
+        assert overall["right"] == 1
+        assert overall["wrong"] == 1
+        assert overall["blank"] == 1
+        assert overall["said_not_known"] == 1
+        assert overall["total"] == 4
+        assert overall["accuracy"] == 0.25  # never right / (right + wrong) == 0.5
+        model = res[unit_key]["decider_totals"]["model"]
+        assert model["accuracy"] == 0.25
+
+    table = format_scorecard_table(res)
+    assert "overall=25.0%" in table
+
+    # Pure right + blank pair must also penalize blanks.
+    pair_res = score_cu_eval_run(answers[:2], preds[:2], as_of="2026-06-15", dataset="sealed")
+    assert pair_res["every_card"]["decider_totals"]["overall"]["accuracy"] == 0.5
+    assert pair_res["family_deduped"]["decider_totals"]["overall"]["accuracy"] == 0.5
+
+
+def test_families_do_not_join_across_venues():
+    """Pin #14096 fault 2: identical templates from different venues stay separate families."""
+    answers = [
+        {
+            "market_id": 5101,
+            "source": "kalshi",
+            "title": "Will Team A qualify for the 2028 Champions League?",
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": 5102,
+            "source": "polymarket",
+            "title": "Will Team B qualify for the 2028 Champions League?",
+            "answers": {"topic": "sports"},
+        },
+    ]
+    preds = [
+        {"market_id": 5101, "profile": {"topic": "sports"}},
+        {"market_id": 5102, "profile": {"topic": "politics"}},
+    ]
+    res = score_cu_eval_run(answers, preds, as_of="2026-06-15", dataset="sealed")
+    fam = res["family_deduped"]
+    assert fam["family_count"] == 2
+    assert fam["repeated_families"] == []
+    assert fam["decider_totals"]["overall"]["right"] == 1.0
+    assert fam["decider_totals"]["overall"]["wrong"] == 1.0
+    assert fam["decider_totals"]["overall"]["total"] == 2.0
+
+
+def test_short_will_predicate_does_not_form_family():
+    """Pin #14096 fault 3: predicates shorter than 12 chars do not collapse into one family."""
+    answers = [
+        {
+            "market_id": 5201,
+            "source": "kalshi",
+            "title": "Will Team A win Foo?",  # predicate "win foo?" -> 8 chars (< 12)
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": 5202,
+            "source": "kalshi",
+            "title": "Will Team B win Foo?",
+            "answers": {"topic": "sports"},
+        },
+    ]
+    preds = [
+        {"market_id": 5201, "profile": {"topic": "sports"}},
+        {"market_id": 5202, "profile": {"topic": "politics"}},
+    ]
+    short_res = score_cu_eval_run(answers, preds, as_of="2026-06-15", dataset="sealed")
+    assert short_res["family_deduped"]["family_count"] == 2
+    assert short_res["family_deduped"]["repeated_families"] == []
+
+    # Control: >=12-char predicate from the same venue collapses to 1 family.
+    long_answers = [
+        {**answers[0], "title": "Will Team A win the 2028 Championship?"},
+        {**answers[1], "title": "Will Team B win the 2028 Championship?"},
+    ]
+    long_res = score_cu_eval_run(long_answers, preds, as_of="2026-06-15", dataset="sealed")
+    assert long_res["family_deduped"]["family_count"] == 1
+    assert len(long_res["family_deduped"]["repeated_families"]) == 1
+
+
+def test_singleton_families_excluded_from_repeated_families():
+    """Pin #14096 fault 4: repeated_families includes only card_count > 1 families."""
+    answers = [
+        {
+            "market_id": 5301,
+            "source": "kalshi",
+            "title": "Will Club A finish in the top 4 of Premier League 2028?",
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": 5302,
+            "source": "kalshi",
+            "title": "Will Club B finish in the top 4 of Premier League 2028?",
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": 5303,
+            "source": "kalshi",
+            "title": "Will Club C qualify for Europe Championship 2028?",
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": 5304,
+            "source": "polymarket",
+            "title": "Single non-template card",
+            "answers": {"topic": "politics"},
+        },
+    ]
+    preds = [{"market_id": r["market_id"], "profile": dict(r["answers"])} for r in answers]
+    res = score_cu_eval_run(answers, preds, as_of="2026-06-15", dataset="sealed")
+    fam = res["family_deduped"]
+    assert fam["family_count"] == 3
+    assert len(fam["repeated_families"]) == 1
+    assert fam["repeated_families"][0]["card_count"] == 2
+    assert all(rf["card_count"] > 1 for rf in fam["repeated_families"])
