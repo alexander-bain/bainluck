@@ -27,6 +27,10 @@ from app.utils.futures_single_outcome_history import (
     fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
     session_is_postgres as _session_is_postgres,
 )
+from app.utils.folded_futures_snapshots import (
+    expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
+    fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
+)
 from app.utils.durable_venue_receipt import log_durable_venue_serve
 from app.utils.event_awards import (
     GRAMMY_TIE_LABEL,
@@ -7961,6 +7965,23 @@ async def get_probability_timeline(
             cutoff = older_live.first
             actual_hours = full_range_hours_since(cutoff, now)
             _live_basis = FULL_RANGE_BASIS_LIVE
+    _timeline_bucket_seconds = 900 if in_play else 3600
+    if _session_is_postgres(db):
+        _timeline_straddling = await _fetch_straddling_folded_rows(
+            db, all_outcome_ids, cutoff, _timeline_rows
+        )
+        if _timeline_straddling:
+            _timeline_rows = list(_timeline_straddling) + _timeline_rows
+    if _timeline_rows:
+        _timeline_rows = _expand_folded_snapshot_rows(
+            _timeline_rows,
+            cutoff=cutoff,
+            upper_bound=now,
+            step_floor_seconds=_timeline_bucket_seconds,
+            max_points_per_run=max(
+                360, int((actual_hours * 3600) // _timeline_bucket_seconds) + 2
+            ),
+        )
     # #5898. This endpoint takes the MEDIAN across bookmakers per bucket, which
     # makes an unsupported row worse than one bad line: a demoted source still
     # decides a median by position, so a refused Polymarket midpoint can BE the
@@ -8062,8 +8083,25 @@ async def get_probability_timeline(
                 .order_by(FuturesOddsSnapshot.captured_at)
             )
             ext_result = await db.execute(ext_query)
+            _ext_timeline_rows = list(ext_result.scalars().all())
+            if _session_is_postgres(db):
+                _ext_straddling = await _fetch_straddling_folded_rows(
+                    db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
+                )
+                if _ext_straddling:
+                    _ext_timeline_rows = list(_ext_straddling) + _ext_timeline_rows
+            if _ext_timeline_rows:
+                _ext_timeline_rows = _expand_folded_snapshot_rows(
+                    _ext_timeline_rows,
+                    cutoff=extended_cutoff,
+                    upper_bound=now,
+                    step_floor_seconds=_timeline_bucket_seconds,
+                    max_points_per_run=max(
+                        360, int((extended_hours * 3600) // _timeline_bucket_seconds) + 2
+                    ),
+                )
             extended_snapshots = _drop_unsupported_snapshot_points(
-                list(ext_result.scalars().all()), charted_outcomes, _field_ids
+                _ext_timeline_rows, charted_outcomes, _field_ids
             )
             extended_venue_rows = venue.in_window(
                 extended_cutoff, extended_snapshots, top_outcome_id_list
@@ -9365,6 +9403,20 @@ async def get_futures_history(
             cutoff = older_live.first
             actual_hours = full_range_hours_since(cutoff)
             _live_basis = FULL_RANGE_BASIS_LIVE
+    if _single_outcome_target_ts is None:
+        if _session_is_postgres(db):
+            _hist_straddling = await _fetch_straddling_folded_rows(
+                db, _all_field_outcome_ids, cutoff, field_rows
+            )
+            if _hist_straddling:
+                field_rows = list(_hist_straddling) + field_rows
+        if field_rows:
+            field_rows = _expand_folded_snapshot_rows(
+                field_rows,
+                cutoff=cutoff,
+                upper_bound=datetime.now(timezone.utc),
+                max_points_per_run=min(max(360, int(actual_hours) // 2), 2160),
+            )
     # #5898 — filtered BEFORE the sparse-window decision below, never after. The
     # tiers ask "does this outcome have enough points to draw", and a refused
     # point is not a point: counting it can leave a chart thin rather than widen
@@ -9601,6 +9653,20 @@ async def get_futures_history(
                 )
                 ext_result = await db.execute(ext_query)
                 extended_field = list(ext_result.scalars().all())
+            if ext_target_ts is None:
+                if _session_is_postgres(db):
+                    _ext_hist_straddling = await _fetch_straddling_folded_rows(
+                        db, _all_field_outcome_ids, extended_cutoff, extended_field
+                    )
+                    if _ext_hist_straddling:
+                        extended_field = list(_ext_hist_straddling) + extended_field
+                if extended_field:
+                    extended_field = _expand_folded_snapshot_rows(
+                        extended_field,
+                        cutoff=extended_cutoff,
+                        upper_bound=datetime.now(timezone.utc),
+                        max_points_per_run=min(max(360, int(extended_hours) // 2), 2160),
+                    )
             # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
             # the selection is about to be re-derived and it needs to see every leg
             # this window can honestly draw, not just the ones the narrow window
