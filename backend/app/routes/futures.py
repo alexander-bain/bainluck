@@ -4,6 +4,8 @@ import asyncio
 import logging
 import os
 import re
+from contextvars import ContextVar
+from functools import wraps
 from time import perf_counter
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -9110,6 +9112,46 @@ def _emit_single_outcome_slow_log(
         logger.debug("futures_history_single_outcome slow log skipped (%s)", type(exc).__name__)
 
 
+_CURRENT_SO_TIMING_STATE: ContextVar[Optional[dict]] = ContextVar(
+    "_CURRENT_SO_TIMING_STATE", default=None
+)
+
+
+def _with_single_outcome_timing_log(fn):
+    """Wrap ``get_futures_history`` with try/finally timing capture without re-indenting."""
+
+    @wraps(fn)
+    async def _wrapped(*args, **kwargs):
+        so_state: dict = {
+            "req_t0": perf_counter(),
+            "outcome_id": kwargs.get("outcome_id"),
+            "hours": kwargs.get("hours", 168),
+            "market_id": kwargs.get("market_id", args[0] if args else 0),
+            "n_outcomes": 0,
+            "points": 0,
+            "timings": None,
+            "ext_timings": None,
+            "pre_fetch_ms": 0,
+            "venue_archive_ms": 0,
+            "carry_ms": 0,
+            "devig_ms": 0,
+            "t_build0": 0.0,
+        }
+        token = _CURRENT_SO_TIMING_STATE.set(so_state)
+        so_error: str | None = None
+        try:
+            return await fn(*args, **kwargs)
+        except BaseException as exc:
+            so_error = type(exc).__name__
+            raise
+        finally:
+            _CURRENT_SO_TIMING_STATE.reset(token)
+            _emit_single_outcome_slow_log(so_state, error_name=so_error)
+
+    return _wrapped
+
+
+@_with_single_outcome_timing_log
 async def get_futures_history(
     market_id: int,
     outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
@@ -9123,57 +9165,6 @@ async def get_futures_history(
     ),
     db: AsyncSession = Depends(get_db),
     history_range: Optional[str] = None,
-):
-    """Get historical odds movement for a futures market."""
-    so_state: dict = {
-        "req_t0": perf_counter(),
-        "outcome_id": outcome_id,
-        "hours": hours,
-        "market_id": market_id,
-        "n_outcomes": 0,
-        "points": 0,
-        "timings": None,
-        "ext_timings": None,
-        "pre_fetch_ms": 0,
-        "venue_archive_ms": 0,
-        "carry_ms": 0,
-        "devig_ms": 0,
-        "t_build0": 0.0,
-    }
-    so_error: str | None = None
-    try:
-        return await _get_futures_history_impl(
-            market_id=market_id,
-            outcome_id=outcome_id,
-            hours=hours,
-            top_n=top_n,
-            champion=champion,
-            db=db,
-            history_range=history_range,
-            _so_state=so_state,
-        )
-    except BaseException as exc:
-        so_error = type(exc).__name__
-        raise
-    finally:
-        _emit_single_outcome_slow_log(so_state, error_name=so_error)
-
-
-async def _get_futures_history_impl(
-    market_id: int,
-    outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
-    hours: int = Query(168, description="Hours of history (default 7 days)"),
-    top_n: int = Query(10, description="Number of top outcomes to return (default 10, max 50)"),
-    champion: Optional[str] = Query(
-        None,
-        description="Settled winner-field champion NAME (#232). When the market carries "
-        "no is_winner grade (odds_api winner fields never do), resolve this outcome's "
-        "evolution line to 1.0. Callers pass the concept's authoritative structural crown.",
-    ),
-    db: AsyncSession = Depends(get_db),
-    history_range: Optional[str] = None,
-    *,
-    _so_state: Optional[dict] = None,
 ):
     """
     Get historical odds movement for a futures market.
@@ -9189,6 +9180,11 @@ async def _get_futures_history_impl(
         champion = None
     # #683 — the same resolution for `range`, so a direct call's sentinel is today's read.
     full_range = wants_full_range(history_range)
+    _so_state = _CURRENT_SO_TIMING_STATE.get()
+    if _so_state is not None:
+        _so_state["outcome_id"] = outcome_id
+        _so_state["hours"] = hours
+        _so_state["market_id"] = market_id
     _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
     # Verify market exists
