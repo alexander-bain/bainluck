@@ -1685,3 +1685,389 @@ async def test_14117_fault10_non_exclusive_window_raw_high_preserved_real_pg():
                 mutually_exclusive=False,
             )
             assert t_raw_hi in target_ts
+
+
+def _linear_eval_iso(points: list[dict], target: datetime) -> float:
+    parsed = sorted(
+        ((datetime.fromisoformat(p["timestamp"]), float(p["probability"])) for p in points),
+        key=lambda item: item[0],
+    )
+    assert parsed, "expected non-empty series"
+    assert parsed[0][0] <= target <= parsed[-1][0], (
+        f"target {target.isoformat()} outside [{parsed[0][0].isoformat()}, {parsed[-1][0].isoformat()}]"
+    )
+    for idx in range(len(parsed) - 1):
+        t0, y0 = parsed[idx]
+        t1, y1 = parsed[idx + 1]
+        if t0 == target:
+            return y0
+        if t0 <= target <= t1:
+            if t1 == t0:
+                return y1
+            frac = (target - t0).total_seconds() / (t1 - t0).total_seconds()
+            return y0 + frac * (y1 - y0)
+    return parsed[-1][1]
+
+
+def _ios_gap_bridges(timestamps: list[datetime]) -> int:
+    from statistics import median
+
+    ts = sorted(timestamps)
+    if len(ts) < 4:
+        return 0
+    gaps = [(ts[i + 1] - ts[i]).total_seconds() for i in range(len(ts) - 1)]
+    threshold = max(7200.0, 6.0 * median(gaps))
+    return sum(1 for g in gaps if g > threshold)
+
+
+async def _run_timeline(session: AsyncSession, market_id: int, *, hours: int):
+    with (
+        patch.object(futures_route, "_withheld_price_outcome_ids", AsyncMock(return_value=set())),
+        patch.object(futures_route, "load_unsupported_opening_ids", AsyncMock(return_value=set())),
+        patch.object(futures_route, "load_archive_history", AsyncMock(return_value=ArchiveHistory())),
+        patch.object(
+            futures_route,
+            "_load_generic_venue_history",
+            AsyncMock(return_value=futures_route._GenericVenueHistory()),
+        ),
+        patch.object(futures_route, "add_timeline_steps", AsyncMock()),
+        patch.object(futures_route, "out_legs_by_market", AsyncMock(return_value={})),
+        patch.object(futures_route, "grammy_nominee_fields", AsyncMock(return_value={})),
+    ):
+        return await futures_route.get_probability_timeline(
+            market_id=market_id,
+            top=10,
+            hours=hours,
+            db=session,
+            representation=futures_route.REPRESENTATION_SOURCE,
+            history_range=None,
+        )
+
+
+def _timeline_series_for(payload: dict, outcome_id: int) -> list[dict]:
+    name = next(o["name"] for o in payload["outcomes"] if o["id"] == outcome_id)
+    out = []
+    for entry in payload["timeline"]:
+        if name in entry["outcomes"]:
+            out.append({"timestamp": entry["timestamp"], "probability": entry["outcomes"][name]})
+    return out
+
+
+async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_planted_fault_real_pg():
+    """#14185 Done-when 2 & 4 on real Postgres: folded 30d flat + 27d jump stays flat."""
+    from app.services import finished_event_history
+    from app.tasks import retention
+    from app.utils import folded_futures_snapshots as ffs
+    from app.utils import futures_single_outcome_history as so_hist
+
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        start = now - timedelta(days=57)
+        jump_idx = 360  # 30 days * 12 two-hour readings/day
+        total_steps = jump_idx + 324  # 57 days total, ends 2h before now
+        oid_a, oid_b = 9818500, 9818501
+
+        rows: list[dict] = []
+        for step in range(total_steps):
+            ts = start + timedelta(hours=2 * step)
+            pa = 0.30 if step < jump_idx else 0.50
+            # Keep rival moving slightly on each interval so non-folded rows exist too,
+            # while testing both before and after folding outcome A.
+            pb = 0.70 if step < jump_idx else 0.50
+            rows.append(_row(oid_a, "kalshi", pa, ts, yes_bid=pa - 0.01, yes_ask=pa + 0.01))
+            rows.append(_row(oid_b, "kalshi", pb, ts, yes_bid=pb - 0.01, yes_ask=pb + 0.01))
+
+        mid_flat = start + timedelta(days=15)
+        pre_bucket_flat = start + timedelta(days=29)
+        pre_jump = start + timedelta(hours=2 * (jump_idx - 1))
+        at_jump = start + timedelta(hours=2 * jump_idx)
+        end_ts = start + timedelta(hours=2 * (total_steps - 1))
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98185,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.50, 0.50],
+                rows=rows,
+                now=now,
+            )
+
+        def _assert_flat_chart(
+            pts: list[dict],
+            *,
+            label: str,
+            end_tol_s: float = 0.0,
+            check_2h_pre_jump: bool = True,
+        ):
+            assert len(pts) > 10, f"{label}: expected non-sparse (>10 pts), got {len(pts)}"
+            first_t = datetime.fromisoformat(pts[0]["timestamp"])
+            last_t = datetime.fromisoformat(pts[-1]["timestamp"])
+            assert abs((last_t - end_ts).total_seconds()) <= end_tol_s, (
+                f"{label}: last point moved earlier: {last_t.isoformat()} vs {end_ts.isoformat()}"
+            )
+            assert first_t <= mid_flat
+            assert _linear_eval_iso(pts, mid_flat) == pytest.approx(0.30, abs=0.005), label
+            assert _linear_eval_iso(pts, pre_bucket_flat) == pytest.approx(0.30, abs=0.005), label
+            if check_2h_pre_jump:
+                assert _linear_eval_iso(pts, pre_jump) == pytest.approx(0.30, abs=0.005), label
+            assert _linear_eval_iso(pts, at_jump) == pytest.approx(0.50, abs=0.005), label
+            assert _ios_gap_bridges([datetime.fromisoformat(p["timestamp"]) for p in pts]) == 0, label
+
+        async with Session() as s:
+            pre_multi = await _run_history(s, 98185, hours=2160, outcome_id=None)
+            pre_single = await _run_history(s, 98185, hours=2160, outcome_id=oid_a)
+            pre_tl = await _run_timeline(s, 98185, hours=2160)
+            assert not pre_multi.get("sparse")
+            assert not pre_single.get("sparse")
+            _assert_flat_chart(
+                next(o["history"] for o in pre_multi["outcomes"] if o["outcome_id"] == oid_a),
+                label="pre_fold_multi",
+            )
+            _assert_flat_chart(
+                next(o["history"] for o in pre_single["outcomes"] if o["outcome_id"] == oid_a),
+                label="pre_fold_single",
+                # Pre-fold dense query groups into 18h buckets before thinning, so the
+                # boundary bucket across the step interpolates the final 2h point; full
+                # flat-stretch equivalence up to pre_bucket_flat still holds.
+                check_2h_pre_jump=False,
+            )
+            _assert_flat_chart(
+                _timeline_series_for(pre_tl, oid_a),
+                label="pre_fold_timeline",
+                end_tol_s=3600.0,
+            )
+
+        async with Session() as s:
+            with patch.object(
+                finished_event_history, "invalidate_finished_event_history", AsyncMock()
+            ):
+                deleted, updated = await retention._collapse_partition_sql(
+                    s, retention._TABLE_CONFIG["futures"], oid_a, now + timedelta(hours=1)
+                )
+                await s.commit()
+            assert updated == 2
+            assert deleted == total_steps - 2
+            count_after = (
+                await s.execute(
+                    text("SELECT count(*) FROM futures_odds_snapshots WHERE outcome_id = :oid"),
+                    {"oid": oid_a},
+                )
+            ).scalar_one()
+            assert count_after == 2
+
+        async with Session() as s:
+            post_multi = await _run_history(s, 98185, hours=2160, outcome_id=None)
+            post_single = await _run_history(s, 98185, hours=2160, outcome_id=oid_a)
+            post_tl = await _run_timeline(s, 98185, hours=2160)
+            assert not post_multi.get("sparse")
+            assert not post_single.get("sparse")
+            _assert_flat_chart(
+                next(o["history"] for o in post_multi["outcomes"] if o["outcome_id"] == oid_a),
+                label="post_fold_multi",
+            )
+            _assert_flat_chart(
+                next(o["history"] for o in post_single["outcomes"] if o["outcome_id"] == oid_a),
+                label="post_fold_single",
+            )
+            _assert_flat_chart(
+                _timeline_series_for(post_tl, oid_a),
+                label="post_fold_timeline",
+                end_tol_s=3600.0,
+            )
+
+            # Straddling shorter window (`hours=720`, 30d): the 0.30 keeper's captured_at is
+            # 27 days before cutoff (57d ago), yet its valid_until spans up to 27d ago (3d
+            # inside the 30d window). Both the straddling 0.30 run and the 0.50 run render.
+            straddle_single = await _run_history(s, 98185, hours=720, outcome_id=oid_a)
+            straddle_pts = next(
+                o["history"] for o in straddle_single["outcomes"] if o["outcome_id"] == oid_a
+            )
+            assert not straddle_single.get("sparse")
+            assert len(straddle_pts) > 10
+            assert datetime.fromisoformat(straddle_pts[-1]["timestamp"]) == end_ts
+            assert _linear_eval_iso(straddle_pts, now - timedelta(days=29)) == pytest.approx(0.30, abs=0.005)
+            assert _linear_eval_iso(straddle_pts, pre_jump) == pytest.approx(0.30, abs=0.005)
+            assert _linear_eval_iso(straddle_pts, at_jump) == pytest.approx(0.50, abs=0.005)
+            assert _linear_eval_iso(straddle_pts, end_ts) == pytest.approx(0.50, abs=0.005)
+
+            # Shorter straddle (`hours=600`, 25d): only the 0.50 keeper straddles cutoff.
+            straddle_post_jump = await _run_history(s, 98185, hours=600, outcome_id=oid_a)
+            spj_pts = next(
+                o["history"] for o in straddle_post_jump["outcomes"] if o["outcome_id"] == oid_a
+            )
+            assert len(spj_pts) > 10
+            assert datetime.fromisoformat(spj_pts[-1]["timestamp"]) == end_ts
+            assert all(abs(p["probability"] - 0.50) < 0.005 for p in spj_pts)
+
+            # Planted fault (Done-when #4): disabling folded expansion reproduces the broken slope.
+            noop_expand = lambda rows, **_kw: list(rows)
+            noop_straddle = AsyncMock(return_value=[])
+            with (
+                patch.object(so_hist, "expand_folded_snapshot_rows", noop_expand),
+                patch.object(so_hist, "fetch_straddling_folded_rows", noop_straddle),
+                patch.object(futures_route, "_expand_folded_snapshot_rows", noop_expand),
+                patch.object(futures_route, "_fetch_straddling_folded_rows", noop_straddle),
+                patch.object(ffs, "expand_folded_snapshot_rows", noop_expand),
+            ):
+                broken_single = await _run_history(s, 98185, hours=2160, outcome_id=oid_a)
+                broken_pts = next(
+                    o["history"] for o in broken_single["outcomes"] if o["outcome_id"] == oid_a
+                )
+                assert len(broken_pts) == 2
+                assert _linear_eval_iso(broken_pts, mid_flat) > 0.35
+
+
+async def test_14185_dense_single_pass_folded_plus_unfolded_and_bridge_isolation_real_pg():
+    """#14185: dense single-pass path keeps folded flat stretch, uses index, and ignores rc=1 bridge."""
+    from app.services import finished_event_history
+    from app.tasks import retention
+    from app.utils import folded_futures_snapshots as ffs
+    from app.utils import futures_single_outcome_history as so_hist
+
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        start = now - timedelta(days=50)
+        oid_a, oid_b, oid_c = 9818600, 9818601, 9818602
+
+        rows: list[dict] = []
+        # Days 0..29 (360 two-hour readings): flat 0.30 (collapses to 1 keeper row, rc=360)
+        for step in range(360):
+            ts = start + timedelta(hours=2 * step)
+            rows.append(_row(oid_a, "kalshi", 0.30, ts, yes_bid=0.29, yes_ask=0.31))
+            rows.append(_row(oid_b, "kalshi", 0.60, ts, yes_bid=0.59, yes_ask=0.61))
+            rows.append(_row(oid_c, "kalshi", 0.10, ts, yes_bid=0.09, yes_ask=0.11))
+
+        # Days 30..49 (>380 hourly varying readings -> forces is_dense=True in single-pass SQL)
+        dense_start = start + timedelta(days=30)
+        for step in range(420):
+            ts = dense_start + timedelta(hours=step)
+            pa = 0.50 + (step % 5) * 0.01
+            pb = 0.90 - pa
+            rows.append(_row(oid_a, "kalshi", pa, ts, yes_bid=pa - 0.01, yes_ask=pa + 0.01))
+            rows.append(_row(oid_b, "kalshi", pb, ts, yes_bid=pb - 0.01, yes_ask=pb + 0.01))
+            rows.append(_row(oid_c, "kalshi", 0.10, ts, yes_bid=0.09, yes_ask=0.11))
+
+        # Seed a separate outcome/market with ONLY a single rc=1 closure-bridged row
+        # (`reading_count=1`, `valid_until=t0 + 10d`) to prove PG never expands rc=1.
+        bridge_mkt_id = 98187
+        bridge_oid_a, bridge_oid_b = 9818700, 9818701
+        b_t0 = now - timedelta(days=15)
+        b_t1 = now - timedelta(days=5)
+        bridge_rows = [
+            _row(bridge_oid_a, "kalshi", 0.25, b_t0, yes_bid=0.24, yes_ask=0.26),
+            _row(bridge_oid_a, "kalshi", 0.65, b_t1, yes_bid=0.64, yes_ask=0.66),
+            _row(bridge_oid_b, "kalshi", 0.75, b_t0, yes_bid=0.74, yes_ask=0.76),
+            _row(bridge_oid_b, "kalshi", 0.35, b_t1, yes_bid=0.34, yes_ask=0.36),
+        ]
+
+        # Add realistic background cardinality (25 extra outcomes) so PG's planner
+        # tests _STRADDLING_KNOWN_BOOKS_SQL against real outcome selectivity.
+        bg_rows: list[dict] = []
+        bg_oids = list(range(9818800, 9818825))
+
+        mid_flat = start + timedelta(days=15)
+        pre_jump = start + timedelta(hours=2 * 359)
+
+        async with Session() as s:
+            await _seed_market_and_rows(
+                s,
+                market_id=98186,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.50, 0.40, 0.10],
+                rows=rows,
+                now=now,
+            )
+            for bg_oid in bg_oids:
+                for h_step in range(30):
+                    bg_rows.append(
+                        _row(bg_oid, "kalshi", 0.04, start + timedelta(days=h_step))
+                    )
+            await _seed_market_and_rows(
+                s,
+                market_id=98188,
+                source="kalshi",
+                mutually_exclusive=False,
+                outcome_probs=[0.04] * len(bg_oids),
+                rows=bg_rows,
+                now=now,
+            )
+            await _seed_market_and_rows(
+                s,
+                market_id=bridge_mkt_id,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.65, 0.35],
+                rows=bridge_rows,
+                now=now,
+            )
+            await s.execute(
+                text(
+                    "UPDATE futures_odds_snapshots SET valid_until = :vu "
+                    "WHERE outcome_id IN (:a, :b) AND captured_at = :t0"
+                ),
+                {"vu": b_t1, "a": bridge_oid_a, "b": bridge_oid_b, "t0": b_t0},
+            )
+            with patch.object(
+                finished_event_history, "invalidate_finished_event_history", AsyncMock()
+            ):
+                # Collapse only through day 30 so dense days stay uncollapsed (>360 instants).
+                await retention._collapse_partition_sql(
+                    s, retention._TABLE_CONFIG["futures"], oid_a, dense_start - timedelta(minutes=1)
+                )
+                await s.commit()
+
+        async with Session() as s:
+            await s.execute(text("ANALYZE futures_odds_snapshots"))
+            cutoff = now - timedelta(hours=2160)
+            upper_bound = now + timedelta(days=1)
+
+            tf_plan = "\n".join(
+                r[0]
+                for r in (
+                    await s.execute(
+                        text(f"EXPLAIN {so_hist._TARGET_FOLDED_WINDOW_SQL.text}"),
+                        {"target_oid": oid_a, "cutoff": cutoff, "upper_bound": upper_bound},
+                    )
+                ).all()
+            )
+            assert "Seq Scan" not in tf_plan, tf_plan
+            assert "ix_futures_odds_snapshots_captured_at" not in tf_plan, tf_plan
+            assert (
+                "idx_fos_outcome_captured" in tf_plan
+                or "ix_futures_odds_snapshots_outcome_id" in tf_plan
+            ), tf_plan
+
+            straddle_plan = "\n".join(
+                r[0]
+                for r in (
+                    await s.execute(
+                        text(f"EXPLAIN {ffs._STRADDLING_KNOWN_BOOKS_SQL.text}"),
+                        {"oids": [oid_a, oid_b], "books": ["kalshi"], "cutoff": dense_start},
+                    )
+                ).all()
+            )
+            assert "Seq Scan" not in straddle_plan, straddle_plan
+            assert "ix_futures_odds_snapshots_captured_at" not in straddle_plan, straddle_plan
+            assert (
+                "idx_fos_outcome_captured" in straddle_plan
+                or "ix_futures_odds_snapshots_outcome_id" in straddle_plan
+            ), straddle_plan
+
+            dense_single = await _run_history(s, 98186, hours=2160, outcome_id=oid_a)
+            pts = next(o["history"] for o in dense_single["outcomes"] if o["outcome_id"] == oid_a)
+            assert not dense_single.get("sparse")
+            assert len(pts) > 50
+            assert _linear_eval_iso(pts, mid_flat) == pytest.approx(0.30, abs=0.005)
+            assert _linear_eval_iso(pts, pre_jump) == pytest.approx(0.30, abs=0.005)
+            assert _linear_eval_iso(pts, dense_start) == pytest.approx(0.50, abs=0.005)
+
+            bridge_single = await _run_history(s, bridge_mkt_id, hours=2160, outcome_id=bridge_oid_a)
+            bridge_pts = next(
+                o["history"] for o in bridge_single["outcomes"] if o["outcome_id"] == bridge_oid_a
+            )
+            assert len(bridge_pts) == 2
+            assert _linear_eval_iso(bridge_pts, b_t0) == pytest.approx(0.25, abs=0.005)
+            assert _linear_eval_iso(bridge_pts, b_t1) == pytest.approx(0.65, abs=0.005)
