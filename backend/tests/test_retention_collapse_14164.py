@@ -316,3 +316,15 @@ def test_collapse_sql_keeps_earliest_captured_at_not_min_id():
             for sql in (update_sql, delete_sql):
                 assert "(ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id" in sql
                 assert "MIN(id)" not in sql
+
+
+def test_futures_collapse_beat_is_off_until_14185():
+    """Decision 68: futures folding stays off beat schedule until #14185 chart readers read valid_until."""
+    from app.tasks import celery_app
+
+    sched = celery_app.conf.beat_schedule
+    assert "collapse-futures-snapshots-daily" not in sched, (
+        "collapse-futures-snapshots-daily must stay off until #14185 is live"
+    )
+    assert "collapse-odds-snapshots-daily" in sched
+    assert "collapse-winprob-snapshots-daily" in sched

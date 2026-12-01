@@ -9651,11 +9651,10 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute=35, hour=6),  # Daily at 6:35 AM UTC
         "kwargs": {"table": "winprob", "limit": 500},
     },
-    "collapse-futures-snapshots-daily": {
-        "task": "app.tasks.collapse_snapshots",
-        "schedule": crontab(minute=40, hour=6),  # Daily at 6:40 AM UTC
-        "kwargs": {"table": "futures"},
-    },
+    # Decision 68 (#14164 / #14185): futures snapshot folding stays off the beat
+    # schedule until futures chart routes read `valid_until` / `reading_count`
+    # (#14185). Game odds and win probability already read `valid_until` and keep
+    # running with the earliest-reading keeper fix.
     # `turbo-collapse-futures` (:30) and `turbo-collapse-odds` (:45), every 6h,
     # were RETIRED 2026-10-02 (#3481 / #3480, latency/1724). Both wrote NOTHING:
     # the last full runs returned `rows_deleted: 0, keepers_updated: 0,
