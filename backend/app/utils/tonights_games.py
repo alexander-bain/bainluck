@@ -47,6 +47,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.utils.league_classification import get_league_class
+from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 
 __all__ = [
     "MAX_LEAD",
@@ -176,16 +177,13 @@ def _is_eligible(
         commence = _parse_dt(data.get("commence_time"))
         if commence is None:
             return False
-        # Strictly ahead of us and inside the window. A start time in the past
-        # on a still-"scheduled" row means the status is lagging, not that the
-        # game is imminent, so it does not qualify.
-        #
-        # The past-start rejection is checked FIRST and applies to protected ids
-        # too: the admission arm rejects a lagging status for this exact reason,
-        # and a pass that disagreed with the arm feeding it is the defect shape
-        # #4898's own docstring warns about.
+        # Inside the window, or inside ``SCHEDULED_TIPOFF_GRACE`` (#14086) past
+        # listed tip-off while still ``scheduled`` waiting for the first live
+        # reading; strictly past the grace bound still drops out as a lagging row.
+        # Applies to protected ids too so this pass stays aligned with the
+        # admission arm feeding it (#4898).
         delta = commence - now
-        if delta < timedelta(0):
+        if delta < -SCHEDULED_TIPOFF_GRACE:
             return False
         if delta <= timedelta(hours=soon_window_hours):
             return True

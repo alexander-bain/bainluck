@@ -34,12 +34,15 @@ from app.utils.size_score import (
     league_baseline_size_score,
     size_band_from_score,
 )
-from app.utils.sports_first_page_rails import client_deletes_finished_card
+from app.utils.sports_first_page_rails import (
+    SCHEDULED_TIPOFF_GRACE,
+    client_deletes_finished_card,
+)
 
 #: Upcoming games starting within this window belong to Block 2 ("Starting within 6 hours").
 IMMINENT_UPCOMING_WINDOW = timedelta(hours=6)
-#: Small grace window for a game still marked scheduled just past nominal tip-off.
-IMMINENT_PAST_GRACE = timedelta(minutes=15)
+#: Grace window for a game still marked scheduled just past nominal tip-off (#14086).
+IMMINENT_PAST_GRACE = SCHEDULED_TIPOFF_GRACE
 #: Live games with favorite probability at or above this threshold are "decided" (256: B).
 DECIDED_FAVORITE_THRESHOLD = 0.95
 #: Quiet-clock shelf lead cap (#13095): bounds the non-game lead so page 1 (20
