@@ -1,0 +1,658 @@
+"use client";
+
+/**
+ * #11996 (506: A) — /grade/label: one simple phone-first labeling page for every
+ * kind of labeling (`True / False / Can't tell`, `Card A / Tie / Card B`, `Keep / Fix / Drop`).
+ * Reuses existing `ranking_grades` storage (no new table, no auth changes).
+ */
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import UnifiedLabelCard from "@/components/admin/UnifiedLabelCard";
+import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
+import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
+import {
+  EXAMPLES_DONE_STORAGE_KEY,
+  GRADER_NAME_STORAGE_KEY,
+  batchDetailPath,
+  batchFromSearch,
+  batchSummaryPath,
+  batchesPath,
+  formatCheckFeedbackLines,
+  formatPeerMatchLine,
+  labelRequestInit,
+  markExamplesCompleted,
+  normalizeLabelerName,
+  readCompletedExamplesMap,
+  type LabelChoiceSpec,
+  type UnifiedBatchDetailResponse,
+  type UnifiedBatchListResponse,
+  type UnifiedBatchSummaryOption,
+  type UnifiedLabelExample,
+  type UnifiedLabelSummaryResponse,
+} from "@/lib/ranking/unifiedLabelSession";
+import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
+
+type Stage = "intro" | "examples" | "batch" | "summary";
+
+const CHOICE_KEY_HINTS = ["1", "2", "3"];
+
+export default function UnifiedLabelPage() {
+  usePageTracking({ pageType: "admin_grade" });
+  useScrollDepth({ pageType: "admin_grade" });
+  useEngagementTime({ pageType: "admin_grade" });
+
+  useEffect(() => {
+    setDiscoverLearningGate(() => false);
+    return () => setDiscoverLearningGate(null);
+  }, []);
+
+  return (
+    <AdminAuthProvider>
+      <UnifiedLabelSession />
+    </AdminAuthProvider>
+  );
+}
+
+function UnifiedLabelSession() {
+  const { secret, clearSecret } = useAdminAuth();
+  const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
+  const [selectedBatchId, setSelectedBatchId] = useState<string>("label-claim-v1");
+  const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
+  const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
+  const [nameInput, setNameInput] = useState("");
+  const [expert, setExpert] = useState(false);
+  const [grader, setGrader] = useState<string | null>(null);
+  const [stage, setStage] = useState<Stage>("intro");
+  const [exampleIdx, setExampleIdx] = useState(0);
+  const [examplePick, setExamplePick] = useState<string | null>(null);
+  const [examplesDoneMap, setExamplesDoneMap] = useState<Record<string, boolean>>({});
+  const [itemIdx, setItemIdx] = useState(0);
+  const [note, setNote] = useState("");
+  const [sessionSaved, setSessionSaved] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { notice, startWait, clearNotice } = useRetryNotice();
+
+  useEffect(() => {
+    try {
+      setNameInput(localStorage.getItem(GRADER_NAME_STORAGE_KEY) || "");
+      setExamplesDoneMap(readCompletedExamplesMap());
+    } catch {
+      // storage unavailable
+    }
+    const fromUrl = batchFromSearch(window.location.search);
+    if (fromUrl) setSelectedBatchId(fromUrl);
+  }, []);
+
+  const loadBatches = useCallback(
+    async (graderName: string | null) => {
+      setLoading(true);
+      try {
+        const res = await adminFetchJSON<UnifiedBatchListResponse>(
+          batchesPath(),
+          secret,
+          labelRequestInit(graderName),
+        );
+        setBatches(res.batches);
+        if (res.batches.length && !res.batches.some((b) => b.batch_id === selectedBatchId)) {
+          setSelectedBatchId(res.batches[0].batch_id);
+        }
+        setError(null);
+      } catch (e: unknown) {
+        handleGradeDeckReadError(e, "Could not load labeling batches", {
+          clearSecret,
+          setError,
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [secret, clearSecret, selectedBatchId],
+  );
+
+  useEffect(() => {
+    void loadBatches(grader);
+  }, [grader, loadBatches]);
+
+  const loadSummary = useCallback(
+    async (batchId: string, graderName: string) => {
+      try {
+        const res = await adminFetchJSON<UnifiedLabelSummaryResponse>(
+          batchSummaryPath(batchId),
+          secret,
+          labelRequestInit(graderName),
+        );
+        setSummary(res);
+      } catch (e: unknown) {
+        handleGradeDeckReadError(e, "Could not load batch summary", {
+          clearSecret,
+          setError,
+        });
+      }
+    },
+    [secret, clearSecret],
+  );
+
+  const startBatch = useCallback(
+    async (targetStage: "examples" | "batch") => {
+      const cleanName = normalizeLabelerName(nameInput);
+      if (!cleanName) return;
+      try {
+        localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
+      } catch {
+        // storage unavailable
+      }
+      setError(null);
+      setLoading(true);
+      setGrader(cleanName);
+      setSessionSaved(0);
+      setNote("");
+      try {
+        const detail = await adminFetchJSON<UnifiedBatchDetailResponse>(
+          batchDetailPath(selectedBatchId),
+          secret,
+          labelRequestInit(cleanName),
+        );
+        setBatchDetail(detail);
+        setExampleIdx(0);
+        setExamplePick(null);
+        setItemIdx(0);
+        if (targetStage === "batch" && detail.items.length === 0) {
+          setStage("summary");
+          await loadSummary(detail.batch_id, cleanName);
+        } else {
+          setStage(targetStage);
+        }
+      } catch (e: unknown) {
+        handleGradeDeckReadError(e, "Could not load this batch", {
+          clearSecret,
+          setError,
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [nameInput, selectedBatchId, secret, clearSecret, loadSummary],
+  );
+
+  const finishExamples = () => {
+    if (!batchDetail || !grader) return;
+    markExamplesCompleted(batchDetail.batch_id);
+    setExamplesDoneMap((prev) => ({ ...prev, [batchDetail.batch_id]: true }));
+    if (batchDetail.items.length === 0) {
+      setStage("summary");
+      void loadSummary(batchDetail.batch_id, grader);
+    } else {
+      setItemIdx(0);
+      setStage("batch");
+    }
+  };
+
+  const submitAnswer = useCallback(
+    async (answer: string) => {
+      if (!batchDetail || !grader || saving) return;
+      const item = batchDetail.items[itemIdx];
+      if (!item) return;
+
+      setSaving(true);
+      setError(null);
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      try {
+        const res = await saveWithOneRetry(
+          () =>
+            adminFetch("/api/admin/ranking/label/answers", secret, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                batch_id: batchDetail.batch_id,
+                grader,
+                expert,
+                position: item.position,
+                item_key: item.item_key,
+                answer,
+                note: note.trim() || null,
+              }),
+            }),
+          sleep,
+          startWait,
+        );
+        clearNotice();
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          if (res.status === 401 || res.status === 403) {
+            clearSecret({ rejected: true });
+            return;
+          }
+          setError(text || `Could not save (${res.status})`);
+          return;
+        }
+        setNote("");
+        setSessionSaved((s) => s + 1);
+        const nextIdx = itemIdx + 1;
+        if (nextIdx >= batchDetail.items.length) {
+          setStage("summary");
+          await loadSummary(batchDetail.batch_id, grader);
+        } else {
+          setItemIdx(nextIdx);
+        }
+      } catch (e: unknown) {
+        clearNotice();
+        setError(e instanceof Error ? e.message : "Could not save answer");
+      } finally {
+        setSaving(false);
+      }
+    },
+    [batchDetail, grader, saving, itemIdx, expert, note, secret, startWait, clearNotice, clearSecret, loadSummary],
+  );
+
+  useEffect(() => {
+    if (stage !== "batch" || !batchDetail) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      const idx = CHOICE_KEY_HINTS.indexOf(e.key);
+      if (idx >= 0 && idx < batchDetail.choices.length) {
+        e.preventDefault();
+        void submitAnswer(batchDetail.choices[idx].value);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [stage, batchDetail, submitAnswer]);
+
+  const cleanName = normalizeLabelerName(nameInput);
+  const selectedBatchMeta = batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
+  const alreadyDidExamples = Boolean(
+    selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id],
+  );
+
+  if (loading && stage === "intro" && batches.length === 0) {
+    return (
+      <Shell>
+        <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
+      </Shell>
+    );
+  }
+
+  if (stage === "intro") {
+    return (
+      <Shell>
+        <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+            Quick Phone Labeling
+          </p>
+          <h1 className="mt-1 text-xl font-semibold text-text-primary">
+            One card at a time. Five examples first.
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-text-secondary-strong">
+            Everything you need is right on each card — no outside searching required.
+            Start with 5 quick practice examples that explain the rules as you tap.
+          </p>
+
+          <label className="mt-4 block text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+            Your name
+          </label>
+          <input
+            aria-label="Your name"
+            className="mt-1.5 w-full rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5 text-base text-text-primary"
+            placeholder="First name or handle"
+            value={nameInput}
+            maxLength={40}
+            onChange={(e) => setNameInput(e.target.value)}
+          />
+
+          <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={expert}
+              onChange={(e) => setExpert(e.target.checked)}
+            />
+            <span>
+              <strong className="font-semibold text-text-primary">Owner / gold reviewer</strong>
+              {" "}— leave unchecked for helper runs so your answers stay in their own helper pool.
+            </span>
+          </label>
+
+          <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+            Choose a question style
+          </p>
+          <div className="mt-2 space-y-2">
+            {batches.map((b) => {
+              const active = b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+              return (
+                <button
+                  key={b.batch_id}
+                  type="button"
+                  onClick={() => setSelectedBatchId(b.batch_id)}
+                  className={`w-full rounded-lg border p-3 text-left transition-colors ${
+                    active
+                      ? "border-accent-brand bg-accent-brand/5"
+                      : "border-surface-border bg-surface-deep hover:bg-surface-elevated"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-text-primary">{b.title}</span>
+                    <span className="rounded bg-surface-card px-2 py-0.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+                      {b.example_count} ex · {b.total_items} cards
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-text-secondary-strong">{b.short_label}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={!cleanName || loading}
+            onClick={() => void startBatch("examples")}
+            className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
+          >
+            Start 5 worked examples
+          </button>
+
+          {alreadyDidExamples && (
+            <button
+              type="button"
+              disabled={!cleanName || loading}
+              onClick={() => void startBatch("batch")}
+              className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
+            >
+              Already practiced on this phone — jump to real cards
+            </button>
+          )}
+
+          {error && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
+        </div>
+      </Shell>
+    );
+  }
+
+  if (stage === "examples" && batchDetail) {
+    const ex: UnifiedLabelExample | undefined = batchDetail.examples[exampleIdx];
+    if (!ex) {
+      finishExamples();
+      return null;
+    }
+    const answered = examplePick !== null;
+    const isRight = examplePick === ex.correct_answer;
+    const isLastExample = exampleIdx + 1 >= batchDetail.examples.length;
+    const correctChoice = batchDetail.choices.find((c) => c.value === ex.correct_answer);
+
+    return (
+      <Shell>
+        <div className="mb-3 flex items-center justify-between text-xs text-text-secondary-strong">
+          <span>
+            Practice {exampleIdx + 1} of {batchDetail.examples.length}
+          </span>
+          <button
+            type="button"
+            className="font-semibold text-text-secondary-strong hover:underline"
+            onClick={() => setStage("intro")}
+          >
+            Back
+          </button>
+        </div>
+
+        <div className="mb-3 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary-strong">
+          <span className="font-semibold text-text-primary">{batchDetail.title}:</span>{" "}
+          {batchDetail.intro}
+        </div>
+
+        <UnifiedLabelCard kind={ex.kind} prompt={ex.prompt} card={ex.card} />
+
+        {!answered ? (
+          <div className="mt-4 space-y-2.5">
+            {batchDetail.choices.map((c) => (
+              <ChoiceButton
+                key={c.value}
+                choice={c}
+                onClick={() => setExamplePick(c.value)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div
+            className={`mt-4 rounded-xl border p-4 ${
+              isRight
+                ? "border-accent-live bg-accent-live/10"
+                : "border-accent-warning bg-accent-warning/10"
+            }`}
+          >
+            <p className="text-sm font-semibold text-text-primary">
+              {isRight
+                ? `Right — ${correctChoice?.label ?? ex.correct_answer}`
+                : `Expected: ${correctChoice?.label ?? ex.correct_answer}`}
+            </p>
+            <p className="mt-1.5 text-sm leading-relaxed text-text-primary">
+              {ex.explanation}
+            </p>
+            <p className="mt-2 rounded bg-surface-card px-2.5 py-1.5 text-xs font-medium text-text-secondary-strong border border-surface-border">
+              Rule: {ex.rule_tip}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (isLastExample) {
+                  finishExamples();
+                } else {
+                  setExampleIdx((i) => i + 1);
+                  setExamplePick(null);
+                }
+              }}
+              className="mt-3 w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
+            >
+              {isLastExample ? "Start real cards" : "Next example"}
+            </button>
+          </div>
+        )}
+      </Shell>
+    );
+  }
+
+  if (stage === "batch" && batchDetail) {
+    const item = batchDetail.items[itemIdx];
+    if (!item) {
+      return (
+        <Shell>
+          <p className="text-sm text-text-secondary-strong">Loading summary…</p>
+        </Shell>
+      );
+    }
+
+    const total = batchDetail.items.length;
+    const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
+
+    return (
+      <Shell>
+        <div className="mb-2 flex items-center justify-between text-xs text-text-secondary-strong">
+          <span>
+            {grader} · Card {itemIdx + 1} of {total}
+          </span>
+          <span>
+            {sessionSaved} saved{expert ? " · gold" : " · helper"}
+          </span>
+        </div>
+
+        <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
+          <div
+            className="h-full rounded-full bg-accent-brand transition-all"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        <details className="mb-3 rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary-strong">
+          <summary className="cursor-pointer font-semibold text-text-primary">
+            How this batch works ({batchDetail.title})
+          </summary>
+          <ul className="mt-1.5 space-y-1">
+            {batchDetail.instructions.map((line) => (
+              <li key={line}>• {line}</li>
+            ))}
+          </ul>
+        </details>
+
+        <UnifiedLabelCard kind={item.kind} prompt={item.prompt} card={item.card} />
+
+        <input
+          aria-label="Optional note"
+          className="mt-3 w-full rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
+          placeholder="Optional note (why, or what looks wrong)"
+          value={note}
+          maxLength={300}
+          onChange={(e) => setNote(e.target.value)}
+        />
+
+        <div className="mt-3 space-y-2.5">
+          {batchDetail.choices.map((c, idx) => (
+            <ChoiceButton
+              key={c.value}
+              choice={c}
+              shortcut={CHOICE_KEY_HINTS[idx]}
+              disabled={saving}
+              onClick={() => void submitAnswer(c.value)}
+            />
+          ))}
+        </div>
+
+        {notice && (
+          <p className="mt-2.5 text-sm text-text-secondary-strong" role="status">
+            {notice}
+          </p>
+        )}
+        {error && <p className="mt-2.5 text-sm text-accent-danger">{error}</p>}
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell>
+      <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
+        <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+          Batch Complete
+        </p>
+        <h1 className="mt-1 text-xl font-semibold text-text-primary">
+          {summary
+            ? `${summary.done_count} of ${summary.total_items} done, ${grader}.`
+            : `Batch saved, ${grader}.`}
+        </h1>
+
+        {summary && (
+          <div className="mt-4 space-y-3">
+            <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Agreement with others
+              </p>
+              <p className="mt-1 text-sm text-text-primary">
+                {formatPeerMatchLine(summary)}
+              </p>
+            </div>
+
+            {formatCheckFeedbackLines(summary.check_performance).length > 0 && (
+              <div className="rounded-lg border border-surface-border bg-surface-deep p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                  Built-in check cards
+                </p>
+                <ul className="mt-1 space-y-1 text-sm text-text-primary">
+                  {formatCheckFeedbackLines(summary.check_performance).map((line) => (
+                    <li key={line}>• {line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <p className="text-xs leading-relaxed text-text-secondary-strong">
+              {summary.grader_expert
+                ? "Saved under owner / gold answers."
+                : "Saved in the separate helper pool (never mixed into owner gold)."}
+            </p>
+          </div>
+        )}
+
+        <div className="mt-5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setStage("intro");
+              void loadBatches(grader);
+            }}
+            className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
+          >
+            Choose another question style
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setGrader(null);
+              setStage("intro");
+            }}
+            className="w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-secondary-strong"
+          >
+            Switch labeler
+          </button>
+        </div>
+        {error && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
+      </div>
+    </Shell>
+  );
+}
+
+function ChoiceButton({
+  choice,
+  shortcut,
+  disabled,
+  onClick,
+}: {
+  choice: LabelChoiceSpec;
+  shortcut?: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="flex w-full min-h-[56px] items-center justify-between gap-3 rounded-xl border border-surface-border bg-surface-card px-4 py-3 text-left shadow-sm transition-colors hover:bg-surface-elevated active:bg-surface-elevated disabled:opacity-50"
+    >
+      <div>
+        <div className="text-base font-semibold text-text-primary">{choice.label}</div>
+        <div className="text-xs text-text-secondary-strong">{choice.hint}</div>
+      </div>
+      {shortcut && (
+        <span className="hidden sm:inline-flex h-6 w-6 items-center justify-center rounded border border-surface-border bg-surface-elevated text-xs font-mono text-text-secondary-strong">
+          {shortcut}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="min-h-screen bg-surface-deep px-4 pt-5 pb-24">
+      <div className="mx-auto max-w-md">
+        {children}
+        <p className="mt-6 text-center text-xs text-text-muted">
+          <Link href="/grade" className="hover:underline">
+            Morning card grade
+          </Link>
+          {" · "}
+          <Link href="/grade/pair" className="hover:underline">
+            Side-by-side pair
+          </Link>
+          {" · "}
+          <Link href="/grade/groupings" className="hover:underline">
+            Groupings
+          </Link>
+        </p>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,209 @@
+/**
+ * Pure state/helper module for the #11996 (506: A) phone-first unified labeling page.
+ */
+
+import { normalizeGraderName } from "@/lib/ranking/gradeSession";
+
+export type QuestionKind = "claim_truth" | "compare_pair" | "keep_fix_drop";
+
+export interface LabelChoiceSpec {
+  value: string;
+  label: string;
+  hint: string;
+}
+
+export interface ClaimTruthCardData {
+  market_id: number;
+  title: string;
+  source: string;
+  category: string;
+  date_line: string;
+  outcomes: string[];
+  rules_note: string;
+  claim_text: string;
+  what_to_check: string[];
+}
+
+export interface ComparePairSide {
+  label: string;
+  title: string;
+  subtitle: string;
+  bullets: string[];
+}
+
+export interface ComparePairCardData {
+  context_line: string;
+  card_a: ComparePairSide;
+  card_b: ComparePairSide;
+  what_to_check: string[];
+}
+
+export interface KeepFixDropCardData {
+  title: string;
+  headline: string | null;
+  source: string;
+  category: string;
+  date_line: string;
+  probability_text: string | null;
+  outcomes: string[];
+  issue_context: string;
+  what_to_check: string[];
+}
+
+export interface UnifiedLabelItem {
+  item_key: string;
+  position: number;
+  kind: QuestionKind;
+  prompt: string;
+  card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
+}
+
+export interface UnifiedLabelExample {
+  item_key: string;
+  kind: QuestionKind;
+  prompt: string;
+  card: ClaimTruthCardData | ComparePairCardData | KeepFixDropCardData;
+  correct_answer: string;
+  rule_tip: string;
+  explanation: string;
+}
+
+export interface UnifiedBatchSummaryOption {
+  batch_id: string;
+  surface: string;
+  question_kind: QuestionKind;
+  title: string;
+  short_label: string;
+  intro: string;
+  example_count: number;
+  total_items: number;
+  completed_count: number;
+}
+
+export interface UnifiedBatchListResponse {
+  grader: string | null;
+  batches: UnifiedBatchSummaryOption[];
+}
+
+export interface UnifiedBatchDetailResponse {
+  batch_id: string;
+  surface: string;
+  question_kind: QuestionKind;
+  title: string;
+  short_label: string;
+  intro: string;
+  instructions: string[];
+  choices: LabelChoiceSpec[];
+  examples: UnifiedLabelExample[];
+  total_items: number;
+  already_completed: number;
+  items: UnifiedLabelItem[];
+}
+
+export interface CheckPerformance {
+  planted_seen: number;
+  planted_caught: number;
+  catch_rate: number | null;
+  known_clean_seen: number;
+  false_alarms: number;
+  false_alarm_rate: number | null;
+  known_total: number;
+  known_exact_matches: number;
+  known_accuracy: number | null;
+}
+
+export interface UnifiedLabelSummaryResponse {
+  batch_id: string;
+  surface: string;
+  question_kind: QuestionKind;
+  title: string;
+  total_items: number;
+  grader: string | null;
+  grader_expert: boolean;
+  grader_pool: "expert_gold" | "helper_separate";
+  done_count: number;
+  peer_overlap_items: number;
+  peer_matched_items: number;
+  peer_agreement_rate: number | null;
+  other_labeler_count: number;
+  check_performance: CheckPerformance;
+  helper_rows_kept_apart: boolean;
+  expert_labeler_count: number;
+  helper_labeler_count: number;
+}
+
+export const GRADER_NAME_STORAGE_KEY = "bainluck_unified_label_grader";
+export const EXAMPLES_DONE_STORAGE_KEY = "bainluck_unified_label_examples_done";
+
+export function normalizeLabelerName(raw: string): string {
+  return normalizeGraderName(raw);
+}
+
+export function batchesPath(): string {
+  return "/api/admin/ranking/label/batches";
+}
+
+export function batchDetailPath(batchId: string, includeCompleted = false): string {
+  const base = `/api/admin/ranking/label/batch/${encodeURIComponent(batchId)}`;
+  return includeCompleted ? `${base}?include_completed=true` : base;
+}
+
+export function batchSummaryPath(batchId: string): string {
+  return `/api/admin/ranking/label/summary?batch_id=${encodeURIComponent(batchId)}`;
+}
+
+export function labelRequestInit(grader: string | null): RequestInit | undefined {
+  return grader ? { headers: { "X-Grader-Name": encodeURIComponent(grader) } } : undefined;
+}
+
+export function batchFromSearch(search: string): string | null {
+  const raw = new URLSearchParams(search).get("batch");
+  return raw && /^[A-Za-z0-9-]{1,64}$/.test(raw) ? raw : null;
+}
+
+export function formatPeerMatchLine(summary: UnifiedLabelSummaryResponse): string {
+  if (summary.done_count === 0) {
+    return "No saved answers yet on this batch.";
+  }
+  if (summary.peer_overlap_items === 0 || summary.peer_agreement_rate == null) {
+    return "You are the first person to label these cards — check back once another labeler finishes a set.";
+  }
+  const pct = Math.round(summary.peer_agreement_rate * 100);
+  return `Matched other labelers on ${summary.peer_matched_items} of ${summary.peer_overlap_items} shared cards (${pct}%).`;
+}
+
+export function formatCheckFeedbackLines(checks: CheckPerformance): string[] {
+  const lines: string[] = [];
+  if (checks.planted_seen > 0) {
+    lines.push(`Caught ${checks.planted_caught} of ${checks.planted_seen} mistake checks`);
+  }
+  if (checks.known_clean_seen > 0) {
+    lines.push(
+      checks.false_alarms === 0
+        ? `Kept all ${checks.known_clean_seen} known-good checks clean (0 false alarms)`
+        : `${checks.false_alarms} of ${checks.known_clean_seen} known-good checks flagged`,
+    );
+  }
+  return lines;
+}
+
+export function readCompletedExamplesMap(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(EXAMPLES_DONE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function markExamplesCompleted(batchId: string): void {
+  try {
+    const current = readCompletedExamplesMap();
+    current[batchId] = true;
+    localStorage.setItem(EXAMPLES_DONE_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // localStorage unavailable: helper can still complete worked examples cleanly
+  }
+}

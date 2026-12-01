@@ -63,6 +63,16 @@ from app.utils.ranking_eval import (
     slate_row_dict,
 )
 from app.utils.ranking_slate_capture import snapshot_ranking_slate
+from app.utils.unified_labeling import (
+    LABEL_SURFACES,
+    SURFACE_TO_DB_MAP,
+    build_batch_payload,
+    decode_label_grade,
+    get_batch_spec,
+    get_mixed_batch_items,
+    list_batches_payload,
+    summarize_batch_rows,
+)
 
 router = APIRouter(prefix="/admin/ranking", tags=["admin-ranking-eval"])
 
@@ -528,6 +538,8 @@ def latest_grades(rows) -> list[dict]:
             if r.surface == "pair"
             else _DB_TO_GAME_NUGGET_GRADE.get(raw_grade, raw_grade)
             if r.surface == SURFACE_GAME_NUGGETS
+            else decode_label_grade(r.surface, raw_grade)
+            if r.surface in LABEL_SURFACES
             else raw_grade
         )
         latest[(r.slate_id, r.grader, r.item_key)] = {
@@ -575,6 +587,8 @@ async def get_grades(
         # 227-A point 6: a whole-screen look is not a card grade either (/screen-grades).
         RankingGrade.surface != SURFACE_SCREENS,
         RankingGrade.surface != SURFACE_SCREENS_UNDONE,
+        # #11996 (506: A): unified phone labeling rows stay on /label/* and never mix into /grade card tallies.
+        RankingGrade.surface.notin_(LABEL_SURFACES),
     )
     if slate_id:
         stmt = stmt.where(RankingGrade.slate_id == slate_id)
@@ -2621,4 +2635,173 @@ async def get_ranking_size_report(
 
     _check_admin_secret(secret, request=request)
     return await build_size_report(db, limit=limit)
+
+
+def _clean_label_grader(raw: str | None) -> str:
+    return " ".join(str(raw or "").split())[:40]
+
+
+def _resolve_label_grader(request: Request, grader: str | None = None) -> str:
+    raw = (
+        grader
+        if isinstance(grader, str)
+        else urllib.parse.unquote(request.headers.get("X-Grader-Name") or "")
+    )
+    return _clean_label_grader(raw)
+
+
+class UnifiedLabelAnswerIn(BaseModel):
+    batch_id: str = Field(..., min_length=1, max_length=64)
+    grader: str = Field(..., min_length=1, max_length=40)
+    expert: bool = False
+    position: int = Field(..., ge=1, le=500)
+    item_key: str = Field(..., min_length=1, max_length=120)
+    answer: str = Field(..., min_length=1, max_length=32)
+    note: str | None = Field(None, max_length=300)
+
+
+@router.get("/label/batches")
+async def list_unified_label_batches(
+    request: Request,
+    grader: str | None = Query(None, max_length=40),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """List the three 506: A question-kind batches and this grader's counts (#11996)."""
+    _check_admin_secret(secret, request=request)
+    clean_grader = _resolve_label_grader(request, grader)
+    completed: dict[tuple[str, str], set[str]] = {}
+    if clean_grader:
+        rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface.in_(LABEL_SURFACES),
+                    RankingGrade.grader == clean_grader,
+                )
+            )
+        ).scalars().all()
+        for r in rows:
+            completed.setdefault((str(r.surface), str(r.slate_id)), set()).add(str(r.item_key))
+    return {
+        "grader": clean_grader or None,
+        "batches": list_batches_payload(completed),
+    }
+
+
+@router.get("/label/batch/{batch_id}")
+async def get_unified_label_batch(
+    batch_id: str,
+    request: Request,
+    grader: str | None = Query(None, max_length=40),
+    include_completed: bool = Query(False),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return instructions, 5 worked examples, and check-mixed cards for one 506: A batch."""
+    _check_admin_secret(secret, request=request)
+    spec = get_batch_spec(batch_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no such labeling batch")
+
+    clean_grader = _resolve_label_grader(request, grader)
+    completed_keys: set[str] = set()
+    if clean_grader:
+        rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == spec["surface"],
+                    RankingGrade.slate_id == batch_id,
+                    RankingGrade.grader == clean_grader,
+                )
+            )
+        ).scalars().all()
+        completed_keys = {str(r.item_key) for r in rows}
+
+    return build_batch_payload(
+        batch_id,
+        completed_keys=completed_keys,
+        include_completed=include_completed is True,
+    )
+
+
+@router.post("/label/answers")
+async def post_unified_label_answer(
+    body: UnifiedLabelAnswerIn,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Save one unified 506: A labeling answer to existing ``ranking_grades`` storage (#11996)."""
+    _check_admin_secret(secret, request=request)
+    spec = get_batch_spec(body.batch_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no such labeling batch")
+
+    grader = _clean_label_grader(body.grader)
+    if not grader:
+        raise HTTPException(status_code=422, detail="grader needs a name")
+
+    answer = body.answer.strip().lower()
+    surface = spec["surface"]
+    grade_map = SURFACE_TO_DB_MAP[surface]
+    if answer not in grade_map:
+        raise HTTPException(status_code=422, detail=f"answer must be one of {tuple(grade_map.keys())}")
+
+    mixed = get_mixed_batch_items(body.batch_id)
+    by_key = {item["item_key"]: item for item in mixed}
+    item = by_key.get(body.item_key)
+    if item is None or item["position"] != body.position:
+        raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
+
+    db.add(
+        RankingGrade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=bool(body.expert),
+            position=body.position,
+            item_key=body.item_key,
+            grade=grade_map[answer],
+            note=(body.note or "").strip() or None,
+        )
+    )
+    await db.commit()
+    return {
+        "status": "ok",
+        "batch_id": body.batch_id,
+        "surface": surface,
+        "item_key": body.item_key,
+        "position": body.position,
+        "answer": answer,
+        "grader": grader,
+        "expert": bool(body.expert),
+    }
+
+
+@router.get("/label/summary")
+async def get_unified_label_summary(
+    request: Request,
+    batch_id: str = Query(..., min_length=1, max_length=64),
+    grader: str | None = Query(None, max_length=40),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
+    _check_admin_secret(secret, request=request)
+    spec = get_batch_spec(batch_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no such labeling batch")
+
+    clean_grader = _resolve_label_grader(request, grader)
+    rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == spec["surface"],
+                RankingGrade.slate_id == batch_id,
+            )
+        )
+    ).scalars().all()
+    decoded = latest_grades(rows)
+    return summarize_batch_rows(batch_id, decoded, grader=clean_grader or None)
+
 
