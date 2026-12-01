@@ -17,18 +17,28 @@ import SwiftUI
 /// what width it actually wants, instead of a comment claiming a number is
 /// right.
 struct MarketMapLadderLabel: View {
+    static let baseFontSize: CGFloat = 10
+    static let baseDotSize: CGFloat = 5
+
     let text: String
     let color: Color
+    var wrapsAtAccessibilitySize: Bool = false
+
+    @ScaledMetric(relativeTo: .caption) private var fontSize: CGFloat = MarketMapLadderLabel.baseFontSize
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = MarketMapLadderLabel.baseDotSize
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 4) {
+        let allowsWrapping = wrapsAtAccessibilitySize && dynamicTypeSize.isAccessibilitySize
+        HStack(alignment: allowsWrapping ? .firstTextBaseline : .center, spacing: 4) {
             Circle()
                 .fill(color)
-                .frame(width: 5, height: 5)
+                .frame(width: dotSize, height: dotSize)
             Text(text)
-                .font(.system(size: 10, weight: .heavy))
+                .font(.system(size: fontSize, weight: .heavy))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(allowsWrapping ? nil : 1)
+                .fixedSize(horizontal: false, vertical: allowsWrapping)
         }
     }
 }
