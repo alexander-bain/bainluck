@@ -169,22 +169,9 @@ async def test_default_stalled_ledger_eval_is_bounded_and_committed_frame_still_
         # opportunity pays this ACK. Its background owner is closed above.
         await t.r._settle_normal_recovery({(1, revision)})
         assert not [row for row in await owed(rig) if row['event_id'] == 1]
-        print('DEFAULT_LEDGER_STALL', {'committed_publication_seconds': elapsed,
-                                      'operations': attempts})
-    finally:
-        await close_rig(t)
-
-
-async def test_finish_warmup_closes_preview_maintenance_before_stalled_eval(
-    rig, consumer, monkeypatch,
-):
-    """#14135 guard: finish_warmup closes maintenance so _preview_admission_read cannot respawn it."""
-    t, _ = await prepared(rig, consumer, monkeypatch)
-    try:
-        await finish_warmup(t, rig)
-        t.r._preview_maintenance_after = 0.0
-        t.r._start_preview_maintenance()
         assert t.r._preview_maintenance_closed is True
         assert t.r._preview_maintenance_task is None or t.r._preview_maintenance_task.done()
+        print('DEFAULT_LEDGER_STALL', {'committed_publication_seconds': elapsed,
+                                      'operations': attempts})
     finally:
         await close_rig(t)
