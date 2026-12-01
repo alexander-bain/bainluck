@@ -53,6 +53,7 @@ tests/integration/test_team_page_serves_the_league_row_2498.py  clock-invariant 
 tests/integration/test_the_poll_keeps_the_market_shape_8265_pg.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_a_badge_never_names_a_rung_the_card_does_not_show_6903.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_a_card_never_answers_with_its_own_title_or_number_4056.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_a_date_ladder_card_keeps_its_deadline_caption_12428.py  clock-invariant at +1/+31/+60 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); "December 31" is fixture text
 tests/test_a_dead_ladder_stops_pricing_dates_that_have_passed_7784.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_a_half_market_is_never_graded_from_the_full_time_score_6619.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_a_one_club_leg_never_caps_the_full_game_ladder_11488.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -79,6 +80,7 @@ tests/test_blend_jag_tapes_5425.py  clock-invariant at +1/+31/+60 d (timebomb_co
 tests/test_bundled_pair_primary_quote_10090.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_bus_runner_one_time_admission.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_calibrate_interestingness.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_calibration_cell_exact_p131_bandratio.py  clock-invariant at +1/+31/+60/+90 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); the dates are fixture data
 tests/test_calibration_elastic_cut_pre_unit_10983.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_calibration_examples_datagolf_994.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_calibration_golf_round_timing_938.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -107,6 +109,7 @@ tests/test_container_mlb_playoffs_v3.py  clock-invariant at +1/+31/+60 d (timebo
 tests/test_container_mlb_proven_duplicates_9886.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_container_nfl_relocation_5344.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_cross_board_twin_fold_5774.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-08); the dates are fixture data
+tests/test_cu_fact_labeling_13900.py  clock-invariant at +1/+31/+60/+90 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); the dates are fixture data
 tests/test_date_bucket_ladder_1052.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_dated_fixture_carries_its_real_start_time.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_deadline_level_caption_6470.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -121,6 +124,7 @@ tests/test_discover_card_archetypes.py  clock-invariant at +1/+31/+60 d (timebom
 tests/test_discover_d2_promotion_gate_5105.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_discover_division_card_reads_the_grid_out_verdict_11493.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_discover_fed_bundle_duplicate_4082.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_discover_image_policy_12659.py  clock-invariant at +1/+31/+60 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); "December 31" is fixture text
 tests/test_discover_ufc_event_story_2602.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_discovery_advances_betting_consensus_5426.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_duplicate_condition_leg_never_wins_q487.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -219,6 +223,7 @@ tests/test_kalshi_tennis_contract_names_11022.py  clock-invariant at +1/+31/+60 
 tests/test_kalshi_trade_backfill_429_carry_683.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_kalshi_world_series_key_folds_3047.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_kalshi_ws_upcoming_hours_10090.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_kit_v1_366b.py  clock-invariant at +1/+31/+60 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); the 2026-12-31 date is fixture data
 tests/test_kxval_council_not_esports_11234.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_l1_ctrl_no_thinning_spill3.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_l1_no_thinning_past_spill_11181.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -251,6 +256,7 @@ tests/test_nfl_postseason_placeholders_are_not_contests_d106.py  clock-invariant
 tests/test_nhl_catchall_twin_shows_once_7904.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_nhl_joins_the_ruled_failover_set_7089.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_nhl_reversed_shadow_shows_once_7904.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_no_not_labels_13270.py  clock-invariant at +1/+31/+60 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); "December 31" is fixture text
 tests/test_no_result_without_a_winner_3617.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_normal_recovery_inflight_10090.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_normal_recovery_never_queues_10090.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -349,6 +355,7 @@ tests/test_repair_9702_nfl_rows_moved_to_a_preseason_slot.py  clock-invariant at
 tests/test_repair_appendix_venue_state_12013.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_repair_event_espn_id.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_repair_far_horizon_hand_boosts_8774.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_repair_kalshi_club_noun_category_6955.py  clock-invariant at +1/+31/+60/+90 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); the dates are fixture data
 tests/test_repair_pm_open_leg_grade_11007.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_repair_pm_under_inverted_history_2027.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_repair_polymarket_club_noun_category_6955.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -357,6 +364,7 @@ tests/test_retention_failure163_scoped.py  real-Postgres/Redis test, skipped off
 tests/test_retracted_grade_is_not_a_verdict_6876.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_retracted_kalshi_leg_streams_midterms.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_root_attempt22_quiet_final.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_roundup_lesser_soccer_penalty_13093.py  clock-invariant at +1/+31/+60 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); "December 31" is fixture text
 tests/test_search_card_count_names_the_served_board_6585.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_search_card_drops_the_superseded_name_twin_7180.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_search_collections_9653.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
@@ -395,6 +403,7 @@ tests/test_team_label_identity_truncated_place_3667.py  clock-invariant at +1/+3
 tests/test_team_page_reads_the_grid_out_verdict_11493.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_team_rail_one_season_7051.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_team_total_monotonicity_is_per_market_club_10823.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
+tests/test_tech_ai_race_12288.py  clock-invariant at +1/+31/+60 d (timebomb_confirm --whole-clock, 2026-12-01 UTC); "December 31" is fixture text
 tests/test_tennis_commence_times.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_tennis_exact_score_reaches_the_rescue_8586.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
 tests/test_tennis_match_carries_its_real_start_time.py  clock-invariant at +1/+31/+60 d (timebomb_confirm 2026-11-07); the dates are fixture data
