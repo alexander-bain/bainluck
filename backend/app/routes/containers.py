@@ -543,6 +543,20 @@ async def get_discoverable_containers(
     return {"collections": read.collections}
 
 
+@router.get("/sets")
+async def get_container_sets(
+    response: Response,
+    limit: int = Query(24, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Browse published public sets (`machinery-*`) without fetching a Discover feed (496: A)."""
+    from app.utils.roundup_containers import list_public_sets
+
+    sets, total_count = await list_public_sets(db, limit=limit)
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    return {"sets": sets, "total_count": total_count}
+
+
 def _base_empty(slug: str | None = None) -> dict:
     return {
         "container": None,
