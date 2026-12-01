@@ -10,7 +10,7 @@ from app.utils.venue_club_spellings import venue_spellings_of
 
 _MLS_LEAGUE = league_identity("soccer_usa_mls")
 
-_KICKOFF = datetime(2026, 12, 3, 1, 30, tzinfo=timezone.utc)
+_KICKOFF = datetime(2025, 6, 15, 1, 30, tzinfo=timezone.utc)
 
 
 def _event(
