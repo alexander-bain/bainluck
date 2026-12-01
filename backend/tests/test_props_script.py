@@ -82,14 +82,14 @@ class TestBuildPropsScript:
         }]
         row = _build_props_script(props)[0]
         assert row["graded_result"] == "hit"
-        assert row["graded_label"] == "2 — hit"
+        assert row["graded_label"] == "2 — Happened"
 
     def test_graded_miss_maps(self):
         props = [{"market_name": "M", "outcome_name": "o", "over_probability": 0.1,
                   "pregame_mark": 0.5, "hit": False, "actual": 0}]
         row = _build_props_script(props)[0]
         assert row["graded_result"] == "miss"
-        assert row["graded_label"] == "0 — miss"
+        assert row["graded_label"] == "0 — Did not happen"
 
     def test_graded_falls_back_to_is_winner_when_no_boxscore_hit(self):
         # Fallback only fires when authoritatively resolved (resolution_source set).
@@ -139,7 +139,7 @@ class TestBuildPropsScript:
                   "pregame_mark": 0.5, "hit": True, "actual": 2}]
         row = _build_props_script(props)[0]
         assert row["graded_result"] == "hit"
-        assert row["graded_label"] == "2 — hit"
+        assert row["graded_label"] == "2 — Happened"
 
     def test_a_graded_row_is_settled_and_an_ungraded_one_is_not(self):
         """`settled` is the per-ROW override PropsSection already reads.

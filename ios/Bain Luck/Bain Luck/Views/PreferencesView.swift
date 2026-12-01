@@ -837,13 +837,13 @@ struct PreferencesView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Follow teams and topics, pick sets, turn on alerts")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
@@ -868,12 +868,12 @@ struct PreferencesView: View {
                             .foregroundStyle(.primary)
                         Text("What Bain Luck is, and the story behind the numbers")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
@@ -929,12 +929,12 @@ struct PreferencesView: View {
                                 .foregroundStyle(.primary)
                             Text("Admin-gated review of Discover debug cards")
                                 .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(DS.textSecondaryReadable)
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -1127,7 +1127,7 @@ struct PreferencesView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(selectedAppIconChoice.displayName)
                                 .font(.caption2)
-                                .foregroundStyle(.secondary.opacity(0.75))
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -1142,13 +1142,13 @@ struct PreferencesView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(selectedAppIconChoice.displayName)
                                 .font(.caption2)
-                                .foregroundStyle(.secondary.opacity(0.75))
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                             .accessibilityHidden(true)
                     }
                 }
@@ -1204,7 +1204,7 @@ struct PreferencesView: View {
             preferenceSwitchContent(
                 title: "Game alerts",
                 subtitle: GameAlertsPreference13083.subtitle,
-                subtitleColor: .secondary.opacity(0.75),
+                subtitleColor: DS.textSecondaryReadable,
                 iconName: "bell.badge.fill",
                 iconAlignment: .top,
                 isOn: Binding(
@@ -1277,7 +1277,7 @@ struct PreferencesView: View {
                         .foregroundStyle(.primary)
                     Text(morningDigestSubtitle)
                         .font(.caption2)
-                        .foregroundStyle(viewModel.morningDigestError == nil ? Color.secondary.opacity(0.7) : Color.red)
+                        .foregroundStyle(viewModel.morningDigestError == nil ? DS.textSecondaryReadable : Color.red)
                 }
             }
         }
@@ -1395,7 +1395,7 @@ struct PreferencesView: View {
     private var anonymousCountsDisclosureRow: some View {
         Text(AnonymousLifecycleCounts424A.privacyDisclosureSentence)
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DS.textSecondaryReadable)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
@@ -1424,7 +1424,7 @@ struct PreferencesView: View {
                         : "Off \u{2014} allow analytics above and turn on Diagnostics on your Watch to share Watch stats"
                 )
                 .font(.caption2)
-                .foregroundStyle(Color.secondary.opacity(0.75))
+                .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -1457,7 +1457,7 @@ struct PreferencesView: View {
             subtitle: analyticsConsentSubtitle,
             subtitleColor: telemetryPersistence == .unavailable
                 ? Color.orange
-                : Color.secondary.opacity(0.7),
+                : DS.textSecondaryReadable,
             iconName: "chart.bar.doc.horizontal",
             iconAlignment: .center,
             isOn: Binding(

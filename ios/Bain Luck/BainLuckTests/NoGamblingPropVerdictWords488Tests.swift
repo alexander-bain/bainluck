@@ -106,6 +106,26 @@ final class NoGamblingPropVerdictWords488Tests: XCTestCase {
             assertNoBannedWords(MarketMapRail.totalLadderResultLabel(r), context: "market map verdict mark")
             assertNoBannedWords(MarketMapRail.totalLadderResultAccessibilityLabel(r), context: "market map VoiceOver")
         }
+
+        // 5. Finished player-prop rungs draw a check or cross, never a grey minus (489: A follow-up)
+        XCTAssertEqual(PlayerPropsCardView.rungVerdictSystemName(isHit: true), "checkmark")
+        XCTAssertEqual(PlayerPropsCardView.rungVerdictSystemName(isHit: false), "xmark")
+        let playerPropsPath = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Components/PlayerPropsCardView.swift")
+        let playerPropsSource = try? String(contentsOf: playerPropsPath, encoding: .utf8)
+        XCTAssertNotNil(playerPropsSource)
+        if let src = playerPropsSource {
+            XCTAssertTrue(src.contains("unpricedRungRow"))
+            XCTAssertTrue(src.contains("rungRow"))
+            XCTAssertFalse(
+                src.contains("Image(systemName: isHit ? \"checkmark\" : \"minus\")"),
+                "Finished player-prop rung rows must draw xmark, never minus, when they did not happen"
+            )
+            let occurrences = src.components(separatedBy: "Self.rungVerdictSystemName(isHit: isHit)").count - 1
+            XCTAssertGreaterThanOrEqual(occurrences, 2, "Both unpricedRungRow and rungRow must use rungVerdictSystemName")
+        }
     }
 
     func testEventPropsMatrixActualOnlyUsesChecksCrossesAndSpokenHappened() throws {

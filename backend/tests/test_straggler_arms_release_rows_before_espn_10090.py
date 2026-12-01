@@ -51,7 +51,7 @@ class _Espn:
         self._dark = set(dark)
         self.read_at = {}
 
-    async def get_scoreboard(self, sport_key, date=None):
+    async def get_scoreboard(self, sport_key, date=None, groups=None):
         # A real read takes time; it also separates the boards' clocks.
         await asyncio.sleep(0.005)
         self._log.append(("fetch", date))

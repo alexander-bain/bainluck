@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import type { GameMarketsResponse } from "@/lib/api";
-import { propVerdictLabel } from "@/lib/propGrade";
+import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
 
 interface TotalPointsSpectrumProps {
   data: GameMarketsResponse;
@@ -260,21 +260,14 @@ export default function TotalPointsSpectrum({ data, eventStatus }: TotalPointsSp
                 </div>
                 <div className="text-right">
                   <span
-                    className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded"
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide px-2 py-0.5 rounded"
                     style={finalHit
                       ? { background: "rgba(16,185,129,0.15)", color: "#10B981" }
                       : { background: "rgba(239,68,68,0.15)", color: "#EF4444" }
                     }
                   >
-                    {/* `finalHit === true`, not `finalHit`, ONLY to preserve
-                        today's behaviour exactly while the words move into
-                        `propGrade` (UX-P105). It is nullable here — a completed
-                        game with no score prints a red MISS on a total nobody
-                        knows, which is #1638's class in a component that never
-                        got #1638's treatment. Flagged, not changed, because a
-                        vocabulary commit is the wrong place to alter what a
-                        badge asserts. See #2025. */}
-                    {propVerdictLabel(finalHit === true)}
+                    <span aria-hidden="true">{propVerdictMark(finalHit === true)}</span>
+                    <span>{propVerdictLabel(finalHit === true)}</span>
                   </span>
                 </div>
               </div>

@@ -292,8 +292,12 @@ describe("QuantityKernel — ladder-strip glance-form", () => {
         grade={{ correct: true, label: "You said 5+" }}
       />
     );
-    expect(html).toContain("Hit");
-    expect(html).toContain("Miss");
+    expect(html).toContain("✓");
+    expect(html).toContain("Happened");
+    expect(html).toContain("✗");
+    expect(html).toContain("Did not happen");
+    expect(html).not.toContain("Hit");
+    expect(html).not.toContain("Miss");
     expect(html).toContain("· 6"); // landed detail
     expect(html).toContain("You said 5+");
     expect(html).toContain('data-grade="hit"');

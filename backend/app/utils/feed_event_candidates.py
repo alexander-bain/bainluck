@@ -66,7 +66,10 @@ from sqlalchemy import Select, String, and_, case, func, or_, select
 from app.models import Event, Sport
 from app.utils.event_completion import EVENT_SUSPENDED
 from app.utils.proven_duplicates import not_a_proven_duplicate
-from app.utils.sports_first_page_rails import CLIENT_COMPLETED_MAX_AGE_HOURS
+from app.utils.sports_first_page_rails import (
+    CLIENT_COMPLETED_MAX_AGE_HOURS,
+    SCHEDULED_TIPOFF_GRACE,
+)
 
 # Status tiers.  These integers are PARTITION LABELS and quota keys, not a
 # display order — the caller applies its own `ORDER BY` after this pass — which
@@ -229,10 +232,11 @@ def candidate_window_conditions(
     """
     marquee_keys = tuple(marquee_sport_keys or ())
     scoreless_suspended_cutoff = now - timedelta(hours=CLIENT_COMPLETED_MAX_AGE_HOURS)
+    scheduled_floor = now - SCHEDULED_TIPOFF_GRACE
     scheduled_arms = [
         and_(
             Event.status == "scheduled",
-            Event.commence_time >= now,
+            Event.commence_time >= scheduled_floor,
             Event.commence_time <= upcoming_cutoff,
         )
     ]
@@ -240,7 +244,7 @@ def candidate_window_conditions(
         scheduled_arms.append(
             and_(
                 Event.status == "scheduled",
-                Event.commence_time >= now,
+                Event.commence_time >= scheduled_floor,
                 Event.commence_time <= marquee_upcoming_cutoff,
                 Sport.key.in_(marquee_keys),
             )

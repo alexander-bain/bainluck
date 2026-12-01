@@ -45,13 +45,14 @@ struct ManagePinsHeaderRowLabel13941: View {
         HStack {
             Label("Manage pins", systemImage: "bookmark.fill")
                 .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
             Spacer()
             Text("\(savedPinCount)")
                 .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(DS.textSecondaryReadable)
         }
     }
 
@@ -96,13 +97,13 @@ struct ManagePinsHeaderRowLabel13941: View {
 
             Text("\(savedPinCount)")
                 .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .fixedSize()
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .fixedSize()
                 .accessibilityHidden(true)

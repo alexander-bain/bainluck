@@ -31,7 +31,12 @@ import {
   railPercentPoints,
 } from "@/lib/propDivergence";
 import type { DivergenceRow } from "@/lib/propDivergence";
-import { propVerdictLabel, SETTLED_NO_GRADE_LABEL } from "@/lib/propGrade";
+import {
+  propMarkAriaLabel,
+  propVerdictLabel,
+  propVerdictMark,
+  SETTLED_NO_GRADE_LABEL,
+} from "@/lib/propGrade";
 
 // #8754: the rounding `direction` is decided with, so a flat bar and its two
 // printed ends cannot disagree.
@@ -151,13 +156,14 @@ function ResolvedMark({ row }: { row: DivergenceRow }) {
     <div
       className="mt-1.5 flex items-baseline justify-between gap-3 text-[11px] tabular-nums"
       role="img"
-      aria-label={`${row.label}: marked ${markPct(row)}, ${
-        row.resolution === 1 ? "hit" : "missed"
-      }`}
+      aria-label={`${row.label}: marked ${markPct(row)}, ${propMarkAriaLabel(row.resolution === 1)}`}
     >
       <span className="text-text-muted">
         marked {markPct(row)} <span aria-hidden="true">&rarr;</span>{" "}
-        <span className={`font-semibold ${tone}`}>{label}</span>
+        <span className={`font-semibold ${tone}`}>
+          <span aria-hidden="true">{propVerdictMark(row.resolution === 1)} </span>
+          {label}
+        </span>
       </span>
       {/* UX-P107: the unlabelled "93 pts" that used to sit here is GONE. See
           `surprisePoints`. The row still says everything it said — marked at

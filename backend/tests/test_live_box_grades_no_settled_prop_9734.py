@@ -81,12 +81,12 @@ def test_control_the_same_zeros_without_the_live_flag_still_grade():
     Mutant: key the refusal on anything but `live` and this or the ship fails.
     """
     _, row = _script_row(_event(_KING_FIRST_INNING, live=False), _leg())
-    assert row["graded_label"] == "0 — miss"
+    assert row["graded_label"] == "0 — Did not happen"
 
 
 def test_control_the_final_box_grades_the_ladder_the_reader_expects():
     _, row = _script_row(_event(_KING_FINAL, live=False), _leg())
-    assert row["graded_label"] == "8 — hit"
+    assert row["graded_label"] == "8 — Happened"
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +116,7 @@ def test_control_a_stored_box_verdict_on_a_final_box_is_unchanged(source):
         _event(_KING_FINAL, live=False), _leg(source=source, won=True, price=1.0)
     )
     assert pp["is_winner"] is True
-    assert row["graded_label"] == "8 — hit"
+    assert row["graded_label"] == "8 — Happened"
 
 
 def test_the_venues_own_settlement_still_grades_a_live_box_event():

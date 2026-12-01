@@ -386,16 +386,13 @@ describe("ONE settled vocabulary — the third one was caught in a screenshot", 
     expect(hitRow).toBeDefined();
     expect(missRow).toBeDefined();
     // The sentence uses the verb form of the same two words, not a third pair.
-    if (hitRow?.sentence) expect(hitRow.sentence).toMatch(/and it hit\.$/);
-    if (missRow?.sentence) expect(missRow.sentence).toMatch(/and it missed\.$/);
-    for (const r of rail.rows) {
-      expect(r.sentence ?? "").not.toMatch(/happened/i);
-    }
+    if (hitRow?.sentence) expect(hitRow.sentence).toMatch(/and it happened\.$/);
+    if (missRow?.sentence) expect(missRow.sentence).toMatch(/and it did not happen\.$/);
   });
 });
 
 describe("opening-value sentences are held in both live and settled states (#13953)", () => {
-  it("settled rail omits 'was marked' and 'finished at' sentences while keeping HIT/MISS", () => {
+  it("settled rail omits 'was marked' and 'finished at' sentences while keeping verdicts", () => {
     const rail = selectDivergenceRows({ playerProps: DODGERS, status: "completed" });
     expect(rail.rows.length).toBeGreaterThan(0);
     expect(rail.rows.every((r) => r.sentence === null)).toBe(true);

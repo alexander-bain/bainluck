@@ -64,7 +64,7 @@ describe("#5510 a generational suffix is not a surname", () => {
   it("1. the production specimen: Fernando Tatis Jr. is Tatis', not Jr.'s", () => {
     const s = settledSentence("Fernando Tatis Jr.", "Fernando Tatis Jr.: 1+ hits");
     expect(subject(s)).toBe("Tatis'");
-    expect(s).toBe("Tatis' 1+ hits was marked 35% — and it hit.");
+    expect(s).toBe("Tatis' 1+ hits was marked 35% — and it happened.");
     expect(s).not.toContain("Jr.");
   });
 
@@ -128,7 +128,7 @@ describe("#5510 a generational suffix is not a surname", () => {
   it("8. 🔴 the fix is in the subject only — every other clause is untouched", () => {
     expect(
       divergenceSentence("Fernando Tatis Jr.", "Fernando Tatis Jr.: 1+ hits", 0.35, 0.93, true, 0),
-    ).toBe("Tatis' 1+ hits was marked 35% — and it missed.");
+    ).toBe("Tatis' 1+ hits was marked 35% — and it did not happen.");
     expect(
       divergenceSentence("Fernando Tatis Jr.", "Fernando Tatis Jr.: 1+ hits", 0.35, 0.93, false),
     ).toBe("Tatis' 1+ hits opened at 35% — it's 93% now.");

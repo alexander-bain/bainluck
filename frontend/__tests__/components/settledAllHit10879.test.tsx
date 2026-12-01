@@ -26,11 +26,11 @@ describe.each([false, true])("#10879 settled highest HIT (compact=%s)", (compact
     ["William Nylander", 5, 3],
     ["Auston Matthews", 4, 3],
     ["Nick Paul", 2, 2],
-  ])("%s states the highest published HIT beside its actual", (name, actual, line) => {
+  ])("%s states the highest published verdict beside its actual", (name, actual, line) => {
     const html = render(rowsFor(name as string), compact);
     expect(html).toContain(name);
     expect(html).toMatch(new RegExp(`>${actual}</div>`));
-    expect(html).toMatch(new RegExp(`HIT</span><span[^>]*>${line}\\+`));
+    expect(html).toMatch(new RegExp(`Happened</span></span><span[^>]*>${line}\\+`));
     expect(html).not.toContain("of 1");
     expect(html).not.toContain("needed 1+");
   });
@@ -39,44 +39,44 @@ describe.each([false, true])("#10879 settled highest HIT (compact=%s)", (compact
     const html = render(rowsFor("Nathan MacKinnon"), compact);
     expect(html).toContain('data-settled-ladder="split"');
     expect(html).toMatch(/>2<\/div>/);
-    expect(html).toMatch(/HIT<\/span><span[^>]*>2\+/);
-    expect(html).toMatch(/MISS<\/span><span[^>]*>3\+/);
+    expect(html).toMatch(/aria-label="happened"[^>]*>✓<\/span><span[^>]*>2\+/);
+    expect(html).toMatch(/aria-label="did not happen"[^>]*>✗<\/span><span[^>]*>3\+/);
   });
 
-  test("null actuals have no number row, but retain the typed upper HIT", () => {
+  test("null actuals have no number row, but retain the typed upper verdict", () => {
     const html = render(rowsFor("Nick Paul").map((r) => ({ ...r, actual: null })), compact);
     expect(html).not.toContain('data-testid="prop-tile-actual"');
     expect(html).not.toContain("—");
-    expect(html).toMatch(/HIT<\/span><span[^>]*>2\+/);
+    expect(html).toMatch(/Happened<\/span><\/span><span[^>]*>2\+/);
   });
 
   test("a zero count is retained, without adjudicating against the line", () => {
     const html = render(rowsFor("Nick Paul").map((r) => ({ ...r, actual: 0 })), compact);
     expect(html).toMatch(/>0<\/div>/);
-    expect(html).toMatch(/HIT<\/span><span[^>]*>2\+/);
-    expect(html).not.toContain("MISS");
+    expect(html).toMatch(/Happened<\/span><\/span><span[^>]*>2\+/);
+    expect(html).not.toContain("Did not happen");
   });
 
   test("all-miss ladders keep the lowest target", () => {
     const html = render(rowsFor("William Nylander").map((r) => ({ ...r, hit: false, actual: 0 })), compact);
-    expect(html).toContain("MISS");
+    expect(html).toContain("Did not happen");
     expect(html).toContain("needed 1+");
     expect(html).toContain("of 1");
-    expect(html).not.toContain("HIT");
+    expect(html).not.toContain("Happened");
   });
 
   test("an ungraded upper rung is not promoted by a group HIT or large count", () => {
     const rows = rowsFor("William Nylander").map((r) => ({ ...r, hit: r.threshold === 1 ? true : null }));
     const html = render(rows, compact);
     expect(html).toContain("needed 1+");
-    expect(html).not.toMatch(/HIT<\/span><span[^>]*>3\+/);
+    expect(html).not.toMatch(/Happened<\/span><\/span><span[^>]*>3\+/);
   });
 
-  test("actual-only and ungraded groups never gain a HIT", () => {
+  test("actual-only and ungraded groups never gain a verdict", () => {
     for (const actual of [5, null]) {
       const html = render(rowsFor("William Nylander").map((r) => ({ ...r, hit: null, actual })), compact);
-      expect(html).not.toContain("HIT");
-      expect(html).not.toContain("MISS");
+      expect(html).not.toContain("Happened");
+      expect(html).not.toContain("Did not happen");
       if (actual === null) expect(html).toContain("grading unavailable");
     }
   });
@@ -85,22 +85,22 @@ describe.each([false, true])("#10879 settled highest HIT (compact=%s)", (compact
     const rows = rowsFor("William Nylander");
     const html = render([...rows, { ...rows[2], hit: false, source: "polymarket" }], compact);
     expect(html).toContain("grading unavailable");
-    expect(html).not.toContain("HIT");
+    expect(html).not.toContain("Happened");
   });
 
-  test("Under MISS twins arriving first do not reverse the Over HITs", () => {
+  test("Under MISS twins arriving first do not reverse the Over verdicts", () => {
     const rows = rowsFor("William Nylander");
     const unders = rows.map((r) => ({ ...r, _inverted: true, hit: false }));
     const html = render([...unders, ...rows], compact);
-    expect(html).toMatch(/HIT<\/span><span[^>]*>3\+/);
-    expect(html).not.toContain("MISS");
+    expect(html).toMatch(/Happened<\/span><\/span><span[^>]*>3\+/);
+    expect(html).not.toContain("Did not happen");
   });
 
-  test("an Under-only upper rung cannot become a higher Over HIT", () => {
+  test("an Under-only upper rung cannot become a higher Over verdict", () => {
     const rows = rowsFor("William Nylander");
     const html = render([...rows, { ...rows[2], threshold: 4, outcome_name: "William Nylander: 4+", _inverted: true, hit: true }], compact);
     expect(html).toContain("needed 1+");
-    expect(html).not.toMatch(/HIT<\/span><span[^>]*>4\+/);
+    expect(html).not.toMatch(/Happened<\/span><\/span><span[^>]*>4\+/);
   });
 
   test("one target retains its existing presentation", () => {
@@ -117,7 +117,7 @@ describe.each([false, true])("#10879 settled highest HIT (compact=%s)", (compact
     expect(html).toContain("Nick Paul");
     expect(html).toContain("Points");
     expect(html).toContain(!compact && phase === "live" ? "of 1 so far" : "1+");
-    expect(html).not.toMatch(/HIT<\/span><span[^>]*>2\+/);
+    expect(html).not.toMatch(/Happened<\/span><\/span><span[^>]*>2\+/);
   });
 });
 

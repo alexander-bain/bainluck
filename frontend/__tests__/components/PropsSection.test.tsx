@@ -50,15 +50,10 @@ describe("PropsSection rendering", () => {
     expect(html).toContain("text-accent-danger");
   });
 
-  test("WHAT HIT shows graded results, in the site's ONE settled vocabulary", () => {
-    // UX-P106. This used to assert the literals "Hit" / "Miss" — the title-case
-    // FOURTH settled vocabulary this section was rendering, on the same event
-    // page as the rail's HIT and the prop cards' HIT. The test was pinning it in
-    // place: a guard written against a hard-coded string cannot tell "correct"
-    // from "the way it happens to be". It now asserts through the constants, so
-    // the words are checked at their single source (`lib/propGrade`).
+  test("WHAT HAPPENED shows graded results, in the site's ONE settled vocabulary", () => {
     const html = renderToStaticMarkup(<PropsSection items={ITEMS} state="graded" />);
-    expect(html).toContain("What hit");
+    expect(html).toContain("What happened");
+    expect(html).not.toContain("What hit");
     expect(html).toContain(propResultLabel("hit"));
     expect(html).toContain(propResultLabel("miss"));
   });
@@ -98,7 +93,7 @@ describe("PropsSection rendering", () => {
       { key: 9, label: "Anytime TD", pregame_mark: null, current: 0.44, graded_result: null },
     ];
     const html = renderToStaticMarkup(<PropsSection items={ungraded} state="graded" />);
-    expect(html).toContain("What hit"); // the section keeps its name
+    expect(html).toContain("What happened"); // the section keeps its name
     expect(html).not.toContain("The pregame script, graded.");
     expect(html).toContain("No grades published");
   });
@@ -139,7 +134,7 @@ describe("PropsSection rendering", () => {
 
   test("derives state from eventStatus when state omitted", () => {
     const html = renderToStaticMarkup(<PropsSection items={ITEMS} eventStatus="completed" />);
-    expect(html).toContain("What hit");
+    expect(html).toContain("What happened");
   });
 
   test("The Open 2026 p0: a settled mark renders graded even while the section is live", () => {

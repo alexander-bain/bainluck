@@ -86,7 +86,7 @@ nonisolated enum HeadlineCellFit12822 {
         let cappedNow = min(nowFontSize, 32)
         let cappedProminent = min(secondProminentFontSize, 28)
         let cappedRegular = min(secondRegularFontSize, 22)
-        let cappedHeader = min(headerFontSize, 15)
+        let cappedHeader = isAccessibilitySize ? headerFontSize : min(headerFontSize, 15)
         let manyCols = cols.count >= 5
 
         let isActiveCol: [Bool] = cols.enumerated().map { idx, col in

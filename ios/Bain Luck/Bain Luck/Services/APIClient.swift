@@ -863,6 +863,7 @@ actor APIClient {
     /// to the server's default handling.
     func fetchFeed(
         sport: String? = nil,
+        category: String? = nil,
         limit: Int = 50,
         offset: Int = 0,
         myTeamsOnly: Bool = false,
@@ -881,6 +882,7 @@ actor APIClient {
         ]
         Self.addEdition(edition, to: &q)
         if let sport { q["sport"] = sport }
+        if let category { q["category"] = category }
         if myTeamsOnly { q["my_teams_only"] = "true" }
         if !includeFutures { q["include_futures"] = "false" }
         if !includeEvents { q["include_events"] = "false" }
@@ -894,6 +896,7 @@ actor APIClient {
         Self.addDiscoverMachinery252A(
             mode: mode,
             sport: sport,
+            category: category,
             myTeamsOnly: myTeamsOnly,
             includeFutures: includeFutures,
             tags: tags,
@@ -908,6 +911,7 @@ actor APIClient {
     static func addDiscoverMachinery252A(
         mode: String? = nil,
         sport: String? = nil,
+        category: String? = nil,
         myTeamsOnly: Bool = false,
         includeFutures: Bool = true,
         tags: [String]? = nil,
@@ -916,6 +920,7 @@ actor APIClient {
         let normalizedMode = mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard normalizedMode == nil || normalizedMode?.isEmpty == true || normalizedMode == "discover",
               sport == nil,
+              category == nil,
               !myTeamsOnly,
               includeFutures,
               tags == nil || tags?.isEmpty == true

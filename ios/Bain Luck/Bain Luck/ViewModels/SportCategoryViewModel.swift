@@ -17,15 +17,22 @@ final class SportCategoryViewModel: ObservableObject {
     private let pageSize = 50
     private let clock: () -> Date
 
-    /// Non-sports category keys such as `"tech"` live in the main category feed
-    /// (`/api/feed?sport=tech`) rather than `/api/feed?mode=sports` or `/api/leagues/tech`
-    /// (#13750 / 402: A — `mode=sports` returns 0 items vs 110 live Tech futures).
+    /// 498: A — all five non-sports categories use the shared `SportCategoryView`
+    /// template backed by `/api/feed?category=<slug>`.
+    nonisolated static let nonSportsCategoryKeys: Set<String> = [
+        "entertainment", "tech", "economics", "weather", "politics"
+    ]
+
+    nonisolated static func usesCategoryFeed(for categoryKey: String) -> Bool {
+        nonSportsCategoryKeys.contains(categoryKey.lowercased())
+    }
+
     nonisolated static func feedMode(for categoryKey: String) -> String? {
-        categoryKey == "tech" ? nil : "sports"
+        usesCategoryFeed(for: categoryKey) ? nil : "sports"
     }
 
     nonisolated static func loadsLeagueMarkets(for categoryKey: String) -> Bool {
-        categoryKey != "tech"
+        !usesCategoryFeed(for: categoryKey)
     }
 
     init(categoryKey: String, clock: @escaping () -> Date = Date.init) {
@@ -37,25 +44,31 @@ final class SportCategoryViewModel: ObservableObject {
         let isInitial = items.isEmpty && leagueMarkets == nil
         if isInitial { loading = true }
 
+        let useCategory = Self.usesCategoryFeed(for: categoryKey)
+        let mode = Self.feedMode(for: categoryKey)
+
         // #13001: publish whichever source arrives first so Tennis (`tennis_atp` + `tennis_wta`
         // in ~0.4s) draws matches immediately without waiting 4s+ on `/api/feed`, and use
-        // `mode: "sports"` on sport category feeds (while `"tech"` omits `mode`).
+        // `mode: "sports"` on sports category feeds (non-sports categories use `category=`).
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor [weak self] in
-                guard let self else { return }
-                await self.loadLeagueMarkets()
-                if !self.drawsNoRows {
-                    self.loading = false
+            if Self.loadsLeagueMarkets(for: categoryKey) {
+                group.addTask { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLeagueMarkets()
+                    if !self.drawsNoRows {
+                        self.loading = false
+                    }
                 }
             }
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
                 do {
                     let feed = try await APIClient.shared.fetchFeed(
-                        sport: self.categoryKey,
+                        sport: useCategory ? nil : self.categoryKey,
+                        category: useCategory ? self.categoryKey : nil,
                         limit: self.pageSize,
                         offset: 0,
-                        mode: Self.feedMode(for: self.categoryKey)
+                        mode: mode
                     )
                     self.items = feed.items
                     self.hasMore = feed.hasMore
@@ -87,9 +100,11 @@ final class SportCategoryViewModel: ObservableObject {
     func loadMore() async {
         guard !loadingMore, hasMore else { return }
         loadingMore = true
+        let useCategory = Self.usesCategoryFeed(for: categoryKey)
         do {
             let feed = try await APIClient.shared.fetchFeed(
-                sport: categoryKey,
+                sport: useCategory ? nil : categoryKey,
+                category: useCategory ? categoryKey : nil,
                 limit: pageSize,
                 offset: items.count,
                 mode: Self.feedMode(for: categoryKey)

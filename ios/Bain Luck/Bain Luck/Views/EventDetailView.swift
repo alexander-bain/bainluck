@@ -275,26 +275,49 @@ struct EventDetailView: View {
         // names the matchup instead of repeating it.
         if let rungs = titleRungs,
            navShowsScore {
-            ViewThatFits(in: .horizontal) {
-                if let full = rungs.withState {
-                    Text(full.text).font(.headline).lineLimit(1)
+            if dynamicTypeSize.isAccessibilitySize {
+                // #12312 Ruling 493: A — sticky scrolled title at accessibility sizes stays
+                // on one line with short team codes ("SF 24 - WAS 21"), capped at .xxxLarge.
+                ViewThatFits(in: .horizontal) {
+                    Text(rungs.compact.text).font(.headline).lineLimit(1)
+                    scoreProtectedTitle(rungs.compact)
                 }
-                Text(rungs.labelled.text).font(.headline).lineLimit(1)
-                scoreProtectedTitle(rungs.compact)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    if let full = rungs.withState {
+                        Text(full.text).font(.headline).lineLimit(1)
+                    }
+                    Text(rungs.labelled.text).font(.headline).lineLimit(1)
+                    Text(rungs.compact.text).font(.headline).lineLimit(1)
+                    scoreProtectedTitle(rungs.compact)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(dynamicTitle)
         } else {
             // VoiceOver still hears the whole sentence, score included: it is
             // not reading the hero's numbers off the screen alongside.
             // #5634 — the names first, the crest codes when the names do not
             // fit, never a name cut in half ("RMA vs Dubai Bas…").
-            ViewThatFits(in: .horizontal) {
-                Text(scorelessTitle).font(.headline).lineLimit(1)
-                Text(scorelessCompactTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+            if !dynamicTypeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    Text(scorelessTitle).font(.headline).lineLimit(1)
+                    Text(scorelessCompactTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(scorelessCompactTitle).font(.headline).lineLimit(1)
+                    Text(scorelessCompactTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(dynamicTitle)
         }
     }
 

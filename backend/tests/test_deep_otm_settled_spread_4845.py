@@ -192,12 +192,12 @@ async def test_the_dropped_half_of_the_question_comes_back_as_a_verdict(finished
         # #5086: the score is stated AWAY–HOME whoever the rung names — it used
         # to be stated from the named side first, which is what made this block
         # print the same five innings two ways.
-        assert script[label]["graded_label"] == "6–1 — miss", script[label]
+        assert script[label]["graded_label"] == "6–1 — Did not happen", script[label]
         assert script[label]["graded_result"] == "miss"
 
     # The sibling legs that were already working still work — this is additive.
-    assert script[FAVOURED_1]["graded_label"] == "6–1 — hit"
-    assert script[FAVOURED_2]["graded_label"] == "6–1 — hit"
+    assert script[FAVOURED_1]["graded_label"] == "6–1 — Happened"
+    assert script[FAVOURED_2]["graded_label"] == "6–1 — Happened"
 
     # #5086 — the FIRST 5 SPREAD block is the one Alex named: "the same five
     # innings are 1–6 on the two Atlanta rungs and 6–1 on the two Tampa Bay

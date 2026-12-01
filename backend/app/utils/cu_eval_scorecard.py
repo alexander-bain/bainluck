@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
@@ -59,19 +60,72 @@ FIELD_SPEC_BY_KEY: dict[str, FieldSpec] = {spec.key: spec for spec in CU_SCORECA
 SUPPORTED_SLICES: tuple[str, ...] = ("by_venue", "by_category", "by_market_shape", "by_exposure")
 
 
-def _empty_counts() -> dict[str, int]:
+def _empty_counts(*, weighted: bool = False) -> dict[str, int | float]:
+    zero: int | float = 0.0 if weighted else 0
     return {
-        "right": 0,
-        "wrong": 0,
-        "blank": 0,
-        "said_not_known": 0,
-        "total": 0,
+        "right": zero,
+        "wrong": zero,
+        "blank": zero,
+        "said_not_known": zero,
+        "total": zero,
     }
 
 
-def _record_outcome(counts: dict[str, int], outcome: str) -> None:
-    counts[outcome] += 1
-    counts["total"] += 1
+def _record_outcome(
+    counts: dict[str, int | float],
+    outcome: str,
+    *,
+    weight: int | float = 1,
+) -> None:
+    counts[outcome] += weight
+    counts["total"] += weight
+
+
+def _round_counts(counts: dict[str, int | float], *, weighted: bool) -> dict[str, int | float]:
+    if not weighted:
+        return dict(counts)
+    return {k: round(float(v), 4) for k, v in counts.items()}
+
+
+def _with_accuracy(counts: dict[str, int | float]) -> dict[str, Any]:
+    out = dict(counts)
+    total = float(out.get("total") or 0)
+    right = float(out.get("right") or 0)
+    out["accuracy"] = round(right / total, 4) if total > 0 else None
+    return out
+
+
+_WILL_TEMPLATE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^Will (?:the )?.+? (be relegated from .+)$", re.IGNORECASE), "will <entity> {pred}"),
+    (re.compile(r"^Will (?:the )?.+? (make the .+? playoffs\??)$", re.IGNORECASE), "will <entity> {pred}"),
+    (re.compile(r"^Will (?:the )?.+? (qualify for .+)$", re.IGNORECASE), "will <entity> {pred}"),
+    (re.compile(r"^Will (?:the )?.+? (finish (?:in )?the .+)$", re.IGNORECASE), "will <entity> {pred}"),
+    (re.compile(r"^Will (?:the )?.+? (win (?:the )?.+\??)$", re.IGNORECASE), "will <entity> {pred}"),
+)
+
+
+def extract_market_family_key(row: dict[str, Any], *, fallback_id: str | None = None) -> str:
+    """Identify shared-template market families (e.g., 26 Argentina relegation templates).
+
+    Cards sharing an explicit parameterized template from the same venue collapse to one
+    family key; all other cards stay unique under ``market:<id>`` so singleton scoring
+    weight remains 1.0.
+    """
+    meta = row.get("market_meta") if isinstance(row.get("market_meta"), dict) else row
+    source = str(meta.get("source") or meta.get("venue") or row.get("source") or "unknown").strip().lower()
+    raw_title = meta.get("title") or meta.get("name") or row.get("title") or row.get("name") or ""
+    title = re.sub(r"\s+", " ", str(raw_title).strip())
+    if title:
+        for pattern, fmt in _WILL_TEMPLATE_PATTERNS:
+            match = pattern.match(title)
+            if match:
+                pred = match.group(1).strip().lower()
+                if len(pred) >= 12:
+                    return f"template:{source}:{fmt.format(pred=pred)}"
+    mid = row.get("market_id") if row.get("market_id") is not None else row.get("id")
+    if mid is None:
+        mid = fallback_id or title
+    return f"market:{mid}"
 
 
 def _is_blank_value(value: Any, kind: str) -> bool:
@@ -384,23 +438,27 @@ def _extract_answer_fields(answer_row: dict[str, Any]) -> dict[str, Any]:
     return answer_row
 
 
-def _init_field_accumulator(spec: FieldSpec) -> dict[str, Any]:
+def _init_field_accumulator(spec: FieldSpec, *, weighted: bool = False) -> dict[str, Any]:
     acc: dict[str, Any] = {
         "field": spec.key,
         "label": spec.label,
         "default_decider": spec.default_decider,
-        "code": _empty_counts(),
-        "model": _empty_counts(),
-        "total": _empty_counts(),
+        "code": _empty_counts(weighted=weighted),
+        "model": _empty_counts(weighted=weighted),
+        "total": _empty_counts(weighted=weighted),
     }
     if spec.key == "entities":
-        acc["extra_names"] = 0
-        acc["none_of_these_markets"] = 0
-        acc["none_of_these_writer_names"] = 0
+        acc["extra_names"] = 0.0 if weighted else 0
+        acc["none_of_these_markets"] = 0.0 if weighted else 0
+        acc["none_of_these_writer_names"] = 0.0 if weighted else 0
     return acc
 
 
-def _finalize_field_rows(accumulators: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+def _finalize_field_rows(
+    accumulators: dict[str, dict[str, Any]],
+    *,
+    weighted: bool = False,
+) -> list[dict[str, Any]]:
     rows = []
     for spec in CU_SCORECARD_FIELDS:
         entry = accumulators[spec.key]
@@ -418,15 +476,23 @@ def _finalize_field_rows(accumulators: dict[str, dict[str, Any]]) -> list[dict[s
             "field": entry["field"],
             "label": entry["label"],
             "decided_by": primary,
-            "code": entry["code"],
-            "model": entry["model"],
-            "total": entry["total"],
+            "code": _round_counts(entry["code"], weighted=weighted),
+            "model": _round_counts(entry["model"], weighted=weighted),
+            "total": _round_counts(entry["total"], weighted=weighted),
         }
         if "extra_names" in entry:
-            row["extra_names"] = entry["extra_names"]
+            row["extra_names"] = round(float(entry["extra_names"]), 4) if weighted else entry["extra_names"]
         if "none_of_these_markets" in entry:
-            row["none_of_these_markets"] = entry["none_of_these_markets"]
-            row["none_of_these_writer_names"] = entry["none_of_these_writer_names"]
+            row["none_of_these_markets"] = (
+                round(float(entry["none_of_these_markets"]), 4)
+                if weighted
+                else entry["none_of_these_markets"]
+            )
+            row["none_of_these_writer_names"] = (
+                round(float(entry["none_of_these_writer_names"]), 4)
+                if weighted
+                else entry["none_of_these_writer_names"]
+            )
         rows.append(row)
     return rows
 
@@ -435,12 +501,22 @@ def _score_subset(
     market_ids: list[str],
     answers_by_id: dict[str, dict[str, Any]],
     preds_by_id: dict[str, dict[str, Any]],
+    *,
+    card_weights: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    field_accs = {spec.key: _init_field_accumulator(spec) for spec in CU_SCORECARD_FIELDS}
-    decider_totals = {"code": _empty_counts(), "model": _empty_counts()}
+    weighted = card_weights is not None
+    field_accs = {
+        spec.key: _init_field_accumulator(spec, weighted=weighted)
+        for spec in CU_SCORECARD_FIELDS
+    }
+    decider_totals: dict[str, dict[str, int | float]] = {
+        "code": _empty_counts(weighted=weighted),
+        "model": _empty_counts(weighted=weighted),
+    }
     missing_predictions = 0
 
     for mid in market_ids:
+        weight: int | float = card_weights.get(mid, 1.0) if card_weights is not None else 1
         ans_row = answers_by_id[mid]
         pred_row = preds_by_id.get(mid)
         if pred_row is None:
@@ -459,8 +535,8 @@ def _score_subset(
                         is_none_of_these = True
                 if is_none_of_these:
                     writer_names = _extract_entity_names(pred_profile.get("entities"))
-                    field_accs["entities"]["none_of_these_markets"] += 1
-                    field_accs["entities"]["none_of_these_writer_names"] += len(writer_names)
+                    field_accs["entities"]["none_of_these_markets"] += weight
+                    field_accs["entities"]["none_of_these_writer_names"] += len(writer_names) * weight
                     continue
             if spec.key not in ans_fields:
                 continue
@@ -472,20 +548,80 @@ def _score_subset(
                 predicted_val = pred_profile.get(spec.key)
             if spec.key == "entities":
                 outcome, extra_names = _evaluate_entities(expected_val, predicted_val)
-                field_accs["entities"]["extra_names"] += extra_names
+                field_accs["entities"]["extra_names"] += extra_names * weight
             else:
                 outcome = classify_field_prediction(expected_val, predicted_val, spec)
             decider = infer_field_decider(spec.key, pred_row, market_meta)
 
-            _record_outcome(field_accs[spec.key][decider], outcome)
-            _record_outcome(field_accs[spec.key]["total"], outcome)
-            _record_outcome(decider_totals[decider], outcome)
+            _record_outcome(field_accs[spec.key][decider], outcome, weight=weight)
+            _record_outcome(field_accs[spec.key]["total"], outcome, weight=weight)
+            _record_outcome(decider_totals[decider], outcome, weight=weight)
 
     return {
         "market_count": len(market_ids),
         "missing_predictions": missing_predictions,
-        "decider_totals": decider_totals,
-        "fields": _finalize_field_rows(field_accs),
+        "decider_totals": {
+            "code": _round_counts(decider_totals["code"], weighted=weighted),
+            "model": _round_counts(decider_totals["model"], weighted=weighted),
+        },
+        "fields": _finalize_field_rows(field_accs, weighted=weighted),
+    }
+
+
+def _score_family_deduped(
+    market_ids: list[str],
+    answers_by_id: dict[str, dict[str, Any]],
+    preds_by_id: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Score with each repeated template family counted once (weight 1/k per card)."""
+    family_keys: dict[str, str] = {
+        mid: extract_market_family_key(answers_by_id[mid], fallback_id=mid)
+        for mid in market_ids
+    }
+    family_counts = Counter(family_keys.values())
+    card_weights = {mid: 1.0 / family_counts[family_keys[mid]] for mid in market_ids}
+    scored = _score_subset(
+        market_ids,
+        answers_by_id,
+        preds_by_id,
+        card_weights=card_weights,
+    )
+    repeated = []
+    for fk, count in sorted(family_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        if count < 2:
+            continue
+        sample_title = next(
+            (
+                (answers_by_id[mid].get("market_meta") or {}).get("title")
+                or answers_by_id[mid].get("title")
+                or ""
+            )
+            for mid in market_ids
+            if family_keys[mid] == fk
+        )
+        repeated.append(
+            {
+                "family_key": fk,
+                "card_count": count,
+                "weight_per_card": round(1.0 / count, 6),
+                "sample_title": sample_title,
+            }
+        )
+    dt = scored["decider_totals"]
+    overall_counts = _empty_counts(weighted=True)
+    for k in overall_counts:
+        overall_counts[k] = round(float(dt["code"][k]) + float(dt["model"][k]), 4)
+    return {
+        "scoring_unit": "repeated_family_counted_once",
+        "market_count": len(market_ids),
+        "family_count": len(family_counts),
+        "repeated_families": repeated,
+        "decider_totals": {
+            "code": _with_accuracy(dt["code"]),
+            "model": _with_accuracy(dt["model"]),
+            "overall": _with_accuracy(overall_counts),
+        },
+        "fields": scored["fields"],
     }
 
 
@@ -564,6 +700,21 @@ def score_cu_eval_run(
     market_ids = list(answers_by_id.keys())
 
     overall = _score_subset(market_ids, answers_by_id, preds_by_id)
+    family_deduped = _score_family_deduped(market_ids, answers_by_id, preds_by_id)
+
+    raw_dt = overall["decider_totals"]
+    every_card_overall = _empty_counts()
+    for k in every_card_overall:
+        every_card_overall[k] = raw_dt["code"][k] + raw_dt["model"][k]
+    every_card_summary = {
+        "scoring_unit": "every_card",
+        "market_count": len(market_ids),
+        "decider_totals": {
+            "code": _with_accuracy(raw_dt["code"]),
+            "model": _with_accuracy(raw_dt["model"]),
+            "overall": _with_accuracy(every_card_overall),
+        },
+    }
 
     slice_buckets: dict[str, dict[str, list[str]]] = {
         "by_venue": {},
@@ -609,6 +760,8 @@ def score_cu_eval_run(
         "model": model,
         "cost": _normalize_cost(cost, len(market_ids)),
         **overall,
+        "every_card": every_card_summary,
+        "family_deduped": family_deduped,
         "slices": slices_out,
     }
     if withheld_fields:
@@ -616,10 +769,22 @@ def score_cu_eval_run(
     return payload
 
 
-def _fmt_counts(counts: dict[str, int]) -> str:
-    if counts["total"] == 0:
+def _fmt_counts(counts: dict[str, int | float]) -> str:
+    total = counts["total"]
+    if total == 0:
         return "-"
-    return f"{counts['right']}/{counts['wrong']}/{counts['blank']}/{counts['said_not_known']}"
+    if any(isinstance(counts[k], float) and not counts[k].is_integer() for k in ("right", "wrong", "blank", "said_not_known", "total")):
+        return f"{counts['right']:.2f}/{counts['wrong']:.2f}/{counts['blank']:.2f}/{counts['said_not_known']:.2f}"
+    return f"{int(counts['right'])}/{int(counts['wrong'])}/{int(counts['blank'])}/{int(counts['said_not_known'])}"
+
+
+def _fmt_acc(counts: dict[str, Any]) -> str:
+    acc = counts.get("accuracy")
+    if isinstance(acc, (int, float)):
+        return f"{acc * 100:.1f}%"
+    total = float(counts.get("total") or 0)
+    right = float(counts.get("right") or 0)
+    return f"{(right / total) * 100:.1f}%" if total > 0 else "-"
 
 
 def format_scorecard_table(scorecard: dict[str, Any]) -> str:
@@ -662,6 +827,26 @@ def format_scorecard_table(scorecard: dict[str, Any]) -> str:
     lines.append(
         f"{'ALL MODEL DECISIONS':<39} {'':<18} {_fmt_counts(dt.get('model', _empty_counts()))}"
     )
+    every_card = scorecard.get("every_card") or {}
+    ec_dt = every_card.get("decider_totals") or {}
+    if ec_dt.get("overall"):
+        lines.append(
+            f"1. Every card ({every_card.get('market_count', scorecard.get('market_count'))} cards): "
+            f"overall={_fmt_acc(ec_dt['overall'])} ({_fmt_counts(ec_dt['overall'])}) | "
+            f"code={_fmt_acc(ec_dt['code'])} | model={_fmt_acc(ec_dt['model'])}"
+        )
+    fam = scorecard.get("family_deduped") or {}
+    fam_dt = fam.get("decider_totals") or {}
+    if fam_dt.get("overall"):
+        lines.append(
+            f"2. Each repeated family counted once ({fam.get('family_count')} families across {fam.get('market_count')} cards): "
+            f"overall={_fmt_acc(fam_dt['overall'])} ({_fmt_counts(fam_dt['overall'])}) | "
+            f"code={_fmt_acc(fam_dt['code'])} | model={_fmt_acc(fam_dt['model'])}"
+        )
+        for rf in fam.get("repeated_families") or []:
+            lines.append(
+                f"   - Repeated family ({rf['card_count']}x -> weight 1.0): {rf['family_key']}"
+            )
     entities_row = next((r for r in scorecard.get("fields", []) if r.get("field") == "entities"), None)
     if entities_row and entities_row.get("extra_names"):
         lines.append(f"Extra writer-only entity names (not counted wrong): {entities_row['extra_names']}")

@@ -8,6 +8,7 @@ endpoint handlers.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from time import perf_counter
 
 from sqlalchemy import DateTime, cast, func, literal, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -266,6 +267,7 @@ async def fetch_single_outcome_window_snapshots(
     all_outcome_ids: list[int],
     cutoff: datetime,
     hours: int,
+    timings: dict[str, int] | None = None,
 ) -> tuple[list[FuturesOddsSnapshot], set[datetime]]:
     """Fetch bounded full-field snapshot context for a single-outcome long chart (#14002).
 
@@ -278,15 +280,26 @@ async def fetch_single_outcome_window_snapshots(
     if not all_outcome_ids or target_outcome_id not in all_outcome_ids:
         return [], set()
 
+    t_inst = perf_counter()
     sparse_res = await db.execute(
         _TARGET_INSTANTS_SQL,
         {"target_oid": target_outcome_id, "cutoff": cutoff},
     )
     target_instants = [row[0] for row in sparse_res.all() if row and row[0] is not None]
+    if timings is not None:
+        timings["instants_ms"] = round((perf_counter() - t_inst) * 1000)
+        timings["instants_rows"] = len(target_instants)
     if not target_instants:
+        if timings is not None:
+            timings["mode_dense"] = 0
+            timings["dense_ms"] = 0
+            timings["dense_rows"] = 0
+            timings["field_ms"] = 0
+            timings["field_rows"] = 0
         return [], set()
 
     if len(target_instants) <= _SINGLE_OUTCOME_DENSE_THRESHOLD:
+        t_max = perf_counter()
         max_field_res = await db.execute(
             _MAX_FIELD_TS_SQL,
             {"all_oids": all_outcome_ids, "cutoff": cutoff},
@@ -296,8 +309,14 @@ async def fetch_single_outcome_window_snapshots(
         if max_field_ts is not None:
             target_ts_set.add(max_field_ts)
         target_ts = sorted(target_ts_set)
+        if timings is not None:
+            timings["mode_dense"] = 0
+            timings["max_field_ts_ms"] = round((perf_counter() - t_max) * 1000)
+            timings["dense_ms"] = 0
+            timings["dense_rows"] = 0
     else:
         bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
+        t_dense = perf_counter()
         ts_result = await db.execute(
             _SINGLE_OUTCOME_DENSE_TIMESTAMPS_SQL,
             {
@@ -309,7 +328,14 @@ async def fetch_single_outcome_window_snapshots(
             },
         )
         target_ts = sorted({row[0] for row in ts_result.all() if row and row[0] is not None})
+        if timings is not None:
+            timings["mode_dense"] = 1
+            timings["dense_ms"] = round((perf_counter() - t_dense) * 1000)
+            timings["dense_rows"] = len(target_ts)
         if not target_ts:
+            if timings is not None:
+                timings["field_ms"] = 0
+                timings["field_rows"] = 0
             return [], set()
 
     thresholds = [ts + timedelta(microseconds=1) for ts in target_ts]
@@ -338,9 +364,13 @@ async def fetch_single_outcome_window_snapshots(
             FuturesOddsSnapshot.id.desc(),
         )
     )
+    t_field = perf_counter()
     field_result = await db.execute(field_stmt)
     field_rows = sorted(
         field_result.scalars().all(),
         key=lambda row: (row.captured_at, getattr(row, "id", 0)),
     )
+    if timings is not None:
+        timings["field_ms"] = round((perf_counter() - t_field) * 1000)
+        timings["field_rows"] = len(field_rows)
     return field_rows, set(target_ts)

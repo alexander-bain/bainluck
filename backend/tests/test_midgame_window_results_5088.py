@@ -191,7 +191,7 @@ async def test_the_first_five_are_graded_while_the_sixth_is_still_being_played()
     script = _script_by_label(await _payload("live", "6th Inning"))
 
     assert script[FIRST_FIVE_TB]["graded_result"] == "hit"
-    assert script[FIRST_FIVE_TB]["graded_label"] == "6–1 — hit"
+    assert script[FIRST_FIVE_TB]["graded_label"] == "6–1 — Happened"
     assert script[FIRST_FIVE_ATL]["graded_result"] == "miss"
     assert script[FIRST_FIVE_TIE]["graded_result"] == "miss"
 
@@ -221,7 +221,7 @@ async def test_the_sixth_is_graded_once_the_seventh_starts():
     script = _script_by_label(await _payload("live", "Top 7th"))
 
     assert script[SIXTH_ATL]["graded_result"] == "hit"
-    assert script[SIXTH_ATL]["graded_label"] == "0–1 — hit"
+    assert script[SIXTH_ATL]["graded_label"] == "0–1 — Happened"
     assert script[SIXTH_TB]["graded_result"] == "miss"
     # And the first five, closed two innings earlier, are still answered.
     assert script[FIRST_FIVE_TB]["graded_result"] == "hit"

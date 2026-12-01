@@ -19,7 +19,7 @@ from app.utils import (
 
 FROZEN_NOW = datetime(2026, 5, 18, 2, 0, tzinfo=timezone.utc)
 FROZEN_EPOCH = FROZEN_NOW.timestamp()
-PINNED_SHA256 = "7162a13d09c36d2704925e08cd5468244c18f87ea2c736a33fee5613761354b7"
+PINNED_SHA256 = "cddfaabab6d2af12df75646a2cb4ad5a434a7f83ca9798d12812885fa3dcba70"
 
 
 class _FrozenDateTime(datetime):
@@ -319,7 +319,7 @@ class TestGameMarketsPayloadFingerprint:
         )
 
         for payload in (live_payload, completed_payload):
-            assert payload[gmc.ENVELOPE_FIELD][gmc.BUILD_FIELD] == "gm-v1"
+            assert payload[gmc.ENVELOPE_FIELD][gmc.BUILD_FIELD] == "gm-v2"
             assert payload[gmc.ENVELOPE_FIELD][gmc.BUILD_FIELD] == gmc.current_cache_version()
 
         canonical = json.dumps(

@@ -197,8 +197,9 @@ describe("#11974 Step E3 — NFL/NBA story cards in the Atlas mark grammar", () 
     expect(view.container.querySelector('[data-testid="atlas-story-card-mark-key"]')).toBeNull();
     expect(view.container.querySelector('[data-testid="atlas-story-card-details-button"]')).toBeNull();
     expect(view.container.textContent).toContain("250+ · 56%");
-    expect(view.container.textContent).toContain("HIT");
-    expect(view.container.textContent).not.toContain("✓ HIT");
+    expect(view.container.textContent).toContain("✓ Happened");
+    expect(view.container.textContent).not.toContain("HIT");
+    expect(view.container.textContent).not.toContain("· details");
     view.unmount();
   });
 
@@ -223,8 +224,8 @@ describe("#11974 Step E3 — NFL/NBA story cards in the Atlas mark grammar", () 
         atlasMode
       />,
     );
-    expect(view.container.querySelector('[data-testid="atlas-story-card-mark-key"]')?.textContent).toContain("✓ HIT");
-    expect(view.container.textContent).toContain("✓ HIT · details");
+    expect(view.container.querySelector('[data-testid="atlas-story-card-mark-key"]')?.textContent).toContain("✓ Happened");
+    expect(view.container.textContent).toContain("✓ Happened · details");
 
     view.rerender(
       <LadderCardView

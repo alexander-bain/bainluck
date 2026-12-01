@@ -1,4 +1,4 @@
-"""Typed NFL prop rows and held-pair selection for #12581.
+"""Typed game-page props, standard NBA blends, and NFL contract holds.
 
 The existing typed predicate reader owns player/stat/line parsing. Standard
 NFL and protected contracts stay distinct. A cross-venue participation-rule
@@ -10,8 +10,20 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Callable, Mapping
 
-from app.utils.event_props_matrix import STAT_TABLE, _team_forms, type_prop_row
-from app.utils.source_mark import _probability, no_source_mark
+from app.utils.event_props_matrix import (
+    STAT_TABLE,
+    _team_forms,
+    blend_mean,
+    type_prop_row,
+)
+from app.utils.latest_observation import blended_observed_at
+from app.utils.source_mark import (
+    _probability,
+    fold_prop_source_marks,
+    no_source_mark,
+    quote_source_mark,
+    settled_source_mark,
+)
 
 # Verified against the actual KXNFL parents and Polymarket event 1356913.
 # Kept local to this slice: the DURING matrix's closed stat table is unchanged.
@@ -167,6 +179,174 @@ def annotate_prop_fields(
         )
         if protected:
             row["market_name"] = f"{away_team} vs {home_team}: {label}"
+
+
+_NBA_STANDARD_SERIES = {
+    "points": "KXNBAPTS",
+    "rebounds": "KXNBAREB",
+    "assists": "KXNBAAST",
+}
+
+
+def _nba_count_key(row: dict, markets: Mapping[int, Any]) -> tuple | None:
+    player = row.get("player")
+    stat = (row.get("stat") or {}).get("key")
+    line = row.get("line") or {}
+    if (
+        not player
+        or stat not in _NBA_STANDARD_SERIES
+        or row.get("period") != "full_game"
+        or line.get("kind") != "count_at_least"
+        or type(line.get("value")) is not int
+    ):
+        return None
+    source = row.get("source")
+    if source == "kalshi":
+        market = markets.get(row.get("_market_id"))
+        ticker = getattr(market, "external_id", "") or ""
+        if ticker.split("-", 1)[0] != _NBA_STANDARD_SERIES[stat]:
+            return None
+    elif source != "polymarket":
+        return None
+    return player["key"], stat, line["value"]
+
+
+def _proved_over_grade(row: dict) -> bool | None:
+    if (row.get("source_mark") or {}).get("state") != "settled":
+        return None
+    hit = row.get("hit")
+    if hit is None:
+        hit = row.get("is_winner")
+    if not isinstance(hit, bool):
+        return None
+    return not hit if row.get("_inverted") else hit
+
+
+def _first_reading(legs: list[dict], field: str) -> tuple[dict, float] | None:
+    for leg in legs:
+        reading = _probability(leg.get(field))
+        if reading is not None:
+            return leg, reading
+    return None
+
+
+def blend_nba_prop_rows(
+    rows: list[dict], *, markets: Mapping[int, Any], sport_key: str | None
+) -> list[dict]:
+    """Fold two standard NBA books on the existing full-game count predicate.
+
+    The Polymarket Over leg supplies its venue's number. Its Under leg is
+    already oriented to Over and can supply the number when it is the only
+    leg. Two markets from the same venue are ambiguous and remain untouched.
+    """
+    if sport_key != "basketball_nba":
+        return rows
+    groups: dict[tuple, list[dict]] = {}
+    for row in rows:
+        key = _nba_count_key(row, markets)
+        if key is not None:
+            groups.setdefault(key, []).append(row)
+
+    replacements: dict[int, dict | None] = {}
+    for group in groups.values():
+        kalshi = [row for row in group if row["source"] == "kalshi"]
+        poly = [row for row in group if row["source"] == "polymarket"]
+        poly_over = [row for row in poly if not row.get("_inverted")] or poly
+        if len(kalshi) != 1 or len(poly_over) != 1:
+            continue
+        kalshi_row, poly_row = kalshi[0], poly_over[0]
+        if any(row["_market_id"] != poly_row["_market_id"] for row in poly):
+            continue
+
+        pair = (kalshi_row, poly_row)
+        grades = [(leg, _proved_over_grade(leg)) for leg in pair]
+        proved = [(leg, hit) for leg, hit in grades if hit is not None]
+        if len(proved) == 2 and proved[0][1] != proved[1][1]:
+            continue
+        source_mark = fold_prop_source_marks(leg.get("source_mark") for leg in pair)
+        if not proved and source_mark["state"] != "blend":
+            continue
+
+        row = dict(kalshi_row)
+        books = (
+            [kalshi_row],
+            [poly_row, *(leg for leg in poly if leg is not poly_row)],
+        )
+        pregame = [
+            reading
+            for book in books
+            if (reading := _first_reading(book, "pregame_mark")) is not None
+        ]
+        opening = [
+            reading
+            for book in books
+            if (reading := _first_reading(book, "opening_over_probability")) is not None
+        ]
+        row["pregame_mark"] = (
+            blend_mean(value for _, value in pregame) if pregame else None
+        )
+        row["opening_over_probability"] = (
+            blend_mean(value for _, value in opening) if opening else None
+        )
+        bases = {leg.get("pregame_mark_source") for leg, _ in pregame}
+        row["pregame_mark_source"] = next(iter(bases)) if len(bases) == 1 else None
+        row["pregame_source_mark"] = (
+            quote_source_mark(
+                {"key": leg["source"], "probability": value} for leg, value in pregame
+            )
+            if pregame
+            else no_source_mark("no_probability")
+        )
+        row["all_sources"] = ["kalshi", "polymarket"]
+        row["source_count"] = 2
+        row["_market_ids"] = sorted({leg["_market_id"] for leg in pair})
+        row["contributor_outcome_ids"] = sorted(
+            {
+                outcome_id
+                for leg in pair
+                for outcome_id in leg.get("contributor_outcome_ids", [])
+            }
+        )
+        row["observed_at_by_source"] = {
+            leg["source"]: leg["observed_at"] for leg in pair if leg.get("observed_at")
+        }
+        row["observed_at"] = blended_observed_at(leg.get("observed_at") for leg in pair)
+
+        if proved:
+            graded, hit = proved[0]
+            evidence = graded["source_mark"]["settled"]
+            row.update(
+                hit=hit,
+                is_winner=hit,
+                actual=graded.get("actual"),
+                resolution_source=graded.get("resolution_source"),
+                _market_id=graded["_market_id"],
+                over_probability=graded["over_probability"],
+                source_mark=settled_source_mark(
+                    evidence.get("source"), "Won" if hit else "Lost", evidence.get("at")
+                ),
+                movement=None,
+            )
+        else:
+            row["over_probability"] = blend_mean(
+                leg["over_probability"] for leg in pair
+            )
+            row["source_mark"] = source_mark
+            row["movement"] = (
+                round(row["over_probability"] - row["opening_over_probability"], 4)
+                if len(opening) == len(pair)
+                else None
+            )
+
+        replacements.update((id(leg), None) for leg in group)
+        replacements[id(kalshi_row)] = row
+
+    result = []
+    for row in rows:
+        selected = replacements.get(id(row), row)
+        if selected is not None:
+            result.append(selected)
+    return result
 
 
 def _book_width(row: dict, legs: Mapping[int, Any]) -> float:

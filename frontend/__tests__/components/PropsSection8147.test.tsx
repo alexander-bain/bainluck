@@ -126,7 +126,8 @@ describe("#8147 · THE SCRIPT speaks about an event that has not happened yet", 
       [{ ...BINARY[0], graded_result: "hit" }, { ...BINARY[1], graded_result: "miss" }],
       "settled",
     );
-    expect(settled).toContain("What hit");
+    expect(settled).toContain("What happened");
+    expect(settled).not.toContain("What hit");
     expect(settled).toContain("The pregame script, graded.");
     expect(settled).not.toContain("What the market expects");
   });

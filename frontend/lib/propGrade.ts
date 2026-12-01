@@ -58,38 +58,53 @@ export interface PropGradeFields {
 export const SETTLED_NO_GRADE_LABEL = "Resolved · grading unavailable";
 
 /**
- * The two settled verdicts, in the site's one settled vocabulary.
+ * The two settled verdicts, in the site's one settled vocabulary (#12538,
+ * rulings 488 and 489: A).
  *
- * UX-P105 (#2011). These words were literals in `PlayerPropsDashboard` and
- * `TotalPointsSpectrum`, and THE DIVERGENCE rail's first draft invented a third
- * pair ("HAPPENED" / "DIDN'T HAPPEN") — on a screen that already shows all
- * three surfaces stacked, which is #1650 exactly: one backend state wearing
- * three vocabularies. It was caught in the rendered screenshot, not in a test,
- * which is the argument for the constant rather than for more review.
- *
- * Alex's standing ruling is one system-wide settled language. That can only be
- * enforced by there being one place the words live.
+ * Alex's standing ruling is one system-wide settled language: no gambling
+ * jargon (`HIT` / `MISS`) on finished props anywhere on the website. A
+ * settled prop shows a check (`✓`) or cross (`✗`), and states `Happened` or
+ * `Did not happen` where a word is needed.
  */
-export const PROP_HIT_LABEL = "HIT";
-export const PROP_MISS_LABEL = "MISS";
+export const PROP_HIT_LABEL = "Happened";
+export const PROP_MISS_LABEL = "Did not happen";
+export const PROP_HIT_MARK = "✓";
+export const PROP_MISS_MARK = "✗";
 
 /**
  * The third settled verdict, and the reason this constant exists at all.
- *
- * UX-P106. `readPropGrade` deliberately does not MODEL a push — it never
- * manufactures one — but the backend types `graded_result: "push"` and
- * `PropsSection` has been rendering it as a bare `"Push"` literal, alongside
- * `"Hit"` / `"Miss"` literals, in a file the UX-P105 guard's hard-coded
- * three-file list did not cover. So the site was already carrying a fourth
- * settled vocabulary — title case, on the WHAT HIT section, on the same screen
- * as the rail's `HIT` and the cards' `HIT`. Not modelling a verdict is not a
- * reason to leave its WORD un-owned.
  */
 export const PROP_PUSH_LABEL = "PUSH";
 
 /** The verdict word for a typed `hit`. */
 export function propVerdictLabel(hit: boolean): string {
   return hit ? PROP_HIT_LABEL : PROP_MISS_LABEL;
+}
+
+/** The check or cross mark for a typed `hit` (ruling 489: A). */
+export function propVerdictMark(hit: boolean): string {
+  return hit ? PROP_HIT_MARK : PROP_MISS_MARK;
+}
+
+/** Screen-reader phrase for a mark-only badge (ruling 489: A). */
+export function propMarkAriaLabel(hit: boolean): string {
+  return hit ? "happened" : "did not happen";
+}
+
+/**
+ * Normalize a backend `graded_label` (or fall back to `propResultLabel`) so
+ * even a cached `"47 — hit"` / `"47 — miss"` payload renders `"47 — Happened"` /
+ * `"47 — Did not happen"` on the website.
+ */
+export function formatGradedLabel(
+  label: string | null | undefined,
+  result: "hit" | "miss" | "push",
+): string {
+  const trimmed = label?.trim();
+  if (!trimmed) return propResultLabel(result);
+  return trimmed
+    .replace(/([—–-]\s*)hit$/i, `$1${PROP_HIT_LABEL}`)
+    .replace(/([—–-]\s*)miss(?:ed)?$/i, `$1${PROP_MISS_LABEL}`);
 }
 
 /**
@@ -133,11 +148,11 @@ export const SETTLED_VOCABULARY: readonly string[] = Object.freeze([
   PROP_MISS_LABEL,
   PROP_PUSH_LABEL,
   SETTLED_NO_GRADE_LABEL,
-  // Verb / sentence forms of the SAME three verdicts.
-  "hit",
-  "hits",
-  "missed",
-  "miss",
+  PROP_HIT_MARK,
+  PROP_MISS_MARK,
+  // Verb / sentence / screen-reader forms of the SAME verdicts.
+  "happened",
+  "did not happen",
   "push",
   "pushed",
 ]);
@@ -166,12 +181,10 @@ const SETTLED_VOCABULARY_WORDS: ReadonlySet<string> = new Set(
  * with the full stop attached, and a full stop is not a word.
  */
 export function isSettledVocabularyToken(token: string): boolean {
-  const word = token.trim().replace(/^[^A-Za-z0-9]+/, "").replace(/[^A-Za-z0-9'’+]+$/, "");
-  // A token that is ENTIRELY symbol is not admissible here. `✓` versus `✗` is a
-  // settled vocabulary with no letters in it, and answering "no letters, so
-  // nothing to check" is how the glyph pair survived in
-  // `PlayerPropsDashboard`. Punctuation that genuinely carries no verdict never
-  // reaches this function — the census discards it as data first.
+  const trimmed = token.trim();
+  if (trimmed === PROP_HIT_MARK || trimmed === PROP_MISS_MARK) return true;
+  const word = trimmed.replace(/^[^A-Za-z0-9]+/, "").replace(/[^A-Za-z0-9'’+]+$/, "");
+  // Any OTHER symbol-only pair (e.g. "★" vs "○", "👍" vs "👎") still fails.
   return SETTLED_VOCABULARY_WORDS.has(word);
 }
 
