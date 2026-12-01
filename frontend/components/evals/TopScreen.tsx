@@ -365,6 +365,12 @@ function WatchersCard({ list }: { list: WatcherList }) {
   );
 }
 
+export const PROGRAM_TOP_PLANNED_KEYS = [
+  "at-least-once",
+  "pages-open-fast",
+  "search-finds-it",
+] as const;
+
 export const PROGRAM_PLANNED_KEYS = [
   "matching-audit",
   "biggest-first",
@@ -426,7 +432,7 @@ function PlannedProgramRow({
           <span className="text-body-strong text-text-primary">{renderExampleDigits(title)}</span>
         </div>
         <p className="text-caption text-text-secondary">
-          {renderExampleDigits(plan)}{" "}
+          <span data-evals-planned-plan="">{renderExampleDigits(plan)}</span> ·{" "}
           {dayLabel && target ? (
             <>
               {GAPS_COPY.expectedBefore}{" "}
@@ -509,8 +515,8 @@ function ProgramTopSection({
           id="at-least-once"
           title={PROGRAM_TOP_COPY.coverageTitle}
           plan={PROGRAM_TOP_COPY.coveragePlan}
-          issue={14070}
-          target="2026-12-07"
+          issue={GAP_TARGETS.gaps["at-least-once"].issue}
+          target={GAP_TARGETS.gaps["at-least-once"].target}
         />
 
         {/* 3. Code is checked before it reaches you */}
@@ -522,34 +528,39 @@ function ProgramTopSection({
             <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.codeTitle}</span>
             <RepoRefLink repoRef={issueRef(12515)} />
           </div>
-          <p className="text-caption text-text-secondary">
+          <div className="flex flex-col gap-1 text-caption text-text-secondary">
             {board && biteMeta && (
-              <span data-truth-scope={biteMeta.kind}>
-                {PROGRAM_TOP_COPY.codeCaughtBefore}{" "}
-                <Figure truth={biteMeta} value={String(board.bite.caught)} className="font-semibold text-text-primary">
-                  {String(board.bite.caught)}
-                </Figure>{" "}
-                {PROGRAM_TOP_COPY.codeOf}{" "}
-                <Figure truth={biteMeta} value={String(board.bite.total)} className="font-semibold text-text-primary">
-                  {String(board.bite.total)}
-                </Figure>{" "}
-                {PROGRAM_TOP_COPY.codeBreakagesAfter}
-              </span>
+              <div data-truth-scope={biteMeta.kind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  {PROGRAM_TOP_COPY.codeCaughtBefore}{" "}
+                  <Figure truth={biteMeta} value={String(board.bite.caught)} className="font-semibold text-text-primary">
+                    {String(board.bite.caught)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeOf}{" "}
+                  <Figure truth={biteMeta} value={String(board.bite.total)} className="font-semibold text-text-primary">
+                    {String(board.bite.total)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeBreakagesAfter}
+                </span>
+                <TruthChip truth={biteMeta} />
+              </div>
             )}
-            {board && watchHealth && " · "}
             {watchHealth && watchMeta && (
-              <span data-truth-scope={watchMeta.kind}>
-                <Figure truth={watchMeta} value={String(watchHealth.working)} className="font-semibold text-text-primary">
-                  {String(watchHealth.working)}
-                </Figure>{" "}
-                {PROGRAM_TOP_COPY.codeOf}{" "}
-                <Figure truth={watchMeta} value={String(watchHealth.total)} className="font-semibold text-text-primary">
-                  {String(watchHealth.total)}
-                </Figure>{" "}
-                {PROGRAM_TOP_COPY.codeWatchersAfter}
-              </span>
+              <div data-truth-scope={watchMeta.kind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  <Figure truth={watchMeta} value={String(watchHealth.working)} className="font-semibold text-text-primary">
+                    {String(watchHealth.working)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeOf}{" "}
+                  <Figure truth={watchMeta} value={String(watchHealth.total)} className="font-semibold text-text-primary">
+                    {String(watchHealth.total)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeWatchersAfter}
+                </span>
+                <TruthChip truth={watchMeta} />
+              </div>
             )}
-          </p>
+          </div>
         </li>
 
         {/* 4. Pages open fast */}
@@ -557,8 +568,8 @@ function ProgramTopSection({
           id="pages-open-fast"
           title={PROGRAM_TOP_COPY.speedTitle}
           plan={PROGRAM_TOP_COPY.speedPlan}
-          issue={14074}
-          target={null}
+          issue={GAP_TARGETS.gaps["pages-open-fast"].issue}
+          target={GAP_TARGETS.gaps["pages-open-fast"].target}
         />
 
         {/* 5. Search finds what you typed, first */}
@@ -566,8 +577,8 @@ function ProgramTopSection({
           id="search-finds-it"
           title={PROGRAM_TOP_COPY.searchTitle}
           plan={PROGRAM_TOP_COPY.searchPlan}
-          issue={14073}
-          target={null}
+          issue={GAP_TARGETS.gaps["search-finds-it"].issue}
+          target={GAP_TARGETS.gaps["search-finds-it"].target}
         />
       </ol>
 

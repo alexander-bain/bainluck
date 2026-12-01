@@ -104,7 +104,7 @@ export const PROGRAM_TOP_COPY = {
   codeCaughtBefore: "Caught",
   codeOf: "of",
   codeBreakagesAfter: "planted breakages",
-  codeWatchersAfter: "site watchers reporting.",
+  codeWatchersAfter: "site watchers",
   speedTitle: "Pages open fast",
   speedPlan: "Share of page reads taking over two seconds.",
   searchTitle: "Search finds what you typed, first",
