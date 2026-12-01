@@ -436,5 +436,206 @@ async def test_parallel_futures_phase_b_prefetches_containers_and_withheld_after
         assert all(m.id in captured_withheld_mids[0] for m in spare)
 
 
+@pytest.mark.asyncio
+async def test_fetch_futures_window_outcome_arm_falls_back_when_full_slice_yields_short_page_14102():
+    """#14102 / #14058: when the outcome arm's 200-ID slice fills but leaves <20
+    survivors, `_fetch_futures_window` falls back to the unsliced outcome query."""
+
+    class _ScalarRes:
+        def __init__(self, rows):
+            self._rows = list(rows)
+
+        def scalars(self):
+            return self
+
+        def unique(self):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+    class _SP:
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+    def _row(mid: int):
+        return SimpleNamespace(id=mid, volume=100, outcomes=[], sport=None)
+
+    executed: list[str] = []
+    full_slice_ids = list(range(1000, 1000 + events_route._SEARCH_OPEN_NOW_SLICE))
+
+    class _FakeDB:
+        async def begin_nested(self):
+            return _SP()
+
+        async def execute(self, stmt, *args, **kwargs):
+            tag = str(stmt)
+            if tag.startswith("SET LOCAL"):
+                return _ScalarRes([])
+            executed.append(tag)
+            if tag == "outcome-slice":
+                return _ScalarRes(full_slice_ids)
+            if tag.startswith("over-ids:"):
+                # Return only 1 row (< _SEARCH_FUTURES_WINDOW=20) on the outcome slice
+                # while tier1 comes back empty.
+                return _ScalarRes([_row(1001)])
+            if tag == "outcome-full":
+                return _ScalarRes([_row(1001), _row(2002), _row(2003)])
+            return _ScalarRes([])
+
+    def _window_stub(cond):
+        if cond == "tier1-arm":
+            return "tier1-full"
+        if cond == "outcome":
+            return "outcome-full"
+        return SimpleNamespace(limit=lambda _n: f"over-ids:{cond}")
+
+    rows, arm_state = await events_route._fetch_futures_window(
+        _FakeDB(),
+        _window_stub,
+        lambda arms: arms[0],
+        ["tier1-arm"],
+        "outcome",
+        deadline=9e9,
+        slice_query=lambda arms: "outcome-slice" if arms == ["outcome"] else "tier1-slice",
+    )
+    assert arm_state == "merged"
+    assert "outcome-slice" in executed
+    assert "outcome-full" in executed, (
+        f"full slice with short page skipped unsliced outcome fallback: {executed}"
+    )
+    assert {r.id for r in rows} == {1001, 2002, 2003}
+
+
+@pytest.mark.asyncio
+async def test_run_parallel_search_futures_skips_prefetch_after_degraded_refill_14102(
+    monkeypatch,
+):
+    """#14102 / #14058: when the refill query times out (`refill_degraded=True`),
+    Phase B skips both container-parent and withheld-price prefetches."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    def _mkt(mid: int, name: str):
+        return SimpleNamespace(
+            id=mid,
+            name=name,
+            source="kalshi",
+            market_type="futures",
+            sport=SimpleNamespace(key="basketball_nba"),
+            sport_id=2,
+            event_id=None,
+            volume=1000,
+            volume_24h=500,
+            open_interest=100,
+            market_tier=1,
+            llm_sport_category="basketball",
+            outcomes=[SimpleNamespace(id=mid * 10, name="Boston Celtics", current_probability=0.4)],
+            group_id=None,
+            external_id=f"KX-{mid}",
+        )
+
+    primary = [_mkt(i, f"Primary {i}") for i in range(1, 1 + events_route._SEARCH_FUTURES_WINDOW)]
+
+    class _QueryCanceledError(Exception):
+        sqlstate = "57014"
+
+    class _SP:
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+    class _RefillStmt:
+        def offset(self, _n):
+            return self
+
+        def limit(self, _n):
+            return "refill-sql"
+
+    class _TimeoutPFDB:
+        async def begin_nested(self):
+            return _SP()
+
+        async def execute(self, stmt, *args, **kwargs):
+            if str(stmt) == "refill-sql":
+                raise _QueryCanceledError("statement timeout")
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(
+                    unique=lambda: SimpleNamespace(all=lambda: [])
+                )
+            )
+
+    @asynccontextmanager
+    async def _fake_async_session(*args, **kwargs):
+        yield _TimeoutPFDB()
+
+    monkeypatch.setattr(events_route, "AsyncSession", _fake_async_session)
+    monkeypatch.setattr(events_route, "_apply_search_statement_timeout", lambda *_a, **_kw: _coro(None))
+    monkeypatch.setattr(events_route, "_route_super_bowl_search", lambda _db, rows, _q, _d: _coro(rows))
+    monkeypatch.setattr(events_route, "_can_batch_search_withheld_prices", lambda: True)
+
+    async def _fake_fetch(*_a, **_kw):
+        # "merged" forces DB refill path (in_hand is None) rather than skipping.
+        return (list(primary), "merged")
+
+    monkeypatch.setattr(events_route, "_fetch_futures_window", _fake_fetch)
+    monkeypatch.setattr(events_route, "_admit_search_future", lambda m, *_a: True)
+    # Mark all primary rows teamless so probe_answers < _SEARCH_FUTURES_PAGE triggers refill.
+    monkeypatch.setattr(events_route, "_is_teamless_sport", lambda *_a: True)
+
+    container_calls = 0
+    withheld_calls = 0
+
+    async def _fail_if_called_parents(*_a, **_kw):
+        nonlocal container_calls
+        container_calls += 1
+        return set()
+
+    async def _fail_if_called_withheld(*_a, **_kw):
+        nonlocal withheld_calls
+        withheld_calls += 1
+        return {}
+
+    monkeypatch.setattr(events_route, "_search_container_parent_ids", _fail_if_called_parents)
+    monkeypatch.setattr(events_route, "_batch_search_withheld_prices", _fail_if_called_withheld)
+
+    ev_a = asyncio.Event()
+    ev_a.set()
+    ev_b = asyncio.Event()
+    ev_b.set()
+    box_a = {
+        "futures_outcome_match": None,
+        "futures_query": _RefillStmt(),
+        "futures_tier1_arms": ["t1"],
+        "futures_split_arms": [],
+        "futures_candidates_in": lambda a: a,
+        "futures_window_query": lambda c: c,
+        "futures_slice_query": None,
+        "futures_row_is_traded": lambda _m: True,
+    }
+    box_b = {"resolved_sport_category": "basketball", "roster_team_ids": []}
+    res = await events_route._run_parallel_search_futures(
+        async_engine=object(),
+        phase_a_ready=ev_a,
+        phase_a_box=box_a,
+        phase_b_ready=ev_b,
+        phase_b_box=box_b,
+        early_team_rows=[SimpleNamespace(sport_key="basketball_nba")],
+        expanded=[("celtics", None)],
+        q_identity="celtics",
+        q_raw="celtics",
+        deadline=9e9,
+    )
+    assert res is not None
+    assert res.refill_degraded is True
+    assert container_calls == 0, "container prefetch ran after degraded refill"
+    assert withheld_calls == 0, "withheld prefetch ran after degraded refill"
+
+
 async def _coro(val):
     return val
