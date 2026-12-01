@@ -143,31 +143,34 @@ describe("B · FeedCard — the suspended arm prints the venue's sentence", () =
 });
 
 describe("C · the section is the card's sentence — one reading (#7112's second half)", () => {
-  test("feedEventSectionKey files the graded bout as finished, the void one as live", () => {
-    expect(feedEventSectionKey(data(withGrade(SETTLED_ID)))).toBe("finished"); // RED on parent
-    expect(feedEventSectionKey(data(withGrade(VOID_ID)))).toBe("live");
-    expect(feedEventSectionKey(data(asServed(SETTLED_ID)))).toBe("live");
+  test("feedEventSectionKey files the graded bout as finished, the void one as live inside sport length", () => {
+    expect(feedEventSectionKey(data(withGrade(SETTLED_ID)), CAPTURED_AT)).toBe("finished"); // RED on parent
+    expect(feedEventSectionKey(data(withGrade(VOID_ID)), CAPTURED_AT)).toBe("live");
+    expect(feedEventSectionKey(data(asServed(SETTLED_ID)), CAPTURED_AT)).toBe("live");
   });
 
   test("a stray `venue_settled` cannot move a LIVE row or a scored one", () => {
     const live = withGrade(SETTLED_ID);
     data(live).status = "live";
-    expect(feedEventSectionKey(data(live))).toBe("live");
+    expect(feedEventSectionKey(data(live), CAPTURED_AT)).toBe("live");
     const scheduled = withGrade(SETTLED_ID);
     data(scheduled).status = "scheduled";
-    expect(feedEventSectionKey(data(scheduled))).toBe("upcoming");
+    expect(feedEventSectionKey(data(scheduled), CAPTURED_AT)).toBe("upcoming");
   });
 
-  test("groupFeedIntoSections: graded bout under Just Happened, Live & Paused keeps only the void one", () => {
-    const sections = groupFeedIntoSections([withGrade(SETTLED_ID), withGrade(VOID_ID)]);
+  test("groupFeedIntoSections: graded bout under Just Happened, Live Now keeps only the void one (#14177)", () => {
+    const sections = groupFeedIntoSections([withGrade(SETTLED_ID), withGrade(VOID_ID)], CAPTURED_AT);
     const byKey = Object.fromEntries(sections.map((s) => [s.key, s]));
-    expect(byKey.live.title).toBe("Live & Paused");
+    expect(byKey.live.title).toBe("Live Now");
     expect(byKey.live.items.map((i) => data(i).id)).toEqual([VOID_ID]);
     expect(byKey.finished.items.map((i) => data(i).id)).toEqual([SETTLED_ID]); // RED on parent
   });
 
   test("/sports' Finished partition takes the graded bout and the section shows it", () => {
-    const { finished, rest } = partitionFinishedGames([withGrade(SETTLED_ID), withGrade(VOID_ID)]);
+    const { finished, rest } = partitionFinishedGames(
+      [withGrade(SETTLED_ID), withGrade(VOID_ID)],
+      CAPTURED_AT,
+    );
     expect(finished.map((i) => data(i).id)).toEqual([SETTLED_ID]); // RED on parent
     expect(rest.map((i) => data(i).id)).toEqual([VOID_ID]);
     const section = buildFinishedSection(finished, CAPTURED_AT);
@@ -175,10 +178,16 @@ describe("C · the section is the card's sentence — one reading (#7112's secon
     expect(section.dropped).toEqual([]);
   });
 
-  test("as served (keys absent) both bouts stay exactly where the parent filed them", () => {
-    const { finished } = partitionFinishedGames([asServed(SETTLED_ID), asServed(VOID_ID)]);
+  test("as served (keys absent) both bouts stay in live at capture time", () => {
+    const { finished } = partitionFinishedGames(
+      [asServed(SETTLED_ID), asServed(VOID_ID)],
+      CAPTURED_AT,
+    );
     expect(finished).toEqual([]);
-    const sections = groupFeedIntoSections([asServed(SETTLED_ID), asServed(VOID_ID)]);
+    const sections = groupFeedIntoSections(
+      [asServed(SETTLED_ID), asServed(VOID_ID)],
+      CAPTURED_AT,
+    );
     expect(sections.map((s) => s.key)).toEqual(["live"]);
   });
 });

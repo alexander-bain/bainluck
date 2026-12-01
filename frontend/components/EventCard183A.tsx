@@ -38,11 +38,20 @@ import {
   type PregameProjection,
 } from "@/lib/finalForecastComparison";
 import {
+  authoritySourceStoppageLabel,
+  authorityStoppageLabel,
   formatFinishedGameLabel,
   formatLiveClockLabel,
   formatTbdStartLabel,
 } from "@/lib/gameTimeLabel";
-import { isFinishedStatus, isSuspendedStatus, SUSPENDED_LABEL } from "@/lib/eventState";
+import {
+  hasNoReportedResult,
+  isFinishedStatus,
+  isSilentGameWithinLiveWindow,
+  suspendedSummary,
+  SUSPENDED_LABEL,
+  venueSettledSummary,
+} from "@/lib/eventState";
 import { shippableCrestBadge, teamShortNames } from "@/lib/teamShortName";
 import { cleanDiscoverGameReason } from "@/lib/gameCard183AFlag";
 import { PinIcon, pinTitle } from "@/components/PinButton";
@@ -100,6 +109,12 @@ export interface UnifiedGameCardData {
   projected_home: number | string | null;
   projected_away: number | string | null;
   live_clock_label: string | null;
+  stoppage_label?: string | null;
+  source_stoppage_label?: string | null;
+  started_without_result?: boolean | null;
+  venue_settled?: boolean | null;
+  venue_settled_result?: string | null;
+  venue_closed_no_winner?: boolean | null;
   reason_line?: string | null;
   chart_points?: ChartPoint183A[];
   tennis_sets?: TennisSetScore183A[];
@@ -1329,6 +1344,12 @@ export function buildUnifiedCardFromEvent(event: Event): UnifiedGameCardData {
     projected_home: proj?.home ?? null,
     projected_away: proj?.away ?? null,
     live_clock_label: clockLabel,
+    stoppage_label: authorityStoppageLabel(event.espn?.period),
+    source_stoppage_label: authoritySourceStoppageLabel(event.espn?.period),
+    started_without_result: event.started_without_result ?? null,
+    venue_settled: event.venue_settled ?? null,
+    venue_settled_result: event.venue_settled_result ?? null,
+    venue_closed_no_winner: event.venue_closed_no_winner ?? null,
     reason_line: event.highlight?.label ?? null,
     tennis_sets: tennisExtra.sets,
     tennis_game_points: tennisExtra.gamePoints ?? null,
@@ -1482,6 +1503,11 @@ export function buildUnifiedCardFromFeed(
     projected_home: proj?.home ?? null,
     projected_away: proj?.away ?? null,
     live_clock_label: clockLabel,
+    stoppage_label: authorityStoppageLabel(data.espn?.period),
+    source_stoppage_label: authoritySourceStoppageLabel(data.espn?.period),
+    venue_settled: data.venue_settled ?? null,
+    venue_settled_result: data.venue_settled_result ?? null,
+    venue_closed_no_winner: data.venue_closed_no_winner ?? null,
     reason_line: item.reason ?? data.highlight?.label ?? null,
     tennis_sets: tennisExtra.sets,
     tennis_game_points: tennisExtra.gamePoints ?? null,
@@ -1630,6 +1656,8 @@ export function buildUnifiedCardFromTeamGame(
     projected_home: null,
     projected_away: null,
     live_clock_label: game.status === "live" ? resolveLiveClock(game, game.sport_key) : null,
+    stoppage_label: authorityStoppageLabel(game.stoppage),
+    source_stoppage_label: authoritySourceStoppageLabel(game.stoppage),
     reason_line: null,
   };
 }
@@ -1642,9 +1670,37 @@ export default function EventCard183A({
   onPinToggle,
   onCardClick,
 }: EventCard183AProps) {
-  const isLive = card.status === "live";
+  const silentWithinLive = isSilentGameWithinLiveWindow(
+    card.status,
+    card.commence_time,
+    card.sport,
+    undefined,
+    {
+      servedStartedWithoutResult: card.started_without_result,
+      stoppage: card.stoppage_label,
+      sourceStoppage: card.source_stoppage_label,
+      venueSettled: card.venue_settled,
+      venueSettledResult: card.venue_settled_result,
+      venueClosedNoWinner: card.venue_closed_no_winner,
+    },
+  );
+  const isLive = card.status === "live" || silentWithinLive;
   const isDone = isFinishedStatus(card.status);
-  const isSuspended = isSuspendedStatus(card.status);
+  const isSuspended =
+    !silentWithinLive &&
+    hasNoReportedResult(
+      card.status,
+      card.commence_time,
+      undefined,
+      card.started_without_result,
+    );
+  const venueSettledSentence = isSuspended
+    ? venueSettledSummary(
+        card.venue_settled,
+        card.venue_settled_result,
+        card.venue_closed_no_winner,
+      )
+    : null;
   const tennis = isTennisSport(card.sport);
   const drawSport = sportPricesADraw(card.sport);
 
@@ -1718,7 +1774,8 @@ export default function EventCard183A({
   const liveDrawTenths =
     isLive && inferredDraw != null ? formatSingleLiveTenths(inferredDraw) : null;
 
-  const scoreUnavailable = isLive && card.score_source_unavailable === true;
+  const scoreUnavailable =
+    silentWithinLive || (isLive && card.score_source_unavailable === true);
   const hasTennisSetBoxes =
     !scoreUnavailable &&
     tennis &&
@@ -2001,10 +2058,22 @@ export default function EventCard183A({
           {isLive ? (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-danger/10 px-2 py-0.5 font-semibold text-accent-danger">
               <span className="h-1.5 w-1.5 rounded-full bg-accent-danger" />
-              {(card.score_source_unavailable ? null : card.live_clock_label) || "LIVE"}
+              {silentWithinLive
+                ? "LIVE"
+                : card.source_stoppage_label ||
+                  (card.score_source_unavailable ? null : card.live_clock_label) ||
+                  "LIVE"}
             </span>
           ) : isSuspended ? (
-            <span className="font-medium text-text-muted">{SUSPENDED_LABEL}</span>
+            <span className="font-medium text-text-muted">
+              {venueSettledSentence ??
+                suspendedSummary(
+                  card.away_score,
+                  card.home_score,
+                  "away-home",
+                  card.stoppage_label ?? card.source_stoppage_label,
+                )}
+            </span>
           ) : isDone ? (
             <span className="font-medium text-text-muted">
               {formatFinishedGameLabel(card.commence_time).replace(/^([A-Za-z]+),\s+/, "$1 ")}

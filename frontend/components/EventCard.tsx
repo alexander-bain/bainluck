@@ -22,6 +22,7 @@ import { awayIsTheComplement } from "@/lib/drawPricedWinner";
 import { PREMATCH_SAID, prematchReading } from "@/lib/prematchReading";
 import { teamCrestInitials, teamShortNames } from "@/lib/teamShortName";
 import {
+  authoritySourceStoppageLabel,
   authorityStoppageLabel,
   formatFinishedGameLabel,
   formatLiveClockLabel,
@@ -36,6 +37,7 @@ import { finalForecastComparison, finalScorePeriod } from "@/lib/finalForecastCo
 import {
   hasNoReportedResult,
   isFinishedStatus,
+  isSilentGameWithinLiveWindow,
   suspendedSummary,
   venueSettledSummary,
 } from "@/lib/eventState";
@@ -414,22 +416,32 @@ export default function EventCard({
   };
 
   const hasStarted = new Date(event.commence_time).getTime() <= Date.now();
-  const isLive = event.status === "live" && hasStarted;
-  const isFinished = isFinishedStatus(event.status);
-  // #3211 — `hasNoReportedResult`, not `isSuspendedStatus`. The branch below is
-  // choosing between printing a START TIME and saying no result was reported,
-  // and that choice has the same right answer for a `scheduled` row hours past
-  // its own kickoff as it does for a suspended one. Before this, 171 US Open
-  // matches that reached no rail at all would, on reaching one, have rendered
-  // "Sep 1 5:00 PM" — the upcoming-branch fall-through `lib/eventState.ts`
-  // opens by naming as the quieter lie.
-  // #9634: the served `started_without_result` outranks the clock when present.
-  const isSuspended = hasNoReportedResult(
+  const calledOffStoppage = authorityStoppageLabel(event.espn?.period);
+  const sourceStoppage = authoritySourceStoppageLabel(event.espn?.period);
+  const silentWithinLive = isSilentGameWithinLiveWindow(
     event.status,
     event.commence_time,
+    event.sport,
     undefined,
-    event.started_without_result,
+    {
+      servedStartedWithoutResult: event.started_without_result,
+      stoppage: calledOffStoppage,
+      sourceStoppage,
+      venueSettled: event.venue_settled,
+      venueSettledResult: event.venue_settled_result,
+      venueClosedNoWinner: event.venue_closed_no_winner,
+    },
   );
+  const isLive = (event.status === "live" && hasStarted) || silentWithinLive;
+  const isFinished = isFinishedStatus(event.status);
+  const isSuspended =
+    !silentWithinLive &&
+    hasNoReportedResult(
+      event.status,
+      event.commence_time,
+      undefined,
+      event.started_without_result,
+    );
 
   // #7070 — THE CARD STOPS DENYING A RESULT ITS OWN PAYLOAD CARRIES.
   //
@@ -770,7 +782,12 @@ export default function EventCard({
                       in-game state, not merely that the fields are non-empty —
                       this site printed the whole pre-game sentence followed by
                       "0.0". Composition and fallback are unchanged. */}
-                  {formatLiveClockLabel(event.espn?.period, event.espn?.game_clock) || highlightLabel || "LIVE"}
+                  {silentWithinLive
+                    ? "LIVE"
+                    : sourceStoppage ||
+                      formatLiveClockLabel(event.espn?.period, event.espn?.game_clock) ||
+                      highlightLabel ||
+                      "LIVE"}
                 </span>
               )}
               {/* live/048: a suspended match must not advertise a start time.
@@ -825,7 +842,12 @@ export default function EventCard({
                   data-venue-settled={venueSettledSentence ? "true" : undefined}
                 >
                   {venueSettledSentence ??
-                    suspendedSummary(event.away_score, event.home_score, "home-away", authorityStoppageLabel(event.espn?.period))}
+                    suspendedSummary(
+                      event.away_score,
+                      event.home_score,
+                      "home-away",
+                      calledOffStoppage ?? sourceStoppage,
+                    )}
                   {finishedDateStr && <> · {finishedDateStr}</>}
                 </span>
               )}
@@ -928,7 +950,7 @@ export default function EventCard({
                   </span>
                 )}
                 {/* Inline live score */}
-                {isLive && event.home_score !== null && (
+                {isLive && !silentWithinLive && event.home_score !== null && (
                   <span className="font-mono text-sm font-bold text-accent-live ml-auto" aria-label={`${event.home_team} score: ${event.home_score}`}>{event.home_score}</span>
                 )}
               </div>
@@ -1042,7 +1064,7 @@ export default function EventCard({
                   </span>
                 )}
                 {/* Inline live score */}
-                {isLive && event.away_score !== null && (
+                {isLive && !silentWithinLive && event.away_score !== null && (
                   <span className="font-mono text-sm font-bold text-accent-live ml-auto" aria-label={`${event.away_team} score: ${event.away_score}`}>{event.away_score}</span>
                 )}
               </div>

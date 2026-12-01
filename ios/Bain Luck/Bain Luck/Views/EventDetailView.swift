@@ -2999,7 +2999,8 @@ struct EventDetailView: View {
                 venueSettled: event.venueSettled == true,
                 // #5811 — both arms again, for the same reason as the flag
                 // above: each one claims the contest is unplayed.
-                venueClosedNoWinner: event.venueClosedNoWinner == true)
+                venueClosedNoWinner: event.venueClosedNoWinner == true,
+                sportKey: event.sport)
         } else {
             StatusBadge(
                 status: "scheduled",

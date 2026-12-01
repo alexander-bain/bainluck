@@ -484,8 +484,8 @@ export function startBadgeLabel(
   if (hasStarted && !heldByServer) {
     return withinTipoffGrace ? "Starting soon" : "Started";
   }
-  // #9780 — games already on the board: the clock is when play RESUMES.
-  if (playedBeforeClock) return countdown ? `Resumes in ${countdown}` : "Paused";
+  // #9780 — games already on the board: only print "Paused" when an authority stoppage says so.
+  if (playedBeforeClock) return countdown ? `Resumes in ${countdown}` : "Resumes soon";
   return countdown ? `Starts in ${countdown}` : "Pregame";
 }
 
@@ -665,6 +665,163 @@ export function blendCaptionIsStale(
  * `live` row cannot move it. Passed by the same two league-page callers as
  * #7112's settlement; the feed and My Stuff pass nothing and are unaffected.
  */
+/**
+ * #14177 (Decision 520: A + Fable call 67) — mirrors `SPORT_MAX_DURATIONS` in
+ * `backend/app/tasks/config.py` so a game we have stopped hearing about ages out
+ * of "Live Now" at its sport's longest plausible length. Kept sorted by prefix
+ * match + fallback key and verified by `noFakePaused520A_14177.test.tsx`.
+ */
+export const SPORT_MAX_DURATION_HOURS: Record<string, number> = {
+  tennis: 6.0,
+  basketball: 3.5,
+  baseball: 5.0,
+  americanfootball: 4.5,
+  icehockey: 3.5,
+  mma: 4.0,
+  boxing: 3.0,
+  golf: 8.0,
+  lacrosse: 3.0,
+  default: 4.0,
+};
+
+/** Multi-day silent lengths retained from #14134 / 520: A Rule 3 (hours). */
+export const SILENT_CRICKET_TEST_HOURS = 132;
+export const SILENT_GOLF_HOURS = 108;
+
+/** Source-reported stoppage lengths under 520: A Rule 5 (hours). */
+export const SOURCE_STOPPAGE_TENNIS_HOURS = 30;
+export const SOURCE_STOPPAGE_CRICKET_OTHER_HOURS = 12;
+export const SOURCE_STOPPAGE_DEFAULT_HOURS = 6;
+
+const HOUR_MS = 60 * 60 * 1000;
+
+function matchSportDurationPrefix(sportKey: string | null | undefined): string {
+  const normalized = (sportKey ?? "").trim().toLowerCase();
+  if (!normalized) return "default";
+  if (normalized.startsWith("americanfootball")) return "americanfootball";
+  if (normalized.startsWith("icehockey")) return "icehockey";
+  if (normalized.startsWith("basketball")) return "basketball";
+  if (normalized.startsWith("baseball")) return "baseball";
+  if (normalized.startsWith("tennis")) return "tennis";
+  if (normalized.startsWith("mma")) return "mma";
+  if (normalized.startsWith("boxing")) return "boxing";
+  if (normalized.startsWith("golf")) return "golf";
+  if (normalized.startsWith("lacrosse")) return "lacrosse";
+  return "default";
+}
+
+/** Longest plausible length (ms) for a game with NO score-source stoppage word. */
+export function silentGameMaxDurationMs(sportKey?: string | null): number {
+  const normalized = (sportKey ?? "").trim().toLowerCase();
+  if (normalized.startsWith("cricket") && normalized.includes("test")) {
+    return SILENT_CRICKET_TEST_HOURS * HOUR_MS;
+  }
+  if (normalized.startsWith("golf")) {
+    return SILENT_GOLF_HOURS * HOUR_MS;
+  }
+  const key = matchSportDurationPrefix(normalized);
+  return (SPORT_MAX_DURATION_HOURS[key] ?? SPORT_MAX_DURATION_HOURS.default) * HOUR_MS;
+}
+
+/** Longest live-section length (ms) when a score source reported a resumable stoppage (#14134 / Rule 5). */
+export function sourceStoppageMaxDurationMs(sportKey?: string | null): number {
+  const normalized = (sportKey ?? "").trim().toLowerCase();
+  if (normalized.startsWith("cricket")) {
+    return normalized.includes("test")
+      ? SILENT_CRICKET_TEST_HOURS * HOUR_MS
+      : SOURCE_STOPPAGE_CRICKET_OTHER_HOURS * HOUR_MS;
+  }
+  if (normalized.startsWith("golf")) {
+    return SILENT_GOLF_HOURS * HOUR_MS;
+  }
+  if (normalized.startsWith("tennis")) {
+    return SOURCE_STOPPAGE_TENNIS_HOURS * HOUR_MS;
+  }
+  const silentMs = silentGameMaxDurationMs(normalized);
+  return Math.max(SOURCE_STOPPAGE_DEFAULT_HOURS * HOUR_MS, silentMs);
+}
+
+/**
+ * #14177 (520: A) — has a silent or source-stopped row aged out of "Live Now"?
+ */
+export function isAgedOutWithoutResult(
+  status: string | null | undefined,
+  commenceTime: string | null | undefined,
+  sportKey?: string | null,
+  now: number = Date.now(),
+  opts?: {
+    servedStartedWithoutResult?: boolean | null;
+    stoppage?: string | null;
+    sourceStoppage?: string | null;
+    venueSettled?: boolean | null;
+    venueSettledResult?: string | null;
+    venueClosedNoWinner?: boolean | null;
+  } | null,
+): boolean {
+  if (!hasNoReportedResult(status, commenceTime, now, opts?.servedStartedWithoutResult)) {
+    return false;
+  }
+  if (opts?.stoppage && isSuspendedStatus(status)) return false;
+  if (
+    opts &&
+    venueSettledSummary(
+      opts.venueSettled,
+      opts.venueSettledResult,
+      opts.venueClosedNoWinner,
+    ) !== null
+  ) {
+    return false;
+  }
+  if (!commenceTime) return false;
+  const startedMs = new Date(commenceTime).getTime();
+  if (!Number.isFinite(startedMs)) return false;
+  const elapsedMs = now - startedMs;
+  const boundMs = opts?.sourceStoppage
+    ? sourceStoppageMaxDurationMs(sportKey)
+    : silentGameMaxDurationMs(sportKey);
+  return elapsedMs > boundMs;
+}
+
+/**
+ * #14177 (520: A Rule 3) — true when a row with no score/result has NO source-reported
+ * stoppage word and is still within its sport's longest plausible length: sits
+ * under "Live Now" and draws as live with no score (never "Paused").
+ */
+export function isSilentGameWithinLiveWindow(
+  status: string | null | undefined,
+  commenceTime: string | null | undefined,
+  sportKey?: string | null,
+  now: number = Date.now(),
+  opts?: {
+    servedStartedWithoutResult?: boolean | null;
+    stoppage?: string | null;
+    sourceStoppage?: string | null;
+    venueSettled?: boolean | null;
+    venueSettledResult?: string | null;
+    venueClosedNoWinner?: boolean | null;
+  } | null,
+): boolean {
+  if (!hasNoReportedResult(status, commenceTime, now, opts?.servedStartedWithoutResult)) {
+    return false;
+  }
+  if (opts?.stoppage || opts?.sourceStoppage) return false;
+  if (
+    opts &&
+    venueSettledSummary(
+      opts.venueSettled,
+      opts.venueSettledResult,
+      opts.venueClosedNoWinner,
+    ) !== null
+  ) {
+    return false;
+  }
+  if (!commenceTime) return false;
+  const startedMs = new Date(commenceTime).getTime();
+  if (!Number.isFinite(startedMs)) return false;
+  const elapsedMs = now - startedMs;
+  return elapsedMs <= silentGameMaxDurationMs(sportKey);
+}
+
 export function eventSectionKey(
   status: string | null | undefined,
   commenceTime?: string | null,
@@ -675,6 +832,10 @@ export function eventSectionKey(
     /** #5811 — see {@link VENUE_CLOSED_NO_WINNER_LABEL}. */
     venue_closed_no_winner?: boolean | null;
     stoppage?: string | null;
+    /** #14177 — resumable stoppage word from `authoritySourceStoppageLabel`. */
+    source_stoppage?: string | null;
+    /** #14177 — sport key used for `SPORT_MAX_DURATION_HOURS` silent-game aging. */
+    sport?: string | null;
     /** #9634 — the served `started_without_result`, when the payload has it. */
     started_without_result?: boolean | null;
   } | null,
@@ -692,20 +853,29 @@ export function eventSectionKey(
   ) {
     return "finished";
   }
-  if (status === "live" || isSuspendedStatus(status)) return "live";
   if (isFinishedStatus(status)) return "finished";
+  if (
+    isAgedOutWithoutResult(status, commenceTime, settlement?.sport, now, {
+      servedStartedWithoutResult: served,
+      stoppage: settlement?.stoppage,
+      sourceStoppage: settlement?.source_stoppage,
+      venueSettled: settlement?.venue_settled,
+      venueSettledResult: settlement?.venue_settled_result,
+      venueClosedNoWinner: settlement?.venue_closed_no_winner,
+    })
+  ) {
+    return "finished";
+  }
+  if (status === "live" || isSuspendedStatus(status)) return "live";
   if (startedWithoutResult(status, commenceTime, now, served)) return "live";
   return "upcoming";
 }
 
 /**
- * What the live section calls itself, given what landed in it.
- *
- * "Live Now" over a rain-delayed match is the section-header sized version of
- * the same false claim the card branch fixes, so the header reads the bucket
- * rather than assuming it. Shared by `/sports`, the category grids and My
- * Stuff so the three cannot drift.
+ * #14177 (Decision 520: A Rule 1) — no section anywhere is named for paused
+ * games. Any section-level distinction belongs on the individual card that
+ * received a score-source stoppage word.
  */
-export function liveSectionTitle(hasSuspended: boolean): string {
-  return hasSuspended ? "Live & Paused" : "Live Now";
+export function liveSectionTitle(_hasSuspended: boolean = false): string {
+  return "Live Now";
 }

@@ -914,6 +914,8 @@ export interface ResolveEventPageHeadline199Input {
   venueVoided: boolean;
   venueSettledSentence: string | null;
   stoppageLabel: string | null;
+  sourceStoppageLabel?: string | null;
+  silentWithinLive?: boolean;
   startClock: "clock" | "tbd" | "pending";
   pregameStateLabel?: string | null;
   liveClockLabel: string | null;
@@ -973,16 +975,19 @@ export function resolveEventPageHeadline199(
   const awayAbbr = event.away_team_data?.abbreviation ?? null;
   const homeAbbr = event.home_team_data?.abbreviation ?? null;
 
+  const hasSourceStoppage = Boolean(input.sourceStoppageLabel);
+  const silentWithinLive = Boolean(input.silentWithinLive);
   const isNoResultEnded =
     !input.isFinished &&
+    !silentWithinLive &&
     (input.venueVoided ||
       input.venueSettledSentence !== null ||
-      (input.isSuspended && event.status !== "suspended"));
+      (input.isSuspended && !input.stoppageLabel && !hasSourceStoppage));
 
   const phase: HeadlinePhase199 =
     input.isFinished || isNoResultEnded
       ? "after"
-      : input.effectivelyLive || input.isLive || input.isSuspended
+      : silentWithinLive || input.effectivelyLive || input.isLive || input.isSuspended
         ? "during"
         : "before";
 
@@ -1235,24 +1240,31 @@ export function resolveEventPageHeadline199(
 
   // ── PHASE 2: DURING (`Score · Proj. · Now` + bar + single grey line) ─────
   if (phase === "during") {
-    const isLiveActive = input.effectivelyLive;
+    const isLiveActive = silentWithinLive || input.effectivelyLive;
     const liveBadgeText = isLiveActive
-      ? normalizeLiveBadgeClock199({ event, liveClockLabel: input.liveClockLabel })
+      ? silentWithinLive
+        ? "LIVE"
+        : input.sourceStoppageLabel ||
+          normalizeLiveBadgeClock199({ event, liveClockLabel: input.liveClockLabel })
       : null;
     const plainMetaText = isLiveActive
       ? null
       : input.stoppageLabel
         ? `${leagueLabel} · ${sanitizeBannedWords199(input.stoppageLabel)}`
-        : event.status === "suspended"
-          ? `${leagueLabel} · Suspended`
+        : input.sourceStoppageLabel
+          ? `${leagueLabel} · ${input.sourceStoppageLabel}`
           : `${leagueLabel} · Ended · no result reported`;
 
     const isTennis = isTennisSport199(event.sport);
     const isScoreless = isMMASport199(event.sport) || isBoxingSport199(event.sport);
-    const scoreUnavailable = isLiveActive && event.score_source_unavailable === true;
+    const scoreUnavailable =
+      silentWithinLive || (isLiveActive && event.score_source_unavailable === true);
     const omitsScoreColumn = isScoreless || scoreUnavailable;
-    const noLiveScoreNotice = resolveScoreUnavailableNotice250A(event, isLiveActive);
-    const hasProjCol = carriesProjectedScoreColumn199(event.sport) && !scoreUnavailable;
+    const noLiveScoreNotice = silentWithinLive
+      ? null
+      : resolveScoreUnavailableNotice250A(event, isLiveActive);
+    const hasProjCol =
+      !silentWithinLive && carriesProjectedScoreColumn199(event.sport) && !scoreUnavailable;
     const hasValidScore =
       !scoreUnavailable &&
       input.heroScorePairPresent &&

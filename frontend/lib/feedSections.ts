@@ -4,6 +4,7 @@ import {
   isSuspendedStatus,
   liveSectionTitle,
 } from "@/lib/eventState";
+import { authoritySourceStoppageLabel, authorityStoppageLabel } from "@/lib/gameTimeLabel";
 import { isTournamentDecided, isTournamentLive } from "@/lib/tournamentLive";
 
 export interface FeedSection {
@@ -120,12 +121,23 @@ export function feedEventSectionKey(
   data: Pick<
     FeedEventData,
     "status" | "venue_settled" | "venue_settled_result" | "venue_closed_no_winner"
-  >,
+  > & {
+    commence_time?: string | null;
+    sport?: string | null;
+    espn?: { period?: string | null } | null;
+  },
+  now: number = Date.now(),
 ): "live" | "finished" | "upcoming" {
-  return eventSectionKey(data.status, undefined, undefined, {
+  // #14177: only suspended rows carry commence_time so scheduled feed items stay
+  // on #3211's pinned path until the feed candidate window is explicitly widened.
+  const commenceTime = isSuspendedStatus(data.status) ? data.commence_time : undefined;
+  return eventSectionKey(data.status, commenceTime, now, {
     venue_settled: data.venue_settled,
     venue_settled_result: data.venue_settled_result,
     venue_closed_no_winner: data.venue_closed_no_winner,
+    stoppage: authorityStoppageLabel(data.espn?.period),
+    source_stoppage: authoritySourceStoppageLabel(data.espn?.period),
+    sport: data.sport,
   });
 }
 
@@ -133,7 +145,7 @@ export function feedEventSectionKey(
  * Group feed items into visual sections: Live Now, Just Happened, Upcoming, Top Markets.
  * Shared between homepage and category pages.
  */
-export function groupFeedIntoSections(items: FeedItem[]): FeedSection[] {
+export function groupFeedIntoSections(items: FeedItem[], now: number = Date.now()): FeedSection[] {
   if (items.length === 0) return [];
 
   const liveNow: FeedItem[] = [];
@@ -184,14 +196,7 @@ export function groupFeedIntoSections(items: FeedItem[]): FeedSection[] {
       }
     } else {
       const data = item.data as FeedEventData;
-      // live/048 + CERT-786 — the ladder is `eventSectionKey`'s, not this
-      // loop's. It used to be three inline comparisons here, three more in My
-      // Stuff and three more on native, and `suspended` reached none of them:
-      // every copy ended in an `else` that means "upcoming", so a match that
-      // had already started was filed under games that have not.
-      // #5811 — and with the card's venue grade, so a match the card already
-      // names a winner for is not filed under Live & Paused.
-      const section = feedEventSectionKey(data);
+      const section = feedEventSectionKey(data, now);
       if (section === "live") {
         liveNow.push(item);
       } else if (section === "finished") {
@@ -214,16 +219,10 @@ export function groupFeedIntoSections(items: FeedItem[]): FeedSection[] {
     sections.push({ key, emoji, title, accent, items, count: countCards(items) });
   };
 
-  // The live section names what is actually in it (live/048). A header reading
-  // "Live Now" above a rain-delayed match is the same false claim the card
-  // branch refuses, told one size larger \u2014 and the header is read first.
-  const liveHasSuspended = liveNow.some((item) =>
-    isSuspendedStatus((item.data as FeedEventData).status),
-  );
   push(
     "live",
     "\uD83D\uDD34",
-    liveSectionTitle(liveHasSuspended),
+    liveSectionTitle(),
     "text-accent-live",
     liveNow,
   );
