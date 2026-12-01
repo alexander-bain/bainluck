@@ -96,6 +96,9 @@ struct SearchView: View {
     @State private var keyboardSelection = MacKeyboardSelection10878<Route>()
     @State private var showAllRecentSearches = false
 
+    /// 497: A — Search empty state shows the first six sets and an "All sets" chip.
+    static let defaultMaxSetPillsInEmptyState = 6
+
     /// 499: A — show the five newest recent searches with "See more" for the rest.
     static let initialRecentSearchCount = 5
 
@@ -108,7 +111,7 @@ struct SearchView: View {
         discoveryService: any ContainerDiscoveryLoading = ContainerDiscoveryService(),
         previewSets: [BrowsePublicSet402A] = [],
         publicSetsService: (any BrowsePublicSetsLoading)? = nil,
-        maxSetPillsInEmptyState: Int? = nil,
+        maxSetPillsInEmptyState: Int? = SearchView.defaultMaxSetPillsInEmptyState,
         preloadedTrendingSearches: [TrendingQuery] = [],
         preloadedRecentSearches: [String] = []
     ) {
@@ -715,7 +718,11 @@ struct SearchView: View {
     }
 
     private func quickSearchChip(icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let chipShape = RoundedRectangle(
+            cornerRadius: dynamicTypeSize.isAccessibilitySize ? 16 : 19,
+            style: .continuous
+        )
+        return Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
@@ -723,16 +730,17 @@ struct SearchView: View {
                 Text(label)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(colorScheme == .dark ? Color.primary : DS.textPrimary)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .frame(minHeight: 38)
             .background(
-                Capsule().fill(colorScheme == .dark ? Color.cardBackground : DS.cardBg)
+                chipShape.fill(colorScheme == .dark ? Color.cardBackground : DS.cardBg)
             )
             .overlay(
-                Capsule().stroke(
+                chipShape.stroke(
                     colorScheme == .dark ? Color.white.opacity(0.14) : DS.border,
                     lineWidth: 1
                 )
@@ -743,7 +751,7 @@ struct SearchView: View {
                 x: 0,
                 y: 1
             )
-            .contentShape(Capsule())
+            .contentShape(chipShape)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("search.quickChip.\(label)")

@@ -38,13 +38,13 @@ struct BrowsePublicSet402A: Identifiable, Hashable, Sendable {
         return extracted
     }
 
-    private nonisolated static func formatSetSubtitle(kicker: String?, count: Int) -> String {
+    nonisolated static func formatSetSubtitle(kicker: String?, count: Int) -> String {
         let countText = count > 0 ? "\(count) \(count == 1 ? "market" : "markets")" : ""
         let topic = humanizedTopic(from: kicker)
         if !topic.isEmpty && !countText.isEmpty {
             return "\(topic) · \(countText)"
         }
-        return !topic.isEmpty ? topic : (countText.isEmpty ? "Curated set" : countText)
+        return !topic.isEmpty ? topic : countText
     }
 
     private nonisolated static func humanizedTopic(from kicker: String?) -> String {
@@ -91,8 +91,10 @@ protocol BrowsePublicSetsLoading: Sendable {
 }
 
 struct FeedPublicSetsService402A: BrowsePublicSetsLoading {
+    static let defaultLimit = 50
+
     func loadPublicSets() async throws -> [BrowsePublicSet402A] {
-        let response = try await APIClient.shared.fetchPublicSets(limit: 20)
+        let response = try await APIClient.shared.fetchPublicSets(limit: Self.defaultLimit)
         return response.sets.compactMap(BrowsePublicSet402A.fromAPI)
     }
 }
@@ -317,12 +319,15 @@ private struct BrowseSetRow402A: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (compactRow ? 1 : 2))
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(setItem.subtitle)
-                        .font(compactRow ? .caption : .subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    let trimmedSubtitle = setItem.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedSubtitle.isEmpty {
+                        Text(trimmedSubtitle)
+                            .font(compactRow ? .caption : .subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")

@@ -432,19 +432,22 @@ private struct BrowseTopicCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let isSingleWord = !category.label.contains(" ")
         NavigationLink(value: category.route) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Image(systemName: category.icon)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 14, height: 14)
+                    .frame(width: 13, height: 13)
                     .foregroundStyle(.white)
-                    .frame(width: 26, height: 26)
-                    .background(category.color.gradient, in: RoundedRectangle(cornerRadius: 7))
+                    .frame(width: 24, height: 24)
+                    .background(category.color.gradient, in: RoundedRectangle(cornerRadius: 6))
                 Text(category.label)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (isSingleWord ? 1 : 2))
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize || !isSingleWord ? 1.0 : 0.8)
+                    .allowsTightening(isSingleWord && !dynamicTypeSize.isAccessibilitySize)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 2)
@@ -453,7 +456,7 @@ private struct BrowseTopicCard: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 46, maxHeight: .infinity, alignment: .leading)
             .background(

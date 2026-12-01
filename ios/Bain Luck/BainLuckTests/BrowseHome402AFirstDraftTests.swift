@@ -405,9 +405,16 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                 scheme: scheme,
                 height: 844
             )
-            let browseOCR = try ocrLines(browseImg)
+            let rawBrowseLines = try ocrLines(browseImg)
+            let browseOCR = rawBrowseLines
                 .joined(separator: " ")
                 .replacingOccurrences(of: "Al ", with: "AI ")
+            XCTAssertTrue(
+                rawBrowseLines.contains { $0.localizedCaseInsensitiveContains("Entertainment") },
+                "Browse (\(sTag)) category tile broke 'Entertainment' across lines: \(rawBrowseLines)"
+            )
+            XCTAssertFalse(browseOCR.localizedCaseInsensitiveContains("Entertain-"), "Browse (\(sTag)) hyphenated Entertainment: \(rawBrowseLines)")
+            XCTAssertFalse(browseOCR.localizedCaseInsensitiveContains("Curated set"), "Browse (\(sTag)) leaked 'Curated set': \(browseOCR)")
             XCTAssertFalse(browseOCR.localizedCaseInsensitiveContains("LIVE SETS"), "Browse (\(sTag)) still says LIVE SETS: \(browseOCR)")
             XCTAssertFalse(browseOCR.localizedCaseInsensitiveContains("NFL Week 12"), "Browse (\(sTag)) still shows finished NFL Week 12: \(browseOCR)")
             for token in [
@@ -450,7 +457,7 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                 XCTAssertTrue(allSetsOCR.localizedCaseInsensitiveContains(token), "All Sets (\(sTag)) missing '\(token)' in \(allSetsOCR)")
             }
 
-            // 2. Search empty state using publicSetsService (with previewSets == [])
+            // 2. Search empty state using publicSetsService (default caps at 6 sets + "All sets")
             let searchImg = await render390(
                 view: NavigationStack {
                     SearchView(discoveryService: svc, previewSets: [], publicSetsService: setsSvc)
@@ -462,8 +469,11 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             XCTAssertFalse(searchOCR.localizedCaseInsensitiveContains("LIVE SETS"), "Search (\(sTag)) still says LIVE SETS: \(searchOCR)")
             XCTAssertFalse(searchOCR.localizedCaseInsensitiveContains("NFL Week 12"), "Search (\(sTag)) still shows NFL Week 12: \(searchOCR)")
             XCTAssertFalse(searchOCR.localizedCaseInsensitiveContains("US Open"), "Search (\(sTag)) leaked finished US Open")
-            for token in ["SETS", "2026 Summed Up", "Oscars Best Picture", "CATEGORIES", "Entertainment", "Tech and business", "Economics", "Weather", "Politics", "NBA"] {
+            for token in ["SETS", "2026 Summed Up", "Oscars Best Picture", "Race to the Moon & Mars", "All sets", "CATEGORIES", "Entertainment", "Tech and business", "Economics", "Weather", "Politics", "NBA"] {
                 XCTAssertTrue(searchOCR.localizedCaseInsensitiveContains(token), "Search (\(sTag)) missing '\(token)' in \(searchOCR)")
+            }
+            for hiddenSearchSet in ["Stage & Cover", "Long Shots"] {
+                XCTAssertFalse(searchOCR.localizedCaseInsensitiveContains(hiddenSearchSet), "Search (\(sTag)) default 6-set cap should hide '\(hiddenSearchSet)' behind All sets: \(searchOCR)")
             }
 
             // 3. Category destination: Entertainment
@@ -543,39 +553,44 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
         )
     }
 
-    func testSearchEmptyStateFourSetsWithAllSetsPillOptionAndTrendingAcronyms() async throws {
+    func testSearchEmptyStateSixSetsDefaultWithAllSetsPillAndTrendingAcronyms() async throws {
+        XCTAssertEqual(FeedPublicSetsService402A.defaultLimit, 50)
+        XCTAssertEqual(SearchView.defaultMaxSetPillsInEmptyState, 6)
+        XCTAssertEqual(BrowsePublicSet402A.formatSetSubtitle(kicker: nil, count: 0), "")
+        XCTAssertEqual(BrowsePublicSet402A.formatSetSubtitle(kicker: nil, count: 5), "5 markets")
+
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
         let emptyDiscovery = try dec.decode(ContainerDiscoveryResponse.self, from: Data(#"{"collections":[]}"#.utf8))
         let svc = StaticDiscovery402A(response: emptyDiscovery)
         let sets = (1...8).map { i in
-            BrowsePublicSet402A(slug: "machinery-set-\(i)", title: "Live Set \(i)", subtitle: "Culture · \(i) markets", imageURL: nil)
+            BrowsePublicSet402A(slug: "machinery-set-\(i)", title: "Live Set \(i)", subtitle: i == 8 ? "" : "Culture · \(i) markets", imageURL: nil)
         }
         let trending = [
             TrendingQuery(query: "nba", count: 12),
             TrendingQuery(query: "nba finals", count: 8),
         ]
 
-        let fourPlusOneImg = await renderViewport(
+        // Default SearchView() caps at 6 sets + "All sets"
+        let sixPlusOneImg = await renderViewport(
             view: NavigationStack {
                 SearchView(
                     discoveryService: svc,
                     previewSets: [],
                     publicSetsService: StaticPublicSets402A(sets: sets),
-                    maxSetPillsInEmptyState: 4,
                     preloadedTrendingSearches: trending
                 )
             },
             width: 390,
             scheme: .light,
-            height: 1100
+            height: 1180
         )
-        let ocr4 = try ocrLines(fourPlusOneImg).joined(separator: " ")
-        XCTAssertTrue(ocr4.contains("Live Set 1") && ocr4.contains("Live Set 4"), "First 4 set pills missing: \(ocr4)")
-        XCTAssertFalse(ocr4.contains("Live Set 5") || ocr4.contains("Live Set 8"), "5th-8th set pills should collapse behind All sets: \(ocr4)")
-        XCTAssertTrue(ocr4.contains("All sets"), "Missing 'All sets' pill: \(ocr4)")
-        XCTAssertTrue(ocr4.contains("NBA") && ocr4.contains("NBA Finals"), "Trending acronyms not uppercased: \(ocr4)")
-        XCTAssertFalse(ocr4.contains("Nba"), "Lowercase-tailed 'Nba' leaked into Trending: \(ocr4)")
+        let ocr6 = try ocrLines(sixPlusOneImg).joined(separator: " ")
+        XCTAssertTrue(ocr6.contains("Live Set 1") && ocr6.contains("Live Set 6"), "First 6 set pills missing: \(ocr6)")
+        XCTAssertFalse(ocr6.contains("Live Set 7") || ocr6.contains("Live Set 8"), "7th-8th set pills should collapse behind All sets: \(ocr6)")
+        XCTAssertTrue(ocr6.contains("All sets"), "Missing 'All sets' pill: \(ocr6)")
+        XCTAssertTrue(ocr6.contains("NBA") && ocr6.contains("NBA Finals"), "Trending acronyms not uppercased: \(ocr6)")
+        XCTAssertFalse(ocr6.contains("Nba"), "Lowercase-tailed 'Nba' leaked into Trending: \(ocr6)")
 
         let eightPillImg = await renderViewport(
             view: NavigationStack {
@@ -670,11 +685,11 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                     previewSets: eight,
                     preloadedSetImages: [:],
                     previewPublicSetsService: StaticPublicSets402A(sets: eight)
-                )
-                .environment(\.dynamicTypeSize, .accessibility5),
+                ),
                 width: 390,
                 scheme: .light,
-                height: 1650
+                height: 1650,
+                dynamicTypeSize: .accessibility5
             )
             if let d = browseAX5.pngData() {
                 try d.write(to: dir.appendingPathComponent("browse-ax5-390.png"))
@@ -687,14 +702,84 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
                         publicSetsService: StaticPublicSets402A(sets: eight),
                         preloadedRecentSearches: eightRecents
                     )
-                    .environment(\.dynamicTypeSize, .accessibility5)
                 },
                 width: 390,
                 scheme: .light,
-                height: 1750
+                height: 1750,
+                dynamicTypeSize: .accessibility5
             )
             if let d = searchAX5.pngData() {
                 try d.write(to: dir.appendingPathComponent("search-recent-ax5-390.png"))
+            }
+            // Real production set titles sheet at default + AX5 (2026-12-01 production /api/containers/sets?limit=50 order)
+            let realProductionSets = [
+                BrowsePublicSet402A(slug: "machinery-chess-milestones-and-curiosities", title: "World Chess & Grandmaster Races", subtitle: "Chess · 5 markets", imageURL: nil),
+                BrowsePublicSet402A(slug: "machinery-next-james-bond", title: "The Next James Bond Film", subtitle: "James Bond · 7 markets", imageURL: nil),
+                BrowsePublicSet402A(slug: "machinery-climate-water-and-energy", title: "Water, Rain & Climate Shifts", subtitle: "Water & Climate · 5 markets", imageURL: nil),
+                BrowsePublicSet402A(slug: "machinery-oscars-best-actor-2027", title: "Oscars 2027 Best Actor", subtitle: "Oscars · 6 markets", imageURL: nil),
+                BrowsePublicSet402A(slug: "machinery-afc-west-duel", title: "AFC West Title Race", subtitle: "NFL Divisions · 4 markets", imageURL: nil),
+                BrowsePublicSet402A(slug: "machinery-ai-and-big-tech-race", title: "The AI & Big Tech Race", subtitle: "Business · 5 markets", imageURL: nil),
+                BrowsePublicSet402A(slug: "machinery-nba-night", title: "NBA Slate", subtitle: "This Slate · 13 markets", imageURL: nil),
+                BrowsePublicSet402A(slug: "machinery-cast-delayed-cancelled", title: "Who gets cast, delayed, or cancelled", subtitle: "Hollywood · 9 markets", imageURL: nil),
+            ]
+            let prodBrowseLight = await renderViewport(
+                view: LeaguesView(
+                    previewDiscoveryService: svc,
+                    previewSets: [],
+                    preloadedSetImages: [:],
+                    previewPublicSetsService: StaticPublicSets402A(sets: realProductionSets)
+                ),
+                width: 390,
+                scheme: .light,
+                height: 844
+            )
+            if let d = prodBrowseLight.pngData() {
+                try d.write(to: dir.appendingPathComponent("browse-prod-light-390.png"))
+            }
+            let prodBrowseDark = await renderViewport(
+                view: LeaguesView(
+                    previewDiscoveryService: svc,
+                    previewSets: [],
+                    preloadedSetImages: [:],
+                    previewPublicSetsService: StaticPublicSets402A(sets: realProductionSets)
+                ),
+                width: 390,
+                scheme: .dark,
+                height: 844
+            )
+            if let d = prodBrowseDark.pngData() {
+                try d.write(to: dir.appendingPathComponent("browse-prod-dark-390.png"))
+            }
+            let prodSearchDefault = await renderViewport(
+                view: NavigationStack {
+                    SearchView(
+                        discoveryService: svc,
+                        previewSets: [],
+                        publicSetsService: StaticPublicSets402A(sets: realProductionSets)
+                    )
+                },
+                width: 390,
+                scheme: .light,
+                height: 1120
+            )
+            if let d = prodSearchDefault.pngData() {
+                try d.write(to: dir.appendingPathComponent("search-prod-default-390.png"))
+            }
+            let prodSearchAX5 = await renderViewport(
+                view: NavigationStack {
+                    SearchView(
+                        discoveryService: svc,
+                        previewSets: [],
+                        publicSetsService: StaticPublicSets402A(sets: realProductionSets)
+                    )
+                },
+                width: 390,
+                scheme: .light,
+                height: 1780,
+                dynamicTypeSize: .accessibility5
+            )
+            if let d = prodSearchAX5.pngData() {
+                try d.write(to: dir.appendingPathComponent("search-prod-ax5-390.png"))
             }
         }
     }
@@ -938,26 +1023,30 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
         view: V,
         width: CGFloat,
         scheme: ColorScheme,
-        height: CGFloat
+        height: CGFloat,
+        dynamicTypeSize: DynamicTypeSize = .large
     ) async -> UIImage {
         let sizeClass: UserInterfaceSizeClass = width >= 700 ? .regular : .compact
         let uiSizeClass: UIUserInterfaceSizeClass = width >= 700 ? .regular : .compact
+        let uiContentSize: UIContentSizeCategory = dynamicTypeSize.isAccessibilitySize
+            ? .accessibilityExtraExtraExtraLarge
+            : .large
         let bg = scheme == .dark ? Color.black : Color(UIColor.systemGroupedBackground)
         let wrapped = view
             .frame(width: width, height: height, alignment: .topLeading)
             .background(bg)
             .environment(\.horizontalSizeClass, sizeClass)
             .environment(\.colorScheme, scheme)
-            .environment(\.dynamicTypeSize, .large)
+            .environment(\.dynamicTypeSize, dynamicTypeSize)
             .environmentObject(NavigationCoordinator())
             .environmentObject(PinManager(defaults: .standard, allowLegacyGuestPins: false))
             .environmentObject(AuthManager(restoreOnInit: false))
 
-        let host = hostForMeasurement(wrapped, at: .large)
+        let host = hostForMeasurement(wrapped, at: dynamicTypeSize)
         let traits = UITraitCollection(traitsFrom: [
             UITraitCollection(horizontalSizeClass: uiSizeClass),
             UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light),
-            UITraitCollection(preferredContentSizeCategory: .large),
+            UITraitCollection(preferredContentSizeCategory: uiContentSize),
         ])
         let container = Browse402ATraitContainer(child: host, traits: traits)
         let frame = CGRect(x: 0, y: 0, width: width, height: height)
