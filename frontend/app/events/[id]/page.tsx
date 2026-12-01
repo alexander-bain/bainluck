@@ -3465,7 +3465,7 @@ export default function EventPage({ params }: EventPageProps) {
             {projectedFinalPointsModule}
           </ErrorBoundary>
         ) : (
-          <SectionErrorBoundary label="The projected final points" resetKey={projectedFinalPoints}>
+          <SectionErrorBoundary label="The projected final score" resetKey={projectedFinalPoints}>
             {projectedFinalPointsModule}
           </SectionErrorBoundary>
         )
