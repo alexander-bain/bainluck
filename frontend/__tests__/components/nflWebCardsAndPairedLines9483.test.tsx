@@ -355,11 +355,30 @@ import {
 } from "@/lib/nbaEventCards";
 
 function accessibleText(html: string): string {
-  return html
-    .replace(/<([a-z0-9-]+)\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const voidTag = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\b/i;
+  const out: string[] = [];
+  let hiddenDepth = 0;
+  let i = 0;
+  while (i < html.length) {
+    if (html[i] === "<") {
+      const close = html.indexOf(">", i + 1);
+      if (close === -1) break;
+      const tag = html.slice(i + 1, close).trim();
+      const isClosing = tag.startsWith("/");
+      const isSelfClosing = tag.endsWith("/") || voidTag.test(tag);
+      if (hiddenDepth > 0) {
+        if (isClosing) hiddenDepth -= 1;
+        else if (!isSelfClosing) hiddenDepth += 1;
+      } else if (!isClosing && !isSelfClosing && /\baria-hidden\s*=\s*["']true["']/i.test(tag)) {
+        hiddenDepth = 1;
+      }
+      i = close + 1;
+    } else {
+      if (hiddenDepth === 0) out.push(html[i]);
+      i += 1;
+    }
+  }
+  return out.join("").replace(/\s+/g, " ").trim();
 }
 
 const NBA_TEAMS = { awayName: "Golden State Warriors", homeName: "Los Angeles Clippers", awayColor: "#1D428A", homeColor: "#C8102E" };
