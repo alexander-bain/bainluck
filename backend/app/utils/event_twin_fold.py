@@ -369,12 +369,12 @@ _WBB_LEAGUE_IDENTITY = league_identity("basketball_wncaab")
 
 
 def _college_squash(name: Optional[str], league: Any = None) -> str:
-    """Squash an NCAA team name with ``St`` -> ``State`` and ``NC State`` expansion.
+    """Squash an NCAA team name with ``St`` -> ``State``, ``Mt`` -> ``Mount``, and ``NC State``.
 
     In women's college basketball (``_WBB_LEAGUE_IDENTITY``), also normalize
-    standalone ``cowboys`` -> ``cowgirls`` so Polymarket's ``Oklahoma State
-    Cowboys`` / ``Wyoming Cowboys`` collapse onto the Odds API's ``Cowgirls``
-    rows strictly inside women's college basketball (#13142).
+    standalone ``cowboys`` -> ``cowgirls``, ``minutemen`` -> ``minutewomen``,
+    and unmapped standalone ``lady`` tokens so Polymarket/ESPN spellings collapse
+    onto Odds API rows strictly inside women's college basketball (#13142).
     """
     if not name:
         return ""
@@ -398,7 +398,9 @@ def _college_squash(name: Optional[str], league: Any = None) -> str:
             expanded.extend(("north", "carolina", "state"))
             idx += 2
             continue
-        if (
+        if idx == 0 and tok == "mt":
+            expanded.append("mount")
+        elif (
             tok == "st"
             and idx > 0
             and tokens[idx - 1] not in _COLLEGE_SAINT_PREV
@@ -407,11 +409,19 @@ def _college_squash(name: Optional[str], league: Any = None) -> str:
             expanded.append("state")
         elif is_wbb and tok == "cowboys":
             expanded.append("cowgirls")
+        elif is_wbb and tok == "minutemen":
+            expanded.append("minutewomen")
         else:
             expanded.append(tok)
         idx += 1
     squashed = "".join(expanded)
-    return _VENUE_SQUASHED.get(squashed, squashed)
+    mapped = _VENUE_SQUASHED.get(squashed)
+    if mapped is not None:
+        return mapped
+    if is_wbb and "lady" in expanded:
+        stripped = "".join(tok for tok in expanded if tok != "lady")
+        return _VENUE_SQUASHED.get(stripped, stripped)
+    return squashed
 
 
 def _is_ncaa_college_league(league: Any) -> bool:
