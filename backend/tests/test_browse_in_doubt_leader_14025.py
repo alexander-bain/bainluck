@@ -205,10 +205,61 @@ def test_unit_all_decided_and_field_outcome_interactions():
     )] == ["Other", "Pizza Hut"]
 
 
+def test_one_winner_with_graded_winner_keeps_winner_first_while_ladder_leads_with_next_step():
+    """Gotcha 43 (both directions): one-winner keeps winner first; ladder leads with next step."""
+    # Exact probe from Fable's #14129 review: open ME market with graded winner at 1.0.
+    me_graded_winner = [
+        {"id": 1, "name": "Winner A", "probability": 1.0, "_graded": True},
+        {"id": 2, "name": "Loser B", "probability": 0.004, "_graded": False},
+        {"id": 3, "name": "Loser C", "probability": 0.002, "_graded": False},
+    ]
+    assert [
+        r["name"]
+        for r in prefer_in_doubt_leader(
+            me_graded_winner,
+            market_is_open=True,
+            mutually_exclusive=True,
+            is_graded_of=lambda r: r["_graded"],
+        )
+    ] == ["Winner A", "Loser B", "Loser C"]
+
+    # One-winner market with ungraded option at exact 1.0 also keeps winner first.
+    me_ungraded_100 = [
+        {"id": 1, "name": "Winner A", "probability": 1.0, "_graded": False},
+        {"id": 2, "name": "Loser B", "probability": 0.004, "_graded": False},
+    ]
+    assert [
+        r["name"]
+        for r in prefer_in_doubt_leader(
+            me_ungraded_100,
+            market_is_open=True,
+            mutually_exclusive=True,
+            is_graded_of=lambda r: r["_graded"],
+        )
+    ] == ["Winner A", "Loser B"]
+
+    # Opposite direction + Fault 3 (exact 1.0 ungraded step on a ladder): leads with next step.
+    ladder_exact_100 = [
+        {"id": 1, "name": "Step 1", "probability": 1.0, "_graded": False},
+        {"id": 2, "name": "Step 2", "probability": 0.35, "_graded": False},
+    ]
+    assert [
+        r["name"]
+        for r in prefer_in_doubt_leader(
+            ladder_exact_100,
+            market_is_open=True,
+            mutually_exclusive=False,
+            is_graded_of=lambda r: r["_graded"],
+        )
+    ] == ["Step 2", "Step 1"]
+
+
 @pytest.mark.asyncio
 async def test_browse_route_ladder_with_reached_steps_leads_with_in_doubt(monkeypatch):
     # Open ladder market with reached (is_winner=True, api_settlement) steps + in-doubt steps,
-    # alongside a multi-winner open market and a resolved market.
+    # alongside an ungraded 100%-rounding ladder, a 98%-priced graded ladder (pins Fault 2
+    # is_graded_of wiring), a 99.6% one-winner favorite (pins Fault 1 mutually_exclusive
+    # wiring), a one-winner market with a graded winner, and a resolved market.
     ladder_market = _FakeMarket(
         22979752,
         "Will Anthropic's valuation hit __ by end of 2027?",
@@ -232,12 +283,33 @@ async def test_browse_route_ladder_with_reached_steps_leads_with_in_doubt(monkey
         status="open",
         mutually_exclusive=False,
     )
+    graded_below_995_ladder = _FakeMarket(
+        52756028,
+        "Reached step priced at 98%",
+        [
+            _FakeOutcome(15, "Step reached at 98%", 0.98, is_winner=True, resolution_source="api_settlement"),
+            _FakeOutcome(16, "Next step at 45%", 0.45, is_winner=None, resolution_source=None),
+        ],
+        status="open",
+        mutually_exclusive=False,
+    )
     me_market = _FakeMarket(
         109534,
         "Number of rate cuts in 2027?",
         [
-            _FakeOutcome(20, "Exactly 0 cuts", 0.9905, is_winner=False, resolution_source="ungradeable_result"),
-            _FakeOutcome(21, "Exactly 1 cut", 0.012, is_winner=False, resolution_source="ungradeable_result"),
+            _FakeOutcome(20, "Exactly 0 cuts", 0.996, is_winner=False, resolution_source="ungradeable_result"),
+            _FakeOutcome(21, "Exactly 1 cut", 0.004, is_winner=False, resolution_source="ungradeable_result"),
+        ],
+        status="open",
+        mutually_exclusive=True,
+    )
+    me_graded_market = _FakeMarket(
+        109535,
+        "One-winner award with graded winner",
+        [
+            _FakeOutcome(25, "Winner A", 1.0, is_winner=True, resolution_source="api_settlement"),
+            _FakeOutcome(26, "Loser B", 0.004, is_winner=False, resolution_source=None),
+            _FakeOutcome(27, "Loser C", 0.002, is_winner=False, resolution_source=None),
         ],
         status="open",
         mutually_exclusive=True,
@@ -254,7 +326,15 @@ async def test_browse_route_ladder_with_reached_steps_leads_with_in_doubt(monkey
     )
 
     items = await _run_browse(
-        [ladder_market, cpi_ladder, me_market, settled_market], monkeypatch
+        [
+            ladder_market,
+            cpi_ladder,
+            graded_below_995_ladder,
+            me_market,
+            me_graded_market,
+            settled_market,
+        ],
+        monkeypatch,
     )
     by_id = {item["id"]: item for item in items}
 
@@ -264,5 +344,9 @@ async def test_browse_route_ladder_with_reached_steps_leads_with_in_doubt(monkey
     assert by_id[52756027]["top_outcomes"][0]["name"] == "Above 2.6%"
     assert by_id[52756027]["top_outcomes"][0]["probability"] == pytest.approx(0.985)
 
+    assert by_id[52756028]["top_outcomes"][0]["name"] == "Next step at 45%"
+    assert by_id[52756028]["top_outcomes"][0]["probability"] == pytest.approx(0.45)
+
     assert by_id[109534]["top_outcomes"][0]["name"] == "Exactly 0 cuts"
+    assert by_id[109535]["top_outcomes"][0]["name"] == "Winner A"
     assert by_id[999999]["top_outcomes"][0]["name"] == "Winner"

@@ -679,13 +679,15 @@ def prefer_in_doubt_leader(
 ) -> list[dict]:
     """Reorder an open browse card's outcomes so an in-doubt option leads when one exists.
 
-    On an open market holding reached/graded steps (``is_winner=True`` /
-    ``api_settlement``) or non-mutually-exclusive rungs that already round to 100%
-    (``>= 0.995``, rendered as ``>99%``), keep already-decided options behind options still
-    in doubt, preserving relative order inside each bucket. When every priced option is
-    already decided or the market is no longer open, leave the order unchanged.
+    On an open multi-winner or ladder market holding reached/graded steps
+    (``is_winner=True`` / ``api_settlement``) or rungs that already round to
+    100% (``>= 0.995``), keep already-decided options behind options still in
+    doubt, preserving relative order inside each bucket. On one-winner
+    (``mutually_exclusive=True``) or non-open markets, or when every priced
+    option is already decided, leave the order unchanged (in a one-winner field,
+    a graded winner or 100% option means nothing else is in doubt).
     """
-    if not market_is_open or not outcomes:
+    if not market_is_open or mutually_exclusive or not outcomes:
         return list(outcomes)
 
     in_doubt: list[dict] = []
@@ -700,9 +702,7 @@ def prefer_in_doubt_leader(
             continue
         p = float(prob)
         pct = rendered_percent(p)
-        row_decided = graded or p >= 1.0 or (
-            not mutually_exclusive and pct is not None and pct >= 100
-        )
+        row_decided = graded or (pct is not None and pct >= 100)
         if row_decided:
             decided.append(row)
         else:
