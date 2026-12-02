@@ -506,7 +506,13 @@ RESULTS_LOOKBACK_DAYS = 14
 
 #: Rail sizes. Both are counted caps (spec §4) — the payload carries the totals, so
 #: a cap is never a silent truncation.
-UPCOMING_GAMES_LIMIT = 8
+#:
+#: `#14201` (Call 78): raised `UPCOMING_GAMES_LIMIT` from 8 to 24 (preserving
+#: `UPCOMING_TWIN_FOLD_HEADROOM = UPCOMING_GAMES_LIMIT`) so full NBA/NHL nights
+#: keep tomorrow's upcoming games in the rail without changing SQL query count
+#: (measured real PostgreSQL `build_league`: 24.93ms vs 26.54ms NBA, 26.99ms vs
+#: 24.70ms NHL; 24/25 SQL statements unchanged).
+UPCOMING_GAMES_LIMIT = 24
 RESULTS_LIMIT = 8
 
 #: How many extra upcoming rows to fetch so the twin fold can collapse without
