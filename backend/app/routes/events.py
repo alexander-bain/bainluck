@@ -4323,6 +4323,39 @@ def _insert_window_cut_contender(page, rows, expanded, dedup_key) -> list:
     return page
 
 
+def _unpriced_outcome_matches_last(
+    markets: list,
+    low: list[tuple[str, str | None]],
+) -> list:
+    """#11653: outcome-only boards where every matching option is unpriced yield
+    to boards where a matching option carries a probability (so a player search
+    does not lead with award cards that list five other players and omit him).
+    """
+    if not low or len(markets) < 2:
+        return markets
+    priced_or_non_outcome = []
+    unpriced_only = []
+    for m in markets:
+        outcomes = getattr(m, "outcomes", None) or []
+        matched = [
+            o
+            for o in outcomes
+            if all(
+                (t in (getattr(o, "name", None) or "").lower())
+                or (e and e in (getattr(o, "name", None) or "").lower())
+                for t, e in low
+            )
+        ]
+        has_priced_match = any(
+            getattr(o, "current_probability", None) is not None for o in matched
+        )
+        if matched and not has_priced_match:
+            unpriced_only.append(m)
+        else:
+            priced_or_non_outcome.append(m)
+    return priced_or_non_outcome + unpriced_only
+
+
 def _rerank_search_futures(
     markets: list,
     expanded: list[tuple[str, str | None]],
@@ -4382,6 +4415,9 @@ def _rerank_search_futures(
     # sat behind all of them. The contender rule is the headline lane's own
     # (whole-word outcome, >=5%, >=$10k) minus its tier clause, so `lebron` keeps
     # its name matches over the presidential fields that list him at 0.05%.
+    # #11653: an outcome-only board whose matched option has no price cannot show
+    # the searched entity on its card, so it yields to boards where he is priced.
+    outcome_only = _unpriced_outcome_matches_last(outcome_only, low)
     # #8726: a board with no open question left yields to one that has one,
     # inside each partition so a name match still leads every outcome-only row.
     ordered = _decided_boards_last(name_matches) + _decided_boards_last(outcome_only)
