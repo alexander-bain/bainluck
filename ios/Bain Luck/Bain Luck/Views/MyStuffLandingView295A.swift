@@ -182,8 +182,7 @@ private struct MyStuffLandingBody295A: View {
     }
 
     private var liveSectionTitle: String {
-        let hasSuspended = landingVM.liveEvents.contains { EventState.isSuspended($0.event.status) }
-        return hasSuspended ? EventState.liveSectionTitle(hasSuspended: true) : "Live now"
+        EventState.liveSectionTitle(hasSuspended: false)
     }
 
     private var isShowingInitialLoadingPlaceholder: Bool {

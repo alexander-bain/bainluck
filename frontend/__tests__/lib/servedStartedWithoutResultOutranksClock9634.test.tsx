@@ -94,12 +94,18 @@ describe("#9634 · hasNoReportedResult", () => {
 });
 
 describe("#9634 · eventSectionKey buckets on the same answer the card prints", () => {
-  it("a held row files under upcoming, not the live bucket", () => {
+  it("a held row files under upcoming; absent key files under live inside 4h and ages out past 4h (#14177)", () => {
+    const withinLimit = new Date(NOW - 3 * HOUR).toISOString();
+    expect(eventSectionKey("scheduled", withinLimit, NOW, { started_without_result: false })).toBe(
+      "upcoming",
+    );
+    expect(eventSectionKey("scheduled", withinLimit, NOW, {})).toBe("live");
+    expect(eventSectionKey("scheduled", withinLimit, NOW)).toBe("live");
     expect(eventSectionKey("scheduled", STAMP, NOW, { started_without_result: false })).toBe(
       "upcoming",
     );
-    expect(eventSectionKey("scheduled", STAMP, NOW, {})).toBe("live");
-    expect(eventSectionKey("scheduled", STAMP, NOW)).toBe("live");
+    expect(eventSectionKey("scheduled", STAMP, NOW, {})).toBe("finished");
+    expect(eventSectionKey("scheduled", STAMP, NOW)).toBe("finished");
   });
 });
 

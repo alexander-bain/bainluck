@@ -132,8 +132,23 @@ struct NativeEventDiscoverCard: View {
         sportCategoryGradients[sportKey] ?? sportDefaultGradient
     }
 
+    private var silentWithinLive: Bool {
+        EventState.isSilentWithinLiveWindow(
+            event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            venueClosedNoWinner: event.venueClosedNoWinner,
+            authorityPeriod: event.espn?.period,
+            now: clock.now
+        )
+    }
+
+    private var sourceStoppage: String? {
+        EventState.authoritySourceStoppageLabel(event.espn?.period)
+    }
+
     private var isLive: Bool {
-        event.status == "live"
+        event.status == "live" || silentWithinLive
     }
 
     private var isDone: Bool {
@@ -157,7 +172,7 @@ struct NativeEventDiscoverCard: View {
     /// rule as the Sports card (`EventCardView`). Nil draws nothing. Internal so
     /// the suite reaches the wiring.
     var liveProjectedFinal2920: LiveProjectedFinalAdmission2920.Printed? {
-        guard isLive, !isSuspended else { return nil }
+        guard isLive, !isSuspended, !silentWithinLive else { return nil }
         return LiveProjectedFinal2920.card(event)
     }
 
@@ -205,18 +220,21 @@ struct NativeEventDiscoverCard: View {
     /// instead of the "vs" that is actually true. Found by the discovery scan in
     /// `eventStatusSingleSource.test.ts`, not by hand.
     private var isSuspended: Bool {
-        EventState.isSuspendedAndStarted(
-            event.status, commenceTime: event.commenceTime?.asDate)
+        !silentWithinLive && EventState.isSuspendedAndStarted(
+            event.status, commenceTime: event.commenceTime?.asDate, now: clock.now)
     }
 
-    /// #5811 — the venue closed this contest with no winner. Every such row is
-    /// also `isSuspended`, so this only changes the WORDS that arm prints
-    /// ("Paused", "No result reported"), never which arm draws: the bar and
-    /// the live number stay suppressed for exactly the reason they are now.
-    /// #9208 — the suspended corner chip's word: the authority's stoppage
-    /// word when it gave one, else PAUSED.
+    /// #14177 (520: A + call 67) — prints called-off word ("POSTPONED"/"CANCELED"),
+    /// source-reported stoppage ("PAUSED", "RAIN DELAY", "STUMPS"), or "ENDED" —
+    /// NEVER "PAUSED" on a silent game.
     private var suspendedCornerWord: String {
-        EventState.authorityStoppageLabel(event.espn?.period)?.uppercased() ?? "PAUSED"
+        if let calledOff = EventState.authorityStoppageLabel(event.espn?.period) {
+            return calledOff.uppercased()
+        }
+        if let sourceStoppage {
+            return sourceStoppage.uppercased()
+        }
+        return "ENDED"
     }
 
     private var closedNoWinner: Bool {
@@ -231,25 +249,19 @@ struct NativeEventDiscoverCard: View {
     }
 
     private var statusText: String {
-        if isLive { return event.espn?.period ?? "LIVE" }
+        if isLive {
+            return silentWithinLive ? "LIVE" : (sourceStoppage ?? event.espn?.period ?? "LIVE")
+        }
         if isDone {
             if let a = event.awayScore, let h = event.homeScore {
                 return "\(a) - \(h)"
             }
             return "Final"
         }
-        // live/048 — the crest strip gets the SHORT word and the full shared
-        // summary goes in the badge below the matchup, where the reader already
-        // looks for the outcome.
-        //
-        // #8144 — the reason live/048 gave for that split was "the strip is 50pt
-        // wide and sized for Q3". That is no longer true of the strip: it is
-        // sized to the ink of whatever string this returns (`GameCardStatusColumn`).
-        // The split survives its own stated reason anyway — "Paused" belongs
-        // between the crests and a sentence belongs in the badge, at any width —
-        // which is exactly the case for restating it rather than deleting it.
         if closedNoWinner { return "Ended" }
-        if isSuspended { return "Paused" }
+        if isSuspended {
+            return EventState.authorityStoppageLabel(event.espn?.period) ?? sourceStoppage ?? ""
+        }
         return "vs"
     }
 
@@ -816,7 +828,7 @@ struct NativeEventDiscoverCard: View {
                         Circle()
                             .fill(.white)
                             .frame(width: 5, height: 5)
-                        Text("LIVE")
+                        Text(silentWithinLive ? "LIVE" : (sourceStoppage?.uppercased() ?? "LIVE"))
                             .font(.caption2.weight(.heavy))
                     }
                     .foregroundStyle(.white)
@@ -859,7 +871,7 @@ struct NativeEventDiscoverCard: View {
                         label: cardSides.away, badge: cardBadges.away,
                         slot: avatarSlot(home: false),
                         color: awayColor,
-                        score: event.awayScore,
+                        score: silentWithinLive ? nil : event.awayScore,
                         alignment: .leading
                     )
 
@@ -872,7 +884,7 @@ struct NativeEventDiscoverCard: View {
                         label: cardSides.home, badge: cardBadges.home,
                         slot: avatarSlot(home: true),
                         color: homeColor,
-                        score: event.homeScore,
+                        score: silentWithinLive ? nil : event.homeScore,
                         alignment: .trailing
                     )
                 }
@@ -926,7 +938,7 @@ struct NativeEventDiscoverCard: View {
         GameCardStatusColumn.layout(
             statusText: statusText,
             isLive: isLive,
-            scores: [event.awayScore, event.homeScore].compactMap { $0 }.map(String.init),
+            scores: silentWithinLive ? [] : [event.awayScore, event.homeScore].compactMap { $0 }.map(String.init),
             availableWidth: heroContentWidth,
             typeSize: dynamicTypeSize
         )

@@ -96,10 +96,11 @@ import type { Event } from "@/lib/types";
 import {
   eventSectionKey,
   hasNoReportedResult,
+  isSilentGameWithinLiveWindow,
   liveSectionTitle,
   SUSPENDED_LABEL,
 } from "@/lib/eventState";
-import { authorityStoppageLabel } from "@/lib/gameTimeLabel";
+import { authoritySourceStoppageLabel, authorityStoppageLabel } from "@/lib/gameTimeLabel";
 
 /** The four buckets, in the order they are rendered. */
 export type LeagueSectionKey = "live" | "upcoming" | "unreported" | "finished";
@@ -178,6 +179,7 @@ export function leagueSectionKey(
   return eventSectionKey(event.status, event.commence_time, now, {
     ...event,
     stoppage: authorityStoppageLabel(event.espn?.period),
+    source_stoppage: authoritySourceStoppageLabel(event.espn?.period),
   });
 }
 
@@ -185,15 +187,30 @@ export function leagueSectionKey(
  * #3016 — a row whose card can say nothing about the game: no result reported
  * and no score. See the module docblock.
  *
- * `hasNoReportedResult` with the served `started_without_result` is the card's
- * own test for printing "No result reported" (`EventCard`'s `isSuspended`), so
- * this cannot disagree with the sentence on the card. The score test is
- * `suspendedSummary`'s: a missing side means the card prints the bare label.
+ * #14177 (520: A Rule 3): silent games WITHIN their sport's plausible length stay
+ * under "Live Now" and draw like live games with no score, and active source-
+ * reported stoppages stay under "Live Now". Rows PAST their sport length already
+ * file into "finished" via `leagueSectionKey`.
  */
 export function startedWithNothingToShow(
   event: Event,
   now: number = Date.now(),
 ): boolean {
+  const stoppage = authorityStoppageLabel(event.espn?.period);
+  const sourceStoppage = authoritySourceStoppageLabel(event.espn?.period);
+  if (
+    isSilentGameWithinLiveWindow(event.status, event.commence_time, event.sport, now, {
+      servedStartedWithoutResult: event.started_without_result,
+      stoppage,
+      sourceStoppage,
+      venueSettled: event.venue_settled,
+      venueSettledResult: event.venue_settled_result,
+      venueClosedNoWinner: event.venue_closed_no_winner,
+    })
+  ) {
+    return false;
+  }
+  if (sourceStoppage) return false;
   return (
     hasNoReportedResult(event.status, event.commence_time, now, event.started_without_result) &&
     (event.home_score == null || event.away_score == null)

@@ -57,6 +57,8 @@ jest.mock("@/components/Analytics", () => ({
 }));
 
 const VOID_ID = 15320964;
+const WITHIN_MMA_WINDOW = Date.parse("2026-09-30T02:30:00Z");
+const CAPTURED_AT = new Date(corpus.captured_at_utc).getTime();
 
 function asServed(): FeedItem {
   const item = (corpus.feed_items as unknown as FeedItem[]).find(
@@ -129,21 +131,22 @@ describe("B · FeedCard", () => {
 });
 
 describe("C · the section is the card's sentence", () => {
-  test("the feed files the closed bout as finished; as served it stays live", () => {
-    expect(feedEventSectionKey(data(closedNoWinner()))).toBe("finished");
-    expect(feedEventSectionKey(data(asServed()))).toBe("live");
+  test("the feed files the closed bout as finished; as served it stays live inside MMA length and ages out past 4h", () => {
+    expect(feedEventSectionKey(data(closedNoWinner()), WITHIN_MMA_WINDOW)).toBe("finished");
+    expect(feedEventSectionKey(data(asServed()), WITHIN_MMA_WINDOW)).toBe("live");
+    expect(feedEventSectionKey(data(asServed()), CAPTURED_AT)).toBe("finished");
   });
 
   test("a stray key cannot move a LIVE row", () => {
     const live = closedNoWinner();
     data(live).status = "live";
-    expect(feedEventSectionKey(data(live))).toBe("live");
+    expect(feedEventSectionKey(data(live), WITHIN_MMA_WINDOW)).toBe("live");
   });
 
-  test("/sports: Live & Paused empties and the Finished partition takes the bout", () => {
-    const sections = groupFeedIntoSections([closedNoWinner()]);
+  test("/sports: Live Now empties and the Finished partition takes the bout", () => {
+    const sections = groupFeedIntoSections([closedNoWinner()], WITHIN_MMA_WINDOW);
     expect(sections.map((s) => s.key)).not.toContain("live");
-    const { finished, rest } = partitionFinishedGames([closedNoWinner()]);
+    const { finished, rest } = partitionFinishedGames([closedNoWinner()], WITHIN_MMA_WINDOW);
     expect(finished.map((i) => data(i).id)).toEqual([VOID_ID]);
     expect(rest).toEqual([]);
   });
@@ -152,9 +155,10 @@ describe("C · the section is the card's sentence", () => {
     const event = {
       ...(data(closedNoWinner()) as unknown as Event),
     };
-    expect(leagueSectionKey(event)).toBe("finished");
+    expect(leagueSectionKey(event, WITHIN_MMA_WINDOW)).toBe("finished");
     const served = { ...(data(asServed()) as unknown as Event) };
-    expect(leagueSectionKey(served)).toBe("live");
+    expect(leagueSectionKey(served, WITHIN_MMA_WINDOW)).toBe("live");
+    expect(leagueSectionKey(served, CAPTURED_AT)).toBe("finished");
   });
 
   test("an unreported rail holding the closed bout stops heading itself `No result reported`", () => {

@@ -89,7 +89,7 @@ import type { SettledOutcome } from "./eventOutcome";
 import { isStoredOpeningChance } from "./probabilityEvidence";
 import { awayIsTheComplement } from "./drawPricedWinner";
 import { liveClaimIsUnbacked } from "./eventLivePush";
-import { authorityStoppageLabel } from "./gameTimeLabel";
+import { authoritySourceStoppageLabel, authorityStoppageLabel } from "./gameTimeLabel";
 import { formatProbabilityPercent } from "./probabilityDisplay";
 import { servedDuelPercents } from "./servedDuelPercents";
 import {
@@ -641,7 +641,9 @@ export function buildEventShareCopy(
       event.venue_settled_result,
       event.venue_closed_no_winner,
     );
-    const stoppage = authorityStoppageLabel(event.espn?.period);
+    const stoppage =
+      authorityStoppageLabel(event.espn?.period) ??
+      authoritySourceStoppageLabel(event.espn?.period);
     const summary =
       settledByVenue ??
       suspendedSummary(event.away_score, event.home_score, "away-home", stoppage);

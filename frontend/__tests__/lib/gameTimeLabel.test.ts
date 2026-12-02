@@ -775,10 +775,11 @@ describe("anti-drift: one home for the live-clock trust rule", () => {
    * through. That is the difference between a delegate and a fifth copy.
    */
   const RAW_FIELD_RE = /espn\??\.\s*(?:period|game_clock)/;
-  // #8810 — `authorityStoppageLabel` lives in this same module and reads the
-  // period only for ESPN's stoppage words (Postponed/Canceled); a site passing
-  // the raw period to it is delegating, not deciding.
-  const DELEGATES_RE = /trustedLiveClock|formatLiveClockLabel|authorityStoppageLabel/;
+  // #8810 / #14177 — `authorityStoppageLabel` and `authoritySourceStoppageLabel` live
+  // in this same module and read the period only for ESPN's stoppage words; a site
+  // passing the raw period to either is delegating, not deciding.
+  const DELEGATES_RE =
+    /trustedLiveClock|formatLiveClockLabel|authorityStoppageLabel|authoritySourceStoppageLabel/;
 
   test.each(LIVE_CLOCK_SITES)("%s only reads the raw espn clock to delegate it", (rel) => {
     const offenders = read(rel)
