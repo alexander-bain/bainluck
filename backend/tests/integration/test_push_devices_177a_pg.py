@@ -403,6 +403,21 @@ async def test_212a_a_410_clears_only_that_token_and_the_purge_takes_only_expire
 # --- #13081: correlated pin candidate queries + newest-live kickoff cap -----
 
 
+async def _seed_events(db, rows: list[dict]) -> None:
+    payload = [
+        {"completed_at": None, **row}
+        for row in rows
+    ]
+    await db.execute(
+        text(
+            "INSERT INTO events "
+            "(id, sport_id, home_team_name, away_team_name, commence_time, completed_at, status) "
+            "VALUES (:id, 1, 'Home', 'Away', :commence_time, :completed_at, :status)"
+        ),
+        payload,
+    )
+
+
 async def test_13081_kickoff_query_excludes_unpinned_games_when_device_holds_unrelated_user_pin(pg):
     from app.services.activitykit_start_dispatch import find_kickoff_event_candidates
 
@@ -413,20 +428,14 @@ async def test_13081_kickoff_query_excludes_unpinned_games_when_device_holds_unr
     await _seed(pg, user_id=2, la_start_token="34" * 32, pinned_event_ids=[])
     await _seed(pg, user_id=None, la_start_token="35" * 32, pinned_event_ids=[103])
     async with pg() as db:
-        await db.execute(
-            text(
-                "INSERT INTO events (id, sport_id, commence_time, status) VALUES "
-                "(100, 1, :old_ts, 'completed'), "
-                "(101, 1, :pinned_account_ts, 'live'), "
-                "(102, 1, :unpinned_ts, 'live'), "
-                "(103, 1, :pinned_direct_ts, 'live')"
-            ),
-            {
-                "old_ts": now - timedelta(days=1),
-                "pinned_account_ts": now - timedelta(minutes=3),
-                "unpinned_ts": now - timedelta(minutes=2),
-                "pinned_direct_ts": now - timedelta(minutes=1),
-            },
+        await _seed_events(
+            db,
+            [
+                {"id": 100, "commence_time": now - timedelta(days=1), "status": "completed"},
+                {"id": 101, "commence_time": now - timedelta(minutes=3), "status": "live"},
+                {"id": 102, "commence_time": now - timedelta(minutes=2), "status": "live"},
+                {"id": 103, "commence_time": now - timedelta(minutes=1), "status": "live"},
+            ],
         )
         await db.execute(insert(UserPin.__table__).values(user_id=1, pin_type="event", target_id=100))
         await db.execute(insert(UserPin.__table__).values(user_id=2, pin_type="event", target_id=101))
@@ -444,20 +453,14 @@ async def test_13081_live_alert_query_excludes_unpinned_games_when_device_holds_
     await _seed(pg, user_id=2, notification_token="36" * 32, pinned_event_ids=[])
     await _seed(pg, user_id=None, notification_token="37" * 32, pinned_event_ids=[103])
     async with pg() as db:
-        await db.execute(
-            text(
-                "INSERT INTO events (id, sport_id, commence_time, status) VALUES "
-                "(100, 1, :old_ts, 'completed'), "
-                "(101, 1, :pinned_account_ts, 'live'), "
-                "(102, 1, :unpinned_ts, 'live'), "
-                "(103, 1, :pinned_direct_ts, 'live')"
-            ),
-            {
-                "old_ts": now - timedelta(days=1),
-                "pinned_account_ts": now - timedelta(minutes=3),
-                "unpinned_ts": now - timedelta(minutes=2),
-                "pinned_direct_ts": now - timedelta(minutes=1),
-            },
+        await _seed_events(
+            db,
+            [
+                {"id": 100, "commence_time": now - timedelta(days=1), "status": "completed"},
+                {"id": 101, "commence_time": now - timedelta(minutes=3), "status": "live"},
+                {"id": 102, "commence_time": now - timedelta(minutes=2), "status": "live"},
+                {"id": 103, "commence_time": now - timedelta(minutes=1), "status": "live"},
+            ],
         )
         await db.execute(insert(UserPin.__table__).values(user_id=1, pin_type="event", target_id=100))
         await db.execute(insert(UserPin.__table__).values(user_id=2, pin_type="event", target_id=101))
@@ -474,21 +477,14 @@ async def test_13081_final_alert_query_excludes_unpinned_games_when_device_holds
     await _seed(pg, user_id=2, notification_token="38" * 32, pinned_event_ids=[])
     await _seed(pg, user_id=None, notification_token="39" * 32, pinned_event_ids=[203])
     async with pg() as db:
-        await db.execute(
-            text(
-                "INSERT INTO events (id, sport_id, commence_time, completed_at, status) VALUES "
-                "(200, 1, :live_ts, NULL, 'live'), "
-                "(201, 1, :start_ts, :fin1_ts, 'completed'), "
-                "(202, 1, :start_ts, :fin2_ts, 'completed'), "
-                "(203, 1, :start_ts, :fin3_ts, 'completed')"
-            ),
-            {
-                "live_ts": now - timedelta(minutes=10),
-                "start_ts": now - timedelta(hours=3),
-                "fin1_ts": now - timedelta(minutes=5),
-                "fin2_ts": now - timedelta(minutes=3),
-                "fin3_ts": now - timedelta(minutes=1),
-            },
+        await _seed_events(
+            db,
+            [
+                {"id": 200, "commence_time": now - timedelta(minutes=10), "status": "live"},
+                {"id": 201, "commence_time": now - timedelta(hours=3), "completed_at": now - timedelta(minutes=5), "status": "completed"},
+                {"id": 202, "commence_time": now - timedelta(hours=3), "completed_at": now - timedelta(minutes=3), "status": "completed"},
+                {"id": 203, "commence_time": now - timedelta(hours=3), "completed_at": now - timedelta(minutes=1), "status": "completed"},
+            ],
         )
         await db.execute(insert(UserPin.__table__).values(user_id=1, pin_type="event", target_id=200))
         await db.execute(insert(UserPin.__table__).values(user_id=2, pin_type="event", target_id=201))
@@ -512,22 +508,17 @@ async def test_13081_kickoff_serves_newest_live_game_when_more_than_50_truly_pin
     await _seed(pg, user_id=2, la_start_token="42" * 32, app_version="1.0.8", os_major=18, pinned_event_ids=[])
 
     async with pg() as db:
-        for i, eid in enumerate(range(1001, 1056)):
-            await db.execute(
-                text(
-                    "INSERT INTO events (id, sport_id, commence_time, status) "
-                    "VALUES (:id, 1, :ts, 'live')"
-                ),
-                {"id": eid, "ts": now - timedelta(minutes=56 - i)},
-            )
-        for i, eid in enumerate(range(2001, 2011)):
-            await db.execute(
-                text(
-                    "INSERT INTO events (id, sport_id, commence_time, status) "
-                    "VALUES (:id, 1, :ts, 'live')"
-                ),
-                {"id": eid, "ts": now - timedelta(seconds=10 - i)},
-            )
+        await _seed_events(
+            db,
+            [
+                {"id": eid, "commence_time": now - timedelta(minutes=56 - i), "status": "live"}
+                for i, eid in enumerate(range(1001, 1056))
+            ]
+            + [
+                {"id": eid, "commence_time": now - timedelta(seconds=10 - i), "status": "live"}
+                for i, eid in enumerate(range(2001, 2011))
+            ],
+        )
         await db.execute(
             insert(UserPin.__table__),
             [{"user_id": 2, "pin_type": "event", "target_id": eid} for eid in account_ids],
@@ -612,18 +603,18 @@ async def test_13081_final_alert_serves_oldest_in_window_first_and_bootstrap_new
     final_ids = list(range(3001, 3056))
     await _seed(pg, notification_token="43" * 32, pinned_event_ids=final_ids)
     async with pg() as db:
-        for i, eid in enumerate(final_ids):
-            await db.execute(
-                text(
-                    "INSERT INTO events (id, sport_id, commence_time, completed_at, status) "
-                    "VALUES (:id, 1, :start_ts, :fin_ts, 'completed')"
-                ),
+        await _seed_events(
+            db,
+            [
                 {
                     "id": eid,
-                    "start_ts": now - timedelta(hours=3),
-                    "fin_ts": now - timedelta(seconds=10 * (56 - i)),
-                },
-            )
+                    "commence_time": now - timedelta(hours=3),
+                    "completed_at": now - timedelta(seconds=10 * (56 - i)),
+                    "status": "completed",
+                }
+                for i, eid in enumerate(final_ids)
+            ],
+        )
         await db.commit()
         normal = await find_final_alert_event_ids(db, now=now, limit=50)
         bootstrap = await find_bootstrap_final_alert_event_ids(db, now=now, limit=50)
