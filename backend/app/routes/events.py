@@ -18342,20 +18342,25 @@ async def typeahead_search(
 
 
 @router.get("/search/trending")
-async def get_trending_searches():
-    """Return the top 5 search queries from the last 24 hours.
+async def get_trending_searches(db: AsyncSession = Depends(get_db)):
+    """Return the top 5 held-entity search queries from the last 24 hours.
 
     This docstring was false until LAT-P080B (#2072): the key it read was an
     all-time cumulative counter whose TTL was reset on every write, so it served
     a leaderboard accumulated since the key was created. `read_window` sums
     hour-buckets and genuinely rolls — see `app/utils/search_trending.py`.
 
-    #3123: the five it serves are the five a reader SEES, and `/typeahead` votes
-    per keystroke, so one person typing "stanford" could take every slot with
-    `sta`, `stan`, `stanf`, `stanfo`, `stanford`. The route over-reads and
-    collapses that ladder here, at the READ — `read_window` itself is unchanged
-    because `typeahead_warmer.resolve_head` is its other caller and what the
-    warmer heads from is not this issue's decision to make.
+    #3123: `/typeahead` votes per keystroke, so one person typing "stanford"
+    could take every slot with `sta`, `stan`, `stanf`, `stanfo`, `stanford`.
+    The route over-reads and collapses that ladder at the READ — `read_window`
+    itself is unchanged because `typeahead_warmer.resolve_head` is its other
+    caller.
+
+    #14324: raw typed strings (`"los angeles fc`"`, typos, non-entities) and
+    alias duplicates (`"lafc"` alongside `"los angeles fc"`) are resolved strictly
+    against held entities (leagues, teams, people, event concepts, and markets)
+    via `resolve_trending_rows` so unresolved typed text never appears to a
+    reader and duplicate spellings collapse onto one canonical proper name.
     """
     try:
         from app.tasks.redis_state import get_redis_client
@@ -18364,13 +18369,16 @@ async def get_trending_searches():
             collapse_typing_fragments,
             read_window,
         )
+        from app.utils.search_trending_resolver import resolve_trending_rows
 
         served = 5
         rows = read_window(get_redis_client(), served * FRAGMENT_SCAN_MULTIPLIER)
+        collapsed = collapse_typing_fragments(rows)
+        resolved = await resolve_trending_rows(db, collapsed, limit=served)
         return {
             "trending": [
-                {"query": query, "count": int(score)}
-                for query, score in collapse_typing_fragments(rows)[:served]
+                {"query": query, "count": int(count)}
+                for query, count in resolved
             ]
         }
     except Exception:

@@ -79,7 +79,10 @@ warmer's head is untouched and stays a separate, later call.
 from __future__ import annotations
 
 import logging
+import re
 import time
+import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -287,3 +290,66 @@ def collapse_typing_fragments(
         if not typed_through:
             kept.append((query, score))
     return kept
+
+
+_EDGE_NOISE_CHARS = " \t\r\n`'\"“”‘’?!,;.~^*#@/\\|()[]{}"
+_WHITESPACE_RE = re.compile(r"\s+")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+@dataclass(frozen=True)
+class ResolvedTrendingEntity:
+    """Canonical entity that a raw trending search query resolved to (#14324)."""
+
+    entity_key: str
+    display_name: str
+    kind: str
+
+
+def sanitize_trending_candidate(raw: str) -> str:
+    """Strip outer whitespace and stray typing/punctuation marks like trailing backticks."""
+    cleaned = (raw or "").strip(_EDGE_NOISE_CHARS)
+    return _WHITESPACE_RE.sub(" ", cleaned).strip(_EDGE_NOISE_CHARS)
+
+
+def normalize_trending_lookup_key(text: str) -> str:
+    """Fold diacritics, lowercase, and normalize punctuation runs to single spaces."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    ascii_text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    lowered = ascii_text.lower()
+    return _WHITESPACE_RE.sub(" ", _NON_ALNUM_RE.sub(" ", lowered)).strip()
+
+
+def merge_resolved_trending(
+    rows: list[tuple[str, float]],
+    resolved_by_query: dict[str, ResolvedTrendingEntity | None],
+    *,
+    limit: int = 5,
+) -> list[tuple[str, int]]:
+    """Aggregate trending counts onto unique canonical entities and drop unresolved queries."""
+    totals: dict[str, int] = {}
+    displays: dict[str, str] = {}
+    first_seen: dict[str, int] = {}
+    dedupe_by_kind_name: dict[tuple[str, str], str] = {}
+
+    for idx, (query, score) in enumerate(rows):
+        entity = resolved_by_query.get(query)
+        if entity is None:
+            continue
+        display = sanitize_trending_candidate(entity.display_name)
+        if not display:
+            continue
+        dedupe_sig = (entity.kind, normalize_trending_lookup_key(display))
+        canonical_key = dedupe_by_kind_name.setdefault(dedupe_sig, entity.entity_key)
+        totals[canonical_key] = totals.get(canonical_key, 0) + int(score)
+        if canonical_key not in displays:
+            displays[canonical_key] = display
+            first_seen[canonical_key] = idx
+
+    ranked = sorted(
+        totals,
+        key=lambda key: (-totals[key], first_seen[key]),
+    )
+    return [(displays[key], totals[key]) for key in ranked[:limit]]
