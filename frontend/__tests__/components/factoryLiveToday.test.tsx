@@ -1,6 +1,8 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import FactoryFloor from "@/app/factory/FactoryFloor";
+import LiveToday from "@/app/factory/LiveToday";
+import { defaultNames } from "@/app/factory/builderNames";
 import nov30 from "../../../scripts/factory/tests/fixtures/nov30-live-today.json";
 import type { Change, FactoryData } from "@/app/factory/types";
 
@@ -16,6 +18,14 @@ const change: Change = {
   side_track: false, unsure: false, reasons: [], timing: "reported",
   live_today: { text: "The chart is easier to read." },
 };
+
+test("keeps a full title fallback and puts the change number in its own link at the end", () => {
+  const title = "Show a longer public title ".repeat(7).trim();
+  const html = renderToStaticMarkup(
+    <LiveToday shipped={[{ ...change, live_today: { text: title } }]} names={defaultNames} />,
+  );
+  expect(html).toContain(`${title} <a href="https://github.com/alexander-bain/bainluck/pull/14001">#14001</a>`);
+});
 
 test("Live today uses the newest confirmed receipt for each change during the Pacific day", () => {
   const data: FactoryData = {

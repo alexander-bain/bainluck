@@ -12,15 +12,6 @@ FIELD = re.compile(
     re.I,
 )
 REFERENCE = re.compile(r"(?:\bPR\s+#?|#)[0-9]+\b", re.I)
-LINKED_ISSUE = re.compile(
-    r"\b(?:fix(?:es|ed)?|clos(?:es|ed)|resolves?|refs?|issue)\b[\s:*\x60]+\[?#([1-9][0-9]*)\b",
-    re.I,
-)
-PREFIX = re.compile(
-    r"^(?:(?:fix|feat|perf|web|ios|ranking|search|factory)(?:\([^)]*\))?!?:\s*"
-    r"|#\d+:\s*|Ruling\s+\d+:\s*[A-Z]\s*[—–-]\s*)",
-    re.I,
-)
 CODE_NAME = re.compile(
     r"\b(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*)\b"
 )
@@ -51,10 +42,6 @@ LIVE_NUMBER = re.compile(
     r"^LIVE\s+\d+\b[^#\n]*#([1-9][0-9]*)\b(?:(?!\bTURN\b).)*\bis live\b", re.I
 )
 RESULT = re.compile(r"^Result:\s*not fixed\b", re.I)
-ISSUE_SYMPTOM = re.compile(
-    r"^Slow read:|\btakes? (?:over|more than) (?:\d+|a|an|one) (?:seconds?|minutes?)\b",
-    re.I,
-)
 
 
 def visible_lines(body: str):
@@ -97,12 +84,11 @@ def plain_sentence(text: str, login: str | None = None) -> str | None:
     return sentence if len(sentence) <= 140 else None
 
 
-def copy_fields(body: str, title: str, login: str | None = None):
+def copy_fields(body: str, login: str | None = None):
     copy = {}
-    linked = []
     waiting = None
-    for line in visible_lines(body):
-        linked.extend(int(ref) for ref in LINKED_ISSUE.findall(line))
+    visible_body = re.sub(r"<!--.*?(?:-->|$)", "", body, flags=re.S)
+    for line in visible_lines(visible_body):
         heading = re.match(r"^#{1,6}\s+", line)
         content = line[heading.end() :] if heading else line
         if match := FIELD.search(content):
@@ -120,20 +106,6 @@ def copy_fields(body: str, title: str, login: str | None = None):
             if sentence := plain_sentence(re.sub(r"^[-*+]\s+", "", line), login):
                 copy.setdefault(waiting, sentence)
             waiting = None
-    linked.extend(int(ref) for ref in re.findall(r"#([1-9][0-9]*)\b", title))
-    # Keep only verified copy or issue numbers. Raw descriptions never enter the cache.
-    clean_title = REFERENCE.sub("", PREFIX.sub("", title))
-    clean_title = re.sub(r"\(\s*\x60[^()\x60]+\x60\s*\)", "", clean_title)
-    clean_title = CODE_NAME.sub("", clean_title)
-    clean_title = re.sub(
-        r"\s+under ruling \d+(?::\s*[A-Z])?\s*$", "", clean_title, flags=re.I
-    )
-    # Keep a title's meaning intact if its remaining numbers are part of the claim.
-    if not re.search(r"\d", clean_title) and (
-        sentence := plain_sentence(clean_title, login)
-    ):
-        copy["headline"] = sentence
-    copy["issues"] = list(dict.fromkeys(linked))
     return copy
 
 
@@ -207,38 +179,11 @@ def area_text(files):
     return "A change to Bain Luck."
 
 
-def issue_copy(api, repo, numbers):
-    if not numbers:
-        return {}
-    owner, name = repo.split("/")
-    aliases = " ".join(
-        f"i{number}:issueOrPullRequest(number:{number}){{... on Issue{{title}}}}"
-        for number in sorted(numbers)
-    )
-    query = f'query {{repository(owner:"{owner}",name:"{name}"){{{aliases}}}}}'
-    try:
-        response = api.request("graphql", {"query": query})
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(response, dict):
-        return {}
-    issues = (response.get("data") or {}).get("repository") or {}
-    return {
-        number: sentence
-        for number in numbers
-        if (row := issues.get(f"i{number}")) and (title := row.get("title"))
-        # An old timing complaint would read as a new measurement in the live list.
-        and not ISSUE_SYMPTOM.search(title) and (sentence := plain_sentence(title))
-    }
-
-
-def add_live_today(floor, snapshot, api, repo):
+def add_live_today(floor, snapshot):
     captured = instant(floor["generated_at"])
     today = captured.astimezone(PACIFIC).date()
     pulls = {pull["number"]: pull for pull in snapshot.get("pulls", [])}
     failures = snapshot.get("live_result_failures", {})
-    rows = []
-    issue_numbers = set()
     for change in floor["changes"]:
         if (
             change["station"] != "Live"
@@ -256,21 +201,8 @@ def add_live_today(floor, snapshot, api, repo):
                 "result": {"issue": result["issue"], "comment": result["comment"]},
             }
             continue
-        copy = pull.get("reader_copy") or {}
-        rows.append((change, copy, pull["files"]))
-        if not (copy.get("ship") or copy.get("reader")):
-            issue_numbers.update(copy.get("issues", []))
-    titles = issue_copy(api, repo, issue_numbers)
-    for change, copy, files in rows:
-        linked = next(
-            (titles[number] for number in copy.get("issues", []) if number in titles),
-            None,
-        )
-        text = (
-            copy.get("ship")
-            or copy.get("reader")
-            or linked
-            or copy.get("headline")
-            or area_text(files)
-        )
-        change["live_today"] = {"text": text}
+        copy = (pull.get("reader_copy") or {}) if pull.get("title_trusted") else {}
+        title = REFERENCE.sub("", public_title(pull["title"]))
+        title = re.sub(r"\(\s*(?:part of\s*)?\)", "", title, flags=re.I)
+        title = " ".join(title.split()).strip(" :·–—-")
+        change["live_today"] = {"text": copy.get("reader") or title or area_text(pull["files"])}

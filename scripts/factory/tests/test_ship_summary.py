@@ -29,27 +29,19 @@ class ShipSummaryTests(unittest.TestCase):
         fixture = deepcopy(self.reading)
         pulls = fixture["pulls"]
         for pull in pulls:
-            pull["reader_copy"] = copy_fields(pull["body"], pull["title"])
+            pull["reader_copy"] = copy_fields(pull["body"])
+            pull["title_trusted"] = True
         comments = fixture["now_comments"]
         if explicit_result:
             comments[0]["body"] = (
                 "**LIVE 60** · 10:48 AM PT · #14029 is live · then TURN 61: Speed merges #14028\n\n"
                 "Result: not fixed\n\n— Fable (coordinator)"
             )
-        api = Mock()
-        api.request.return_value = {
-            "data": {
-                "repository": {
-                    key: {"title": value}
-                    for key, value in fixture["issue_titles"].items()
-                }
-            }
-        }
-        return fixture, pulls, comments, api
+        return fixture, pulls, comments
 
     def test_actual_eighteen_changes_leave_tests_and_internal_work_on_the_floor(self):
-        floor, pulls, comments, api = self.setup_floor()
-        add_live_today(floor, {"pulls": pulls}, api, "alexander-bain/bainluck")
+        floor, pulls, _ = self.setup_floor()
+        add_live_today(floor, {"pulls": pulls})
         self.assertEqual(len(floor["changes"]), 18)
         visible = {
             c["number"]: c["live_today"]["text"]
@@ -57,31 +49,37 @@ class ShipSummaryTests(unittest.TestCase):
             if "live_today" in c
         }
         self.assertTrue({14016, 14024, 14027, 14015}.isdisjoint(visible))
-        self.assertEqual(visible[14014], "A change to team lists.")
-        self.assertEqual(visible[14023], "A change to game pages.")
-        self.assertEqual(
-            visible[14004],
-            "Golf tournament chart: draw the history in the same measure as the current number.",
-        )
-        self.assertEqual(visible[14037], "Show stuck only for overdue releases.")
-        self.assertTrue(all(plain_sentence(text) for text in visible.values()))
-        api.request.assert_called_once()
+        self.assertEqual(len(visible), 14)
+        self.assertEqual(visible[14037], "Factory: show stuck only for overdue releases")
+        self.assertTrue(all("#" not in text for text in visible.values()))
 
-    def test_ship_reader_issue_headline_and_area_are_used_in_that_order(self):
-        base = "**SHIP:** The site shows long names.\n## What a reader gets\nThe names fit."
-        self.assertEqual(
-            copy_fields(base, "fix(#14004): Read the chart")["ship"],
-            "The site shows long names.",
+    def test_template_sentence_wins_and_blank_template_uses_public_title(self):
+        template = (Path(__file__).resolve().parents[3] / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
+        template_line, = (line for line in template.splitlines() if line.startswith("What a reader sees:"))
+        self.assertIn("in your own words", template_line)
+        self.assertIn("ten-year-old", template_line)
+        self.assertTrue(template.startswith("Fable: needed"))
+        self.assertNotIn("reader", copy_fields(template))
+        filled = template.replace(
+            template_line, "What a reader sees: You can read long names (#14004) on a small screen."
         )
-        floor, pulls, comments, api = self.setup_floor()
+        floor, pulls, _ = self.setup_floor()
         example = next(p for p in pulls if p["number"] == 14004)
-        example["reader_copy"] = copy_fields(
-            "SHIP: /api/team returns raw_rows.\n**What a reader sees** — The chart shows Sunday.\nRefs #13426",
-            example["title"],
-        )
-        add_live_today(floor, {"pulls": pulls}, api, "alexander-bain/bainluck")
+        example["reader_copy"] = copy_fields(filled + "\nSHIP: The chart shows Sunday.")
         change = next(c for c in floor["changes"] if c["number"] == 14004)
-        self.assertEqual(change["live_today"]["text"], "The chart shows Sunday.")
+        add_live_today(floor, {"pulls": pulls})
+        self.assertEqual(change["live_today"]["text"], "You can read long names on a small screen.")
+        expected_title = "fix(golf): align finished chart end window to finished-winner window"
+        example["title_trusted"] = False
+        add_live_today(floor, {"pulls": pulls})
+        self.assertEqual(change["live_today"]["text"], expected_title)
+        example["title_trusted"] = True
+        example["reader_copy"] = copy_fields(template + "\nSHIP: The chart shows Sunday.")
+        add_live_today(floor, {"pulls": pulls})
+        self.assertEqual(change["live_today"]["text"], expected_title)
+        example["title"] = "Read long names (part of #13426)"
+        add_live_today(floor, {"pulls": pulls})
+        self.assertEqual(change["live_today"]["text"], "Read long names")
 
     def test_plain_copy_rejects_routes_code_names_files_http_and_long_lines(self):
         for text in (
@@ -97,23 +95,20 @@ class ShipSummaryTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(plain_sentence(text))
         copy = copy_fields(
-            "~~~markdown\nSHIP: this is an example.\n~~~\n> SHIP: that was quoted.",
-            "fix(#14004): Readers can see the chart (#13955)",
+            "~~~markdown\nSHIP: this is an example.\n~~~\n> What a reader sees: That was quoted.\n"
+            "<!-- What a reader sees: That was hidden. -->",
         )
-        self.assertNotIn("ship", copy)
-        self.assertEqual(copy["headline"], "Readers can see the chart.")
+        self.assertEqual(copy, {})
 
     def test_result_not_fixed_uses_only_the_named_live_change_and_keeps_its_source(
         self,
     ):
-        floor, pulls, comments, api = self.setup_floor(explicit_result=True)
+        floor, pulls, comments = self.setup_floor(explicit_result=True)
         result = failed_release_posts(comments, 13580)
         self.assertEqual(set(result), {14029})
         add_live_today(
             floor,
             {"pulls": pulls, "live_result_failures": result},
-            api,
-            "alexander-bain/bainluck",
         )
         change = next(c for c in floor["changes"] if c["number"] == 14029)
         self.assertEqual(
