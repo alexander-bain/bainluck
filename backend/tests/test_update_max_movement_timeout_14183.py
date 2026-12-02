@@ -40,7 +40,7 @@ class _TimeoutRecordingSession:
             raise self.exc_factory("canceling statement due to statement timeout")
 
         if "transaction_timestamp()" in sql:
-            return SimpleNamespace(scalar_one=lambda: datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc))
+            return SimpleNamespace(scalar_one=lambda: datetime(2001, 10, 15, 18, 0, tzinfo=timezone.utc))
         if sql.startswith("/* movement prepare:"):
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
         return SimpleNamespace(rowcount=1, scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [])
