@@ -1,0 +1,52 @@
+name: Master head CI alarm
+
+# #14175: when master's current head commit has no finished CI run (success,
+# failure, or timed_out) 40 minutes after push, post ONE loud status line on
+# the NOW-lines issue so a cancelled or stalled burst run never sits silent.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the reading; write nothing"
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  group: master-head-ci-alarm
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            .github/now-lines-issue.txt
+            backend/scripts/master_red_alarm.py
+          sparse-checkout-cone-mode: false
+      - name: Check master head CI run age (#14175)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          set -euo pipefail
+          NOW_LINES_ISSUE="$(tr -d '[:space:]' < .github/now-lines-issue.txt)"
+          case "$NOW_LINES_ISSUE" in
+            ''|*[!0-9]*) echo "::error::invalid .github/now-lines-issue.txt: $NOW_LINES_ISSUE" >&2; exit 1 ;;
+          esac
+          export NOW_LINES_ISSUE
+          python3 backend/scripts/master_red_alarm.py --check-head-timeout $DRY_RUN

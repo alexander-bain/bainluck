@@ -43,6 +43,11 @@ async def run_guess_daily_maintenance(
             edition_error = str(exc)
             logger.warning("guess_daily_maintenance could not freeze %s: %s", today, exc)
 
+    if edition_frozen:
+        from app.utils.heartbeat import ping_heartbeat_async
+
+        await ping_heartbeat_async("HEARTBEAT_URL_GUESS_DAILY")
+
     return {
         "day_pt": today.isoformat(),
         "edition_frozen": edition_frozen,

@@ -38,12 +38,11 @@ import re
 from typing import Awaitable, Callable, Literal, Protocol
 from uuid import UUID
 
-from sqlalchemy import exists, or_, select
-from sqlalchemy.dialects.postgresql import array as pg_array
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.activitykit import ActivityKitRegistration
-from app.models.models import Event, Sport, UserPin
+from app.models.models import Event, Sport
 from app.models.push_device import PushDevice
 from app.services.activitykit_apns import APNsResult
 from app.services.apns_alert import (
@@ -52,9 +51,10 @@ from app.services.apns_alert import (
     GameAlertPush,
 )
 from app.services.push_audience import (
-    APPCLIP_LIFETIME,
     AlertTarget,
+    _addressable,
     alert_targets,
+    event_has_pinned_device,
     forget_token,
     kickoff_plan,
 )
@@ -66,7 +66,6 @@ from app.utils.game_state import normalize_live_game_state
 from app.utils.graded_card import rendered_percent
 
 _DEVICES = PushDevice.__table__
-_PINS = UserPin.__table__
 _REG = ActivityKitRegistration.__table__
 
 #: Bounded live close-late lookback and lead windows.
@@ -881,31 +880,22 @@ async def _canonical_detail_reader(db: AsyncSession, event_id: int) -> dict:
 
 
 def _has_addressable_notification_pin(now: datetime):
-    return exists(
-        select(1).where(
-            _DEVICES.c.notification_token.is_not(None),
-            or_(
-                _DEVICES.c.platform != "appclip",
-                _DEVICES.c.created_at > now - APPCLIP_LIFETIME,
-            ),
-            or_(
-                _DEVICES.c.pinned_event_ids.contains(pg_array([Event.id])),
-                exists(
-                    select(1).where(
-                        _DEVICES.c.user_id.is_not(None),
-                        _PINS.c.user_id == _DEVICES.c.user_id,
-                        _PINS.c.pin_type == "event",
-                        _PINS.c.target_id == Event.id,
-                    )
-                ),
-            ),
-        )
+    return event_has_pinned_device(
+        _DEVICES.c.notification_token.is_not(None),
+        _addressable(now),
     )
 
 
 def build_live_alert_event_ids_query(
     *, now: datetime, limit: int = MAX_EVENTS_PER_BEAT
 ):
+    """Build the bounded query for live pinned games eligible for plain alerts.
+
+    Ordered ``commence_time ASC, id ASC`` (gotcha #41): under saturation (>50
+    truly pinned live games), a cut starves the *newest* tipoffs at the tail
+    while preserving *older* live games reaching 4th-quarter / 75'+ close-late
+    swings.
+    """
     return (
         select(Event.id)
         .where(
@@ -926,7 +916,22 @@ def build_final_alert_event_ids_query(
     limit: int = MAX_EVENTS_PER_BEAT,
     include_bootstrap: bool = False,
 ):
+    """Build the bounded query for completed pinned games eligible for Final alerts.
+
+    Under normal dispatch (``include_bootstrap=False``), ordered
+    ``completed_at ASC, id ASC`` (gotcha #41): already-notified finals stay
+    in Redis, so serving oldest-in-window first avoids starving older games
+    (including those finishing their 10-minute ``FINAL_RESULT_WAIT``) off the
+    15-minute expiry edge; a cut starves the *newest* completions, which keep
+    ~15 minutes remaining. During switch-on bootstrap (``include_bootstrap=True``,
+    500-row claim across 12h), ``completed_at DESC`` protects the active 15m tail.
+    """
     window = FINAL_ALERT_LOOKBACK if include_bootstrap else FINAL_ALERT_MAX_AGE
+    order = (
+        (Event.completed_at.desc(), Event.id.asc())
+        if include_bootstrap
+        else (Event.completed_at.asc(), Event.id.asc())
+    )
     return (
         select(Event.id)
         .where(
@@ -940,7 +945,7 @@ def build_final_alert_event_ids_query(
             or_(Event.commence_time.is_(None), Event.completed_at > Event.commence_time),
             _has_addressable_notification_pin(now),
         )
-        .order_by(Event.completed_at.desc(), Event.id.asc())
+        .order_by(*order)
         .limit(limit)
     )
 

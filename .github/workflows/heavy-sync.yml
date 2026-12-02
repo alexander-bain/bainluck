@@ -705,3 +705,11 @@ jobs:
             *) echo "::error::heavy's release is not built from the commit just pushed."
                exit 1 ;;
           esac
+      - name: Better Stack heartbeat check-in
+        if: success()
+        env:
+          BETTERSTACK_HEARTBEAT_HEAVY_SYNC: ${{ secrets.BETTERSTACK_HEARTBEAT_HEAVY_SYNC }}
+        run: |
+          if [ -n "${BETTERSTACK_HEARTBEAT_HEAVY_SYNC:-}" ]; then
+            curl -fsS --max-time 10 "$BETTERSTACK_HEARTBEAT_HEAVY_SYNC" >/dev/null || echo "::warning::Better Stack heartbeat check-in failed"
+          fi

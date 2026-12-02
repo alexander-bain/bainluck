@@ -2279,9 +2279,11 @@ struct MachineryDiscoverCardView: View {
                     fittedCardHeroFrame(nil)
                         .accessibilityHidden(true)
                 case .failure:
-                    EmptyView()
+                    fittedCardHeroFrame(nil)
+                        .accessibilityHidden(true)
                 @unknown default:
-                    EmptyView()
+                    fittedCardHeroFrame(nil)
+                        .accessibilityHidden(true)
                 }
             }
         }

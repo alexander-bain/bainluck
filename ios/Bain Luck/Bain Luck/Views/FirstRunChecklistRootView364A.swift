@@ -179,6 +179,7 @@ private enum ChecklistSheetRoute364A: Hashable {
 /// "Redo Onboarding" / "Edit Teams", and individual row deep-entries from `My Stuff` (`364: A`).
 struct FirstRunChecklistRootView364A: View {
     var initialStep: FirstRunChecklistRowID364A? = nil
+    var standaloneStep: Bool = false
     var initialLookupQuery: String? = nil
     var arrivedHeadline: String? = nil
     var entryPoint: String = "first_launch"
@@ -194,6 +195,7 @@ struct FirstRunChecklistRootView364A: View {
 
     init(
         initialStep: FirstRunChecklistRowID364A? = nil,
+        standaloneStep: Bool = false,
         initialLookupQuery: String? = nil,
         arrivedHeadline: String? = nil,
         entryPoint: String? = nil,
@@ -203,6 +205,7 @@ struct FirstRunChecklistRootView364A: View {
         onComplete: @escaping () -> Void = {}
     ) {
         self.initialStep = initialStep
+        self.standaloneStep = standaloneStep
         self.initialLookupQuery = initialLookupQuery
         self.arrivedHeadline = arrivedHeadline
         self.entryPoint = entryPoint ?? (arrivedHeadline == nil ? "first_launch" : "shared_link")
@@ -219,6 +222,7 @@ struct FirstRunChecklistRootView364A: View {
     var body: some View {
         FirstRunChecklistRootBody364A(
             initialStep: initialStep,
+            standaloneStep: standaloneStep,
             initialLookupQuery: initialLookupQuery,
             entryPoint: entryPoint,
             coordinatorVM: coordinatorVM,
@@ -234,6 +238,7 @@ struct FirstRunChecklistRootView364A: View {
 
 private struct FirstRunChecklistRootBody364A: View {
     let initialStep: FirstRunChecklistRowID364A?
+    let standaloneStep: Bool
     let initialLookupQuery: String?
     let entryPoint: String
     @ObservedObject var coordinatorVM: FirstRunChecklistCoordinatorVM364A
@@ -260,12 +265,18 @@ private struct FirstRunChecklistRootBody364A: View {
         )
 
         NavigationStack(path: $path) {
-            FirstRunChecklistView364A(
-                content: coordinatorVM.content,
-                state: storeBinding,
-                onSkipOrFinish: finishAndDismiss,
-                onOpenRow: openStep(_:)
-            )
+            Group {
+                if standaloneStep, let initialStep {
+                    stepDestination(for: initialStep)
+                } else {
+                    FirstRunChecklistView364A(
+                        content: coordinatorVM.content,
+                        state: storeBinding,
+                        onSkipOrFinish: finishAndDismiss,
+                        onOpenRow: openStep(_:)
+                    )
+                }
+            }
             .navigationDestination(for: ChecklistSheetRoute364A.self) { dest in
                 switch dest {
                 case .step(let row):
@@ -279,6 +290,7 @@ private struct FirstRunChecklistRootBody364A: View {
         .frame(minWidth: 520, idealWidth: 580, minHeight: 620, idealHeight: 720)
         #endif
         .task {
+            followVM.syncFollowedSubjects(followManager.subjects)
             syncStoreExternalSignals()
             telemetryTracker.recordStartIfNeeded(
                 entryPoint: entryPoint,
@@ -294,7 +306,9 @@ private struct FirstRunChecklistRootBody364A: View {
             }
             if !didApplyInitialStep, let initialStep {
                 didApplyInitialStep = true
-                path = [.step(initialStep)]
+                if !standaloneStep {
+                    path = [.step(initialStep)]
+                }
             }
             async let loadContent: Void = coordinatorVM.loadIfNeeded()
             async let loadFollow: Void = followVM.loadLivePairsIfNeeded()
@@ -307,7 +321,8 @@ private struct FirstRunChecklistRootBody364A: View {
             telemetryTracker.syncCompletedRows(newState.completedRows)
         }
         .onChange(of: followManager.subjects.count) { _, newCount in
-            checklistStore.syncFollowCount(newCount, markFollowCompleted: !path.isEmpty && newCount > 0)
+            let inFollowStep = standaloneStep ? initialStep == .follow : !path.isEmpty
+            checklistStore.syncFollowCount(newCount, markFollowCompleted: inFollowStep && newCount > 0)
         }
         .onReceive(followManager.$subjects) { newSubjects in
             telemetryTracker.syncFollowedSubjects(newSubjects)
@@ -425,6 +440,8 @@ private struct FirstRunChecklistRootBody364A: View {
     private func openStep(_ row: FirstRunChecklistRowID364A) {
         if row == .exploreSets {
             draftSetSlugs = checklistStore.state.selectedSetSlugs
+        } else if row == .follow {
+            followVM.syncFollowedSubjects(followManager.subjects)
         }
         path.append(.step(row))
     }
@@ -433,6 +450,7 @@ private struct FirstRunChecklistRootBody364A: View {
         if !path.isEmpty {
             path.removeLast()
         } else {
+            onComplete()
             dismiss()
         }
     }

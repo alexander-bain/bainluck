@@ -1542,3 +1542,28 @@ class TestTightenedPeriodPatterns:
     ):
         assert is_final_period(sport, period) is expected
         assert is_first_period("7:30 PM ET") is False
+
+
+def test_alert_queries_correlate_user_pins_to_outer_event_and_keep_gotcha_41_order():
+    from sqlalchemy.dialects import postgresql
+    from app.services.game_alerts_dispatch import build_live_alert_event_ids_query
+
+    live_sql = " ".join(
+        str(build_live_alert_event_ids_query(now=NOW).compile(dialect=postgresql.dialect())).split()
+    )
+    final_sql = " ".join(
+        str(build_final_alert_event_ids_query(now=NOW).compile(dialect=postgresql.dialect())).split()
+    )
+    bootstrap_sql = " ".join(
+        str(
+            build_final_alert_event_ids_query(now=NOW, include_bootstrap=True).compile(
+                dialect=postgresql.dialect()
+            )
+        ).split()
+    )
+    for sql in (live_sql, final_sql, bootstrap_sql):
+        assert "FROM user_pins, events" not in sql
+        assert "JOIN user_pins ON user_pins.user_id = push_devices.user_id" in sql
+    assert "ORDER BY events.commence_time ASC, events.id ASC" in live_sql
+    assert "ORDER BY events.completed_at ASC, events.id ASC" in final_sql
+    assert "ORDER BY events.completed_at DESC, events.id ASC" in bootstrap_sql

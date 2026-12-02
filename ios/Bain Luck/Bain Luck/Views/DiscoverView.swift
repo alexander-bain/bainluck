@@ -2648,8 +2648,8 @@ struct DiscoverView: View {
                     .noteReviewPromptTrouble12304()
                 }
 
-                // Swipe hint (shown once)
-                if showSwipeHint {
+                // Swipe hint (shown once, only when reader is signed in and can swipe for feedback — #14193 Call 71)
+                if DiscoverGuestFeedbackGate.shouldShowSwipeHint(authState: feedbackAuthState, hasDismissedHint: !showSwipeHint) {
                     HStack(spacing: 12) {
                         Image(systemName: "hand.draw.fill")
                             .font(.title3)
@@ -3173,12 +3173,19 @@ struct DiscoverView: View {
         .sheet(isPresented: $showFeedbackSignIn) {
             MyStuffView()
         }
-        .onChange(of: feedbackAuthState, initial: true) { _, newState in
+        .onChange(of: feedbackAuthState, initial: true) { oldState, newState in
             likedStore.syncAccount(userId: authManager.user.map { String($0.id) })
+            let resetsPaintedDeck = DiscoverDeckStabilityPolicy14228.shouldResetPaintedDeckOnAuthChange(
+                previous: oldState,
+                current: newState,
+                hasPaintedCards: !vm.items.isEmpty
+            )
             if case .signedIn = newState {
                 let loaded = DiscoverInteractionProfile.load()
                 interactionProfile = loaded
-                orderingProfile = loaded
+                if resetsPaintedDeck {
+                    orderingProfile = loaded
+                }
                 dismissedAt = Self.loadDismissed()
                 showFeedbackSignIn = false
             } else {
@@ -3186,13 +3193,17 @@ struct DiscoverView: View {
                 // those reads until resolved sign-in, and give guests no local
                 // profile or inherited account dismissals (#9644).
                 interactionProfile = nil
-                orderingProfile = nil
+                if resetsPaintedDeck {
+                    orderingProfile = nil
+                }
                 dismissedAt = [:]
             }
             profileVersion &+= 1
-            orderingProfileVersion &+= 1
-            pullEpoch &+= 1
-            dismissVersion &+= 1
+            if resetsPaintedDeck {
+                orderingProfileVersion &+= 1
+                pullEpoch &+= 1
+                dismissVersion &+= 1
+            }
         }
         .sheet(isPresented: $showChallenge) {
             NativeChallengeSheet(
@@ -3353,14 +3364,27 @@ struct DiscoverView: View {
     /// Pull-to-refresh does not need this: that reader is already at the top,
     /// and scrolling them there would be a no-op at best.
     @MainActor
-    private func reloadMachineryPreviewIfAuthorized() async {
+    private func reloadMachineryPreviewIfAuthorized(isExplicitRefresh: Bool = false) async {
         guard GroupingMachineryGate12288.canAccessMachinery(user: authManager.user) else {
             if !machineryPreviewItems.isEmpty {
                 machineryPreviewItems = []
             }
             return
         }
-        machineryPreviewItems = (try? await machineryPreviewLoader.loadPreview(user: authManager.user)) ?? []
+        let fetched = (try? await machineryPreviewLoader.loadPreview(user: authManager.user)) ?? []
+        if DiscoverDeckStabilityPolicy14228.shouldAdoptMachineryPreview(
+            hasPaintedFeedCards: !vm.items.isEmpty,
+            isExplicitRefresh: isExplicitRefresh,
+            currentlyDisplayedCount: machineryPreviewItems.count
+        ) {
+            machineryPreviewItems = fetched
+        } else if !machineryPreviewItems.isEmpty {
+            machineryPreviewItems = DiscoverDeckStabilityPolicy14228.updateMachineryPreviewInPlace(
+                existing: machineryPreviewItems,
+                incoming: fetched,
+                key: \.id
+            )
+        }
     }
 
     @MainActor
@@ -3391,7 +3415,6 @@ struct DiscoverView: View {
         // A refresh AGES the dismiss store; it does not empty it (#5951).
         dismissedAt = Self.dismissStoreAfterRefresh(dismissedAt)
         dismissVersion &+= 1
-        await reloadMachineryPreviewIfAuthorized()
         seenImpressions.removeAll()
         // 🔴 #7170 — THE LOAD IS UNSTRUCTURED ON PURPOSE, AND THIS IS THE LINE THAT
         // MAKES A PULL PUBLISH.
@@ -3441,6 +3464,7 @@ struct DiscoverView: View {
             orderingProfile = interactionProfile ?? DiscoverInteractionProfile.load()
             orderingProfileVersion &+= 1
             pullEpoch &+= 1
+            await reloadMachineryPreviewIfAuthorized(isExplicitRefresh: true)
             if let proxy {
                 ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { proxy.scrollTo(Self.feedTopAnchor, anchor: .top) }
             }
@@ -3488,7 +3512,6 @@ struct DiscoverView: View {
 
     private func likeCard(key: String, item: FeedItem?, source: String) {
         guard DiscoverGuestFeedbackGate.allowsFeedback(startedWith: feedbackAuthState, current: feedbackAuthState) else {
-            inviteSignInForFeedback()
             return
         }
         let resolution = DiscoverLikeFeedbackRule420D.resolveRightSwipe(wasLiked: likedStore.isLiked(key))
@@ -5308,9 +5331,16 @@ private struct SwipeToDismiss<Content: View>: View {
     static var tapTargetIdentifier: String { "discover-card" }
 
     var body: some View {
-        let isDraggingOrExiting = abs(swipe.offset) > 0.5 || swipe.removing
+        let effectiveStartAuth = feedbackStartedWith ?? feedbackAuthState
+        let allowsSwipeFeedback = DiscoverGuestFeedbackGate.allowsSwipeFeedback(
+            startedWith: effectiveStartAuth,
+            current: feedbackAuthState
+        )
+        let renderedOffset: CGFloat = allowsSwipeFeedback ? swipe.offset : 0
+        let renderedOpacity: Double = allowsSwipeFeedback ? swipe.opacity : 1
+        let isDraggingOrExiting = allowsSwipeFeedback && (abs(swipe.offset) > 0.5 || swipe.removing)
         ZStack(alignment: swipe.overlayIsLeading ? .leading : .trailing) {
-            if swipe.isHorizontal, abs(swipe.offset) > 2 {
+            if allowsSwipeFeedback, swipe.isHorizontal, abs(swipe.offset) > 2 {
                 let isRight = swipe.overlayIsLeading
                 Rectangle()
                     .fill(isRight ? Color.green.opacity(0.15) : Color.red.opacity(0.15))
@@ -5335,8 +5365,8 @@ private struct SwipeToDismiss<Content: View>: View {
                 .environment(\.discoverSwipeTapGuard13668, activeTapGuard)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(Self.tapTargetIdentifier)
-                .offset(x: swipe.offset)
-                .opacity(swipe.opacity)
+                .offset(x: renderedOffset)
+                .opacity(renderedOpacity)
         }
         .mask {
             if isDraggingOrExiting {
@@ -5390,12 +5420,10 @@ private struct SwipeToDismiss<Content: View>: View {
                     }
                     let startedWith = feedbackStartedWith ?? .resolving
                     feedbackStartedWith = nil
-                    if commits,
-                       !DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                    if !DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
                         ReduceMotionSupport.withMotion(.spring(response: 0.3), reduceMotion: accessibilityReduceMotion) {
                             swipe.settleAfterCommit()
                         }
-                        onRequiresSignIn()
                         return
                     }
                     let isRightCommit = commits && v.translation.width > 0
@@ -5410,18 +5438,14 @@ private struct SwipeToDismiss<Content: View>: View {
                     }
                     guard outcome != .none else { return }
                     if outcome == .right {
-                        if DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                        if DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
                             onSwipeRight()
-                        } else {
-                            onRequiresSignIn()
                         }
                         swipe.settleAfterCommit()
                     } else {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            if DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                            if DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
                                 onSwipeLeft()
-                            } else {
-                                onRequiresSignIn()
                             }
                             // Unconditional. If the row really left the feed this
                             // is a no-op on a dead view; if it came back via the

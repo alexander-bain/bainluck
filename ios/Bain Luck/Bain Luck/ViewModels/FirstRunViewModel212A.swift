@@ -613,8 +613,28 @@ final class FirstRunViewModel212A: ObservableObject {
         sentenceState = .chips(chips: chips, selectedIds: selectedIds, isSampleData: isSampleData)
     }
 
+    private var seededSuggestionIds: Set<String> = []
+
+    func syncFollowedSubjects(_ subjects: [FollowedSubject295A]) {
+        for subject in subjects {
+            let candidate = FirstRunSuggestion212A.fromFollowedSubject(subject)
+            if !pickedItems.contains(where: { suggestionMatches($0, candidate) }) {
+                pickedItems.append(candidate)
+                seededSuggestionIds.insert(candidate.id)
+            }
+        }
+    }
+
+    private func suggestionMatches(_ lhs: FirstRunSuggestion212A, _ rhs: FirstRunSuggestion212A) -> Bool {
+        if lhs.id == rhs.id { return true }
+        if let s1 = lhs.followedSubject, let s2 = rhs.followedSubject {
+            return s1.matches(s2)
+        }
+        return false
+    }
+
     func isPicked(_ item: FirstRunSuggestion212A) -> Bool {
-        pickedItems.contains { $0.id == item.id }
+        pickedItems.contains { suggestionMatches($0, item) }
     }
 
     /// Immediate single-tap pick/unpick preserving `searchQuery` AND `suggestions`.
@@ -624,7 +644,7 @@ final class FirstRunViewModel212A: ObservableObject {
         pinManager: PinManager? = nil
     ) {
         didStartInteraction = true
-        if pickedItems.contains(where: { $0.id == item.id }) {
+        if pickedItems.contains(where: { suggestionMatches($0, item) }) {
             removePickedItem(item, followManager: followManager)
         } else {
             applyPickedItem(item, followManager: followManager, pinManager: pinManager)
@@ -636,7 +656,8 @@ final class FirstRunViewModel212A: ObservableObject {
         followManager: FollowManager295A?,
         pinManager: PinManager?
     ) {
-        if !pickedItems.contains(where: { $0.id == item.id }) {
+        seededSuggestionIds.remove(item.id)
+        if !pickedItems.contains(where: { suggestionMatches($0, item) }) {
             pickedItems.append(item)
         }
         if let cat = item.affinityCategory, !cat.isEmpty {
@@ -660,7 +681,12 @@ final class FirstRunViewModel212A: ObservableObject {
         _ item: FirstRunSuggestion212A,
         followManager: FollowManager295A
     ) {
-        pickedItems.removeAll { $0.id == item.id }
+        let removedIds = pickedItems
+            .filter { suggestionMatches($0, item) }
+            .map(\.id)
+        pickedItems.removeAll { suggestionMatches($0, item) }
+        seededSuggestionIds.subtract(removedIds)
+        seededSuggestionIds.remove(item.id)
         if let mid = item.marketId {
             pickedMarketIds.remove(mid)
         }
@@ -732,9 +758,10 @@ final class FirstRunViewModel212A: ObservableObject {
         )
         prefs.save(defaults: defaults)
 
-        let teamRefs = pickedItems.compactMap(\.teamId).map { TeamRef(teamId: $0) }
+        let newPicks = pickedItems.filter { !seededSuggestionIds.contains($0.id) }
+        let teamRefs = newPicks.compactMap(\.teamId).map { TeamRef(teamId: $0) }
         for item in pickedItems {
-            if let subject = item.followedSubject, !followManager.isFollowing(subject) {
+            if let subject = item.followedSubject, !seededSuggestionIds.contains(item.id), !followManager.isFollowing(subject) {
                 _ = followManager.toggle(subject)
             }
             if let mid = item.marketId, let pinManager, !pinManager.isPinned(type: "future", id: mid) {
@@ -751,7 +778,7 @@ final class FirstRunViewModel212A: ObservableObject {
                 almaMaterTeams: [],
                 rivalTeams: [],
                 sportAffinities: categoryInterests,
-                rawInputs: ["212a_picks": pickedItems.map(\.chipDisplayText)]
+                rawInputs: ["212a_picks": newPicks.map(\.chipDisplayText)]
             )
             let submit = submitOnboarding
             Task { [weak authManager] in
