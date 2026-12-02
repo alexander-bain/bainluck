@@ -126,3 +126,29 @@ def test_one_players_ladder_alone_is_still_not_a_family():
     assert group_prop_families([
         _rung(i, "Travis Kelce", line, 0.5) for i, line in enumerate(["474.5", "674.5", "874.5"])
     ]) == []
+
+
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.fixture(autouse=True)
+def _pin_clock(monkeypatch):
+    from datetime import datetime as _real_datetime, timezone as _tz
+
+    from app.utils import prop_families as pf
+
+    _pinned = _real_datetime(2026, 9, 24, 12, 0, tzinfo=_tz.utc)
+
+    class _FrozenMeta(type(_real_datetime)):
+        pass
+
+    class _FrozenDateTime(_real_datetime, metaclass=_FrozenMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return _pinned if tz is not None else _pinned.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return _pinned.replace(tzinfo=None)
+
+    monkeypatch.setattr(pf, "datetime", _FrozenDateTime)

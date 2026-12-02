@@ -690,6 +690,12 @@ ENFORCED_TASKS = frozenset({
     # was unreadable or filing failed. A run that returned without posting
     # must not read GREEN.
     "grouping_sentinel",               # terminal + report.action + filing
+    # #14164: nightly snapshot collapse (`collapse_snapshots:{table}`), enrolled
+    # with explicit terminals and structured `collapse_snapshots_alert` logging
+    # so a timed-out or failing pass is loud instead of silent.
+    "collapse_snapshots:odds",
+    "collapse_snapshots:winprob",
+    "collapse_snapshots:futures",
 })
 
 

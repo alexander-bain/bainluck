@@ -393,6 +393,10 @@ nonisolated struct FirstRunSetChoice364A: Identifiable, Sendable {
 nonisolated struct FirstRunChecklistContent364A: Sendable {
     static let butlerQuote = "\u{201C}Probability is the very guide of life.\u{201D} Joseph Butler, 1736"
 
+    static let firstScreenOwnerLine1 = "What the world thinks will happen, as one clear percentage."
+    static let firstScreenOwnerLine2 = "Probability, NOT betting."
+    static let firstScreenOwnerLine3 = "It's just fun to see blended probabilities from public algorithms, sportsbooks, and prediction markets."
+
     let lookupExamples: [FirstRunLookupExample364A]
     let startWithTonight: [FirstRunTonightCard364A]
     let discoverSets: [FirstRunSetChoice364A]
@@ -693,8 +697,8 @@ nonisolated enum FirstRunChecklistExtractor364A {
             let duel = duelPercents(
                 away: curAwayProb,
                 home: curHomeProb,
-                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : nil,
-                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : nil
+                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : ev.prematchOdds?.awayRenderedPercent,
+                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : ev.prematchOdds?.homeRenderedPercent
             )
             guard let homePct = duel[1], (5...95).contains(homePct) else {
                 continue
@@ -1247,8 +1251,8 @@ nonisolated enum FirstRunChecklistExtractor364A {
             let duel = duelPercents(
                 away: rawAway,
                 home: rawHome,
-                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : nil,
-                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : nil
+                servedAway: ev.currentOdds != nil ? ev.currentOdds?.awayRenderedPercent : ev.prematchOdds?.awayRenderedPercent,
+                servedHome: ev.currentOdds != nil ? ev.currentOdds?.homeRenderedPercent : ev.prematchOdds?.homeRenderedPercent
             )
             guard let homePct = duel[1], (1...99).contains(homePct) else { continue }
             let awayPct = duel[0] ?? (100 - homePct)

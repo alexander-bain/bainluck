@@ -391,6 +391,80 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
         }
     }
 
+    private func firstScrollView(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView { return scroll }
+        for sub in view.subviews {
+            if let found = firstScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private func renderFixedViewportCollectingScrollBottom<V: View>(
+        _ view: V,
+        width: CGFloat,
+        height: CGFloat,
+        colorScheme: ColorScheme,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> (top: UIImage, bottom: UIImage?) {
+        let uiStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        let wrapped = view
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.dynamicTypeSize, dynamicTypeSize)
+            .environment(\.horizontalSizeClass, width >= 700 ? .regular : .compact)
+            .frame(width: width, height: height)
+            .clipped()
+
+        let host = hostForMeasurement(wrapped, at: dynamicTypeSize)
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = uiStyle
+        host.additionalSafeAreaInsets = .zero
+        host.view.insetsLayoutMarginsFromSafeArea = false
+        host.traitOverrides.horizontalSizeClass = width >= 700 ? .regular : .compact
+
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = uiStyle
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.frame = bounds
+        host.view.backgroundColor = colorScheme == .dark ? .black : .systemGroupedBackground
+        for _ in 0..<6 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.5
+        fmt.opaque = true
+        let topImg = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+            _ = window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+
+        var bottomImg: UIImage?
+        if let scroll = firstScrollView(in: window),
+           scroll.contentSize.height > scroll.bounds.height + 1 {
+            let maxOffsetY = max(0, scroll.contentSize.height - scroll.bounds.height)
+            scroll.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            bottomImg = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+                _ = window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+        }
+        return (topImg, bottomImg)
+    }
+
     private func ocrLinesInPoints(in image: UIImage) throws -> [(text: String, heightPt: CGFloat)] {
         let cg = try XCTUnwrap(image.cgImage)
         let req = VNRecognizeTextRequest()
@@ -955,6 +1029,322 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
                         largeHubRowH * expectedMinScale,
                         "Hub grid row at AX5 (\(hRowH) pt) must scale >= \(expectedMinScale)x .large (\(largeHubRowH) pt)"
                     )
+                }
+            }
+        }
+    }
+
+    func testFirstRunChecklistAndStepTitleNeverTruncateAcrossSizes14199() throws {
+        let suiteName = "size-14199-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let authManager = AuthManager(restoreOnInit: false)
+        authManager.user = nil
+
+        let realisticContent = FirstRunChecklistContent364A(
+            lookupExamples: [],
+            startWithTonight: [],
+            discoverSets: [],
+            rowPreviews: [
+                .lookUp: FirstRunChecklistRowPreview364A(
+                    subtitle: "No account needed \u{00B7} Celtics tonight 62%",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "magnifyingglass",
+                    accentHex: "#005CC2"
+                ),
+                .follow: FirstRunChecklistRowPreview364A(
+                    subtitle: "76ers tonight 62% \u{00B7} teams, cities & topics",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "star.fill",
+                    accentHex: "#047857"
+                ),
+                .exploreSets: FirstRunChecklistRowPreview364A(
+                    subtitle: "The Odyssey 53% for Best Picture \u{00B7} Oscars & more",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "square.grid.2x2.fill",
+                    accentHex: "#7C3AED"
+                ),
+                .syncDevices: FirstRunChecklistRowPreview364A(
+                    subtitle: "Sign in to sync across devices",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "laptopcomputer.and.iphone",
+                    accentHex: "#005CC2"
+                ),
+                .alerts: FirstRunChecklistRowPreview364A(
+                    subtitle: "Reus FC Reddis 71% now \u{00B7} starting, close late & final",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "bell.badge.fill",
+                    accentHex: "#D97706"
+                ),
+            ],
+            subjectArtByCategory: [:]
+        )
+
+        let checklistState = FirstRunChecklistState364A(
+            completedRows: [.lookUp, .follow],
+            selectedSetSlugs: [],
+            followedCount: 2,
+            dismissedFromMyStuff: false
+        )
+
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14199_RENDER_DIR"]
+            ?? env["TEST_RUNNER_EXPORT_14199_RENDER_DIR"]
+            ?? env["SIMCTL_CHILD_EXPORT_14199_RENDER_DIR"]
+            ?? ""
+        if !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+        }
+
+        let sizes: [(dt: DynamicTypeSize, tag: String, checklistH: CGFloat, stepH: CGFloat)] = [
+            (.large, "large", 780, 420),
+            (.xxxLarge, "xxxl", 1040, 520),
+            (.accessibility5, "ax5", 2680, 960),
+        ]
+        let bad = ["\u{2026}", "..."]
+
+        for s in sizes {
+            for (scheme, schemeTag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+                let (checklistImg, bottomChecklistImg) = renderFixedViewportCollectingScrollBottom(
+                    NavigationStack {
+                        FirstRunChecklistView364A(
+                            content: realisticContent,
+                            state: .constant(checklistState)
+                        )
+                    }.environmentObject(authManager),
+                    width: 390,
+                    height: s.checklistH,
+                    colorScheme: scheme,
+                    dynamicTypeSize: s.dt
+                )
+                if !exportDir.isEmpty {
+                    let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                        .appendingPathComponent("14199-first-run-\(s.tag)-\(schemeTag)-390.png")
+                    try XCTUnwrap(checklistImg.pngData()).write(to: url, options: .atomic)
+                }
+                var cOCR = try ocrLinesInPoints(in: checklistImg)
+                if let bottomChecklistImg {
+                    cOCR += try ocrLinesInPoints(in: bottomChecklistImg)
+                }
+                assertCleanText(
+                    cOCR,
+                    label: "first_run_\(s.tag)_\(schemeTag)_390",
+                    requiredTokens: [
+                        "Bain Luck",
+                        "Start anywhere",
+                        "Skip",
+                        "Look anything up",
+                        "Follow what you care about",
+                        "See what the world expects",
+                        "Keep it on all your devices",
+                        "Get a heads-up",
+                        "No account needed",
+                        "Celtics tonight 62%",
+                        "76ers tonight 62%",
+                        "topics",
+                        "The Odyssey 53%",
+                        "Oscars",
+                        "more",
+                        "Sign in to sync across devices",
+                        "2 followed",
+                        "Reus FC Reddis 71%",
+                        "final",
+                    ],
+                    forbiddenSubstrings: bad
+                )
+                if s.dt == .xxxLarge || s.dt == .accessibility5 {
+                    XCTAssertFalse(
+                        cOCR.contains(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == "Follow what you care about" }),
+                        "first_run_\(s.tag)_\(schemeTag)_390: 'Follow what you care about' must wrap onto multiple lines rather than shrinking/clamping onto 1 line"
+                    )
+                    XCTAssertFalse(
+                        cOCR.contains(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == "See what the world expects" }),
+                        "first_run_\(s.tag)_\(schemeTag)_390: 'See what the world expects' must wrap onto multiple lines rather than shrinking/clamping onto 1 line"
+                    )
+                }
+
+                let stepImg = renderFixedViewport(
+                    FirstRunLookupStepView364A(
+                        examples: [],
+                        query: .constant(""),
+                        results: []
+                    ),
+                    width: 390,
+                    height: s.stepH,
+                    colorScheme: scheme,
+                    dynamicTypeSize: s.dt
+                )
+                if !exportDir.isEmpty {
+                    let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                        .appendingPathComponent("14199-step-lookup-\(s.tag)-\(schemeTag)-390.png")
+                    try XCTUnwrap(stepImg.pngData()).write(to: url, options: .atomic)
+                }
+                let sOCR = try ocrLinesInPoints(in: stepImg)
+                assertCleanText(
+                    sOCR,
+                    label: "step_lookup_\(s.tag)_\(schemeTag)_390",
+                    requiredTokens: [
+                        "Look anything up",
+                        "Skip",
+                        "Search anything",
+                    ],
+                    forbiddenSubstrings: bad
+                )
+            }
+        }
+    }
+
+    func testFirstScreenOwnerThreeLinesVerbatimAcrossSizes14203() throws {
+        let line1 = "What the world thinks will happen, as one clear percentage."
+        let line2 = "Probability, NOT betting."
+        let line3 = "It's just fun to see blended probabilities from public algorithms, sportsbooks, and prediction markets."
+
+        XCTAssertEqual(FirstRunChecklistContent364A.firstScreenOwnerLine1, line1)
+        XCTAssertEqual(FirstRunChecklistContent364A.firstScreenOwnerLine2, line2)
+        XCTAssertEqual(FirstRunChecklistContent364A.firstScreenOwnerLine3, line3)
+
+        // Typography hierarchy across Dynamic Type sizes: Line 1 (.callout) > Line 3 (.footnote).
+        for category: UIContentSizeCategory in [
+            .large,
+            .extraExtraExtraLarge,
+            .accessibilityExtraExtraExtraLarge,
+        ] {
+            let traits = UITraitCollection(preferredContentSizeCategory: category)
+            let p1 = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
+            let p2 = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize
+            let p3 = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).pointSize
+            XCTAssertGreaterThan(p1, p2, "Line 1 must exceed Line 2 at \(category.rawValue)")
+            XCTAssertGreaterThan(p2, p3, "Line 2 must exceed Line 3 at \(category.rawValue)")
+        }
+
+        let suiteName = "owner-copy-14203-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let authManager = AuthManager(restoreOnInit: false)
+        authManager.user = nil
+
+        let realisticContent = FirstRunChecklistContent364A(
+            lookupExamples: [],
+            startWithTonight: [],
+            discoverSets: [],
+            rowPreviews: [
+                .lookUp: FirstRunChecklistRowPreview364A(
+                    subtitle: "No account needed \u{00B7} Celtics tonight 62%",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "magnifyingglass",
+                    accentHex: "#005CC2"
+                ),
+                .follow: FirstRunChecklistRowPreview364A(
+                    subtitle: "76ers tonight 62% \u{00B7} teams, cities & topics",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "star.fill",
+                    accentHex: "#047857"
+                ),
+                .exploreSets: FirstRunChecklistRowPreview364A(
+                    subtitle: "The Odyssey 53% for Best Picture \u{00B7} Oscars & more",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "square.grid.2x2.fill",
+                    accentHex: "#7C3AED"
+                ),
+                .syncDevices: FirstRunChecklistRowPreview364A(
+                    subtitle: "Sign in to sync across devices",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "laptopcomputer.and.iphone",
+                    accentHex: "#005CC2"
+                ),
+                .alerts: FirstRunChecklistRowPreview364A(
+                    subtitle: "Reus FC Reddis 71% now \u{00B7} starting, close late & final",
+                    percentText: nil,
+                    imageUrl: nil,
+                    sfSymbol: "bell.badge.fill",
+                    accentHex: "#D97706"
+                ),
+            ],
+            subjectArtByCategory: [:]
+        )
+        let checklistState = FirstRunChecklistState364A.untouched
+
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14203_RENDER_DIR"]
+            ?? env["TEST_RUNNER_EXPORT_14203_RENDER_DIR"]
+            ?? env["SIMCTL_CHILD_EXPORT_14203_RENDER_DIR"]
+            ?? ""
+        if !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+        }
+
+        let sizes: [(dt: DynamicTypeSize, tag: String, height: CGFloat)] = [
+            (.large, "large", 760),
+            (.xxxLarge, "xxxl", 1040),
+            (.accessibility5, "ax5", 2680),
+        ]
+        let forbidden = ["\u{2026}", "...", "1736", "Joseph Butler", "very guide of life"]
+
+        for s in sizes {
+            for (scheme, schemeTag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+                let img = renderFixedViewport(
+                    NavigationStack {
+                        FirstRunChecklistView364A(
+                            content: realisticContent,
+                            state: .constant(checklistState)
+                        )
+                    }.environmentObject(authManager),
+                    width: 390,
+                    height: s.height,
+                    colorScheme: scheme,
+                    dynamicTypeSize: s.dt
+                )
+                if !exportDir.isEmpty {
+                    let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                        .appendingPathComponent("14203-first-screen-\(s.tag)-\(schemeTag)-390.png")
+                    try XCTUnwrap(img.pngData()).write(to: url, options: .atomic)
+                }
+
+                let ocr = try ocrLinesInPoints(in: img)
+                assertCleanText(
+                    ocr,
+                    label: "owner_copy_\(s.tag)_\(schemeTag)_390",
+                    requiredTokens: [
+                        "Start anywhere",
+                        "Look anything up",
+                    ],
+                    forbiddenSubstrings: forbidden
+                )
+
+                let exactJoined = ocr.map(\.text)
+                    .joined(separator: " ")
+                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+
+                let rHeader = exactJoined.range(of: "Start anywhere")
+                let r1 = exactJoined.range(of: line1)
+                let r2 = exactJoined.range(of: line2)
+                let r3 = exactJoined.range(of: line3)
+
+                XCTAssertNotNil(rHeader, "\(s.tag) \(schemeTag): missing 'Start anywhere' in OCR: \(exactJoined)")
+                XCTAssertNotNil(r1, "\(s.tag) \(schemeTag): missing verbatim line 1 in OCR: \(exactJoined)")
+                XCTAssertNotNil(r2, "\(s.tag) \(schemeTag): missing verbatim line 2 ('NOT' in caps) in OCR: \(exactJoined)")
+                XCTAssertNotNil(r3, "\(s.tag) \(schemeTag): missing verbatim line 3 in OCR: \(exactJoined)")
+
+                if let rH = rHeader, let r1, let r2, let r3 {
+                    XCTAssertLessThanOrEqual(rH.upperBound, r1.lowerBound, "\(s.tag) \(schemeTag): line 1 must follow 'Start anywhere'")
+                    XCTAssertLessThanOrEqual(r1.upperBound, r2.lowerBound, "\(s.tag) \(schemeTag): line 2 must follow line 1")
+                    XCTAssertLessThanOrEqual(r2.upperBound, r3.lowerBound, "\(s.tag) \(schemeTag): line 3 must follow line 2")
+                }
+
+                if let h1 = lineHeightPt(ocr, containing: "thinks"),
+                   let h3 = lineHeightPt(ocr, containing: "sportsbooks") {
+                    XCTAssertGreaterThanOrEqual(h1, h3, "\(s.tag) \(schemeTag): Line 1 (\(h1) pt) must not render smaller than Line 3 (\(h3) pt)")
+                } else {
+                    XCTFail("\(s.tag) \(schemeTag): could not measure line 1 & line 3 OCR heights in: \(exactJoined)")
                 }
             }
         }

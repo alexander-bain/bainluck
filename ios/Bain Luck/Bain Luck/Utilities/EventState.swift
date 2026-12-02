@@ -269,11 +269,50 @@ enum EventState {
         "cancelled": "Canceled",
     ]
 
-    /// The suspended badge's words for one row: the authority's stoppage word
-    /// when it gave one, else ``suspendedLabel``. Every surface that prints the
-    /// suspended state reads THIS, so a canceled game says so on all of them.
+    /// #14177 (Decision 520: A + Fable call 67) — source-reported resumable play
+    /// stoppages that read "Paused" on a card under "Live Now". Live play periods
+    /// ("2nd Half", "Top 5th", "Q3") can never match.
+    static let authorityPausedWords: Set<String> = [
+        "suspended",
+        "play suspended",
+        "suspended - weather",
+        "suspended - rain",
+        "suspended - darkness",
+        "interrupted",
+    ]
+
+    /// #14177 (Fable call 67) — source-reported delays and cricket close-of-day
+    /// ("Stumps") that keep printing the source's own word instead of "Paused".
+    static let authorityDelayWords: [String: String] = [
+        "rain delay": "Rain Delay",
+        "weather delay": "Weather Delay",
+        "lightning delay": "Lightning Delay",
+        "delayed": "Delayed",
+        "stumps": "Stumps",
+    ]
+
+    static func authorityPausedLabel(_ authorityPeriod: String?) -> String? {
+        guard let authorityPeriod else { return nil }
+        let key = authorityPeriod.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return authorityPausedWords.contains(key) ? "Paused" : nil
+    }
+
+    static func authorityDelayLabel(_ authorityPeriod: String?) -> String? {
+        guard let authorityPeriod else { return nil }
+        let key = authorityPeriod.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return authorityDelayWords[key]
+    }
+
+    static func authoritySourceStoppageLabel(_ authorityPeriod: String?) -> String? {
+        authorityPausedLabel(authorityPeriod) ?? authorityDelayLabel(authorityPeriod)
+    }
+
+    /// The suspended badge's words for one row: called-off word ("Postponed"/"Canceled"),
+    /// source-reported resumable stoppage ("Paused", "Rain Delay", "Stumps"), or ``suspendedLabel``.
     static func suspendedLabel(authorityPeriod: String?) -> String {
-        authorityStoppageLabel(authorityPeriod) ?? suspendedLabel
+        authorityStoppageLabel(authorityPeriod)
+            ?? authoritySourceStoppageLabel(authorityPeriod)
+            ?? suspendedLabel
     }
 
     /// The score half of a suspended row's line, or nil when we hold no score.
@@ -440,40 +479,86 @@ enum EventState {
         return .upcoming
     }
 
-    /// How long past its listed start a single-day `suspended` row without a final result
-    /// or venue closure can still plausibly be an active stoppage ("Live & Paused").
-    /// Grounded in `SPORT_MAX_DURATIONS` (`backend/app/tasks/config.py`, covering single-day
-    /// sports `3.0h–5.0h` with stoppage margin); multi-day/overnight formats (`cricket_test_match`,
-    /// `golf`, held-over `tennis`) receive sport-appropriate bounds via
-    /// ``suspendedLiveBoundSeconds(for:)`` (#14107, #14108; Decision 515: A).
+    /// Backstop single-day bound when a source reported a resumable stoppage (#14134 / Rule 5).
     static let suspendedLiveBoundSeconds: TimeInterval = 6 * 3600
 
-    /// Per-sport active-stoppage horizon for `suspended` rows without a reported result,
-    /// derived from `SPORT_MAX_DURATIONS` in `backend/app/tasks/config.py` plus overnight /
-    /// multi-day continuation margins where play is suspended overnight by design:
-    /// - `cricket_test_match` (5-day Test matches): 132h (5.5 days, stays live across days 1–5)
-    /// - other `cricket_*` (ODI / T20): 12h
-    /// - `golf*` (`SPORT_MAX_DURATIONS["golf"] = 8.0h`/round across multi-day events): 108h (4.5 days)
-    /// - `tennis*` (`SPORT_MAX_DURATIONS["tennis"] = 6.0h` + 24h overnight rain/darkness carryover): 30h
-    /// - single-day sports (`basketball` 3.5h, `icehockey` 3.5h, `boxing`/`lacrosse` 3.0h,
-    ///   `mma`/soccer/default 4.0h, `americanfootball` 4.5h, `baseball` 5.0h): `suspendedLiveBoundSeconds` (6h).
-    static func suspendedLiveBoundSeconds(for sportKey: String?) -> TimeInterval {
+    /// #14177 (Decision 520: A + Fable call 67) — mirrors `SPORT_MAX_DURATIONS` in
+    /// `backend/app/tasks/config.py` so silent games sit under "Live Now" for at most
+    /// their sport's plausible length and then file under finished / leave My Stuff landing.
+    static let sportMaxDurationHours: [String: Double] = [
+        "tennis": 6.0,
+        "basketball": 3.5,
+        "baseball": 5.0,
+        "americanfootball": 4.5,
+        "icehockey": 3.5,
+        "mma": 4.0,
+        "boxing": 3.0,
+        "golf": 8.0,
+        "lacrosse": 3.0,
+        "default": 4.0,
+    ]
+
+    static let silentCricketTestHours: Double = 132
+    static let silentGolfHours: Double = 108
+    static let sourceStoppageTennisHours: Double = 30
+    static let sourceStoppageCricketOtherHours: Double = 12
+
+    private static func sportMaxDurationPrefix(_ sportKey: String?) -> String {
+        let normalized = (sportKey ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if normalized.hasPrefix("americanfootball") { return "americanfootball" }
+        if normalized.hasPrefix("icehockey") { return "icehockey" }
+        if normalized.hasPrefix("basketball") { return "basketball" }
+        if normalized.hasPrefix("baseball") { return "baseball" }
+        if normalized.hasPrefix("tennis") { return "tennis" }
+        if normalized.hasPrefix("mma") { return "mma" }
+        if normalized.hasPrefix("boxing") { return "boxing" }
+        if normalized.hasPrefix("golf") { return "golf" }
+        if normalized.hasPrefix("lacrosse") { return "lacrosse" }
+        return "default"
+    }
+
+    /// Longest plausible length (seconds) for a silent game with NO score-source stoppage word.
+    static func silentLiveBoundSeconds(for sportKey: String?) -> TimeInterval {
+        let normalized = (sportKey ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if normalized.hasPrefix("cricket"), normalized.contains("test") {
+            return silentCricketTestHours * 3600
+        }
+        if normalized.hasPrefix("golf") {
+            return silentGolfHours * 3600
+        }
+        let key = sportMaxDurationPrefix(normalized)
+        let hours = sportMaxDurationHours[key] ?? sportMaxDurationHours["default"] ?? 4.0
+        return hours * 3600
+    }
+
+    /// Longest live-section length (seconds) when the score source reported a resumable stoppage (#14134 / Rule 5).
+    static func sourceStoppageBoundSeconds(for sportKey: String?) -> TimeInterval {
         let normalized = (sportKey ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         if normalized.hasPrefix("cricket") {
-            if normalized.contains("test") {
-                return 132 * 3600
-            }
-            return 12 * 3600
+            return (normalized.contains("test") ? silentCricketTestHours : sourceStoppageCricketOtherHours) * 3600
         }
         if normalized.hasPrefix("golf") {
-            return 108 * 3600
+            return silentGolfHours * 3600
         }
         if normalized.hasPrefix("tennis") {
-            return 30 * 3600
+            return sourceStoppageTennisHours * 3600
         }
-        return suspendedLiveBoundSeconds
+        return max(suspendedLiveBoundSeconds, silentLiveBoundSeconds(for: normalized))
+    }
+
+    /// Per-sport live bound: uses ``sourceStoppageBoundSeconds(for:)`` when the score source
+    /// reported a resumable stoppage, or ``silentLiveBoundSeconds(for:)`` for silent rows.
+    static func suspendedLiveBoundSeconds(for sportKey: String?, authorityPeriod: String? = nil) -> TimeInterval {
+        if authoritySourceStoppageLabel(authorityPeriod) != nil {
+            return sourceStoppageBoundSeconds(for: sportKey)
+        }
+        return silentLiveBoundSeconds(for: sportKey)
     }
 
     /// True when the authority reported `Postponed` or `Canceled` on a suspended row,
@@ -482,7 +567,7 @@ enum EventState {
         isSuspended(status) && authorityStoppageLabel(authorityPeriod) != nil
     }
 
-    /// Whether a `suspended` event has exceeded ``suspendedLiveBoundSeconds(for:)`` past its
+    /// Whether a `suspended` event has exceeded its plausible live horizon past its
     /// listed start without a final result, venue closure (`Ended · no winner`), or an
     /// explicit `Postponed`/`Canceled` authority stoppage word.
     static func isAgedOutSuspendedWithoutResult(
@@ -505,14 +590,45 @@ enum EventState {
             return false
         }
         guard let commenceTime else { return true }
-        return now.timeIntervalSince(commenceTime) > suspendedLiveBoundSeconds(for: sportKey)
+        let bound = suspendedLiveBoundSeconds(for: sportKey, authorityPeriod: authorityPeriod)
+        return now.timeIntervalSince(commenceTime) > bound
     }
 
-    /// What the live section calls itself, given what landed in it. "Live Now"
-    /// over a rain-delayed match is the card branch's false claim told one size
-    /// larger, and the header is read first.
-    static func liveSectionTitle(hasSuspended: Bool) -> String {
-        hasSuspended ? "Live & Paused" : "Live Now"
+    /// #14177 (520: A Rule 3) — true when a `suspended` row has started, carries NO
+    /// score-source stoppage word, NO venue settlement/void, and is still inside its sport's
+    /// plausible length: sits under "Live Now" and draws like a live game with no score.
+    static func isSilentWithinLiveWindow(
+        _ status: String?,
+        commenceTime: Date?,
+        sportKey: String? = nil,
+        venueSettled: Bool? = nil,
+        venueClosedNoWinner: Bool? = nil,
+        authorityPeriod: String? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        guard isSuspendedAndStarted(status, commenceTime: commenceTime, now: now) else { return false }
+        if authorityStoppageLabel(authorityPeriod) != nil { return false }
+        if authoritySourceStoppageLabel(authorityPeriod) != nil { return false }
+        if showsVenueSettledVerdict(status, venueSettled: venueSettled, commenceTime: commenceTime, now: now) {
+            return false
+        }
+        if showsVenueClosedNoWinner(
+            status,
+            venueSettled: venueSettled,
+            venueClosedNoWinner: venueClosedNoWinner,
+            commenceTime: commenceTime,
+            now: now
+        ) {
+            return false
+        }
+        guard let commenceTime else { return false }
+        return now.timeIntervalSince(commenceTime) <= silentLiveBoundSeconds(for: sportKey)
+    }
+
+    /// #14177 (Decision 520: A Rule 1) — no section anywhere is named for paused games.
+    static func liveSectionTitle(hasSuspended: Bool = false) -> String {
+        _ = hasSuspended
+        return "Live Now"
     }
 
     /// The line an event page prints where its market sections would have been.

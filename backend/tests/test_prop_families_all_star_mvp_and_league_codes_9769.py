@@ -127,3 +127,29 @@ def test_control_the_season_award_and_world_series_spellings_are_unchanged():
     assert _parse("MLB: 2026 AL MVP")[0] == "mvp"
     assert _parse("MLB World Series MVP")[0] == "championship game mvp"
     assert _parse("MLB Postseason: World Series MVP")[0] == "championship game mvp"
+
+
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.fixture(autouse=True)
+def _pin_clock(monkeypatch):
+    from datetime import datetime as _real_datetime, timezone as _tz
+
+    from app.utils import prop_families as pf
+
+    _pinned = _real_datetime(2026, 9, 30, 12, 0, tzinfo=_tz.utc)
+
+    class _FrozenMeta(type(_real_datetime)):
+        pass
+
+    class _FrozenDateTime(_real_datetime, metaclass=_FrozenMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return _pinned if tz is not None else _pinned.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return _pinned.replace(tzinfo=None)
+
+    monkeypatch.setattr(pf, "datetime", _FrozenDateTime)

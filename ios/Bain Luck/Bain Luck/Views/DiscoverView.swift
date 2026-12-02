@@ -168,6 +168,7 @@ struct DiscoverView: View {
     @State private var visibleCount: Int
     @State private var machineryPreviewItems: [MachineryPreviewEntry] = []
     @State private var machineryGateRevision: Int = 0
+    @State private var feedScrollTapGuard = DiscoverSwipeTapGuard13668()
 
     /// Width available to the card area, in points. 0 until the first
     /// geometry pass resolves, which `DiscoverMasonry.discoverColumnCount`
@@ -2975,6 +2976,8 @@ struct DiscoverView: View {
                 measuredContainerWidth = newWidth
             }
         }
+        .modifier(DiscoverFeedScrollPhaseGuardModifier14193(tapGuard: feedScrollTapGuard))
+        .environment(\.discoverFeedScrollTapGuard14193, feedScrollTapGuard)
         .macReadingOffset(macPlace)
         // #7074. HOW A REFRESH ENDED, drawn where the reader is looking whichever
         // end of the feed they started it from.
@@ -5254,6 +5257,7 @@ private struct DiscoverGroupedSwipeContainer13668<Content: View>: View {
 private struct SwipeToDismiss<Content: View>: View {
     @EnvironmentObject private var authManager: AuthManager
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.discoverFeedScrollTapGuard14193) private var feedScrollTapGuard
     let onSwipeLeft: () -> Void
     let onSwipeRight: () -> Void
     let onRequiresSignIn: () -> Void
@@ -5266,6 +5270,7 @@ private struct SwipeToDismiss<Content: View>: View {
     @State private var swipe = DiscoverSwipeState()
     @State private var feedbackStartedWith: DiscoverGuestFeedbackGate.AuthState?
     @State private var ownedTapGuard = DiscoverSwipeTapGuard13668()
+    @GestureState private var isDragGestureActive = false
 
     private var activeTapGuard: DiscoverSwipeTapGuard13668 {
         tapGuard ?? ownedTapGuard
@@ -5340,23 +5345,48 @@ private struct SwipeToDismiss<Content: View>: View {
                 Rectangle().padding(-24)
             }
         }
+        .onAppear {
+            activeTapGuard.setParent(feedScrollTapGuard)
+        }
         .onDisappear {
             activeTapGuard.cancel()
         }
+        .onChange(of: isDragGestureActive) { wasActive, isActive in
+            if wasActive && !isActive && swipe.axisLatched {
+                if swipe.isHorizontal {
+                    activeTapGuard.endHorizontalDrag(committed: false)
+                } else {
+                    activeTapGuard.endVerticalDrag()
+                }
+                _ = ReduceMotionSupport.withMotion(.spring(response: 0.3), reduceMotion: accessibilityReduceMotion) {
+                    swipe.end(width: 0)
+                }
+                feedbackStartedWith = nil
+            }
+        }
         .simultaneousGesture(
             DragGesture(minimumDistance: DiscoverSwipeState.minimumDistance)
+                .updating($isDragGestureActive) { _, state, _ in
+                    state = true
+                }
                 .onChanged { v in
+                    activeTapGuard.setParent(feedScrollTapGuard)
                     if !swipe.axisLatched { feedbackStartedWith = feedbackAuthState }
                     swipe.change(width: v.translation.width, height: v.translation.height)
                     if swipe.isHorizontal {
                         activeTapGuard.beginHorizontalDrag()
+                    } else if swipe.axisLatched {
+                        activeTapGuard.beginVerticalDrag()
                     }
                 }
                 .onEnded { v in
                     let wasHorizontalDrag = swipe.isHorizontal
+                    let wasVerticalDrag = swipe.axisLatched && !wasHorizontalDrag
                     let commits = swipe.commits(width: v.translation.width)
                     if wasHorizontalDrag {
                         activeTapGuard.endHorizontalDrag(committed: commits)
+                    } else if wasVerticalDrag {
+                        activeTapGuard.endVerticalDrag()
                     }
                     let startedWith = feedbackStartedWith ?? .resolving
                     feedbackStartedWith = nil
@@ -5481,6 +5511,32 @@ private struct ConditionalScrollAnchorModifier: ViewModifier {
             content.id(anchorId)
         } else {
             content
+        }
+    }
+}
+
+private struct DiscoverFeedScrollPhaseGuardModifier14193: ViewModifier {
+    let tapGuard: DiscoverSwipeTapGuard13668
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content
+                .onScrollPhaseChange { oldPhase, newPhase in
+                    if newPhase == .interacting {
+                        tapGuard.beginVerticalDrag()
+                    } else if oldPhase == .interacting {
+                        tapGuard.endVerticalDrag()
+                    }
+                }
+                .onDisappear {
+                    tapGuard.cancel()
+                }
+        } else {
+            content
+                .onDisappear {
+                    tapGuard.cancel()
+                }
         }
     }
 }

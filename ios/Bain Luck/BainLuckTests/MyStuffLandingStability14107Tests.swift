@@ -247,11 +247,15 @@ final class MyStuffLandingStability14107Tests: XCTestCase {
     func testPerSportSuspendedBoundKeepsOvernightAndMultiDayMatchesInLiveHeader() async throws {
         let now = ISO8601DateFormatter().date(from: "2026-12-03T01:42:00Z")!
 
-        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "basketball_wncaab"), 6 * 3600)
+        // #14177 (Decision 520: A): silent bounds match SPORT_MAX_DURATIONS (+ 132h cricket Test / 108h golf);
+        // source-stoppage bounds keep 30h tennis and 12h other cricket only when a source word is present.
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "basketball_wncaab"), 3.5 * 3600)
         XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "cricket_test_match"), 132 * 3600)
-        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "cricket_odi"), 12 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "cricket_odi"), 4 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "cricket_odi", authorityPeriod: "Rain Delay"), 12 * 3600)
         XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "golf_pga"), 108 * 3600)
-        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "tennis_atp_us_open"), 30 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "tennis_atp_us_open"), 6 * 3600)
+        XCTAssertEqual(EventState.suspendedLiveBoundSeconds(for: "tennis_atp_us_open", authorityPeriod: "Suspended - Darkness"), 30 * 3600)
 
         // Two-day-old basketball game (48h) leaves Live & Paused and is omitted from My Stuff landing.
         let twoDayOldBasketball = try decodeEvent("""
@@ -307,7 +311,7 @@ final class MyStuffLandingStability14107Tests: XCTestCase {
           "status": "suspended"
         }
         """)
-        // Overnight held-over tennis match (18h) stays; 2-day-old (48h) leaves.
+        // Overnight held-over tennis match WITH source stoppage (18h) stays under Rule 5; silent 18h leaves at 6h.
         let heldOverTennis = try decodeEvent("""
         {
           "id": 9141086,
@@ -315,7 +319,8 @@ final class MyStuffLandingStability14107Tests: XCTestCase {
           "home_team": "Alcaraz",
           "away_team": "Sinner",
           "commence_time": "2026-12-02T07:42:00Z",
-          "status": "suspended"
+          "status": "suspended",
+          "espn": {"period": "Suspended - Darkness"}
         }
         """)
         let twoDayOldTennis = try decodeEvent("""

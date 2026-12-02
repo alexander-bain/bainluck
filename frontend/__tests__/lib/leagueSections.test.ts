@@ -194,9 +194,9 @@ describe("ux/1058 · the bucket comes from eventState, not from this module", ()
   // mid-play, the rain delay CERT-786 was written for, which still renders at the
   // top. A paused row with no score is #3016's and draws below Upcoming; its arms
   // are in the #3016 block at the end of this file.
-  test("a suspended match is LIVE and is never filed under Finished", () => {
+  test("a suspended match is LIVE inside sport length (#14177) and never says Live & Paused", () => {
     const sections = buildLeagueSections([
-      scored(ev(1, "suspended" as EventStatus, "2026-09-04T01:00:00Z"), 3, 2),
+      scored(ev(1, "suspended" as EventStatus, "2026-09-04T11:00:00Z"), 3, 2),
       ev(2, "completed", "2026-09-03T01:00:00Z", "2026-09-03T03:00:00Z"),
     ]);
     expect(sections.map((s) => s.key)).toEqual(["live", "finished"]);
@@ -204,47 +204,41 @@ describe("ux/1058 · the bucket comes from eventState, not from this module", ()
     expect(ids(sections[1].events)).toEqual([2]);
   });
 
-  test("the live heading reads the bucket rather than asserting Live Now", () => {
+  test("the live heading always says Live Now (#14177 / 520: A Rule 1)", () => {
     const paused = buildLeagueSections([
-      scored(ev(1, "suspended" as EventStatus, "2026-09-04T01:00:00Z"), 3, 2),
+      scored(ev(1, "suspended" as EventStatus, "2026-09-04T11:00:00Z"), 3, 2),
     ]);
-    expect(paused[0].title).toBe("Live & Paused");
+    expect(paused[0].title).toBe("Live Now");
     const playing = buildLeagueSections([ev(1, "live" as EventStatus, "2026-09-04T01:00:00Z")]);
     expect(playing[0].title).toBe("Live Now");
   });
 
-  test("#3211: a scheduled row past its own kickoff is NOT upcoming", () => {
-    // The specimen's shape: a US Open row stamped midnight UTC by a Kalshi
-    // ticker, still `scheduled` two days later because nothing ever settled it.
-    // Filing it under "Upcoming" claims a match that should already have been
-    // played is about to begin — the fall-through `lib/eventState` opens by
-    // naming as the quieter lie.
+  test("#3211 / #14177: a scheduled row past grace stays live inside sport length and files finished past it", () => {
     const sections = buildLeagueSections([
       ev(1, "scheduled", "2026-09-02T00:00:00Z"),
       ev(2, "scheduled", "2026-09-05T00:00:00Z"),
     ]);
-    // #3016 — and it draws BELOW the game still to play, under the card's own
-    // words, rather than heading the page. Still not Upcoming, still not Finished.
-    expect(sections.map((s) => s.key)).toEqual(["upcoming", "unreported"]);
+    expect(sections.map((s) => s.key)).toEqual(["upcoming", "finished"]);
     expect(ids(sections[0].events)).toEqual([2]);
     expect(ids(sections[1].events)).toEqual([1]);
-    // …and the heading does not claim anyone is watching it.
-    expect(sections[1].title).toBe("No result reported");
   });
 
   test("#3211: the boundary is the grace, asserted from BOTH sides", () => {
-    // A test that only checks "two days ago" would pass over any floor at all.
     const kickoff = new Date("2026-09-04T12:00:00Z").getTime();
     const justInside = kickoff + 2 * 60 * 60 * 1000 - 60_000;
     const justOutside = kickoff + 2 * 60 * 60 * 1000 + 60_000;
+    const pastSportLength = kickoff + 7 * 60 * 60 * 1000;
     const row = [ev(1, "scheduled", "2026-09-04T12:00:00Z")];
 
     expect(buildLeagueSections(row, justInside).map((s) => s.key)).toEqual([
       "upcoming",
     ]);
-    // #3016: past the grace it is the ladder's live row with nothing to show.
+    // Inside tennis 6h sport length without a result -> sits under Live Now (#14177 Rule 3).
     expect(buildLeagueSections(row, justOutside).map((s) => s.key)).toEqual([
-      "unreported",
+      "live",
+    ]);
+    expect(buildLeagueSections(row, pastSportLength).map((s) => s.key)).toEqual([
+      "finished",
     ]);
   });
 
@@ -456,25 +450,25 @@ describe("#3016 · the page opens on games on now or still to play", () => {
     soccer(15340273, "scheduled", "2026-11-08T07:30:00+00:00"), // Chungnam Asan @ Paju Frontier
   ];
 
-  test("CONTROL: on the parent's rule this read opened on four empty cards", () => {
-    // The ladder files every one of them live, which is where the page used to
-    // draw them: first, in payload order, ahead of the games being played.
+  test("CONTROL: silent inside 4h joins live; silent past 4h files finished (#14177)", () => {
     const liveBucket = SPECIMEN.filter((e) => leagueSectionKey(e, READ_AT) === "live");
-    expect(ids(liveBucket).slice(0, 4)).toEqual([15336024, 15341389, 15336159, 15336539]);
+    expect(ids(liveBucket)).toEqual([15336539, 15341411, 15336297, 15340272]);
   });
 
-  test("THE SHIP: the first card is a game being played; the empty ones sit below Upcoming", () => {
+  test("THE SHIP: silent soccer games past 4h file under Finished; silent inside 4h sit in Live Now (#14177)", () => {
     const sections = at(SPECIMEN);
-    expect(sections.map((s) => s.key)).toEqual(["live", "upcoming", "unreported"]);
+    expect(sections.map((s) => s.key)).toEqual(["live", "upcoming", "finished"]);
     expect(sections[0].title).toBe("Live Now");
-    expect(ids(sections[0].events)).toEqual([15341411, 15336297, 15340272]);
+    // 15336539 (02:00Z, 3.1h past kickoff) is inside soccer's 4h length; the 3 live games + 15336539 sit in Live Now.
+    expect(ids(sections[0].events)).toEqual([15336539, 15341411, 15336297, 15340272]);
     expect(ids(sections[1].events)).toEqual([15336300, 15340273]);
-    expect(sections[2].title).toBe("No result reported");
+    expect(ids(sections[2].events)).toEqual([15336159, 15336024, 15341389]);
   });
 
-  test("with nothing live, the page opens on Upcoming, not on the empty cards", () => {
+  test("with nothing live, silent games within 4h still sit in Live Now", () => {
     const sections = at(SPECIMEN.filter((e) => e.status !== "live"));
-    expect(sections.map((s) => s.key)).toEqual(["upcoming", "unreported"]);
+    expect(sections.map((s) => s.key)).toEqual(["live", "upcoming", "finished"]);
+    expect(ids(sections[0].events)).toEqual([15336539]);
   });
 
   test("every card is kept: the split moves cards and loses none", () => {
@@ -483,30 +477,35 @@ describe("#3016 · the page opens on games on now or still to play", () => {
     expect(new Set(ids(rendered))).toEqual(new Set(ids(SPECIMEN)));
   });
 
-  test("the empty cards run most-recent-kickoff-first, ties in payload order", () => {
-    const unreported = at(SPECIMEN).find((s) => s.key === "unreported");
-    expect(ids(unreported?.events ?? [])).toEqual([15336539, 15336159, 15336024, 15341389]);
+  test("finished silent rows run most-recent-kickoff-first", () => {
+    const finished = at(SPECIMEN).find((s) => s.key === "finished");
+    expect(ids(finished?.events ?? [])).toEqual([15336159, 15336024, 15341389]);
   });
 
-  test("CONTROL: a paused match WITH a score stays at the top (emptiness, not status)", () => {
-    const rainDelay = scored(soccer(1, SUSPENDED, "2026-11-08T03:00:00+00:00"), 3, 2);
+  test("CONTROL: a paused match with source stoppage stays at the top under Live Now (#14177)", () => {
+    const rainDelay = scored(
+      { ...soccer(1, SUSPENDED, "2026-11-08T03:00:00+00:00"), espn: { period: "Rain Delay" } } as Event,
+      3,
+      2,
+    );
     const sections = at([...SPECIMEN, rainDelay]);
     expect(sections[0].key).toBe("live");
-    expect(sections[0].title).toBe("Live & Paused");
+    expect(sections[0].title).toBe("Live Now");
     expect(ids(sections[0].events)).toContain(1);
-    expect(ids(sections.find((s) => s.key === "unreported")?.events ?? [])).not.toContain(1);
+    expect(ids(sections.find((s) => s.key === "finished")?.events ?? [])).not.toContain(1);
   });
 
-  test("one side's score is not a score: the card prints the bare label", () => {
-    const half = { ...soccer(2, SUSPENDED, "2026-11-08T03:00:00+00:00"), home_score: 1 } as Event;
+  test("one side's score past sport length reports as unreported when past 4h", () => {
+    const half = { ...soccer(2, SUSPENDED, "2026-11-08T00:00:00+00:00"), home_score: 1 } as Event;
     expect(startedWithNothingToShow(half, READ_AT)).toBe(true);
+    const recentHalf = { ...soccer(2, SUSPENDED, "2026-11-08T03:00:00+00:00"), home_score: 1 } as Event;
+    expect(startedWithNothingToShow(recentHalf, READ_AT)).toBe(false);
   });
 
-  test("the BUCKET is unchanged: an unreported row is still the ladder's live row", () => {
-    for (const row of SPECIMEN.filter((e) => e.status === SUSPENDED)) {
-      expect(leagueSectionKey(row, READ_AT)).toBe("live");
-      expect(startedWithNothingToShow(row, READ_AT)).toBe(true);
-    }
+  test("the BUCKET respects sport max duration: <=4h live, >4h finished (#14177)", () => {
+    expect(leagueSectionKey(SPECIMEN[3], READ_AT)).toBe("live"); // 3.1h
+    expect(leagueSectionKey(SPECIMEN[0], READ_AT)).toBe("finished"); // 5.1h
+    expect(startedWithNothingToShow(SPECIMEN[3], READ_AT)).toBe(false);
   });
 
   test("a live row is never moved, with or without a score", () => {
@@ -522,20 +521,16 @@ describe("#3016 · the page opens on games on now or still to play", () => {
     } as Event;
     expect(at([held]).map((s) => s.key)).toEqual(["upcoming"]);
     expect(at([{ ...held, started_without_result: true } as Event]).map((s) => s.key)).toEqual([
-      "unreported",
+      "finished",
     ]);
   });
 
-  test("the split reads the served flag as the card does, inside the grace too", () => {
-    // 30 min past kickoff the clock alone says "not yet unreported", but a served
-    // `true` makes the card print "No result reported" (`EventCard`'s
-    // `isSuspended` passes the flag). The page must draw it with those cards,
-    // not under a "Live Now" heading.
+  test("a served started_without_result inside 4h stays under Live Now (#14177 Rule 3)", () => {
     const servedTrue = {
       ...soccer(5, "scheduled", "2026-11-08T04:37:00+00:00"),
       started_without_result: true,
     } as Event;
-    expect(at([servedTrue]).map((s) => s.key)).toEqual(["unreported"]);
+    expect(at([servedTrue]).map((s) => s.key)).toEqual(["live"]);
   });
 
   test("CONTROL: a venue-graded row is Finished before this split is asked (#7112)", () => {
