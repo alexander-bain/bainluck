@@ -1071,14 +1071,18 @@ def _build_movers_query(limit: int, *, pooled: bool):
         # restricted to open/active — so the join is not re-stated here.
         query = (
             select(FuturesOutcome)
-            .options(joinedload(FuturesOutcome.market))
+            .options(
+                joinedload(FuturesOutcome.market).selectinload(FuturesMarket.outcomes)
+            )
             .where(*conditions, FuturesOutcome.market_id.in_(market_pool))
         )
     else:
         query = (
             select(FuturesOutcome)
             .join(FuturesMarket, FuturesOutcome.market_id == FuturesMarket.id)
-            .options(joinedload(FuturesOutcome.market))
+            .options(
+                joinedload(FuturesOutcome.market).selectinload(FuturesMarket.outcomes)
+            )
             .where(*conditions, FuturesMarket.status.in_(_MOVERS_OPEN_STATUSES))
         )
 
@@ -1107,7 +1111,7 @@ def movers_cache_key(hours: int, limit: int) -> str:
     `limit` is clamped by the CALLER before it reaches here, so this function is
     a pure format and the clamp has exactly one home (`_clamp_movers_limit`).
     """
-    return f"bainluck:movers:v2:{hours}:{limit}"
+    return f"bainluck:movers:v3:{hours}:{limit}"
 
 
 async def build_and_cache_movers(
@@ -1157,22 +1161,55 @@ async def build_and_cache_movers(
     return response
 
 
+def _movers_market_is_decided(market) -> bool:
+    """True when sibling outcomes on ``market`` satisfy ``_market_is_decided`` (#14183 Call 77)."""
+    if market is None:
+        return False
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.exc import NoInspectionAvailable
+
+    try:
+        if "outcomes" in sa_inspect(market).unloaded:
+            return False
+    except NoInspectionAvailable:
+        # Unit-test SimpleNamespace mocks are not SQLAlchemy-instrumented; inspect `.outcomes` directly.
+        pass
+    siblings = getattr(market, "outcomes", None)
+    if not siblings:
+        return False
+    return _market_is_decided(
+        {
+            "outcomes": [
+                {"probability": getattr(sib, "current_probability", None)}
+                for sib in siblings
+            ]
+        }
+    )
+
+
 def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
     """Shape the response. The ONLY place this dict is spelled."""
     # #12658 / #14183: a per-write delta only nominates a candidate. Every venue
     # on /api/futures/movers must carry a fresh 24h dated basis before appearing
     # in the public movers list, matching the market detail route.
+    decided_by_market: dict[int, bool] = {}
     verified_outcomes = []
     for o in outcomes:
         if o.current_probability is None or _GARBAGE_OUTCOME_RE.match(o.name or ""):
+            continue
+        mid = o.market_id
+        if mid not in decided_by_market:
+            decided_by_market[mid] = _movers_market_is_decided(getattr(o, "market", None))
+        if decided_by_market[mid]:
             continue
         chg = dated_movement_points(
             o.market, o.id, o.current_probability, o.probability_change_24h
         )
         if chg is not None and chg != 0:
             verified_outcomes.append((o, float(chg)))
-    # #4079 test_8: preserve SQL's stored per-write probability_change_24h ordering
-    # and only filter + slice to limit (no dated re-ranking).
+    # #14183 Call 77: order the public movers list by the magnitude of the
+    # dated delta it actually prints (ties keep SQL's stored-delta order).
+    verified_outcomes.sort(key=lambda pair: abs(pair[1]), reverse=True)
     if limit is not None:
         verified_outcomes = verified_outcomes[:limit]
     return {
@@ -9445,6 +9482,7 @@ async def get_futures_history(
     # said were closed. The union is composed in one place so this route cannot
     # disagree with the page about which rows are refused.
     from app.utils.outcome_display import (
+        board_uses_scaled_display,
         display_field_is_complete,
         fresh_kalshi_no_bid_outcome_ids,
     )
@@ -9468,6 +9506,13 @@ async def get_futures_history(
         charted_outcomes,
         withheld_ids=_withheld_ids,
         stale_outcome_ids=_stale_outcome_ids,
+    )
+    _board_uses_scaled = board_uses_scaled_display(
+        market,
+        charted_outcomes,
+        withheld_ids=_withheld_ids,
+        stale_outcome_ids=_stale_outcome_ids,
+        no_bid_ids=_no_bid_ids,
     )
 
     # #7546 — THE SELECTION IS MADE BELOW, AFTER THE FIELD READ, AND NOT HERE.
@@ -9527,6 +9572,7 @@ async def get_futures_history(
             hours=hours,
             mutually_exclusive=getattr(market, "mutually_exclusive", True),
             timings=_so_timings,
+            omit_over_sum_cap=_board_uses_scaled,
         )
     else:
         snapshot_query = (
@@ -9798,6 +9844,7 @@ async def get_futures_history(
                     hours=extended_hours,
                     mutually_exclusive=getattr(market, "mutually_exclusive", True),
                     timings=_so_ext_timings,
+                    omit_over_sum_cap=_board_uses_scaled,
                 )
             else:
                 ext_query = (
@@ -10101,6 +10148,7 @@ async def get_futures_history(
             carry_until=_cleared_until,
         ),
         no_bid_outcome_ids=_no_bid_ids,
+        omit_over_sum_cap=_board_uses_scaled,
     )
     if _so_timings is not None:
         _so_t_build0 = perf_counter()

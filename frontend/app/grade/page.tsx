@@ -344,6 +344,10 @@ function Shell({ children, tally }: { children: React.ReactNode; tally?: string 
           </Link>
         </p>
         <p className="mt-2 text-center text-xs text-text-muted">
+          <Link href="/grade/label" className="hover:underline">
+            Unified phone labeler (506: A) →
+          </Link>
+          {" · "}
           <Link href="/grade/forms" className="hover:underline">
             Forms blind pile sort (363: A) →
           </Link>

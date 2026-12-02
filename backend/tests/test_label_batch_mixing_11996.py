@@ -1,0 +1,557 @@
+"""Unit tests for 506: A + 507: B batch mixing and unified labeling catalog (#11996)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import re
+from pathlib import Path
+
+import httpx
+from httpx import ASGITransport
+import pytest
+from sqlalchemy import create_engine, event, select, text
+from sqlalchemy.orm import Session
+
+from app.main import app
+from app.models.models import RankingGrade
+from app.services.database import get_db, get_db_rw
+from app.utils.label_batch_mixing import (
+    compute_peer_agreement,
+    mix_batch_items,
+    score_labeler_checks,
+    strip_check_answers,
+)
+from app.utils.unified_labeling import (
+    LABEL_SURFACES,
+    SURFACE_FROM_DB_MAP,
+    SURFACE_TO_DB_MAP,
+    UNIFIED_LABEL_BATCHES,
+    build_batch_payload,
+    decode_label_grade,
+    get_mixed_batch_items,
+    summarize_batch_rows,
+)
+
+
+def test_mix_batch_items_is_deterministic_spreads_checks_and_keeps_first_slot_real() -> None:
+    real = [{"item_key": f"real:{i}", "title": f"Real {i}"} for i in range(8)]
+    planted = [{"item_key": f"planted:{i}", "expected_answer": "false"} for i in range(2)]
+    clean = [{"item_key": f"clean:{i}", "expected_answer": "true"} for i in range(2)]
+
+    first = mix_batch_items(real, planted_items=planted, known_clean_items=clean, seed="seed-a")
+    second = mix_batch_items(real, planted_items=planted, known_clean_items=clean, seed="seed-a")
+
+    assert first == second
+    assert [item["position"] for item in first] == list(range(1, 13))
+    # First card is reserved for a real item so checks don't sit at position 1.
+    assert first[0].get("check_kind") is None
+
+    check_positions = [item["position"] for item in first if item.get("check_kind") is not None]
+    assert len(check_positions) == 4
+    # Planted & known-clean items are spread across the deck, not clumped consecutively.
+    assert max(check_positions) - min(check_positions) >= 6
+    assert any(b - a > 1 for a, b in zip(check_positions, check_positions[1:]))
+
+
+def test_strip_check_answers_hides_server_only_check_fields() -> None:
+    mixed = get_mixed_batch_items("label-claim-v1")
+    assert any(item.get("check_kind") == "planted" for item in mixed)
+    assert any(item.get("check_kind") == "known_clean" for item in mixed)
+
+    stripped = strip_check_answers(mixed)
+    assert len(stripped) == len(mixed)
+    forbidden = {
+        "check_kind",
+        "expected_answer",
+        "accepted_catch_answers",
+        "false_alarm_answers",
+        "check_explanation",
+    }
+    for row in stripped:
+        assert not (forbidden & set(row.keys()))
+    raw_json = json.dumps(stripped).lower()
+    assert "planted" not in raw_json
+    assert "known_clean" not in raw_json
+
+
+def test_score_labeler_checks_computes_catch_rate_and_false_alarm_rate() -> None:
+    checks = {
+        "p1": {"check_kind": "planted", "expected_answer": "false", "accepted_catch_answers": ("false",)},
+        "p2": {"check_kind": "planted", "expected_answer": "false", "accepted_catch_answers": ("false",)},
+        "c1": {"check_kind": "known_clean", "expected_answer": "true", "false_alarm_answers": ("false",)},
+        "c2": {"check_kind": "known_clean", "expected_answer": "true", "false_alarm_answers": ("false",)},
+    }
+    answers = {
+        "p1": "false",   # caught
+        "p2": "true",    # missed
+        "c1": "true",    # clean ok
+        "c2": "false",   # false alarm
+    }
+    metrics = score_labeler_checks(answers, checks)
+    assert metrics["planted_seen"] == 2
+    assert metrics["planted_caught"] == 1
+    assert metrics["catch_rate"] == 0.5
+    assert metrics["known_clean_seen"] == 2
+    assert metrics["false_alarms"] == 1
+    assert metrics["false_alarm_rate"] == 0.5
+    assert metrics["known_total"] == 4
+    assert metrics["known_exact_matches"] == 2
+    assert metrics["known_accuracy"] == 0.5
+
+
+def test_compute_peer_agreement_returns_none_with_no_overlap_and_exact_rate_with_peers() -> None:
+    solo = [{"grader": "Fable", "item_key": "k1", "grade": "true"}]
+    solo_stats = compute_peer_agreement("Fable", solo)
+    assert solo_stats["done_count"] == 1
+    assert solo_stats["peer_overlap_items"] == 0
+    assert solo_stats["peer_agreement_rate"] is None
+
+    paired = [
+        {"grader": "Fable", "item_key": "k1", "grade": "true"},
+        {"grader": "Fable", "item_key": "k2", "grade": "false"},
+        {"grader": "Alex", "item_key": "k1", "grade": "true"},
+        {"grader": "Alex", "item_key": "k2", "grade": "true"},
+    ]
+    paired_stats = compute_peer_agreement("Fable", paired)
+    assert paired_stats["done_count"] == 2
+    assert paired_stats["peer_overlap_items"] == 2
+    assert paired_stats["peer_matched_items"] == 1
+    assert paired_stats["peer_agreement_rate"] == 0.5
+
+
+def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_clean_probs() -> None:
+    expected_kinds = {"claim_truth", "compare_pair", "keep_fix_drop"}
+    assert {spec["question_kind"] for spec in UNIFIED_LABEL_BATCHES.values()} == expected_kinds
+    assert set(LABEL_SURFACES) == {spec["surface"] for spec in UNIFIED_LABEL_BATCHES.values()}
+
+    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        # Exactly 3 answer choices and 5 worked examples per question kind.
+        assert len(spec["choices"]) == 3
+        assert len(spec["examples"]) == 5
+        valid_values = {c["value"] for c in spec["choices"]}
+        for ex in spec["examples"]:
+            assert ex["correct_answer"] in valid_values
+            assert ex["explanation"].strip()
+            assert ex["rule_tip"].strip()
+
+        # Lossless bijection onto RankingGrade check values ('shareable', 'interesting', 'neither').
+        surface = spec["surface"]
+        db_map = SURFACE_TO_DB_MAP[surface]
+        assert set(db_map.keys()) == valid_values
+        assert set(db_map.values()) == {"shareable", "interesting", "neither"}
+        assert set(SURFACE_FROM_DB_MAP[surface].keys()) == {"shareable", "interesting", "neither"}
+        for ans in valid_values:
+            assert decode_label_grade(surface, db_map[ans]) == ans
+
+        # Client payload has real + mixed checks (with check metadata stripped) and non-empty inline guidance.
+        payload = build_batch_payload(batch_id)
+        assert payload["total_items"] >= 10
+        assert len(payload["items"]) == payload["total_items"]
+        assert payload["instructions"]
+        for item in payload["items"]:
+            assert item["prompt"].strip()
+            assert item["card"]["what_to_check"]
+
+
+def test_summarize_batch_rows_keeps_non_expert_helpers_apart_from_expert_gold() -> None:
+    mixed = get_mixed_batch_items("label-claim-v1")
+    first_real = next(i for i in mixed if i.get("check_kind") is None)["item_key"]
+    planted = next(i for i in mixed if i.get("check_kind") == "planted")
+    clean = next(i for i in mixed if i.get("check_kind") == "known_clean")
+
+    rows = [
+        {"grader": "Fable Helper", "expert": False, "item_key": first_real, "grade": "true"},
+        {"grader": "Fable Helper", "expert": False, "item_key": planted["item_key"], "grade": planted["expected_answer"]},
+        {"grader": "Fable Helper", "expert": False, "item_key": clean["item_key"], "grade": clean["expected_answer"]},
+        {"grader": "Alex", "expert": True, "item_key": first_real, "grade": "true"},
+    ]
+    summary = summarize_batch_rows("label-claim-v1", rows, grader="Fable Helper")
+    assert summary["helper_rows_kept_apart"] is True
+    assert summary["grader_pool"] == "helper_separate"
+    assert summary["grader_expert"] is False
+    assert summary["expert_labeler_count"] == 1
+    assert summary["helper_labeler_count"] == 1
+    assert summary["peer_overlap_items"] == 1
+    assert summary["peer_agreement_rate"] == 1.0
+    assert summary["check_performance"]["planted_caught"] == 1
+    assert summary["check_performance"]["false_alarms"] == 0
+
+
+def test_claim_examples_are_grounded_in_shipped_eval_markets() -> None:
+    dev_path = Path(__file__).resolve().parents[1] / "data" / "evals" / "cu_dev_200_v1.json"
+    dev_ids = {int(m["market_id"]) for m in json.loads(dev_path.read_text())["markets"]}
+    claim_batch = UNIFIED_LABEL_BATCHES["label-claim-v1"]
+    real_and_check = claim_batch["real_items"] + claim_batch["planted_items"] + claim_batch["known_clean_items"]
+    for item in real_and_check:
+        assert int(item["market_id"]) in dev_ids
+        # No accidental American odds strings in any 506: A claim item.
+        text_blob = json.dumps(item)
+        assert not re.search(r"[+-]\d{3}\b", text_blob)
+
+
+def _sqlite_ranking_grades_engine():
+    mig_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "ranking_slates_12095.py"
+    )
+    mig_text = mig_path.read_text(encoding="utf-8")
+    for allowed in ("shareable", "interesting", "neither"):
+        assert f"'{allowed}'" in mig_text
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE ranking_grades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slate_id VARCHAR(64) NOT NULL,
+                    surface VARCHAR(32) NOT NULL,
+                    grader VARCHAR(40) NOT NULL,
+                    expert BOOLEAN NOT NULL,
+                    position INTEGER NOT NULL,
+                    item_key VARCHAR(120) NOT NULL,
+                    grade VARCHAR(16) NOT NULL,
+                    note VARCHAR(300),
+                    graded_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                    CONSTRAINT ck_ranking_grades_grade CHECK (
+                        grade IN ('shareable', 'interesting', 'neither')
+                    )
+                )
+                """
+            )
+        )
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admin_token = "test-11996-admin-token"
+    monkeypatch.setenv("ADMIN_TOKEN", admin_token)
+    now = datetime.now(timezone.utc)
+    engine = _sqlite_ranking_grades_engine()
+    sync_session = Session(engine, expire_on_commit=False)
+
+    def _restore_utc(target, _context, _attrs=None) -> None:
+        if target.graded_at is not None and target.graded_at.tzinfo is None:
+            target.graded_at = target.graded_at.replace(tzinfo=timezone.utc)
+
+    event.listen(RankingGrade, "load", _restore_utc)
+    event.listen(RankingGrade, "refresh", _restore_utc)
+
+    class _AsyncRankingGradeSession:
+        def add(self, obj: RankingGrade) -> None:
+            if getattr(obj, "graded_at", None) is None:
+                obj.graded_at = now
+            sync_session.add(obj)
+
+        async def commit(self) -> None:
+            sync_session.commit()
+
+        async def execute(self, stmt):
+            return sync_session.execute(stmt)
+
+    # Seed one normal Discover grade to prove /api/admin/ranking/grades keeps it
+    # while leaving out all unified labeling surfaces.
+    sync_session.add(
+        RankingGrade(
+            slate_id="discover-control",
+            surface="discover",
+            grader="Alex",
+            expert=True,
+            position=1,
+            item_key="futures:999",
+            grade="shareable",
+            graded_at=now,
+        )
+    )
+    sync_session.commit()
+
+    async_session = _AsyncRankingGradeSession()
+
+    async def _db_override():
+        yield async_session
+
+    prior_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = _db_override
+    app.dependency_overrides[get_db_rw] = _db_override
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    try:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            mixed_claim = get_mixed_batch_items("label-claim-v1")
+            real_item = next(c for c in mixed_claim if c.get("check_kind") is None)
+            planted_item = next(c for c in mixed_claim if c.get("check_kind") == "planted")
+            clean_item = next(c for c in mixed_claim if c.get("check_kind") == "known_clean")
+
+            # 1. Missing admin token is refused on every unified labeling route.
+            assert (await client.get("/api/admin/ranking/label/batches")).status_code == 403
+            assert (
+                await client.get("/api/admin/ranking/label/batch/label-claim-v1")
+            ).status_code == 403
+            unauth_post = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-claim-v1",
+                    "grader": "Helper",
+                    "position": real_item["position"],
+                    "item_key": real_item["item_key"],
+                    "answer": "true",
+                },
+            )
+            assert unauth_post.status_code == 403
+            assert (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-claim-v1"},
+                )
+            ).status_code == 403
+
+            # 2. Batches list + served items across all 3 surfaces leak no check fields.
+            r_list = await client.get("/api/admin/ranking/label/batches", headers=headers)
+            assert r_list.status_code == 200, r_list.text
+            assert [b["batch_id"] for b in r_list.json()["batches"]] == [
+                "label-claim-v1",
+                "label-compare-v1",
+                "label-triage-v1",
+            ]
+            forbidden = {
+                "check_kind",
+                "expected_answer",
+                "accepted_catch_answers",
+                "false_alarm_answers",
+                "check_explanation",
+            }
+            for bid in ("label-claim-v1", "label-compare-v1", "label-triage-v1"):
+                r_batch = await client.get(
+                    f"/api/admin/ranking/label/batch/{bid}",
+                    headers={**headers, "X-Grader-Name": "Fable Helper"},
+                )
+                assert r_batch.status_code == 200, r_batch.text
+                payload = r_batch.json()
+                assert len(payload["examples"]) == 5
+                for card in payload["items"]:
+                    assert not (forbidden & set(card.keys()))
+                raw_items = json.dumps(payload["items"]).lower()
+                assert "planted" not in raw_items
+                assert "known_clean" not in raw_items
+
+            # 3. Unknown batch (404), invalid answer (422), and position mismatch (422) are rejected.
+            assert (
+                await client.get("/api/admin/ranking/label/batch/no-such-batch", headers=headers)
+            ).status_code == 404
+            assert (
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers=headers,
+                    json={
+                        "batch_id": "no-such-batch",
+                        "grader": "Fable Helper",
+                        "position": 1,
+                        "item_key": real_item["item_key"],
+                        "answer": "true",
+                    },
+                )
+            ).status_code == 404
+            assert (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "no-such-batch"},
+                    headers=headers,
+                )
+            ).status_code == 404
+            assert (
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers=headers,
+                    json={
+                        "batch_id": "label-claim-v1",
+                        "grader": "Fable Helper",
+                        "position": real_item["position"],
+                        "item_key": real_item["item_key"],
+                        "answer": "keep",
+                    },
+                )
+            ).status_code == 422
+            assert (
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers=headers,
+                    json={
+                        "batch_id": "label-claim-v1",
+                        "grader": "Fable Helper",
+                        "position": 99,
+                        "item_key": real_item["item_key"],
+                        "answer": "true",
+                    },
+                )
+            ).status_code == 422
+
+            # 4. Posting an answer saves once under its label surface with expert=False unless asked.
+            r_save = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers=headers,
+                json={
+                    "batch_id": "label-claim-v1",
+                    "grader": "Fable Helper",
+                    "position": real_item["position"],
+                    "item_key": real_item["item_key"],
+                    "answer": "true",
+                },
+            )
+            assert r_save.status_code == 200, r_save.text
+            saved_body = r_save.json()
+            assert saved_body["surface"] == "label_claim"
+            assert saved_body["expert"] is False
+            stored_claim = sync_session.scalars(
+                select(RankingGrade).where(RankingGrade.surface == "label_claim")
+            ).all()
+            assert len(stored_claim) == 1
+            assert stored_claim[0].expert is False
+            assert stored_claim[0].grade == "shareable"
+
+            # Save one planted + one known-clean check as Fable Helper.
+            for chk in (planted_item, clean_item):
+                r_chk = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers=headers,
+                    json={
+                        "batch_id": "label-claim-v1",
+                        "grader": "Fable Helper",
+                        "position": chk["position"],
+                        "item_key": chk["item_key"],
+                        "answer": chk["expected_answer"],
+                    },
+                )
+                assert r_chk.status_code == 200, r_chk.text
+
+            # Batch list and detail now reflect 3 done and skip them for Fable Helper.
+            r_list_done = await client.get(
+                "/api/admin/ranking/label/batches",
+                headers={**headers, "X-Grader-Name": "Fable%20Helper"},
+            )
+            assert r_list_done.status_code == 200
+            done_by_id = {b["batch_id"]: b["completed_count"] for b in r_list_done.json()["batches"]}
+            assert done_by_id == {"label-claim-v1": 3, "label-compare-v1": 0, "label-triage-v1": 0}
+
+            r_rem = await client.get(
+                "/api/admin/ranking/label/batch/label-claim-v1",
+                headers={**headers, "X-Grader-Name": "Fable Helper"},
+            )
+            assert r_rem.status_code == 200
+            assert r_rem.json()["already_completed"] == 3
+            assert len(r_rem.json()["items"]) == 9
+
+            # 5. Summary peer_agreement_rate is None (empty, not 0) before anyone else answers.
+            r_solo = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-claim-v1"},
+                headers={**headers, "X-Grader-Name": "Fable Helper"},
+            )
+            assert r_solo.status_code == 200, r_solo.text
+            solo = r_solo.json()
+            assert solo["done_count"] == 3
+            assert solo["peer_overlap_items"] == 0
+            assert solo["peer_matched_items"] == 0
+            assert solo["peer_agreement_rate"] is None
+            assert solo["check_performance"]["planted_caught"] == 1
+            assert solo["check_performance"]["false_alarms"] == 0
+
+            # 6. Overlapping expert=True peer answer updates match rate and keeps pools apart.
+            assert (
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers=headers,
+                    json={
+                        "batch_id": "label-claim-v1",
+                        "grader": "Alex",
+                        "expert": True,
+                        "position": real_item["position"],
+                        "item_key": real_item["item_key"],
+                        "answer": "true",
+                    },
+                )
+            ).status_code == 200
+            r_paired = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-claim-v1"},
+                headers={**headers, "X-Grader-Name": "Fable Helper"},
+            )
+            assert r_paired.status_code == 200, r_paired.text
+            paired = r_paired.json()
+            assert paired["peer_overlap_items"] == 1
+            assert paired["peer_matched_items"] == 1
+            assert paired["peer_agreement_rate"] == 1.0
+            assert paired["helper_rows_kept_apart"] is True
+            assert paired["expert_labeler_count"] == 1
+            assert paired["helper_labeler_count"] == 1
+
+            # Save once on compare + triage too and verify /grades excludes all label surfaces.
+            cmp_item = get_mixed_batch_items("label-compare-v1")[0]
+            tri_item = get_mixed_batch_items("label-triage-v1")[0]
+            assert (
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers=headers,
+                    json={
+                        "batch_id": "label-compare-v1",
+                        "grader": "Fable Helper",
+                        "position": cmp_item["position"],
+                        "item_key": cmp_item["item_key"],
+                        "answer": "a",
+                    },
+                )
+            ).json()["surface"] == "label_compare"
+            assert (
+                await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers=headers,
+                    json={
+                        "batch_id": "label-triage-v1",
+                        "grader": "Fable Helper",
+                        "position": tri_item["position"],
+                        "item_key": tri_item["item_key"],
+                        "answer": "fix",
+                    },
+                )
+            ).json()["surface"] == "label_triage"
+
+            stored_cmp = sync_session.scalars(
+                select(RankingGrade).where(RankingGrade.surface == "label_compare")
+            ).all()
+            stored_tri = sync_session.scalars(
+                select(RankingGrade).where(RankingGrade.surface == "label_triage")
+            ).all()
+            assert len(stored_cmp) == 1 and stored_cmp[0].expert is False
+            assert len(stored_tri) == 1 and stored_tri[0].expert is False
+            alex_rows = sync_session.scalars(
+                select(RankingGrade).where(
+                    RankingGrade.grader == "Alex",
+                    RankingGrade.surface == "label_claim",
+                )
+            ).all()
+            assert len(alex_rows) == 1 and alex_rows[0].expert is True
+
+            all_rows = sync_session.scalars(select(RankingGrade)).all()
+            assert len(all_rows) == 7
+            assert all(r.grade in ("shareable", "interesting", "neither") for r in all_rows)
+
+            r_grades = await client.get("/api/admin/ranking/grades", headers=headers)
+            assert r_grades.status_code == 200, r_grades.text
+            grades = r_grades.json()["grades"]
+            assert len(grades) == 1
+            assert grades[0]["surface"] == "discover"
+            assert all(g["surface"] not in LABEL_SURFACES for g in grades)
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prior_overrides)
+        event.remove(RankingGrade, "refresh", _restore_utc)
+        event.remove(RankingGrade, "load", _restore_utc)
+        sync_session.close()
+        engine.dispose()

@@ -3646,12 +3646,23 @@ def collapse_snapshots(
     table: str = "odds",
     limit: int | None = None,
     time_budget_seconds: float | None = None,
+    mode: str = "id_walk",
+    max_days: float | None = None,
+    slice_hours: float = 1.0,
 ):
     """Collapse consecutive identical snapshot rows for one table at a time."""
     from app.tasks.retention import _collapse_snapshots_impl
     return _tracked_run(
         f"collapse_snapshots:{table}",
-        _collapse_snapshots_impl(min_age_hours, table, limit, time_budget_seconds=time_budget_seconds),
+        _collapse_snapshots_impl(
+            min_age_hours,
+            table,
+            limit,
+            time_budget_seconds=time_budget_seconds,
+            mode=mode,
+            max_days=max_days,
+            slice_hours=slice_hours,
+        ),
     )
 
 

@@ -54,7 +54,8 @@ def test_public_movers_omit_unknown_and_flat_moves_but_keep_dated_moves():
     ]
     payload = _movers_payload(rows, 24)
     assert payload["timeframe_hours"] == 24
-    assert [r["probability_change_24h"] for r in payload["movers"]] == pytest.approx([0.03, 0.05])
+    # #14183 Call 77: ordered by descending magnitude of the printed dated delta (+0.05 before +0.03).
+    assert [r["probability_change_24h"] for r in payload["movers"]] == pytest.approx([0.05, 0.03])
 
 
 @pytest.mark.parametrize("source", ["kalshi", "polymarket", "odds_api"])

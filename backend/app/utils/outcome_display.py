@@ -437,24 +437,15 @@ def _field_has_result(outcomes: list[dict]) -> bool:
     )
 
 
-def display_probability_divisor(
+def _eligible_field_values(
     outcomes: list[dict],
     key: str = "probability",
-    mutually_exclusive: bool = True,
+    mutually_exclusive: bool | None = True,
     *,
     field_complete: bool = True,
     question: str | None = None,
-) -> float | None:
-    """One venue-blind served-number rule; never turn unknown mass into zero.
-
-    Alex's clarification: normalize a healthy, complete one-winner field to
-    100%, using the full field before slicing a preview. A recorded Kalshi
-    zero bid gives the ask no share. A field with a no-bid row can only scale
-    down, and an unpriced row without book evidence keeps the field incomplete.
-    A raw sum above 160% refuses conversion without identifying a stale leg.
-    Legacy one-cent upper bounds retain their existing exclusion.
-    A cumulative ladder is refused even if its stored exclusivity flag is wrong.
-    """
+) -> tuple[list, float] | None:
+    """Validate field eligibility and return ``(priced_values, raw_mass)`` or ``None``."""
     import math
 
     if _field_has_result(outcomes):
@@ -474,7 +465,110 @@ def display_probability_divisor(
         for p in values
     ):
         return None
-    raw_mass = math.fsum(float(p) for p in values)
+    return values, math.fsum(float(p) for p in values)
+
+
+def is_over_field_sum_cap(
+    outcomes: list[dict],
+    key: str = "probability",
+    mutually_exclusive: bool | None = True,
+    *,
+    field_complete: bool = True,
+    question: str | None = None,
+) -> bool:
+    """Return True when a one-winner field exceeds ``_FIELD_SUM_MAX`` (160%, #14043)."""
+    eligible = _eligible_field_values(
+        outcomes,
+        key,
+        mutually_exclusive,
+        field_complete=field_complete,
+        question=question,
+    )
+    if eligible is None:
+        return False
+    _, raw_mass = eligible
+    return raw_mass > _FIELD_SUM_MAX
+
+
+def board_uses_scaled_display(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    withheld_ids: Collection[int],
+    stale_outcome_ids: Collection[int] = (),
+    no_bid_ids: Collection[int] = (),
+) -> bool:
+    """Return True when the market's current displayed board is scaled via ``normalize_display_probs``."""
+    del no_bid_ids  # derived uniformly through mark_kalshi_ask_ceilings
+    field_complete = display_field_is_complete(
+        market,
+        outcomes,
+        withheld_ids=withheld_ids,
+        stale_outcome_ids=stale_outcome_ids,
+    )
+    withheld = set(withheld_ids)
+    rows: list[dict] = []
+    source_by_id: dict[int, Any] = {}
+    for o in outcomes:
+        oid = getattr(o, "id", None)
+        if oid is None:
+            continue
+        source_by_id[oid] = o
+        prob = None if oid in withheld else getattr(o, "current_probability", None)
+        rows.append(
+            {
+                "id": oid,
+                "name": getattr(o, "name", "") or "",
+                "probability": float(prob) if prob is not None else None,
+                "is_winner": getattr(o, "is_winner", None),
+                "resolution_source": getattr(o, "resolution_source", None),
+            }
+        )
+    mark_kalshi_ask_ceilings(
+        market,
+        rows,
+        source_by_id,
+        stale_outcome_ids=stale_outcome_ids,
+    )
+    return (
+        display_probability_divisor(
+            rows,
+            mutually_exclusive=getattr(market, "mutually_exclusive", True),
+            field_complete=field_complete,
+            question=getattr(market, "name", None),
+        )
+        is not None
+    )
+
+
+def display_probability_divisor(
+    outcomes: list[dict],
+    key: str = "probability",
+    mutually_exclusive: bool = True,
+    *,
+    field_complete: bool = True,
+    question: str | None = None,
+) -> float | None:
+    """One venue-blind served-number rule; never turn unknown mass into zero.
+
+    Alex's clarification: normalize a healthy, complete one-winner field to
+    100%, using the full field before slicing a preview. A recorded Kalshi
+    zero bid gives the ask no share. A field with a no-bid row can only scale
+    down, and an unpriced row without book evidence keeps the field incomplete.
+    A raw sum above 160% refuses conversion without identifying a stale leg.
+    Legacy one-cent upper bounds retain their existing exclusion.
+    A cumulative ladder is refused even if its stored exclusivity flag is wrong.
+    """
+    eligible = _eligible_field_values(
+        outcomes,
+        key,
+        mutually_exclusive,
+        field_complete=field_complete,
+        question=question,
+    )
+    if eligible is None:
+        return None
+    values, raw_mass = eligible
     book_backed = any("kalshi_no_bid" in row for row in outcomes)
     if mutually_exclusive and book_backed:
         has_no_bid = len(values) < len(outcomes)

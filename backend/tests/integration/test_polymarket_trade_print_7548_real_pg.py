@@ -643,18 +643,62 @@ def test_R2_a_genuine_move_to_the_same_value_is_still_drawn(monkeypatch):
 
 
 def test_R3_a_row_with_no_recorded_book_is_left_alone(monkeypatch):
-    """EVIDENCE LIMIT, PINNED. If production's named row stored NULL book columns,
-    the read arm is inert on it — absence is not evidence — and the stored-row
-    correction in `repair/` is the remedy instead. This test is why REPORT.md asks
-    for one export before anyone claims the chart is repaired."""
+    """EVIDENCE LIMIT, PINNED (#7548), reconciled with #14043 Option A.
+
+    If production's row stored NULL book columns, the read-side book guard is
+    inert (absence is not evidence). On MARKET_ID (current board sums <= 1.60),
+    BAD_STAMP sums past 1.60 (`mass > 1.6`), so #14043 Option A omits that
+    incoherent instant across all 36 legs instead of drawing it raw (superseding
+    `3c4a656f6b`), while keeping the other 32 stamps intact. On a valid
+    <= 1.60 field (`CONTROL_MARKET_ID`), nulling `yes_bid`/`yes_ask` at
+    GENUINE_STAMP still leaves the 0.989 point drawn untouched through the route.
+    """
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.utils.futures_unsupported_price import trade_print_refuted_by_own_book
+    from app.utils.kalshi_empty_book import book_refutes_price
+
+    assert not book_refutes_price(None, None, PRINT)
+    assert not trade_print_refuted_by_own_book(
+        "polymarket", None, PRINT, None, None, PRINT
+    )
+
     _arun(_seed_served_history(bad_book=(None, None, PRINT)))
     served = _series(_get(f"/api/futures/{MARKET_ID}/history?hours=168&top_n=50", monkeypatch))
     saved = _series(_fx("bainluck-history-56947465.json"))
     mass = sum(points.get(BAD_STAMP, 0) for points in saved.values())
-    # The book guard is inert. The suspect total also refuses normalization;
-    # dividing this field to 100% would hide the unsupported print (#1200).
     assert mass > 1.6
-    assert served[LARSON_OUTCOME_ID][BAD_STAMP] == PRINT
+    # #14043 Option A: scaled current board omits any >160% instant across all legs.
+    assert all(BAD_STAMP not in pts for pts in served.values())
+    assert set(served[LARSON_OUTCOME_ID]) == set(saved[LARSON_OUTCOME_ID]) - {BAD_STAMP}
+    last_instant = max(t for points in saved.values() for t in points)
+    for oid, points in saved.items():
+        if oid != LARSON_OUTCOME_ID:
+            assert set(points) - {BAD_STAMP} <= set(served[oid]), oid
+            assert set(served[oid]) - set(points) <= {last_instant}, oid
+
+    async def _null_control_book():
+        engine = create_async_engine(DB_URL)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "UPDATE futures_odds_snapshots "
+                        "SET yes_bid = NULL, yes_ask = NULL "
+                        "WHERE outcome_id = :oid AND captured_at = :ts"
+                    ),
+                    {
+                        "oid": CONTROL_OUTCOME_ID,
+                        "ts": datetime.fromisoformat(GENUINE_STAMP),
+                    },
+                )
+        finally:
+            await engine.dispose()
+
+    _arun(_null_control_book())
+    served_control = _series(_get(f"/api/futures/{CONTROL_MARKET_ID}/history?hours=168", monkeypatch))
+    assert served_control[CONTROL_OUTCOME_ID][GENUINE_STAMP] == PRINT
 
 
 def test_R4_the_timeline_reader_agrees_with_the_chart(monkeypatch):
