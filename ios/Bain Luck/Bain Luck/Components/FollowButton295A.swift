@@ -280,3 +280,39 @@ private struct GameCardTeamFollowBarBody295A: View {
         .accessibilityIdentifier("gameCardFollow.\(eventId).\(subject.id)")
     }
 }
+
+/// #14244: Toolbar wrapper for `FollowButton295A` that suppresses iOS 26+ Liquid Glass's
+/// shared toolbar pill background so the Follow capsule draws as a single bubble instead
+/// of a dark/light pill inside an outer glass capsule.
+struct FollowToolbarItem295A: ToolbarContent {
+    let subject: FollowedSubject295A
+    var pageContextId: String? = nil
+
+    @ToolbarContentBuilder
+    var body: some ToolbarContent {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .primaryAction) {
+                buttonContent
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .primaryAction) {
+                buttonContent
+            }
+        }
+        #else
+        ToolbarItem(placement: .primaryAction) {
+            buttonContent
+        }
+        #endif
+    }
+
+    private var buttonContent: some View {
+        FollowButton295A(
+            subject: subject,
+            pageContextId: pageContextId,
+            compact: true
+        )
+    }
+}

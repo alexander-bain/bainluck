@@ -70,13 +70,10 @@ struct GolfTournamentView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .set(slug: slug, setKind: .golfTournament, name: displayName),
-                    pageContextId: "golf-tournament:\(slug)",
-                    compact: true
-                )
-            }
+            FollowToolbarItem295A(
+                subject: .set(slug: slug, setKind: .golfTournament, name: displayName),
+                pageContextId: "golf-tournament:\(slug)"
+            )
         }
         .task {
             await vm.load()

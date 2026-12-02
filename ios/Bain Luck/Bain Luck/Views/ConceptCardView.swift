@@ -50,13 +50,10 @@ struct ConceptCardView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .set(slug: key, setKind: .concept, name: title),
-                    pageContextId: "concept:\(key)",
-                    compact: true
-                )
-            }
+            FollowToolbarItem295A(
+                subject: .set(slug: key, setKind: .concept, name: title),
+                pageContextId: "concept:\(key)"
+            )
         }
         .task {
             await vm.load()

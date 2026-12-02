@@ -284,6 +284,7 @@ def _sweep(monkeypatch, rewrite=None):
     strawman hook: None skips the statement, a string replaces it."""
     import app.tasks.base as base_mod
     import app.tasks.futures_movers_warm as warm_mod
+    import app.tasks.redis_state as redis_state_mod
     from app.tasks import update_max_movement
 
     def _hook(session):
@@ -312,6 +313,15 @@ def _sweep(monkeypatch, rewrite=None):
 
     monkeypatch.setattr(base_mod, "get_task_session", lambda: _Ctx(_hook))
     monkeypatch.setattr(warm_mod, "warm_futures_movers", _no_warm)
+    for fn_name in (
+        "touch_worker_liveness",
+        "record_task_started",
+        "record_task_label",
+        "record_task_success",
+        "record_task_incomplete",
+        "record_task_failure",
+    ):
+        monkeypatch.setattr(redis_state_mod, fn_name, lambda *a, **k: None)
     return update_max_movement.run()
 
 
@@ -755,7 +765,10 @@ def test_strawman_shared_arm_only_goes_dark(monkeypatch) -> None:
 
 
 def test_strawman_a9_without_the_exclusion_deletes_the_bank(monkeypatch) -> None:
-    line = "AND fm.source IS DISTINCT FROM 'datagolf'"
+    import app.tasks as tasks_mod
+
+    monkeypatch.setattr(tasks_mod, "MOVEMENT_UNBANK_SLICES", 1)
+    line = "AND fm_cand.source IS DISTINCT FROM 'datagolf'"
 
     def _rewrite(sql):
         if "NOT EXISTS" in sql and "abs(fo.probability_change_24h) >= :floor" in sql:

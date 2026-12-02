@@ -226,6 +226,7 @@ def run_task(monkeypatch):
 
         import app.tasks.base as base_mod
         import app.tasks.futures_movers_warm as warm_mod
+        import app.tasks.redis_state as redis_state_mod
 
         monkeypatch.setattr(base_mod, "get_task_session", lambda: _SessionCtx(session))
 
@@ -234,6 +235,15 @@ def run_task(monkeypatch):
             return {"terminal": "ok", "completed": 1}
 
         monkeypatch.setattr(warm_mod, "warm_futures_movers", _fake_warm)
+        for fn_name in (
+            "touch_worker_liveness",
+            "record_task_started",
+            "record_task_label",
+            "record_task_success",
+            "record_task_incomplete",
+            "record_task_failure",
+        ):
+            monkeypatch.setattr(redis_state_mod, fn_name, lambda *a, **k: None)
 
         result = update_max_movement.run(heavy=heavy)
         return result, session
@@ -245,7 +255,8 @@ def _units(session: _RecordingSession) -> list[list[str]]:
     """The run's transactions in order, each ending at its COMMIT.
 
     With one prepared id per statement: [0] A10, [1..6] A1-A6, [7] A7,
-    [8] the full B/C recompute, [9] the four bank arms.
+    [8] the full B/C recompute, [9] dated-basis bank (A8-DG/A9-DG/A8),
+    [10] isolated A9 unbank sweep.
     """
     units, current = [], []
     for event in session.events:
@@ -274,10 +285,10 @@ def _unit_calls(session: _RecordingSession) -> list[list[tuple[str, dict]]]:
 
 
 def _movement_events(session: _RecordingSession) -> list[str]:
-    """A10 commits alone, then A1-A6 commit one transaction each (#10090)."""
+    """A10 commits alone, then A1-A7, recompute, bank (A8*), and A9 (#10090, #14183)."""
     events = session.events
     commits = [i for i, event in enumerate(events) if event == "COMMIT"]
-    assert len(commits) == 10, events
+    assert len(commits) == 11, events
     assert commits[0] == 1, events
     assert "unpriced_opening_ids" in events[0], events
     assert "probability_change_24h" not in events[0], events[0]
@@ -315,7 +326,7 @@ def test_the_core_yields_quote_rows_instead_of_waiting_for_them(run_task):
     commits = [i for i, event in enumerate(session.events) if event == "COMMIT"]
     assert session.lock_budgets == [
         (commits[i] + 1, {"ms": f"{MOVEMENT_CORE_LOCK_TIMEOUT_MS}ms"})
-        for i in range(8)
+        for i in range(10)
     ], session.lock_budgets
     assert MOVEMENT_CORE_LOCK_TIMEOUT_MS < 1000  # under deadlock_timeout
 
@@ -464,8 +475,10 @@ def test_snapshot_scans_run_before_any_outcome_lock(run_task):
         "PREPARE A", "LOCK BUDGET", "PREPARE A2", "LOCK BUDGET",
         "LOCK BUDGET", "LOCK BUDGET",
         "PREPARE A5", "LOCK BUDGET", "PREPARE A6", "LOCK BUDGET",
-        # A7's chunk, then (B-5) the full recompute's read and its chunk.
+        # A7's chunk, then (B-5) the full recompute's read and its chunk,
+        # then the bank (A8*) and isolated A9 lock budgets.
         "LOCK BUDGET", "PREPARE RECOMPUTE", "LOCK BUDGET",
+        "LOCK BUDGET", "LOCK BUDGET",
     ], session.out_of_band
     assert [p[0] for p in session.prepares[:2]] == [commits[0] + 1] * 2
 
@@ -638,9 +651,12 @@ def test_the_retirement_budget_stops_between_chunks_and_reports_what_it_left(
     # Reads: run start, two per prepare (A4, A7, A), A's first chunk. The
     # ninth read, before A's second chunk, is past the budget — and (B-5) still
     # inside `MOVEMENT_RECOMPUTE_DEADLINE_SECONDS`, so the full recompute runs.
+    from app.tasks import MOVEMENT_RETIRE_BUDGET_SECONDS
+
     clock = iter([0.0] * 8)
     monkeypatch.setattr(
-        tasks_mod, "_movement_run_clock", lambda: next(clock, 80.0),
+        tasks_mod, "_movement_run_clock",
+        lambda: next(clock, float(MOVEMENT_RETIRE_BUDGET_SECONDS + 5)),
     )
     real_init = _RecordingSession.__init__
 
@@ -702,14 +718,25 @@ def test_each_prepare_read_is_bounded_by_the_budget_left_and_then_restored(
     monkeypatch.setattr(tasks_mod, "_movement_run_clock", lambda: next(clock, 30.0))
     _, session = run_task()
 
-    from app.tasks import MOVEMENT_RECOMPUTE_DEADLINE_SECONDS
+    from app.tasks import (
+        MOVEMENT_BANK_DEADLINE_SECONDS,
+        MOVEMENT_OPENING_TIMEOUT_MS,
+        MOVEMENT_RECOMPUTE_DEADLINE_SECONDS,
+        MOVEMENT_TAIL_DEADLINE_SECONDS,
+    )
 
     budget = f"{(MOVEMENT_RETIRE_BUDGET_SECONDS - 30) * 1000}ms"
     # B-5: the seventh read is the full recompute's, bounded by its own deadline.
     recompute = f"{(MOVEMENT_RECOMPUTE_DEADLINE_SECONDS - 30) * 1000}ms"
+    bank_budget = f"{(MOVEMENT_BANK_DEADLINE_SECONDS - 30) * 1000}ms"
+    tail_budget = f"{(MOVEMENT_TAIL_DEADLINE_SECONDS - 30) * 1000}ms"
     assert len(session.prepares) == 7, session.prepares
     assert session.statement_budgets == (
-        [budget, "30min"] * 6 + [recompute, "30min"]
+        [f"{MOVEMENT_OPENING_TIMEOUT_MS}ms"]
+        + [budget, "30min"] * 4
+        + [budget]
+        + [budget, "30min"] * 2
+        + [recompute, "30min", bank_budget, tail_budget]
     ), session.statement_budgets
 
 
@@ -2147,8 +2174,14 @@ def test_a_market_out_of_claim_scope_loses_its_bank(run_task) -> None:
     assert f"fm.market_metadata - CAST('{DATED_BASIS_METADATA_KEY}' AS text)" in sql, (
         f"the unbank must delete only its own key, never the metadata: {sql}"
     )
-    assert f"jsonb_exists(fm.market_metadata, '{DATED_BASIS_METADATA_KEY}')" in sql, (
+    assert f"jsonb_exists(fm_cand.market_metadata, '{DATED_BASIS_METADATA_KEY}')" in sql, (
         f"the unbank is not scoped to markets that actually carry a bank: {sql}"
+    )
+    assert "fm_cand.id % :unbank_slices = :unbank_slice" in sql, (
+        f"the unbank must stay sliced across runs: {sql}"
+    )
+    assert "LIMIT :unbank_batch" in sql and "FOR NO KEY UPDATE OF fm_cand SKIP LOCKED" in sql, (
+        f"the unbank must stay batched and non-blocking: {sql}"
     )
     assert "NOT EXISTS" in sql and "abs(fo.probability_change_24h) >= :floor" in sql, (
         "the unbank must fire exactly when the market has left claim scope, on "
@@ -2157,16 +2190,20 @@ def test_a_market_out_of_claim_scope_loses_its_bank(run_task) -> None:
 
 
 def test_the_bank_commits_after_the_atomic_core_and_before_the_warm(run_task) -> None:
-    """Core quote locks are released before all four metadata maintenance arms."""
+    """Core quote locks release before bank maintenance, and bank commits before A9."""
     _, session = run_task()
     _movement_events(session)
     events = session.events
     commits = [i for i, event in enumerate(events) if event == "COMMIT"]
     banked = [i for i, event in enumerate(events) if "jsonb_object_agg" in event]
     assert len(banked) == 2, events
-    assert commits[-2] < min(banked) <= max(banked) < commits[-1], events
+    assert commits[-3] < min(banked) <= max(banked) < commits[-2], events
     assert all(
         "UPDATE futures_markets" in event
+        for event in events[commits[-3] + 1:commits[-2]]
+    )
+    assert any(
+        "UPDATE futures_markets" in event and "jsonb_object_agg" not in event
         for event in events[commits[-2] + 1:commits[-1]]
     )
     assert session.warm_snapshots == [events], session.warm_snapshots
@@ -2214,8 +2251,10 @@ def test_every_retirement_bounds_its_own_idle_time(run_task):
     from app.tasks import MOVEMENT_CHUNK_IDLE_TIMEOUT_MS
 
     _, session = run_task()
-    retirements = session.lock_budgets[:7]
-    assert [pos for pos, _ in session.idle_budgets] == [pos for pos, _ in retirements], (
+    retirements_and_tail = session.lock_budgets[:7] + session.lock_budgets[8:]
+    assert [pos for pos, _ in session.idle_budgets] == [
+        pos for pos, _ in retirements_and_tail
+    ], (
         session.idle_budgets, session.lock_budgets,
     )
     assert all(
@@ -2243,8 +2282,9 @@ def test_the_prepare_reads_bound_is_transaction_local_so_no_later_transaction_in
     monkeypatch.setattr(_RecordingSession, "execute", _execute)
     run_task()
 
-    # bound + restore, seven prepare reads (B-5 added the full recompute's)
-    assert len(seen) == 14, seen
+    # bound + restore for seven prepare reads (14), plus transaction-local
+    # bounds on A10, A3, bank, and isolated A9 (18 total).
+    assert len(seen) == 18, seen
     assert all(sql.endswith(", true)") for sql in seen), seen
 
 

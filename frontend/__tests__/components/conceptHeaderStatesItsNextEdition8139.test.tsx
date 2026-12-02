@@ -95,6 +95,16 @@ function ryderCupHeader(
   );
 }
 
+const CAPTURED_AT = new Date("2026-09-23T03:42:00Z");
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: CAPTURED_AT });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("#8139 the Ryder Cup header states when the cup is", () => {
   test("THE SHIP: an upcoming standing competition prints its next edition's window", () => {
     const text = visibleText(ryderCupHeader());
