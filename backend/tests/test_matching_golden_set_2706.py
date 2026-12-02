@@ -292,6 +292,60 @@ def replay(pair: dict, now: datetime):
         conn.close()
 
 
+@pytest.mark.parametrize(
+    "title,ticker,home,away,event_id,tip_hour",
+    [
+        (
+            "Youngstown St. vs Cleveland St.",
+            "KXNCAAMBGAME-26DEC02YSUCLEV",
+            "Cleveland St Vikings",
+            "Youngstown St Penguins",
+            15357032,
+            0,
+        ),
+        (
+            "Chicago St. vs Murray St.",
+            "KXNCAAMBGAME-26DEC02CHSMURR",
+            "Murray St Racers",
+            "Chicago St Cougars",
+            15357166,
+            1,
+        ),
+    ],
+)
+def test_kalshi_trailing_st_period_finds_the_schedule_game(
+    title, ticker, home, away, event_id, tip_hour
+):
+    tip = datetime(2026, 12, 3, tip_hour, tzinfo=timezone.utc)
+    pair = {
+        "market": {
+            "id": 1,
+            "name": title,
+            "external_id": ticker,
+            "source": "kalshi",
+            "category": None,
+            "llm_sport_category": "basketball",
+            "commence_time": None,
+            "group_type": None,
+            "group_id": None,
+            "status": "open",
+        },
+        "events": [
+            {
+                "id": event_id,
+                "external_id": "fixture",
+                "sport_id": 1,
+                "sport": "basketball_ncaab",
+                "commence_time": tip,
+                "home_team_name": home,
+                "away_team_name": away,
+            },
+        ],
+    }
+    now = datetime(2026, 12, 2, 15, tzinfo=timezone.utc)
+    assert replay(pair, now) == (event_id, "matched")
+
+
 #: The instant the golden set was adjudicated at. Used only for pairs with
 #: nothing to anchor on. Pinned, never ``now()`` (gotcha #44).
 GOLDEN_AS_OF = datetime(2026, 9, 2, 20, 0, tzinfo=timezone.utc)

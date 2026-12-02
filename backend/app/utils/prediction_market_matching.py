@@ -3874,8 +3874,9 @@ def _expand_team_search_terms(team: str) -> list[str]:
     # "North Carolina State Wolfpack"). Emit the symmetric SQL retrieval variant
     # in both directions so `_find_matching_event` retrieves the anchored Odds API
     # row before falling through to minting an id-less duplicate.
-    _college_state_variants = _college_state_search_variants(team)
-    for variant in _college_state_variants:
+    # #14248: start from the expanded spelling so "Youngstown St." also
+    # retrieves "Youngstown St Penguins".
+    for variant in _college_state_search_variants(state_expanded):
         if variant not in terms:
             terms.append(variant)
 
