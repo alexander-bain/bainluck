@@ -26,6 +26,8 @@ from app.utils.activitykit_payload import (
     OBSERVATION_MAX_AGE,
 )
 
+from app.utils.game_alert_title import TeamLocations, build_game_alert_title
+
 #: Apple's Live Activity attributes type name in Swift (`GameActivityAttributes.swift`).
 GAME_ACTIVITY_ATTRIBUTES_TYPE = "GameActivityAttributes"
 #: Kickoff start-push staleness horizon before subsequent 30 s updates take over (#11934).
@@ -53,6 +55,7 @@ def build_activitykit_start_alert(
     *,
     sent_at: datetime,
     freshness_window: timedelta = OBSERVATION_MAX_AGE,
+    locations: TeamLocations = (None, None),
 ) -> dict[str, str]:
     """Build the Apple-required `aps.alert` for a push-to-start Live Activity.
 
@@ -62,7 +65,9 @@ def build_activitykit_start_alert(
     older reading.
     """
     sent_at_utc = _aware_utc(sent_at, "sent_at")
-    title = f"{snapshot.away_team} at {snapshot.home_team}"
+    title = build_game_alert_title(snapshot, between=" at ", locations=locations)
+    if title is None:
+        raise ActivityKitPayloadError("A start alert needs two distinct names that fit")
     body = "Starting now"
 
     home_pct = snapshot.home_rendered_percent
@@ -100,6 +105,7 @@ def build_activitykit_start(
     input_push_token: bool = False,
     priority: str = "10",
     freshness_window: timedelta = OBSERVATION_MAX_AGE,
+    locations: TeamLocations = (None, None),
 ) -> ActivityKitPush:
     """Encode an APNs push-to-start payload for a live game (`event: "start"`).
 
@@ -135,7 +141,10 @@ def build_activitykit_start(
             0, math.floor((sent_at_utc + START_STALE_WINDOW).timestamp())
         ),
         "alert": build_activitykit_start_alert(
-            snapshot, sent_at=sent_at_utc, freshness_window=freshness_window
+            snapshot,
+            sent_at=sent_at_utc,
+            freshness_window=freshness_window,
+            locations=locations,
         ),
     }
     if input_push_token:

@@ -33,6 +33,7 @@ from app.services.push_audience import (
 from app.utils.activitykit_delivery_state import DeliveryCommand
 from app.utils.activitykit_payload import ActivityKitPayloadError
 from app.utils.activitykit_projection import project_activitykit_snapshot
+from app.utils.game_alert_title import alert_team_locations
 from app.utils.activitykit_start_payload import build_activitykit_start
 
 logger = logging.getLogger(__name__)
@@ -160,7 +161,7 @@ class StartDispatchSummary:
 async def _canonical_detail_reader(db: AsyncSession, event_id: int) -> dict:
     from app.routes.events import build_event_detail_uncoalesced
 
-    return await build_event_detail_uncoalesced(db, event_id)
+    return await build_event_detail_uncoalesced(db, event_id, include_alert_locations=True)
 
 
 def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_BEAT):
@@ -308,6 +309,7 @@ async def dispatch_kickoff_starts(
             )
             detail = await reader(db, event_id)
             snapshot = project_activitykit_snapshot(detail)
+            locations = alert_team_locations(detail)
             if snapshot.lifecycle != "live":
                 continue
 
@@ -328,6 +330,7 @@ async def dispatch_kickoff_starts(
                     sent_at=clock,
                     input_push_token=target.input_push_token,
                     priority="10",
+                    locations=locations,
                 )
             except ActivityKitPayloadError:
                 rejected += 1
