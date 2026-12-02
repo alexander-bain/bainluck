@@ -18,6 +18,9 @@ struct FeedView: View {
     // from the frozen token, never a live `vm.items.count`.
     @State private var lastEmittedRenderGenerationId: Int?
     @State private var pinnedSnapshot: SportsPinnedSnapshot13669?
+    @State private var tabStability14338 = SportsTabSessionStability14338()
+    @State private var hasLeftSportsTab14338 = false
+    @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @EnvironmentObject private var pinManager: PinManager
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -26,10 +29,19 @@ struct FeedView: View {
     @Environment(\.openWindow) private var openWindow
     #endif
 
-    /// #11288 — the view model is injectable so a hosted test can draw the real
-    /// loading and empty states from a fake client. The app passes nothing.
-    init(viewModel: @autoclosure @escaping () -> FeedViewModel = FeedViewModel()) {
+    private let expansionStore14338: SportsLeagueExpansionStore14338
+    private let sportAffinitiesOverride14338: [String: Double]?
+
+    /// #11288 / #14338 — the view model and per-league tap store are injectable
+    /// so hosted tests can drive every state deterministically. The app passes nothing.
+    init(
+        viewModel: @autoclosure @escaping () -> FeedViewModel = FeedViewModel(),
+        leagueExpansionDefaults: UserDefaults = .standard,
+        sportAffinitiesOverride: [String: Double]? = nil
+    ) {
         _vm = StateObject(wrappedValue: viewModel())
+        self.expansionStore14338 = SportsLeagueExpansionStore14338(defaults: leagueExpansionDefaults)
+        self.sportAffinitiesOverride14338 = sportAffinitiesOverride
     }
 
     var body: some View {
@@ -81,11 +93,18 @@ struct FeedView: View {
             .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
         }
         .onAppear {
+            if hasLeftSportsTab14338 {
+                hasLeftSportsTab14338 = false
+                tabStability14338.resetForExplicitReload()
+            }
             syncPinnedSnapshot()
+            reconcileTabStability14338()
             AnalyticsService.trackScreen(name: "feed", type: "feed")
         }
         .onChange(of: selectedCategory) { _, _ in
             syncPinnedSnapshot()
+            tabStability14338.resetForExplicitReload()
+            reconcileTabStability14338()
         }
         .onChange(of: pinManager.identityGeneration) { _, _ in
             syncPinnedSnapshot()
@@ -117,12 +136,20 @@ struct FeedView: View {
             // Generation-keyed acknowledgement (L2-211 Item 2 / C73): fires when the
             // view model stamps a new render token even if the refresh retains the
             // same card IDs (SwiftUI would not re-run `onAppear` for those rows).
+            reconcileTabStability14338()
             emitSportsFirstRenderIfNeeded()
+        }
+        .onChange(of: vm.items.count) { _, _ in
+            reconcileTabStability14338()
+        }
+        .onChange(of: vm.siblingsPending) { _, _ in
+            reconcileTabStability14338()
         }
         .onDisappear {
             // Cancel + join the owned load and its siblings, invalidate the load
             // generation, and stop the timer so a timer-driven refresh already in
             // flight can't mutate state after the tab closes (L2-211 Item 1 / C73).
+            hasLeftSportsTab14338 = true
             vm.viewDidStop()
             ScreenTimingSession.disarmScreen(surface: ScreenTimingSurface.sports)
         }
@@ -273,34 +300,65 @@ struct FeedView: View {
             let live = vm.filteredLiveNow(for: selectedCategory)
             let up = vm.filteredUpcoming(for: selectedCategory)
             let happened = vm.filteredJustHappened(for: selectedCategory)
-            let shelfCards = vm.filteredFuturesShelfCards(
-                for: selectedCategory,
-                limit: sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
-            )
-            let shelfLeads = vm.futuresShelfLeads(for: selectedCategory)
+            let freshLiveGroups = SportsLeagueBands401B.grouped(live, band: .live)
+            let freshUpGroups = SportsLeagueBands401B.grouped(up, band: .upcoming)
+            let freshHappenedGroups = SportsLeagueBands401B.grouped(happened, band: .justHappened)
+            let liveGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedLiveGroups : freshLiveGroups
+            let upGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedUpcomingGroups : freshUpGroups
+            let happenedGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedJustHappenedGroups : freshHappenedGroups
+            let liveCount = liveGroups.reduce(0) { $0 + $1.items.count }
+            let upCount = upGroups.reduce(0) { $0 + $1.items.count }
+            let happenedCount = happenedGroups.reduce(0) { $0 + $1.items.count }
+            let allGroups = liveGroups + upGroups + happenedGroups
+            let openStateByLeague = resolvedLeagueOpenState14338(allGroups: allGroups)
+            let shelfLimit = sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
+            let freshShelfCards = vm.filteredFuturesShelfCards(for: selectedCategory, limit: shelfLimit)
+            let freshShelfLeads = vm.futuresShelfLeads(for: selectedCategory)
+            let shelfCards = tabStability14338.hasLockedShelf ? tabStability14338.lockedShelfCards : freshShelfCards
+            let shelfLeads = tabStability14338.hasLockedShelf ? tabStability14338.lockedShelfLeads : freshShelfLeads
 
             if shelfLeads, !shelfCards.isEmpty {
                 futuresShelfSection(cards: shelfCards)
             }
 
-            if !live.isEmpty {
-                // live/048 + 401:B — band header first, then big-leagues-first subheadings
-                // with chronological time order inside each league.
+            if !liveGroups.isEmpty {
+                // live/048 + 401:B + #14338 — open leagues first (big-leagues order), then closed 1-line rows.
                 bandedSections(
                     band: .live,
+                    groups: liveGroups,
+                    allGroupsForLock: allGroups,
+                    openStateByLeague: openStateByLeague,
                     title: EventState.liveSectionTitle(hasSuspended: vm.filteredLiveNowHasSuspended(for: selectedCategory)),
                     systemImage: "circle.fill",
                     imageColor: .red,
-                    items: live
+                    totalCount: liveCount
                 )
             }
 
-            if !up.isEmpty {
-                bandedSections(band: .upcoming, title: "Upcoming", systemImage: "calendar", imageColor: .blue, items: up)
+            if !upGroups.isEmpty {
+                bandedSections(
+                    band: .upcoming,
+                    groups: upGroups,
+                    allGroupsForLock: allGroups,
+                    openStateByLeague: openStateByLeague,
+                    title: "Upcoming",
+                    systemImage: "calendar",
+                    imageColor: .blue,
+                    totalCount: upCount
+                )
             }
 
-            if !happened.isEmpty {
-                bandedSections(band: .justHappened, title: "Just Happened", systemImage: "clock.arrow.circlepath", imageColor: .secondary, items: happened)
+            if !happenedGroups.isEmpty {
+                bandedSections(
+                    band: .justHappened,
+                    groups: happenedGroups,
+                    allGroupsForLock: allGroups,
+                    openStateByLeague: openStateByLeague,
+                    title: "Just Happened",
+                    systemImage: "clock.arrow.circlepath",
+                    imageColor: .secondary,
+                    totalCount: happenedCount
+                )
             }
 
             if !shelfLeads, !shelfCards.isEmpty {
@@ -314,10 +372,65 @@ struct FeedView: View {
         .refreshable {
             await vm.startLoad()
             syncPinnedSnapshot()
+            tabStability14338.resetForExplicitReload()
+            reconcileTabStability14338()
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             #endif
         }
+    }
+
+    private var effectiveAffinities14338: [String: Double] {
+        sportAffinitiesOverride14338 ?? SportsInterestsCache14338.shared.loadTileAffinities()
+    }
+
+    private func resolvedLeagueOpenState14338(allGroups: [SportsLeagueGroup401B]) -> [String: Bool] {
+        if tabStability14338.hasLockedSession {
+            var resolved = tabStability14338.leagueOpenState
+            let overrides = expansionStore14338.loadOverrides()
+            for group in allGroups {
+                let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
+                if resolved[key] == nil {
+                    resolved[key] = overrides[key] ?? false
+                }
+            }
+            return resolved
+        }
+        return SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: allGroups,
+            followedSubjects: followManager.subjects,
+            pinnedEventIDs: pinManager.pinnedEventIDs,
+            sportAffinities: effectiveAffinities14338,
+            userOverrides: expansionStore14338.loadOverrides()
+        )
+    }
+
+    private func reconcileTabStability14338() {
+        let liveGroups = SportsLeagueBands401B.grouped(vm.filteredLiveNow(for: selectedCategory), band: .live)
+        let upGroups = SportsLeagueBands401B.grouped(vm.filteredUpcoming(for: selectedCategory), band: .upcoming)
+        let happenedGroups = SportsLeagueBands401B.grouped(vm.filteredJustHappened(for: selectedCategory), band: .justHappened)
+        let shelfLimit = sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
+        let freshCards = vm.filteredFuturesShelfCards(for: selectedCategory, limit: shelfLimit)
+        let freshLeads = vm.futuresShelfLeads(for: selectedCategory)
+        tabStability14338.reconcile(
+            liveGroups: liveGroups,
+            upcomingGroups: upGroups,
+            justHappenedGroups: happenedGroups,
+            followedSubjects: followManager.subjects,
+            pinnedEventIDs: pinManager.pinnedEventIDs,
+            sportAffinities: effectiveAffinities14338,
+            userOverrides: expansionStore14338.loadOverrides(),
+            freshShelfCards: freshCards,
+            freshShelfLeads: freshLeads,
+            siblingsPending: vm.siblingsPending
+        )
+    }
+
+    private func toggleLeague14338(_ leagueKey: String, allGroups _: [SportsLeagueGroup401B]) {
+        if !tabStability14338.hasLockedSession {
+            reconcileTabStability14338()
+        }
+        tabStability14338.toggleLeague(leagueKey, store: expansionStore14338)
     }
 
     private var categoryName: String {
@@ -350,27 +463,33 @@ struct FeedView: View {
 
     @ViewBuilder
     private func bandedSections(
-        band: SportsBandKind401B,
+        band _: SportsBandKind401B,
+        groups: [SportsLeagueGroup401B],
+        allGroupsForLock: [SportsLeagueGroup401B],
+        openStateByLeague: [String: Bool],
         title: String,
         systemImage: String,
         imageColor: Color,
-        items: [FeedItem]
+        totalCount: Int
     ) -> some View {
-        let groups = SportsLeagueBands401B.grouped(items, band: band)
+        let partitioned = SportsLeagueVisibility14338.partitionedForBand(groups, openStateByLeague: openStateByLeague)
+        let openGroups = partitioned.open
+        let closedGroups = partitioned.closed
+
         if sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize {
-            let blocks = SportsRegularGridLayout13869.blocks(from: groups)
+            let blocks = SportsRegularGridLayout13869.blocks(from: openGroups)
             ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                 switch block {
                 case .singletons(_, let singletonGroups):
                     Section {
-                        regularSingletonsBody(singletonGroups)
+                        regularSingletonsBody(singletonGroups, allGroupsForLock: allGroupsForLock)
                     } header: {
                         if index == 0 {
                             bandHeaderRow(
                                 title: title,
                                 systemImage: systemImage,
                                 imageColor: imageColor,
-                                count: items.count
+                                count: totalCount
                             )
                         }
                     }
@@ -384,16 +503,16 @@ struct FeedView: View {
                                     title: title,
                                     systemImage: systemImage,
                                     imageColor: imageColor,
-                                    count: items.count
+                                    count: totalCount
                                 )
                             }
-                            leagueHeaderRow(group)
+                            leagueHeaderRow(group, isExpanded: true, allGroupsForLock: allGroupsForLock)
                         }
                     }
                 }
             }
         } else {
-            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+            ForEach(Array(openGroups.enumerated()), id: \.element.id) { index, group in
                 Section {
                     sectionItemsBody(group.items)
                 } header: {
@@ -403,11 +522,28 @@ struct FeedView: View {
                                 title: title,
                                 systemImage: systemImage,
                                 imageColor: imageColor,
-                                count: items.count
+                                count: totalCount
                             )
                         }
-                        leagueHeaderRow(group)
+                        leagueHeaderRow(group, isExpanded: true, allGroupsForLock: allGroupsForLock)
                     }
+                }
+            }
+        }
+
+        if !closedGroups.isEmpty {
+            Section {
+                ForEach(closedGroups) { group in
+                    closedLeagueRow(group, allGroupsForLock: allGroupsForLock)
+                }
+            } header: {
+                if openGroups.isEmpty {
+                    bandHeaderRow(
+                        title: title,
+                        systemImage: systemImage,
+                        imageColor: imageColor,
+                        count: totalCount
+                    )
                 }
             }
         }
@@ -422,7 +558,7 @@ struct FeedView: View {
         )
     }
 
-    private func regularSingletonsBody(_ groups: [SportsLeagueGroup401B]) -> some View {
+    private func regularSingletonsBody(_ groups: [SportsLeagueGroup401B], allGroupsForLock: [SportsLeagueGroup401B]) -> some View {
         let columnCount = regularColumnCount(for: groups.count)
         let masonryColumns = DiscoverMasonry.columns(
             cardCount: groups.count,
@@ -435,7 +571,7 @@ struct FeedView: View {
                         let group = groups[idx]
                         if let item = group.items.first {
                             VStack(alignment: .leading, spacing: 6) {
-                                leagueHeaderRow(group)
+                                leagueHeaderRow(group, isExpanded: true, allGroupsForLock: allGroupsForLock)
                                     .padding(.horizontal, 4)
                                 gridCard(item)
                                     .onAppear { emitSportsFirstRenderIfNeeded() }
@@ -523,32 +659,86 @@ struct FeedView: View {
         )
     }
 
-    private func leagueHeaderRow(_ group: SportsLeagueGroup401B) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: group.systemImage)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(DS.textSecondaryReadable)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-            Text(group.title)
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(.primary)
-                .textCase(nil)
-                .lineLimit(2)
-                .allowsTightening(true)
-                .minimumScaleFactor(0.75)
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
-            Text("\(group.items.count)")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(DS.textSecondaryReadable)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-                .fixedSize()
-            Spacer(minLength: 0)
+    private func leagueHeaderRow(
+        _ group: SportsLeagueGroup401B,
+        isExpanded: Bool,
+        allGroupsForLock: [SportsLeagueGroup401B]
+    ) -> some View {
+        Button {
+            toggleLeague14338(group.leagueKey, allGroups: allGroupsForLock)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: group.systemImage)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                Text(group.title)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                    .lineLimit(2)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                Text("\(group.items.count)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                    .fixedSize()
+                Spacer(minLength: 4)
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(group.title), \(group.items.count) \(group.items.count == 1 ? "game" : "games")")
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityHint("Double tap to \(isExpanded ? "collapse" : "expand") \(group.title) games")
         .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("sports.leagueToggle.\(group.leagueKey)")
+    }
+
+    private func closedLeagueRow(
+        _ group: SportsLeagueGroup401B,
+        allGroupsForLock: [SportsLeagueGroup401B]
+    ) -> some View {
+        let summary = SportsLeagueVisibility14338.closedRowSummary(for: group)
+        return Button {
+            toggleLeague14338(group.leagueKey, allGroups: allGroupsForLock)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: group.systemImage)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                Text(summary)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.72)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(summary)
+        .accessibilityValue("Collapsed")
+        .accessibilityHint("Double tap to expand \(group.title) games")
+        .accessibilityIdentifier("sports.leagueToggle.\(group.leagueKey)")
     }
 
     // MARK: - Single Futures Shelf (#13013 `246: A` + `256: B`)
