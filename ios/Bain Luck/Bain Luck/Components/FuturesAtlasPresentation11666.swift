@@ -149,16 +149,16 @@ enum FuturesAtlasPresentation11666 {
     struct DetailsSheetModel: Equatable {
         let outcomeName: String
         let marketTitle: String
-        let openingChanceValue: String
-        let openingChanceNote: String
+        let openingChanceValue: String?
+        let openingChanceNote: String?
         let currentOrSettlementLabel: String
         let currentOrSettlementValue: String
-        let currentOrSettlementNote: String
-        let scheduledResolutionValue: String
-        let scheduledResolutionNote: String
+        let currentOrSettlementNote: String?
+        let scheduledResolutionValue: String?
+        let scheduledResolutionNote: String?
         let attributionSummary: String?
         let attributionChips: [String]
-        let settlementRules: String
+        let settlementRules: String?
     }
 
     // MARK: - Body & Attribution Models (F2 & F4)
@@ -717,16 +717,13 @@ enum FuturesAtlasPresentation11666 {
         timeZone: TimeZone
     ) -> DetailsSheetModel {
         let outcomeName = selectedOutcome?.name ?? market.name
-        let openingValue: String
-        if let selectedOutcome, let opening = FuturesReadableOpening8313.of(selectedOutcome) {
-            openingValue = DiscoverRoundupCardModel.probabilityText(probability: opening, renderedPercent: nil)
-        } else {
-            openingValue = "Not supplied"
-        }
+        let openingValue: String? = selectedOutcome
+            .flatMap(FuturesReadableOpening8313.of)
+            .map { DiscoverRoundupCardModel.probabilityText(probability: $0, renderedPercent: nil) }
 
         let currentLabel: String
         let currentValue: String
-        let currentNote: String
+        let currentNote: String?
         if header.isResolved {
             currentLabel = "Settlement"
             currentValue = header.primaryDisplay.primaryLabel
@@ -737,30 +734,25 @@ enum FuturesAtlasPresentation11666 {
             currentNote = selectedOutcome
                 .flatMap(outcomeObservationDate)
                 .map { formatAsOf($0, relativeTo: now, timeZone: timeZone) }
-                ?? "Observation time not supplied."
         }
 
-        let resolutionValue = CalendarDeadline.format(market.resolutionDate, style: .monthDayYear) ?? "Not supplied"
+        let resolutionValue = CalendarDeadline.format(market.resolutionDate, style: .monthDayYear)
         let attributionSummary = SourceLabels.attribution(for: market.bookmakers ?? [])
             ?? header.sourcePill
         let attributionChips = SourceLabels.sportsbookChips(for: market.bookmakers ?? [])
-        let rules: String
-        if let desc = market.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-            rules = desc
-        } else {
-            rules = "Full venue rules are not supplied in this payload."
-        }
+        let trimmedRules = market.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rules = (trimmedRules?.isEmpty == false) ? trimmedRules : nil
 
         return DetailsSheetModel(
             outcomeName: outcomeName,
             marketTitle: market.name,
             openingChanceValue: openingValue,
-            openingChanceNote: "Opening observation time not supplied. This is not a pre-event pin.",
+            openingChanceNote: nil,
             currentOrSettlementLabel: currentLabel,
             currentOrSettlementValue: currentValue,
             currentOrSettlementNote: currentNote,
             scheduledResolutionValue: resolutionValue,
-            scheduledResolutionNote: "Schedule only; does not establish settlement.",
+            scheduledResolutionNote: nil,
             attributionSummary: attributionSummary,
             attributionChips: attributionChips,
             settlementRules: rules
@@ -1224,7 +1216,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                 .accessibilityLabel("Market and provenance details")
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize > .large {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(header.marketTitle)
                         .font(.headline.weight(.bold))
@@ -1245,7 +1237,6 @@ struct FuturesAtlasHeadlineCard192A: View {
                     Text(header.marketTitle)
                         .font(.headline.weight(.bold))
                         .foregroundStyle(DS.textPrimary)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
                     if let allFieldLabel {
@@ -1300,7 +1291,7 @@ struct FuturesAtlasHeadlineCard192A: View {
         let logoURL = timelineMeta?.logoSmall
         let servedAbbreviation = timelineMeta?.abbreviation
 
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     contenderMark(
@@ -1424,7 +1415,7 @@ struct FuturesAtlasHeaderCardView11666: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(header.eyebrow.uppercased())
                         .font(.caption2.weight(.semibold))
@@ -1500,7 +1491,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(header.primaryDisplay.primaryLabel)
@@ -1613,7 +1604,7 @@ struct FuturesAtlasHeaderCardView11666: View {
             Divider()
                 .overlay(DS.border)
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     if let recorded = header.recordedAtText {
                         Text(recorded)
@@ -1726,7 +1717,7 @@ struct FuturesAtlasBodyCardView11666: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(bodyModel.sectionTitle)
                         .font(.subheadline.weight(.semibold))
@@ -1827,7 +1818,7 @@ struct FuturesAtlasBodyCardView11666: View {
             let right = rows[1]
 
             VStack(alignment: .leading, spacing: 10) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 10) {
                         duelSideCard(left, isLeading: true)
                         duelSideCard(right, isLeading: false)
@@ -1930,7 +1921,7 @@ struct FuturesAtlasBodyCardView11666: View {
             onSelectOutcome(row.id)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             if showRank && row.displayValue != .out {
@@ -2083,21 +2074,25 @@ struct FuturesAtlasDetailsSheetView11666: View {
                             .foregroundStyle(DS.textSecondary)
                     }
 
-                    detailRow(
-                        title: "Opening chance",
-                        value: details.openingChanceValue,
-                        note: details.openingChanceNote
-                    )
+                    if let opening = details.openingChanceValue {
+                        detailRow(
+                            title: "Opening chance",
+                            value: opening,
+                            note: details.openingChanceNote
+                        )
+                    }
                     detailRow(
                         title: details.currentOrSettlementLabel,
                         value: details.currentOrSettlementValue,
                         note: details.currentOrSettlementNote
                     )
-                    detailRow(
-                        title: "Scheduled resolution",
-                        value: details.scheduledResolutionValue,
-                        note: details.scheduledResolutionNote
-                    )
+                    if let resolution = details.scheduledResolutionValue {
+                        detailRow(
+                            title: "Scheduled resolution",
+                            value: resolution,
+                            note: details.scheduledResolutionNote
+                        )
+                    }
 
                     if let attribution = details.attributionSummary {
                         detailRow(
@@ -2107,11 +2102,13 @@ struct FuturesAtlasDetailsSheetView11666: View {
                         )
                     }
 
-                    detailRow(
-                        title: "Settlement rules",
-                        value: details.settlementRules,
-                        note: nil
-                    )
+                    if let rules = details.settlementRules {
+                        detailRow(
+                            title: "Settlement rules",
+                            value: rules,
+                            note: nil
+                        )
+                    }
                 }
                 .padding(16)
             }

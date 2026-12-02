@@ -159,3 +159,27 @@ def test_markets_naming_no_olympics_keep_their_keys_and_labels():
                      market_metadata={"prop_family": {"family_key": "mvp"}})
     assert resolve_family_key(hinted) == "mvp"
     assert _family_label("mvp", "hockey") == "MVP"
+
+
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.fixture(autouse=True)
+def _pin_clock(monkeypatch):
+    from datetime import datetime as _real_datetime, timezone as _tz
+
+    _pinned = _real_datetime(2026, 11, 1, 12, 0, tzinfo=_tz.utc)
+
+    class _FrozenMeta(type(_real_datetime)):
+        pass
+
+    class _FrozenDateTime(_real_datetime, metaclass=_FrozenMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return _pinned if tz is not None else _pinned.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return _pinned.replace(tzinfo=None)
+
+    monkeypatch.setattr(pf, "datetime", _FrozenDateTime)

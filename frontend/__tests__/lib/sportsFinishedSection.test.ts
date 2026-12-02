@@ -66,7 +66,7 @@ describe("partitionFinishedGames — D27: the AUTHORITY says finished, nothing e
       closed,
       scheduled,
       suspended,
-    ]);
+    ], NOW);
 
     expect(finished).toEqual([completed, closed]);
     expect(rest).toEqual([live, scheduled, suspended]);
@@ -78,12 +78,12 @@ describe("partitionFinishedGames — D27: the AUTHORITY says finished, nothing e
       status: "live",
       current_odds: { home_probability: 0.995, away_probability: 0.005 },
     });
-    expect(partitionFinishedGames([nearCertain]).finished).toEqual([]);
+    expect(partitionFinishedGames([nearCertain], NOW).finished).toEqual([]);
   });
 
   test("a settled FUTURES market is not a game and stays with the guard", () => {
     const market = futuresItem(77);
-    const { finished, rest } = partitionFinishedGames([market]);
+    const { finished, rest } = partitionFinishedGames([market], NOW);
     expect(finished).toEqual([]);
     expect(rest).toEqual([market]);
   });
@@ -92,7 +92,7 @@ describe("partitionFinishedGames — D27: the AUTHORITY says finished, nothing e
     const a = futuresItem(1);
     const b = eventItem({ id: 2, status: "live" });
     const c = futuresItem(3);
-    expect(partitionFinishedGames([a, b, c]).rest).toEqual([a, b, c]);
+    expect(partitionFinishedGames([a, b, c], NOW).rest).toEqual([a, b, c]);
   });
 });
 
@@ -181,9 +181,9 @@ describe("the sections /sports is left with — Finished cannot sit above Upcomi
       eventItem({ id: 4, status: "closed" }),
       futuresItem(5),
     ];
-    const { rest, finished } = partitionFinishedGames(items);
+    const { rest, finished } = partitionFinishedGames(items, NOW);
 
-    expect(groupFeedIntoSections(rest).map((s) => s.key)).toEqual([
+    expect(groupFeedIntoSections(rest, NOW).map((s) => s.key)).toEqual([
       "live",
       "upcoming",
       "markets",

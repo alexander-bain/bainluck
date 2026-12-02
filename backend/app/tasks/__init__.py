@@ -1413,7 +1413,12 @@ def poll_kalshi_markets(self, event_ticker=None):
             )
         turns.clear_poll_pending()
         try:
-            return _tracked_run("poll_kalshi", _poll_kalshi_markets())
+            result = _tracked_run("poll_kalshi", _poll_kalshi_markets())
+            if isinstance(result, dict) and (result.get("events_processed") or 0) > 0:
+                from app.utils.heartbeat import ping_heartbeat
+
+                ping_heartbeat("HEARTBEAT_URL_POLL_KALSHI")
+            return result
         finally:
             turns.log_memory("poll_kalshi_markets", start_mb)
 
@@ -2360,6 +2365,7 @@ def kalshi_cliff_drain(self, limit: int = 400):
     import time as _time
 
     from app.tasks.kalshi_cliff import run_cliff_drain
+    from app.utils.heartbeat import ping_heartbeat
     from app.utils.task_verdict import raise_if_failed_verdict
 
     # Leave the soft limit a margin: the drain banks its watermark at the
@@ -2369,6 +2375,8 @@ def kalshi_cliff_drain(self, limit: int = 400):
         run_cliff_drain(limit=limit, deadline=_time.monotonic() + 780),
     )
     raise_if_failed_verdict("kalshi_cliff_drain", result)
+    if isinstance(result, dict) and result.get("terminal") in {"complete", "partial"}:
+        ping_heartbeat("HEARTBEAT_URL_KALSHI_CLIFF")
     return result
 
 
@@ -2745,9 +2753,14 @@ def match_prediction_markets(self, limit: int = 500):
         if not lease.acquired:
             return lease.skipped_result()
         try:
-            return _tracked_run(
+            result = _tracked_run(
                 "prediction_market_match", _match_prediction_markets(limit)
             )
+            if isinstance(result, dict) and not result.get("skipped"):
+                from app.utils.heartbeat import ping_heartbeat
+
+                ping_heartbeat("HEARTBEAT_URL_MATCH_PM")
+            return result
         finally:
             turns.log_memory("match_prediction_markets", start_mb)
 
@@ -3627,10 +3640,30 @@ def precompute_bookmaker_calibration(self):
 # --- Snapshot Retention ---
 
 @celery_app.task(bind=True, soft_time_limit=1700, time_limit=1800, name="app.tasks.collapse_snapshots")
-def collapse_snapshots(self, min_age_hours: int = 48, table: str = "odds", limit: int = 200):
+def collapse_snapshots(
+    self,
+    min_age_hours: int = 48,
+    table: str = "odds",
+    limit: int | None = None,
+    time_budget_seconds: float | None = None,
+    mode: str = "id_walk",
+    max_days: float | None = None,
+    slice_hours: float = 1.0,
+):
     """Collapse consecutive identical snapshot rows for one table at a time."""
     from app.tasks.retention import _collapse_snapshots_impl
-    return run_async(_collapse_snapshots_impl(min_age_hours, table, limit))
+    return _tracked_run(
+        f"collapse_snapshots:{table}",
+        _collapse_snapshots_impl(
+            min_age_hours,
+            table,
+            limit,
+            time_budget_seconds=time_budget_seconds,
+            mode=mode,
+            max_days=max_days,
+            slice_hours=slice_hours,
+        ),
+    )
 
 
 # --- Matching Audits ---
@@ -4079,31 +4112,33 @@ MOVEMENT_RETIRE_CHUNK = 1_000
 #: precedent).
 MOVEMENT_CHUNK_IDLE_TIMEOUT_MS = 5_000
 
-#: Seconds into a run after which retirement stops (#10090): no prepare read or
-#: chunk starts, and a prepare read still running is cancelled by its own
-#: `statement_timeout`.
-#:
-#: This task's 120 s `soft_time_limit` killed about 135 of its 144 daily runs
-#: from 2026-10-17 through 2026-10-30 (Sentry BAINLUCK-PM, daily buckets). Every
-#: kill landed before the tail, so the full B/C recompute, the A8 dated-basis
-#: banks and the movers warm did not run. Breadcrumbs from those runs put A10
-#: at 5-52 s and the A4 prepare at 20-80 s; pg_stat_statements means are 13.2 s
-#: and 27.1 s (maxima 97 s and 96 s). After them come four seq-scan prepares
-#: over the 2.3 GB outcomes heap and, with the backlog standing, up to 300
-#: chunks. That does not fit in 120 s.
-#:
-#: So past this point retirement starts nothing new and the run goes on to its
-#: tail. Each chunk already commits alone (`MOVEMENT_RETIRE_CHUNK`), so nothing
-#: is lost: a deferred id is prepared again by the next run, as a skipped
-#: locked row already is. The other 50 s are the tail's.
-MOVEMENT_RETIRE_BUDGET_SECONDS = 70
+#: Per-run statement timeout for A10 (opening-book spread scan, 1/12th slice).
+MOVEMENT_OPENING_TIMEOUT_MS = 15_000
+
+#: Seconds into a run after which retirement stops (#10090 / #14183): no
+#: prepare read or chunk starts, and a prepare read still running is cancelled by
+#: its own `statement_timeout`. Tightened 70 -> 50 s so the tail (`A8-DG`,
+#: `A9-DG`, `A8`, `A9`, and `warm_futures_movers`) always starts with >= 50 s
+#: inside the 120 s `soft_time_limit`.
+MOVEMENT_RETIRE_BUDGET_SECONDS = 50
 
 #: Seconds into a run after which the full B/C recompute starts no new chunk
-#: (worker audit 2026-11-06 B-5). Its candidate read is bounded by what is left
-#: of this, and each chunk commits alone, so a run stopped here keeps every chunk
-#: it wrote and the banks and the movers warm still run inside the 120 s
-#: `soft_time_limit`. The next heavy run reads the candidates again.
-MOVEMENT_RECOMPUTE_DEADLINE_SECONDS = 95
+#: (worker audit 2026-11-06 B-5; tightened 95 -> 70 s for #14183 so the dated
+#: basis bank always keeps headroom before `MOVEMENT_BANK_DEADLINE_SECONDS`).
+MOVEMENT_RECOMPUTE_DEADLINE_SECONDS = 70
+
+#: Deadline (seconds from run start) for the dated-basis bank transaction
+#: (`A8-DG`, `A9-DG`, `A8`), leaving >= 25 s for isolated `A9` and warm (#14183).
+MOVEMENT_BANK_DEADLINE_SECONDS = 95
+
+#: Deadline (seconds from run start) for isolated `A9` unbank (#14183).
+MOVEMENT_TAIL_DEADLINE_SECONDS = 105
+
+#: Partitioning & batch bounds for `A9` (clear expired `dated_basis_24h` keys):
+#: matching `OPENING_BOOK_SLICES`, `id % slices = slice` skips 11/12th of
+#: TOAST detoasts for `jsonb_exists` and caps lock scope per run.
+MOVEMENT_UNBANK_SLICES = 12
+MOVEMENT_UNBANK_BATCH = 500
 
 #: The minute of the hour whose `update_max_movement` run is the HEAVY one
 #: (worker audit 2026-11-06 B-5). Only that run takes A4's and A7's snapshot
@@ -4446,73 +4481,85 @@ def update_max_movement(self, heavy: bool = True):
             #     Sliced by `id % OPENING_BOOK_SLICES`; the constant explains why.
             opening_key = UNPRICED_OPENING_METADATA_KEY
             opening_slice = _opening_book_slice(_time.time())
-            openings = await session.execute(
-                text(f"""
-                    UPDATE futures_markets fm
-                    SET market_metadata =
-                            CASE WHEN verdict.ids = '[]'::jsonb
-                                 THEN fm.market_metadata
-                                      - CAST('{opening_key}' AS text)
-                                 -- Not `coalesce`: a JSON `null` (what an ORM
-                                 -- `None` stores) is not SQL NULL, and
-                                 -- `'null' || {...}` builds an ARRAY.
-                                 ELSE (CASE WHEN jsonb_typeof(fm.market_metadata)
-                                                 = 'object'
-                                            THEN fm.market_metadata
-                                            ELSE '{{}}'::jsonb END)
-                                      || jsonb_build_object('{opening_key}', verdict.ids)
-                            END
-                    FROM (
-                        SELECT fo.market_id,
-                               coalesce(
-                                   jsonb_agg(fo.id ORDER BY fo.id)
-                                       -- `coalesce(..., false)`: a ONE-sided
-                                       -- book makes `priced` NULL (NULL minus
-                                       -- a number), and it must list, not drop.
-                                       -- A leg with no snapshot reads both
-                                       -- sides NULL, the no-book arm: unlisted.
-                                       FILTER (WHERE NOT coalesce({priced}, false)),
-                                   '[]'::jsonb
-                               ) AS ids
-                        FROM futures_outcomes fo
-                        JOIN futures_markets m ON m.id = fo.market_id
-                        LEFT JOIN LATERAL (
-                            SELECT s.yes_bid, s.yes_ask
-                            FROM futures_odds_snapshots s
-                            WHERE s.outcome_id = fo.id
-                              AND s.captured_at >= fo.opening_captured_at
-                              AND s.captured_at
-                                  < fo.opening_captured_at + interval '1 second'
-                            ORDER BY s.captured_at
-                            LIMIT 1
-                        ) s ON true
-                        WHERE m.status = 'open'
-                          AND m.id % :slices = :slice
-                          AND fo.opening_probability IS NOT NULL
-                          AND fo.current_probability IS NOT NULL
-                          AND fo.opening_captured_at IS NOT NULL
-                          AND abs(fo.current_probability - fo.opening_probability)
-                              >= :surprise_floor
-                        GROUP BY fo.market_id
-                    ) verdict
-                    WHERE fm.id = verdict.market_id
-                      AND (fm.market_metadata -> '{opening_key}')
-                          IS DISTINCT FROM verdict.ids
-                      AND (
-                          verdict.ids <> '[]'::jsonb
-                          OR jsonb_exists(fm.market_metadata, '{opening_key}')
-                      )
-                """),
-                {
-                    "slices": OPENING_BOOK_SLICES,
-                    "slice": opening_slice,
-                    # Decimal for A4's reason: both columns are numeric(7, 6).
-                    "surprise_floor": Decimal(str(MODERATE_SURPRISE_THRESHOLD)),
-                    "max_spread": max_spread,
-                },
-            )
-
-            await session.commit()
+            opening_markets = 0
+            try:
+                await session.execute(
+                    text("SELECT set_config('statement_timeout', CAST(:ms AS text), true)"),
+                    {"ms": f"{MOVEMENT_OPENING_TIMEOUT_MS}ms"},
+                )
+                openings = await session.execute(
+                    text(f"""
+                        UPDATE futures_markets fm
+                        SET market_metadata =
+                                CASE WHEN verdict.ids = '[]'::jsonb
+                                     THEN fm.market_metadata
+                                          - CAST('{opening_key}' AS text)
+                                     -- Not `coalesce`: a JSON `null` (what an ORM
+                                     -- `None` stores) is not SQL NULL, and
+                                     -- `'null' || {{...}}` builds an ARRAY.
+                                     ELSE (CASE WHEN jsonb_typeof(fm.market_metadata)
+                                                     = 'object'
+                                                THEN fm.market_metadata
+                                                ELSE '{{}}'::jsonb END)
+                                          || jsonb_build_object('{opening_key}', verdict.ids)
+                                END
+                        FROM (
+                            SELECT fo.market_id,
+                                   coalesce(
+                                       jsonb_agg(fo.id ORDER BY fo.id)
+                                           -- `coalesce(..., false)`: a ONE-sided
+                                           -- book makes `priced` NULL (NULL minus
+                                           -- a number), and it must list, not drop.
+                                           -- A leg with no snapshot reads both
+                                           -- sides NULL, the no-book arm: unlisted.
+                                           FILTER (WHERE NOT coalesce({priced}, false)),
+                                       '[]'::jsonb
+                                   ) AS ids
+                            FROM futures_outcomes fo
+                            JOIN futures_markets m ON m.id = fo.market_id
+                            LEFT JOIN LATERAL (
+                                SELECT s.yes_bid, s.yes_ask
+                                FROM futures_odds_snapshots s
+                                WHERE s.outcome_id = fo.id
+                                  AND s.captured_at >= fo.opening_captured_at
+                                  AND s.captured_at
+                                      < fo.opening_captured_at + interval '1 second'
+                                ORDER BY s.captured_at
+                                LIMIT 1
+                            ) s ON true
+                            WHERE m.status = 'open'
+                              AND m.id % :slices = :slice
+                              AND fo.opening_probability IS NOT NULL
+                              AND fo.current_probability IS NOT NULL
+                              AND fo.opening_captured_at IS NOT NULL
+                              AND abs(fo.current_probability - fo.opening_probability)
+                                  >= :surprise_floor
+                            GROUP BY fo.market_id
+                        ) verdict
+                        WHERE fm.id = verdict.market_id
+                          AND (fm.market_metadata -> '{opening_key}')
+                              IS DISTINCT FROM verdict.ids
+                          AND (
+                              verdict.ids <> '[]'::jsonb
+                              OR jsonb_exists(fm.market_metadata, '{opening_key}')
+                          )
+                    """),
+                    {
+                        "slices": OPENING_BOOK_SLICES,
+                        "slice": opening_slice,
+                        # Decimal for A4's reason: both columns are numeric(7, 6).
+                        "surprise_floor": Decimal(str(MODERATE_SURPRISE_THRESHOLD)),
+                        "max_spread": max_spread,
+                    },
+                )
+                await session.commit()
+                opening_markets = openings.rowcount
+            except Exception as exc:
+                await session.rollback()
+                if not is_statement_timeout(exc):
+                    raise
+                retire_deferred["A10"] = None
+                logger.warning("update_max_movement: A10 timed out; deferring")
 
             async def bounded_prepare(
                 label, statement, params, deadline_s=MOVEMENT_RETIRE_BUDGET_SECONDS,
@@ -4662,7 +4709,13 @@ def update_max_movement(self, heavy: bool = True):
                 """), params)
                 return recomputed.rowcount, emptied.rowcount
 
-            async def retire(statement, params):
+            async def retire(
+                statement,
+                params,
+                *,
+                statement_timeout_ms=None,
+                defer_label=None,
+            ):
                 # One retirement transaction: its outcome rows and the maxima of
                 # exactly the markets those rows belong to commit together, so
                 # no reader sees a partial outcome/max pair. The budget is
@@ -4682,6 +4735,14 @@ def update_max_movement(self, heavy: bool = True):
                         ),
                         {"ms": f"{MOVEMENT_CHUNK_IDLE_TIMEOUT_MS}ms"},
                     )
+                    if statement_timeout_ms is not None:
+                        await session.execute(
+                            text(
+                                "SELECT set_config('statement_timeout',"
+                                " CAST(:ms AS text), true)"
+                            ),
+                            {"ms": f"{max(1, int(statement_timeout_ms))}ms"},
+                        )
                     retired = await session.execute(text(statement), params)
                     market_ids = sorted({
                         market_id for market_id in retired.scalars().all()
@@ -4691,8 +4752,15 @@ def update_max_movement(self, heavy: bool = True):
                     if market_ids:
                         updated, cleared = await recompute_maxima(market_ids)
                     await session.commit()
-                except Exception:
+                except Exception as exc:
                     await session.rollback()
+                    if defer_label is not None and is_statement_timeout(exc):
+                        retire_deferred[defer_label] = None
+                        logger.warning(
+                            "update_max_movement: %s timed out; deferring",
+                            defer_label,
+                        )
+                        return 0
                     # Earlier chunks are committed; the 30-minute movers payload
                     # must not keep claiming a movement they retired.
                     if movement_committed and not in_tail:
@@ -4913,7 +4981,16 @@ def update_max_movement(self, heavy: bool = True):
             #     One statement in its own transaction, not prepared: its
             #     population is tens of rows, and a prepare read would add a
             #     second scan for nothing.
-            impossible_rows = 0 if retire_budget_spent("A3") else await retire(
+            a3_remaining_ms = None
+            if not retire_budget_spent("A3"):
+                a3_remaining_ms = max(
+                    1,
+                    int(1000 * (
+                        MOVEMENT_RETIRE_BUDGET_SECONDS
+                        - (_movement_run_clock() - run_started)
+                    )),
+                )
+            impossible_rows = 0 if a3_remaining_ms is None else await retire(
                 """
                     UPDATE futures_outcomes
                     SET probability_change_24h = NULL,
@@ -4932,6 +5009,8 @@ def update_max_movement(self, heavy: bool = True):
                     RETURNING market_id
                 """,
                 {"batch": IMPOSSIBLE_PRIOR_BATCH},
+                statement_timeout_ms=a3_remaining_ms,
+                defer_label="A3",
             )
 
             _mark("A4")
@@ -5274,7 +5353,10 @@ def update_max_movement(self, heavy: bool = True):
             # holding outcome quote locks. A cleared claim stays silent
             # even while its old bank remains: the reader gates on NULL
             # before it reads metadata, including the DataGolf arm.
-            bank_transaction_closed = False
+            banked_markets = unbanked_markets = 0
+            banked_dg_markets = unbanked_dg_markets = 0
+            bank_committed = False
+            bank_failed_unexpectedly = False
             in_tail = True
             try:
                 # A7 is last in the original sweep order, chunked over its
@@ -5384,459 +5466,542 @@ def update_max_movement(self, heavy: bool = True):
                 # A8's carrier key, shared by A8-DG / A9-DG below.
                 bank_key = DATED_BASIS_METADATA_KEY
 
-                _mark("A8-DG")
-                # A8-DG. THE DATAGOLF BANK (#10248, D3).
-                #
-                #     DataGolf polls every 90 s in play and hourly before it, and
-                #     stores the shared per-write delta (D1), so an unchanged poll
-                #     stores 0 and almost no poll moves 2 points. A8's floor would
-                #     leave a golf board unbanked overnight and flickering in play.
-                #     So DataGolf markets get their own arm, with no per-write
-                #     floor: every priced leg that has a previous price (a non-NULL
-                #     delta, 0 allowed) is in scope.
-                #
-                #     The evidence bar is A8's, unchanged: the oldest in-window
-                #     priced observation, one source, same scale, at least
-                #     `DATED_BASIS_MIN_AGE_HOURS` old. Nothing else is an anchor —
-                #     not `opening_probability`, not a pre-window snapshot whose
-                #     `valid_until` reaches into the window, not another market's
-                #     cell. The cell key is the outcome id, and an outcome belongs
-                #     to one `datagolf:{tour}:{event}:{market_type}` market, so
-                #     winner, top-N, make-cut and each tour never share an anchor.
-                #
-                #     The bank carries a sibling mark, written and removed with it.
-                #     The reader lifts its zero-delta refusal only for a marked
-                #     bank (`dated_basis_admits_zero`), because only this arm banks
-                #     legs whose last poll did not move. A payload replaces the old
-                #     one; an empty payload removes both keys.
                 dg_mark_key = DATED_BASIS_ELIGIBILITY_METADATA_KEY
-                banked_dg = await session.execute(
-                    text(f"""
-                        UPDATE futures_markets fm
-                        SET market_metadata =
-                                CASE WHEN bank.payload = '{{}}'::jsonb
-                                     THEN fm.market_metadata
-                                          - CAST('{bank_key}' AS text)
-                                          - CAST('{dg_mark_key}' AS text)
-                                     -- Not `coalesce`: a JSON `null` is not SQL
-                                     -- NULL, and `'null' || {{...}}` builds an
-                                     -- array (A10's note).
-                                     ELSE (CASE WHEN jsonb_typeof(fm.market_metadata)
-                                                     = 'object'
-                                                THEN fm.market_metadata
-                                                ELSE '{{}}'::jsonb END)
-                                          || jsonb_build_object(
-                                                 '{bank_key}', bank.payload,
-                                                 '{dg_mark_key}', CAST(:dg_mark AS text)
-                                             )
-                                END
-                        FROM (
-                            SELECT q.market_id,
-                                   coalesce(
-                                       jsonb_object_agg(
-                                           q.outcome_id::text,
-                                           jsonb_build_array(
-                                               round(q.basis, 6),
-                                               to_char(
-                                                   q.basis_at AT TIME ZONE 'UTC',
-                                                   'YYYY-MM-DD"T"HH24:MI:SS"Z"'
-                                               )
-                                           )
-                                       ) FILTER (WHERE q.qualifies),
-                                       '{{}}'::jsonb
-                                   ) AS payload
-                            FROM (
-                                SELECT fo.market_id,
-                                       fo.id AS outcome_id,
-                                       obs.basis::numeric AS basis,
-                                       obs.basis_at AS basis_at,
-                                       coalesce(
-                                           obs.basis IS NOT NULL
-                                           AND obs.foreign_scale IS FALSE
-                                           AND obs.sources = 1
-                                           AND obs.basis_at
-                                               <= now()
-                                                  - (:basis_age_hours * interval '1 hour'),
-                                           false
-                                       ) AS qualifies
-                                FROM futures_outcomes fo
-                                JOIN futures_markets m ON m.id = fo.market_id
-                                CROSS JOIN LATERAL (
-                                    SELECT (array_agg(
-                                                s.probability ORDER BY s.captured_at
-                                            ) FILTER (WHERE {priced}))[1] AS basis,
-                                           min(s.captured_at)
-                                               FILTER (WHERE {priced}) AS basis_at,
-                                           count(DISTINCT s.bookmaker) AS sources,
-                                           bool_or(
-                                               s.bookmaker <> ALL(:scale_identical)
-                                           ) AS foreign_scale
-                                    FROM futures_odds_snapshots s
-                                    WHERE s.outcome_id = fo.id
-                                      -- The bank lead: the basis must outlive the
-                                      -- next sweep (`DATED_BASIS_BANK_LEAD_MINUTES`).
-                                      AND s.captured_at
-                                          > now() - (:window_hours * interval '1 hour')
-                                                + (:bank_lead_minutes * interval '1 minute')
-                                ) obs
-                                WHERE fo.probability_change_24h IS NOT NULL
-                                  AND fo.current_probability IS NOT NULL
-                                  AND m.status = 'open'
-                                  AND m.source = 'datagolf'
-                            ) q
-                            GROUP BY q.market_id
-                            ORDER BY q.market_id
-                            LIMIT :batch
-                        ) bank
-                        WHERE fm.id = bank.market_id
-                          AND CASE WHEN bank.payload = '{{}}'::jsonb
-                                   THEN coalesce(
-                                            jsonb_exists(fm.market_metadata, '{bank_key}')
-                                            OR jsonb_exists(fm.market_metadata, '{dg_mark_key}'),
-                                            false
-                                        )
-                                   ELSE (fm.market_metadata -> '{bank_key}')
-                                            IS DISTINCT FROM bank.payload
-                                        OR (fm.market_metadata ->> '{dg_mark_key}')
-                                            IS DISTINCT FROM CAST(:dg_mark AS text)
-                              END
-                    """),
-                    {
-                        "window_hours": MOVEMENT_WINDOW_HOURS,
-                        "basis_age_hours": DATED_BASIS_MIN_AGE_HOURS,
-                        "batch": DATED_BASIS_BANK_BATCH,
-                        "scale_identical": list(SCALE_IDENTICAL_SNAPSHOT_SOURCES),
-                        "max_spread": max_spread,
-                        "dg_mark": DATED_BASIS_PRICED_LEG,
-                        "bank_lead_minutes": DATED_BASIS_BANK_LEAD_MINUTES,
-                    },
-                )
 
-                _mark("A9-DG")
-                # A9-DG. A DataGolf market that has left A8-DG's scope (closed, or
-                #     no priced leg with a previous price) loses its bank and mark.
-                #     A9's job for the arm A9 no longer covers.
-                #
-                #     BOTH DataGolf arms run BEFORE A8 and A9, and their exclusions
-                #     below are what keep this bank: run first, a shared statement
-                #     without its `source` exclusion would overwrite (A8) or delete
-                #     (A9) it in the same pass.
-                unbanked_dg = await session.execute(
-                    text(f"""
-                        UPDATE futures_markets fm
-                        SET market_metadata = fm.market_metadata
-                                              - CAST('{bank_key}' AS text)
-                                              - CAST('{dg_mark_key}' AS text)
-                        WHERE fm.source = 'datagolf'
-                          AND (
-                              jsonb_exists(fm.market_metadata, '{bank_key}')
-                              OR jsonb_exists(fm.market_metadata, '{dg_mark_key}')
-                          )
-                          AND (
-                              fm.status IS DISTINCT FROM 'open'
-                              OR NOT EXISTS (
-                                  SELECT 1
-                                  FROM futures_outcomes fo
-                                  WHERE fo.market_id = fm.id
-                                    AND fo.probability_change_24h IS NOT NULL
-                                    AND fo.current_probability IS NOT NULL
-                              )
-                          )
-                    """),
-                )
+                bank_remaining_ms = int(1000 * (
+                    MOVEMENT_BANK_DEADLINE_SECONDS
+                    - (_movement_run_clock() - run_started)
+                ))
+                if bank_remaining_ms <= 0:
+                    retire_deferred["A8"] = None
+                else:
+                    try:
+                        await session.execute(
+                            SET_LOCK_TIMEOUT_SQL,
+                            {"ms": lock_timeout_value(MOVEMENT_CORE_LOCK_TIMEOUT_MS)},
+                        )
+                        await session.execute(
+                            text(
+                                "SELECT set_config('idle_in_transaction_session_timeout',"
+                                " CAST(:ms AS text), true)"
+                            ),
+                            {"ms": f"{MOVEMENT_CHUNK_IDLE_TIMEOUT_MS}ms"},
+                        )
+                        await session.execute(
+                            text(
+                                "SELECT set_config('statement_timeout',"
+                                " CAST(:ms AS text), true)"
+                            ),
+                            {"ms": f"{max(1_000, bank_remaining_ms)}ms"},
+                        )
 
-                _mark("A8")
-                # A8. PUBLISH THE DATED EVIDENCE A "TODAY" CLAIM NEEDS.
-                #
-                #     Every statement above this one DELETES, except #10248's
-                #     DataGolf arms, which publish this same bank for DataGolf
-                #     markets only. A4 deletes a delta
-                #     that claims to have travelled further than the window saw; A7
-                #     deletes one that claims to have travelled the wrong way. What
-                #     neither can do — what no amount of deleting can do — is make
-                #     the AMOUNT right, and the amount is what the card prints.
-                #
-                #     MEASURED on production 2026-09-19 09:2xZ, over exactly the
-                #     rows that make the claim (open market, non-null delta at or
-                #     above the card floor), n = 2,445:
-                #
-                #       * 1,932 (79%) have a dated basis that qualifies at all;
-                #       *   927 (38% of all) carry an amount a dated comparison
-                #         AGREES with to within a point — the honest ones, and the
-                #         control this statement must not disturb;
-                #       *   797 (33%) carry the right SIGN and an amount that is
-                #         wrong by a point or more. 260 of those name a move the
-                #         dated comparison puts BELOW the card floor: the card says
-                #         "down 2.5 points today" about a day that moved 1.35. A4
-                #         keeps them (they sit inside the extrema) and A7 keeps them
-                #         (the sign is right). They are the residual, and they are
-                #         the largest wrong class left;
-                #       *   513 (21%) have NO qualifying basis. Nothing can date
-                #         their claim, so nothing may.
-                #
-                #     THE THREE PHONE SPECIMENS, and what each one is:
-                #       * `The Game Awards: Game of the Year` / Phantom Blade Zero
-                #         (outcome 216388327) — per-write delta -2.50 points, dated
-                #         move -1.35 over 19.3 h. Same sign, wrong amount, and the
-                #         truth is under the floor. This is the class above.
-                #       * `US bank failure by December 31, 2026?` (221539112) — a
-                #         real, well-evidenced -9.0 point dated move whose per-write
-                #         delta is NULL. Silent today and silent after this: the
-                #         bank does not SELECT what a card talks about, which would
-                #         be a new ranking policy. It only decides what may be said
-                #         about what was already selected.
-                #       * `Meta announces a training pause by October 31?`
-                #         (229745131) — one observation in the whole window, twenty
-                #         hours stale. The missing-evidence class, and the reason
-                #         the reader's upper age bound exists.
-                #
-                #     WHAT IS BANKED IS AN OBSERVATION, NEVER AN ANSWER: the oldest
-                #     price we actually saw inside the window, and the instant we
-                #     saw it. The subtraction happens at serve time against the
-                #     price the card is already holding. That is not a stylistic
-                #     choice — it is the only shape that survives a WRITE BETWEEN
-                #     SWEEPS. Bank a computed change and a poll landing thirty
-                #     seconds later makes it a lie for ten minutes; bank the basis
-                #     and the same poll simply makes the card's own subtraction come
-                #     out at the new, correct dated number.
-                #
-                #     THE QUALIFYING PREDICATE IS A7'S, VERBATIM AND FOR A7'S
-                #     REASONS — same window, same `sources = 1`, same
-                #     `SCALE_IDENTICAL_SNAPSHOT_SOURCES` guard, same minimum basis
-                #     age. Deliberately the same: a basis good enough to REFUTE a
-                #     claim and a basis good enough to STATE one are the same
-                #     evidentiary bar, and two bars here would be two answers to
-                #     "what did this cost yesterday". ONE addition, and only in the
-                #     stating direction: the basis must have been a price, not a
-                #     last trade across an empty book — see the #8594 note below.
-                #
-                #     🔴 IT DOES NOT TOUCH `probability_change_24h`, AND THAT IS THE
-                #     POINT. The column keeps its per-write meaning and every
-                #     reader it has — B and C below, `/api/futures/movers`' ranking,
-                #     and `compute_futures_highlight`'s choice of which outcome a
-                #     card names. Writing the windowed number into it would silently
-                #     convert a per-write column into a windowed one for the whole
-                #     served book, which A4 and A7 both refused for the same reason.
-                #     The bank is a differently-named value answering a different
-                #     question, so no existing reader is reinterpreted.
-                #
-                #     The key is interpolated rather than bound: it is a module
-                #     constant, and `jsonb_build_object` is `VARIADIC "any"`, which
-                #     asyncpg cannot infer a bare parameter's type for. The constant
-                #     and the reader's constant are held equal by a guard test.
-                #
-                #     `IS DISTINCT FROM` is not an optimisation. A basis changes
-                #     only when an observation ages out of the window — roughly
-                #     seven times a day per outcome at the current poll cadence —
-                #     while this task runs every ten minutes, so without it 144 runs
-                #     a day would rewrite 1,495 JSONB cells apiece for no change.
-                #
-                #     🔴 THE BASIS MUST HAVE BEEN A PRICE (#8594). This is the one
-                #     place A8's bar is STRICTER than A7's, and deliberately so: A7
-                #     only ever deletes, so a junk observation can cost it a
-                #     retirement at worst, while A8 hands its basis to a card that
-                #     prints `current - basis` beside the word "today". Specimen,
-                #     2026-09-25 09:47Z: Discover page one said "John Thune down 66
-                #     points today". Every Thune snapshot for a day was 0.84 on an
-                #     11c/88c book — a stale last trade stored as the price (gotcha
-                #     #19's wide-spread fallback) — and when the book tightened to
-                #     14c/22c the stored price became 0.18. Nothing traded down 66
-                #     points; a last trade stopped being mistaken for a quote.
-                #     Second specimen: Polymarket 112926 (outcome 231225166), basis
-                #     0.74 on a 58c/88c book, "-57".
-                #
-                #     So the basis is the oldest in-window observation whose book
-                #     was inside the empty-book rail (`FEED_PHANTOM_MIN_SPREAD`, the
-                #     same rail `price_evidence._book_supports` prices with), and an
-                #     outcome with none banks nothing — the reader's existing
-                #     honest-unavailable path. A row with NO book at all (both
-                #     sides NULL: datagolf, sportsbooks) is still a basis, because
-                #     its source never publishes one and its price is its price. A
-                #     ONE-sided book is refused: the source recorded a book and it
-                #     was empty on a side, which is the wide-book case at its limit
-                #     (2,302 of 22,188 Polymarket snapshots in the hour measured,
-                #     2026-09-25 10:50Z). `sources` and `foreign_scale` still read
-                #     every observation — a second source anywhere in the window
-                #     still disqualifies, whatever its book looked like.
-                #
-                #     🔴 AND A MARKET WHOSE EVERY OUTCOME IS REFUSED LOSES ITS BANK.
-                #     A8 used to emit a row only for markets with at least one
-                #     qualifying outcome, and A9 clears only markets with no claim
-                #     at all — so a market still making a claim, whose outcomes had
-                #     all stopped qualifying, kept its OLD cell until the reader's
-                #     age bound retired it, up to a day later. Market 112926 was
-                #     exactly that on 2026-09-25: a one-outcome bank holding the
-                #     0.74 junk basis, which a refusal written only into the WHERE
-                #     would have left serving. So every in-scope market gets a row,
-                #     the evidentiary bar moves onto the aggregate as `qualifies`,
-                #     and an empty payload removes the key rather than writing an
-                #     empty cell. `dated_basis_banked` counts those removals too:
-                #     it is markets WRITTEN.
-                banked = await session.execute(
-                    text(f"""
-                        UPDATE futures_markets fm
-                        SET market_metadata =
-                                CASE WHEN bank.payload = '{{}}'::jsonb
-                                     THEN fm.market_metadata
-                                          - CAST('{bank_key}' AS text)
-                                     ELSE coalesce(fm.market_metadata, '{{}}'::jsonb)
-                                          || jsonb_build_object('{bank_key}', bank.payload)
-                                END
-                        FROM (
-                            SELECT q.market_id,
-                                   coalesce(
-                                       jsonb_object_agg(
-                                           q.outcome_id::text,
-                                           jsonb_build_array(
-                                               round(q.basis, 6),
-                                               to_char(
-                                                   q.basis_at AT TIME ZONE 'UTC',
-                                                   'YYYY-MM-DD"T"HH24:MI:SS"Z"'
-                                               )
-                                           )
-                                       ) FILTER (WHERE q.qualifies),
-                                       '{{}}'::jsonb
-                                   ) AS payload
-                            FROM (
-                                SELECT fo.market_id,
-                                       fo.id AS outcome_id,
-                                       fo.probability_change_24h AS delta,
-                                       obs.basis::numeric AS basis,
-                                       obs.basis_at AS basis_at,
-                                       coalesce(
-                                           obs.basis IS NOT NULL
-                                           -- `IS FALSE` for A4's reason: NULL and
-                                           -- TRUE must both fail, so the fail-
-                                           -- closed intent is readable.
-                                           AND obs.foreign_scale IS FALSE
-                                           AND obs.sources = 1
-                                           AND obs.basis_at
-                                               <= now()
-                                                  - (:basis_age_hours * interval '1 hour'),
-                                           false
-                                       ) AS qualifies
-                                FROM futures_outcomes fo
-                                JOIN futures_markets m ON m.id = fo.market_id
-                                CROSS JOIN LATERAL (
-                                    SELECT (array_agg(
-                                                s.probability ORDER BY s.captured_at
-                                            ) FILTER (WHERE {priced}))[1] AS basis,
-                                           min(s.captured_at)
-                                               FILTER (WHERE {priced}) AS basis_at,
-                                           count(DISTINCT s.bookmaker) AS sources,
-                                           bool_or(
-                                               s.bookmaker <> ALL(:scale_identical)
-                                           ) AS foreign_scale
-                                    FROM futures_odds_snapshots s
-                                    WHERE s.outcome_id = fo.id
-                                      AND s.captured_at
-                                          > now() - (:window_hours * interval '1 hour')
-                                ) obs
-                                WHERE fo.probability_change_24h IS NOT NULL
-                                  AND fo.current_probability IS NOT NULL
-                                  AND abs(fo.probability_change_24h) >= :floor
-                                  AND m.status = 'open'
-                                  -- #10248 D3: DataGolf markets are banked by A8-DG
-                                  -- below. Without this, this arm would overwrite
-                                  -- their bank with only the legs at the floor.
-                                  -- `IS DISTINCT FROM` keeps a NULL source in scope.
-                                  AND m.source IS DISTINCT FROM 'datagolf'
-                            ) q
-                            GROUP BY q.market_id
-                            ORDER BY max(abs(q.delta)) DESC
-                            LIMIT :batch
-                        ) bank
-                        WHERE fm.id = bank.market_id
-                          AND (fm.market_metadata -> '{bank_key}')
-                              IS DISTINCT FROM bank.payload
-                          -- An empty payload only ever REMOVES a bank (the CASE
-                          -- never writes an empty cell). Without this, every
-                          -- in-scope market with nothing to bank and no bank to
-                          -- remove would be rewritten, unchanged, every run.
-                          AND (
-                              bank.payload <> '{{}}'::jsonb
-                              OR jsonb_exists(fm.market_metadata, '{bank_key}')
-                          )
-                    """),
-                    {
-                        "window_hours": MOVEMENT_WINDOW_HOURS,
-                        "basis_age_hours": DATED_BASIS_MIN_AGE_HOURS,
-                        # Decimal, never the float — A4's note above explains why.
-                        "floor": floor,
-                        "batch": DATED_BASIS_BANK_BATCH,
-                        "scale_identical": list(SCALE_IDENTICAL_SNAPSHOT_SOURCES),
-                        # Decimal for the floor's reason: both book columns are
-                        # `numeric(5, 4)` and a float 0.20 is not 0.20 there.
-                        "max_spread": max_spread,
-                    },
-                )
+                        _mark("A8-DG")
+                        # A8-DG. THE DATAGOLF BANK (#10248, D3).
+                        #
+                        #     DataGolf polls every 90 s in play and hourly before it, and
+                        #     stores the shared per-write delta (D1), so an unchanged poll
+                        #     stores 0 and almost no poll moves 2 points. A8's floor would
+                        #     leave a golf board unbanked overnight and flickering in play.
+                        #     So DataGolf markets get their own arm, with no per-write
+                        #     floor: every priced leg that has a previous price (a non-NULL
+                        #     delta, 0 allowed) is in scope.
+                        #
+                        #     The evidence bar is A8's, unchanged: the oldest in-window
+                        #     priced observation, one source, same scale, at least
+                        #     `DATED_BASIS_MIN_AGE_HOURS` old. Nothing else is an anchor —
+                        #     not `opening_probability`, not a pre-window snapshot whose
+                        #     `valid_until` reaches into the window, not another market's
+                        #     cell. The cell key is the outcome id, and an outcome belongs
+                        #     to one `datagolf:{tour}:{event}:{market_type}` market, so
+                        #     winner, top-N, make-cut and each tour never share an anchor.
+                        #
+                        #     The bank carries a sibling mark, written and removed with it.
+                        #     The reader lifts its zero-delta refusal only for a marked
+                        #     bank (`dated_basis_admits_zero`), because only this arm banks
+                        #     legs whose last poll did not move. A payload replaces the old
+                        #     one; an empty payload removes both keys.
+                        banked_dg = await session.execute(
+                            text(f"""
+                                UPDATE futures_markets fm
+                                SET market_metadata =
+                                        CASE WHEN bank.payload = '{{}}'::jsonb
+                                             THEN fm.market_metadata
+                                                  - CAST('{bank_key}' AS text)
+                                                  - CAST('{dg_mark_key}' AS text)
+                                             -- Not `coalesce`: a JSON `null` is not SQL
+                                             -- NULL, and `'null' || {{...}}` builds an
+                                             -- array (A10's note).
+                                             ELSE (CASE WHEN jsonb_typeof(fm.market_metadata)
+                                                             = 'object'
+                                                        THEN fm.market_metadata
+                                                        ELSE '{{}}'::jsonb END)
+                                                  || jsonb_build_object(
+                                                         '{bank_key}', bank.payload,
+                                                         '{dg_mark_key}', CAST(:dg_mark AS text)
+                                                     )
+                                        END
+                                FROM (
+                                    SELECT q.market_id,
+                                           coalesce(
+                                               jsonb_object_agg(
+                                                   q.outcome_id::text,
+                                                   jsonb_build_array(
+                                                       round(q.basis, 6),
+                                                       to_char(
+                                                           q.basis_at AT TIME ZONE 'UTC',
+                                                           'YYYY-MM-DD"T"HH24:MI:SS"Z"'
+                                                       )
+                                                   )
+                                               ) FILTER (WHERE q.qualifies),
+                                               '{{}}'::jsonb
+                                           ) AS payload
+                                    FROM (
+                                        SELECT fo.market_id,
+                                               fo.id AS outcome_id,
+                                               obs.basis::numeric AS basis,
+                                               obs.basis_at AS basis_at,
+                                               coalesce(
+                                                   obs.basis IS NOT NULL
+                                                   AND obs.foreign_scale IS FALSE
+                                                   AND obs.sources = 1
+                                                   AND obs.basis_at
+                                                       <= now()
+                                                          - (:basis_age_hours * interval '1 hour'),
+                                                   false
+                                               ) AS qualifies
+                                        FROM futures_outcomes fo
+                                        JOIN futures_markets m ON m.id = fo.market_id
+                                        CROSS JOIN LATERAL (
+                                            SELECT (array_agg(
+                                                        s.probability ORDER BY s.captured_at
+                                                    ) FILTER (WHERE {priced}))[1] AS basis,
+                                                   min(s.captured_at)
+                                                       FILTER (WHERE {priced}) AS basis_at,
+                                                   count(DISTINCT s.bookmaker) AS sources,
+                                                   bool_or(
+                                                       s.bookmaker <> ALL(:scale_identical)
+                                                   ) AS foreign_scale
+                                            FROM futures_odds_snapshots s
+                                            WHERE s.outcome_id = fo.id
+                                              -- The bank lead: the basis must outlive the
+                                              -- next sweep (`DATED_BASIS_BANK_LEAD_MINUTES`).
+                                              AND s.captured_at
+                                                  > now() - (:window_hours * interval '1 hour')
+                                                        + (:bank_lead_minutes * interval '1 minute')
+                                        ) obs
+                                        WHERE fo.probability_change_24h IS NOT NULL
+                                          AND fo.current_probability IS NOT NULL
+                                          AND m.status = 'open'
+                                          AND m.source = 'datagolf'
+                                    ) q
+                                    GROUP BY q.market_id
+                                    ORDER BY q.market_id
+                                    LIMIT :batch
+                                ) bank
+                                WHERE fm.id = bank.market_id
+                                  AND CASE WHEN bank.payload = '{{}}'::jsonb
+                                           THEN coalesce(
+                                                    jsonb_exists(fm.market_metadata, '{bank_key}')
+                                                    OR jsonb_exists(fm.market_metadata, '{dg_mark_key}'),
+                                                    false
+                                                )
+                                           ELSE (fm.market_metadata -> '{bank_key}')
+                                                    IS DISTINCT FROM bank.payload
+                                                OR (fm.market_metadata ->> '{dg_mark_key}')
+                                                    IS DISTINCT FROM CAST(:dg_mark AS text)
+                                      END
+                            """),
+                            {
+                                "window_hours": MOVEMENT_WINDOW_HOURS,
+                                "basis_age_hours": DATED_BASIS_MIN_AGE_HOURS,
+                                "batch": DATED_BASIS_BANK_BATCH,
+                                "scale_identical": list(SCALE_IDENTICAL_SNAPSHOT_SOURCES),
+                                "max_spread": max_spread,
+                                "dg_mark": DATED_BASIS_PRICED_LEG,
+                                "bank_lead_minutes": DATED_BASIS_BANK_LEAD_MINUTES,
+                            },
+                        )
+
+                        _mark("A9-DG")
+                        # A9-DG. A DataGolf market that has left A8-DG's scope (closed, or
+                        #     no priced leg with a previous price) loses its bank and mark.
+                        #     A9's job for the arm A9 no longer covers.
+                        #
+                        #     BOTH DataGolf arms run BEFORE A8 and A9, and their exclusions
+                        #     below are what keep this bank: run first, a shared statement
+                        #     without its `source` exclusion would overwrite (A8) or delete
+                        #     (A9) it in the same pass.
+                        unbanked_dg = await session.execute(
+                            text(f"""
+                                UPDATE futures_markets fm
+                                SET market_metadata = fm.market_metadata
+                                                      - CAST('{bank_key}' AS text)
+                                                      - CAST('{dg_mark_key}' AS text)
+                                WHERE fm.source = 'datagolf'
+                                  AND (
+                                      jsonb_exists(fm.market_metadata, '{bank_key}')
+                                      OR jsonb_exists(fm.market_metadata, '{dg_mark_key}')
+                                  )
+                                  AND (
+                                      fm.status IS DISTINCT FROM 'open'
+                                      OR NOT EXISTS (
+                                          SELECT 1
+                                          FROM futures_outcomes fo
+                                          WHERE fo.market_id = fm.id
+                                            AND fo.probability_change_24h IS NOT NULL
+                                            AND fo.current_probability IS NOT NULL
+                                      )
+                                  )
+                            """),
+                        )
+
+                        _mark("A8")
+                        # A8. PUBLISH THE DATED EVIDENCE A "TODAY" CLAIM NEEDS.
+                        #
+                        #     Every statement above this one DELETES, except #10248's
+                        #     DataGolf arms, which publish this same bank for DataGolf
+                        #     markets only. A4 deletes a delta
+                        #     that claims to have travelled further than the window saw; A7
+                        #     deletes one that claims to have travelled the wrong way. What
+                        #     neither can do — what no amount of deleting can do — is make
+                        #     the AMOUNT right, and the amount is what the card prints.
+                        #
+                        #     MEASURED on production 2026-09-19 09:2xZ, over exactly the
+                        #     rows that make the claim (open market, non-null delta at or
+                        #     above the card floor), n = 2,445:
+                        #
+                        #       * 1,932 (79%) have a dated basis that qualifies at all;
+                        #       *   927 (38% of all) carry an amount a dated comparison
+                        #         AGREES with to within a point — the honest ones, and the
+                        #         control this statement must not disturb;
+                        #       *   797 (33%) carry the right SIGN and an amount that is
+                        #         wrong by a point or more. 260 of those name a move the
+                        #         dated comparison puts BELOW the card floor: the card says
+                        #         "down 2.5 points today" about a day that moved 1.35. A4
+                        #         keeps them (they sit inside the extrema) and A7 keeps them
+                        #         (the sign is right). They are the residual, and they are
+                        #         the largest wrong class left;
+                        #       *   513 (21%) have NO qualifying basis. Nothing can date
+                        #         their claim, so nothing may.
+                        #
+                        #     THE THREE PHONE SPECIMENS, and what each one is:
+                        #       * `The Game Awards: Game of the Year` / Phantom Blade Zero
+                        #         (outcome 216388327) — per-write delta -2.50 points, dated
+                        #         move -1.35 over 19.3 h. Same sign, wrong amount, and the
+                        #         truth is under the floor. This is the class above.
+                        #       * `US bank failure by December 31, 2026?` (221539112) — a
+                        #         real, well-evidenced -9.0 point dated move whose per-write
+                        #         delta is NULL. Silent today and silent after this: the
+                        #         bank does not SELECT what a card talks about, which would
+                        #         be a new ranking policy. It only decides what may be said
+                        #         about what was already selected.
+                        #       * `Meta announces a training pause by October 31?`
+                        #         (229745131) — one observation in the whole window, twenty
+                        #         hours stale. The missing-evidence class, and the reason
+                        #         the reader's upper age bound exists.
+                        #
+                        #     WHAT IS BANKED IS AN OBSERVATION, NEVER AN ANSWER: the oldest
+                        #     price we actually saw inside the window, and the instant we
+                        #     saw it. The subtraction happens at serve time against the
+                        #     price the card is already holding. That is not a stylistic
+                        #     choice — it is the only shape that survives a WRITE BETWEEN
+                        #     SWEEPS. Bank a computed change and a poll landing thirty
+                        #     seconds later makes it a lie for ten minutes; bank the basis
+                        #     and the same poll simply makes the card's own subtraction come
+                        #     out at the new, correct dated number.
+                        #
+                        #     THE QUALIFYING PREDICATE IS A7'S, VERBATIM AND FOR A7'S
+                        #     REASONS — same window, same `sources = 1`, same
+                        #     `SCALE_IDENTICAL_SNAPSHOT_SOURCES` guard, same minimum basis
+                        #     age. Deliberately the same: a basis good enough to REFUTE a
+                        #     claim and a basis good enough to STATE one are the same
+                        #     evidentiary bar, and two bars here would be two answers to
+                        #     "what did this cost yesterday". ONE addition, and only in the
+                        #     stating direction: the basis must have been a price, not a
+                        #     last trade across an empty book — see the #8594 note below.
+                        #
+                        #     🔴 IT DOES NOT TOUCH `probability_change_24h`, AND THAT IS THE
+                        #     POINT. The column keeps its per-write meaning and every
+                        #     reader it has — B and C below, `/api/futures/movers`' ranking,
+                        #     and `compute_futures_highlight`'s choice of which outcome a
+                        #     card names. Writing the windowed number into it would silently
+                        #     convert a per-write column into a windowed one for the whole
+                        #     served book, which A4 and A7 both refused for the same reason.
+                        #     The bank is a differently-named value answering a different
+                        #     question, so no existing reader is reinterpreted.
+                        #
+                        #     The key is interpolated rather than bound: it is a module
+                        #     constant, and `jsonb_build_object` is `VARIADIC "any"`, which
+                        #     asyncpg cannot infer a bare parameter's type for. The constant
+                        #     and the reader's constant are held equal by a guard test.
+                        #
+                        #     `IS DISTINCT FROM` is not an optimisation. A basis changes
+                        #     only when an observation ages out of the window — roughly
+                        #     seven times a day per outcome at the current poll cadence —
+                        #     while this task runs every ten minutes, so without it 144 runs
+                        #     a day would rewrite 1,495 JSONB cells apiece for no change.
+                        #
+                        #     🔴 THE BASIS MUST HAVE BEEN A PRICE (#8594). This is the one
+                        #     place A8's bar is STRICTER than A7's, and deliberately so: A7
+                        #     only ever deletes, so a junk observation can cost it a
+                        #     retirement at worst, while A8 hands its basis to a card that
+                        #     prints `current - basis` beside the word "today". Specimen,
+                        #     2026-09-25 09:47Z: Discover page one said "John Thune down 66
+                        #     points today". Every Thune snapshot for a day was 0.84 on an
+                        #     11c/88c book — a stale last trade stored as the price (gotcha
+                        #     #19's wide-spread fallback) — and when the book tightened to
+                        #     14c/22c the stored price became 0.18. Nothing traded down 66
+                        #     points; a last trade stopped being mistaken for a quote.
+                        #     Second specimen: Polymarket 112926 (outcome 231225166), basis
+                        #     0.74 on a 58c/88c book, "-57".
+                        #
+                        #     So the basis is the oldest in-window observation whose book
+                        #     was inside the empty-book rail (`FEED_PHANTOM_MIN_SPREAD`, the
+                        #     same rail `price_evidence._book_supports` prices with), and an
+                        #     outcome with none banks nothing — the reader's existing
+                        #     honest-unavailable path. A row with NO book at all (both
+                        #     sides NULL: datagolf, sportsbooks) is still a basis, because
+                        #     its source never publishes one and its price is its price. A
+                        #     ONE-sided book is refused: the source recorded a book and it
+                        #     was empty on a side, which is the wide-book case at its limit
+                        #     (2,302 of 22,188 Polymarket snapshots in the hour measured,
+                        #     2026-09-25 10:50Z). `sources` and `foreign_scale` still read
+                        #     every observation — a second source anywhere in the window
+                        #     still disqualifies, whatever its book looked like.
+                        #
+                        #     🔴 AND A MARKET WHOSE EVERY OUTCOME IS REFUSED LOSES ITS BANK.
+                        #     A8 used to emit a row only for markets with at least one
+                        #     qualifying outcome, and A9 clears only markets with no claim
+                        #     at all — so a market still making a claim, whose outcomes had
+                        #     all stopped qualifying, kept its OLD cell until the reader's
+                        #     age bound retired it, up to a day later. Market 112926 was
+                        #     exactly that on 2026-09-25: a one-outcome bank holding the
+                        #     0.74 junk basis, which a refusal written only into the WHERE
+                        #     would have left serving. So every in-scope market gets a row,
+                        #     the evidentiary bar moves onto the aggregate as `qualifies`,
+                        #     and an empty payload removes the key rather than writing an
+                        #     empty cell. `dated_basis_banked` counts those removals too:
+                        #     it is markets WRITTEN.
+                        banked = await session.execute(
+                            text(f"""
+                                UPDATE futures_markets fm
+                                SET market_metadata =
+                                        CASE WHEN bank.payload = '{{}}'::jsonb
+                                             THEN fm.market_metadata
+                                                  - CAST('{bank_key}' AS text)
+                                             ELSE coalesce(fm.market_metadata, '{{}}'::jsonb)
+                                                  || jsonb_build_object('{bank_key}', bank.payload)
+                                        END
+                                FROM (
+                                    SELECT q.market_id,
+                                           coalesce(
+                                               jsonb_object_agg(
+                                                   q.outcome_id::text,
+                                                   jsonb_build_array(
+                                                       round(q.basis, 6),
+                                                       to_char(
+                                                           q.basis_at AT TIME ZONE 'UTC',
+                                                           'YYYY-MM-DD"T"HH24:MI:SS"Z"'
+                                                       )
+                                                   )
+                                               ) FILTER (WHERE q.qualifies),
+                                               '{{}}'::jsonb
+                                           ) AS payload
+                                    FROM (
+                                        SELECT fo.market_id,
+                                               fo.id AS outcome_id,
+                                               fo.probability_change_24h AS delta,
+                                               obs.basis::numeric AS basis,
+                                               obs.basis_at AS basis_at,
+                                               coalesce(
+                                                   obs.basis IS NOT NULL
+                                                   -- `IS FALSE` for A4's reason: NULL and
+                                                   -- TRUE must both fail, so the fail-
+                                                   -- closed intent is readable.
+                                                   AND obs.foreign_scale IS FALSE
+                                                   AND obs.sources = 1
+                                                   AND obs.basis_at
+                                                       <= now()
+                                                          - (:basis_age_hours * interval '1 hour'),
+                                                   false
+                                               ) AS qualifies
+                                        FROM futures_outcomes fo
+                                        JOIN futures_markets m ON m.id = fo.market_id
+                                        CROSS JOIN LATERAL (
+                                            SELECT (array_agg(
+                                                        s.probability ORDER BY s.captured_at
+                                                    ) FILTER (WHERE {priced}))[1] AS basis,
+                                                   min(s.captured_at)
+                                                       FILTER (WHERE {priced}) AS basis_at,
+                                                   count(DISTINCT s.bookmaker) AS sources,
+                                                   bool_or(
+                                                       s.bookmaker <> ALL(:scale_identical)
+                                                   ) AS foreign_scale
+                                            FROM futures_odds_snapshots s
+                                            WHERE s.outcome_id = fo.id
+                                              AND s.captured_at
+                                                  > now() - (:window_hours * interval '1 hour')
+                                        ) obs
+                                        WHERE fo.probability_change_24h IS NOT NULL
+                                          AND fo.current_probability IS NOT NULL
+                                          AND abs(fo.probability_change_24h) >= :floor
+                                          AND m.status = 'open'
+                                          -- #10248 D3: DataGolf markets are banked by A8-DG
+                                          -- below. Without this, this arm would overwrite
+                                          -- their bank with only the legs at the floor.
+                                          -- `IS DISTINCT FROM` keeps a NULL source in scope.
+                                          AND m.source IS DISTINCT FROM 'datagolf'
+                                    ) q
+                                    GROUP BY q.market_id
+                                    ORDER BY max(abs(q.delta)) DESC
+                                    LIMIT :batch
+                                ) bank
+                                WHERE fm.id = bank.market_id
+                                  AND (fm.market_metadata -> '{bank_key}')
+                                      IS DISTINCT FROM bank.payload
+                                  -- An empty payload only ever REMOVES a bank (the CASE
+                                  -- never writes an empty cell). Without this, every
+                                  -- in-scope market with nothing to bank and no bank to
+                                  -- remove would be rewritten, unchanged, every run.
+                                  AND (
+                                      bank.payload <> '{{}}'::jsonb
+                                      OR jsonb_exists(fm.market_metadata, '{bank_key}')
+                                  )
+                            """),
+                            {
+                                "window_hours": MOVEMENT_WINDOW_HOURS,
+                                "basis_age_hours": DATED_BASIS_MIN_AGE_HOURS,
+                                # Decimal, never the float — A4's note above explains why.
+                                "floor": floor,
+                                "batch": DATED_BASIS_BANK_BATCH,
+                                "scale_identical": list(SCALE_IDENTICAL_SNAPSHOT_SOURCES),
+                                # Decimal for the floor's reason: both book columns are
+                                # `numeric(5, 4)` and a float 0.20 is not 0.20 there.
+                                "max_spread": max_spread,
+                            },
+                        )
+
+                        await session.commit()
+                        bank_committed = True
+                        banked_dg_markets = banked_dg.rowcount
+                        unbanked_dg_markets = unbanked_dg.rowcount
+                        banked_markets = banked.rowcount
+                        _mark("A8-done")
+                    except Exception as exc:
+                        await session.rollback()
+                        if not (is_statement_timeout(exc) or is_lock_timeout(exc)):
+                            bank_failed_unexpectedly = True
+                            raise
+                        retire_deferred["A8"] = None
+                        logger.warning(
+                            "update_max_movement: dated-basis bank deferred (%s)",
+                            type(exc).__name__,
+                        )
 
                 _mark("A9")
-                # A9. A market that has left claim scope loses its bank.
+                # A9. A market that has left claim scope loses its bank (#14183 row 1).
                 #
-                #     The reader already fails closed on a bank nobody refreshes —
-                #     a basis only ever gets older, so it leaves the window on its
-                #     own and the card stops saying "today" without anything having
-                #     to notice. This statement is therefore about the CARRIER, not
-                #     about truth: without it every market that ever made a movement
-                #     claim would keep a dead cell in `market_metadata` for good,
-                #     and that cell rides the size-capped shared load artifact.
-                #
-                #     Scoped by the same cheap `NOT EXISTS` as statement C rather
-                #     than by re-running A8's lateral: a market with no surviving
-                #     delta at the floor cannot produce a claim for the bank to
-                #     authorise, whatever the snapshots say, so the snapshot scan
-                #     would buy nothing and cost a third pass.
-                unbanked = await session.execute(
-                    text(f"""
-                        UPDATE futures_markets fm
-                        SET market_metadata =
-                                fm.market_metadata - CAST('{bank_key}' AS text)
-                        WHERE jsonb_exists(fm.market_metadata, '{bank_key}')
-                          -- #10248 D3: A9-DG below owns DataGolf banks. This
-                          -- statement would delete them on every run, because a
-                          -- 90 s DataGolf move is almost never at the floor.
-                          AND fm.source IS DISTINCT FROM 'datagolf'
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM futures_outcomes fo
-                              WHERE fo.market_id = fm.id
-                                AND fo.probability_change_24h IS NOT NULL
-                                AND abs(fo.probability_change_24h) >= :floor
-                          )
-                    """),
-                    {"floor": floor},
-                )
-
-                await session.commit()
-                bank_transaction_closed = True
+                #     Isolated in its OWN transaction AFTER A8 commits, sliced
+                #     by `id % MOVEMENT_UNBANK_SLICES`, batched by `LIMIT`,
+                #     non-blocking (`FOR NO KEY UPDATE OF fm_cand SKIP LOCKED`),
+                #     and bounded by `statement_timeout` + `lock_timeout`, so a
+                #     slow/locked carrier sweep can NEVER roll back `A8` or blow
+                #     the 120 s `soft_time_limit`.
+                unbank_remaining_ms = int(1000 * (
+                    MOVEMENT_TAIL_DEADLINE_SECONDS
+                    - (_movement_run_clock() - run_started)
+                ))
+                if unbank_remaining_ms <= 0:
+                    retire_deferred["A9"] = None
+                else:
+                    unbank_slice = _opening_book_slice(_time.time()) % MOVEMENT_UNBANK_SLICES
+                    try:
+                        await session.execute(
+                            SET_LOCK_TIMEOUT_SQL,
+                            {"ms": lock_timeout_value(MOVEMENT_CORE_LOCK_TIMEOUT_MS)},
+                        )
+                        await session.execute(
+                            text(
+                                "SELECT set_config('idle_in_transaction_session_timeout',"
+                                " CAST(:ms AS text), true)"
+                            ),
+                            {"ms": f"{MOVEMENT_CHUNK_IDLE_TIMEOUT_MS}ms"},
+                        )
+                        await session.execute(
+                            text(
+                                "SELECT set_config('statement_timeout',"
+                                " CAST(:ms AS text), true)"
+                            ),
+                            {"ms": f"{max(1_000, unbank_remaining_ms)}ms"},
+                        )
+                        unbanked = await session.execute(
+                            text(f"""
+                                UPDATE futures_markets fm
+                                SET market_metadata =
+                                        fm.market_metadata - CAST('{bank_key}' AS text)
+                                WHERE fm.id IN (
+                                    SELECT fm_cand.id
+                                    FROM futures_markets fm_cand
+                                    WHERE fm_cand.id % :unbank_slices = :unbank_slice
+                                      AND jsonb_exists(fm_cand.market_metadata, '{bank_key}')
+                                      -- #10248 D3: A9-DG owns DataGolf banks.
+                                      AND fm_cand.source IS DISTINCT FROM 'datagolf'
+                                      AND NOT EXISTS (
+                                          SELECT 1
+                                          FROM futures_outcomes fo
+                                          WHERE fo.market_id = fm_cand.id
+                                            AND fo.probability_change_24h IS NOT NULL
+                                            AND abs(fo.probability_change_24h) >= :floor
+                                      )
+                                    LIMIT :unbank_batch
+                                    FOR NO KEY UPDATE OF fm_cand SKIP LOCKED
+                                )
+                            """),
+                            {
+                                "floor": floor,
+                                "unbank_slices": MOVEMENT_UNBANK_SLICES,
+                                "unbank_slice": unbank_slice,
+                                "unbank_batch": MOVEMENT_UNBANK_BATCH,
+                            },
+                        )
+                        await session.commit()
+                        unbanked_markets = unbanked.rowcount
+                        _mark("A9-done")
+                    except Exception as exc:
+                        await session.rollback()
+                        if not (is_statement_timeout(exc) or is_lock_timeout(exc)):
+                            bank_failed_unexpectedly = True
+                            raise
+                        retire_deferred["A9"] = None
+                        logger.warning(
+                            "update_max_movement: A9 unbank deferred (%s)",
+                            type(exc).__name__,
+                        )
             except Exception:
-                await session.rollback()
-                bank_transaction_closed = True
+                if not bank_failed_unexpectedly:
+                    await session.rollback()
+                await warm_committed()
                 raise
-            finally:
-                # Refresh the committed core after either bank commit
-                # or rollback; a bank failure must not leave the old
-                # 30-minute warm payload claiming a retired movement.
-                # Cancellation still propagates without starting a warm.
-                if bank_transaction_closed:
-                    await warm_committed()
 
-            banked_markets = banked.rowcount
-            unbanked_markets = unbanked.rowcount
-            banked_dg_markets = banked_dg.rowcount
-            unbanked_dg_markets = unbanked_dg.rowcount
-            opening_markets = openings.rowcount
+            _mark("warm")
+            await warm_committed()
 
-            # `expired` and `backlog_drained` are reported so the drain is
-            # observable while it runs: a run that retires exactly
-            # STALE_DELTA_BATCH rows means more are waiting. A run below the
-            # batch is NOT proof the backlog is gone (#10090: `SKIP LOCKED`
-            # passes over locked eligible rows), so the flag reads `None`, not
-            # `True`. Without them the only signal would be the strip quietly
-            # getting better.
+            warm_terminal = (
+                warm.get("terminal") if isinstance(warm, dict) else None
+            )
+            terminal = (
+                "complete"
+                if (
+                    bank_committed
+                    and not retire_deferred
+                    and warm_terminal not in ("failed", "partial")
+                )
+                else "partial"
+            )
+
             _mark("done")
             return {
+                "terminal": terminal,
                 "updated": updated,
                 "expired": expired_rows,
                 "graded_retired": graded_rows,
@@ -5953,7 +6118,7 @@ def update_max_movement(self, heavy: bool = True):
                 "window_hours": MOVEMENT_WINDOW_HOURS,
                 "movers_warm": warm,
             }
-    return run_async(_impl())
+    return _tracked_run("update_max_movement", _impl())
 
 
 # --- Data Quality Monitoring ---
@@ -8094,9 +8259,11 @@ def heartbeat():
     """Write a heartbeat timestamp to Redis for health monitoring."""
     from datetime import datetime, timezone
     from app.tasks.redis_state import get_redis_client
+    from app.utils.heartbeat import ping_heartbeat
     try:
         r = get_redis_client()
         r.set("bainluck:heartbeat", datetime.now(timezone.utc).isoformat(), ex=300)
+        ping_heartbeat("HEARTBEAT_URL_CELERY_REALTIME")
         return {"status": "ok"}
     except Exception as e:
         return {"status": "error", "error": str(e)}
@@ -8190,11 +8357,19 @@ def deliver_activitykit_updates():
 def deliver_activitykit_starts():
     """One default-off sweep of kickoff Live Activity start pushes (#13052 / 254-A)."""
     from app.tasks.activitykit_start import run_activitykit_start_dispatch
+    from app.utils.task_verdict import FAILED, PARTIAL, verdict_for
 
-    result = run_async(run_activitykit_start_dispatch())
-    if result["terminal"] in {"failed", "partial"}:
-        logger.warning("ActivityKit start dispatch incomplete: %s", result)
-        raise RuntimeError("ActivityKit start dispatch incomplete")
+    result = _tracked_run("deliver_activitykit_starts", run_activitykit_start_dispatch())
+    verdict = verdict_for("deliver_activitykit_starts", result)
+    if verdict.verdict in {FAILED, PARTIAL} or (
+        isinstance(result, dict) and result.get("terminal") in {"failed", "partial"}
+    ):
+        logger.warning(
+            "ActivityKit start dispatch incomplete (%s): %s",
+            verdict.reason,
+            result,
+        )
+        raise RuntimeError(f"ActivityKit start dispatch incomplete ({verdict.reason})")
     return result
 
 
@@ -9635,18 +9810,17 @@ celery_app.conf.beat_schedule = {
     "collapse-odds-snapshots-daily": {
         "task": "app.tasks.collapse_snapshots",
         "schedule": crontab(minute=30, hour=6),  # Daily at 6:30 AM UTC
-        "kwargs": {"table": "odds", "limit": 500},
+        "kwargs": {"table": "odds"},
     },
     "collapse-winprob-snapshots-daily": {
         "task": "app.tasks.collapse_snapshots",
         "schedule": crontab(minute=35, hour=6),  # Daily at 6:35 AM UTC
         "kwargs": {"table": "winprob", "limit": 500},
     },
-    "collapse-futures-snapshots-daily": {
-        "task": "app.tasks.collapse_snapshots",
-        "schedule": crontab(minute=40, hour=6),  # Daily at 6:40 AM UTC
-        "kwargs": {"table": "futures", "limit": 500},
-    },
+    # Decision 68 (#14164 / #14185): futures snapshot folding stays off the beat
+    # schedule until futures chart routes read `valid_until` / `reading_count`
+    # (#14185). Game odds and win probability already read `valid_until` and keep
+    # running with the earliest-reading keeper fix.
     # `turbo-collapse-futures` (:30) and `turbo-collapse-odds` (:45), every 6h,
     # were RETIRED 2026-10-02 (#3481 / #3480, latency/1724). Both wrote NOTHING:
     # the last full runs returned `rows_deleted: 0, keepers_updated: 0,

@@ -19,7 +19,8 @@ final class VenueClosedNoWinner5811Tests: XCTestCase {
 
     /// Offset from a literal instant (gotcha #44).
     private static let now = Date(timeIntervalSince1970: 1_790_000_000)
-    private static let started = "2026-09-20T23:15:00+00:00"   // before `now`
+    private static let started = "2026-09-20T23:15:00+00:00"   // before `now` (~15h)
+    private static let recent = "2026-09-21T12:15:00+00:00"    // before `now` (~2h, inside 4h MMA bound)
     private static let notYet = "2026-10-20T23:15:00+00:00"    // after `now`
 
     private static func decoder() -> JSONDecoder {
@@ -113,15 +114,16 @@ final class VenueClosedNoWinner5811Tests: XCTestCase {
     // MARK: - The bucket
 
     func testTheSpecimenFilesUnderFinishedNotLive() throws {
-        XCTAssertEqual(section(try item()), .finished)
+        XCTAssertEqual(section(try item(commence: Self.recent)), .finished)
     }
 
-    func testWithoutTheKeyASuspendedRowStaysInLiveAndPaused() throws {
-        XCTAssertEqual(section(try item(closedKey: nil)), .live)
+    func testWithoutTheKeyASuspendedRowStaysInLiveWithinSportLength() throws {
+        XCTAssertEqual(section(try item(commence: Self.recent, closedKey: nil)), .live)
+        XCTAssertEqual(section(try item(commence: Self.started, closedKey: nil)), .finished)
     }
 
     func testTheKeyCannotMoveALiveOrAFutureRow() throws {
-        XCTAssertEqual(section(try item(status: "live")), .live)
+        XCTAssertEqual(section(try item(status: "live", commence: Self.recent)), .live)
         // A future-dated `suspended` row files where it always did (the bare
         // ladder is clock-blind) — the key must not be what moves it.
         XCTAssertEqual(section(try item(commence: Self.notYet)),
@@ -130,9 +132,9 @@ final class VenueClosedNoWinner5811Tests: XCTestCase {
     }
 
     func testTheCategoryPageMovesTheCardAndItsNeighbourStays() throws {
-        let vm = SportCategoryViewModel(categoryKey: "mma_mixed_martial_arts")
-        let ended = try item()
-        let paused = try item(id: 15320966, closedKey: nil)
+        let vm = SportCategoryViewModel(categoryKey: "mma_mixed_martial_arts", clock: { Self.now })
+        let ended = try item(commence: Self.recent)
+        let paused = try item(id: 15320966, commence: Self.recent, closedKey: nil)
         vm.setItemsForTesting([paused, ended])
         XCTAssertEqual(vm.liveNow.map(\.event?.id), [15320966])
         XCTAssertEqual(vm.justHappened.map(\.event?.id), [15320964])
@@ -140,9 +142,9 @@ final class VenueClosedNoWinner5811Tests: XCTestCase {
 
     func testTheSportsTabFinishedBucketKeepsIt() throws {
         let rows = FeedViewModel.finishedSection(
-            [try item(), try item(id: 15320966, closedKey: nil)],
+            [try item(commence: Self.recent), try item(id: 15320966, commence: Self.recent, closedKey: nil)],
             now: Self.now, reprieved: false)
         XCTAssertEqual(rows.map(\.event?.id), [15320964],
-                       "a suspended row never ages out, so the ended fight is kept")
+                       "within sport length, only the venue-closed fight moves to finished")
     }
 }

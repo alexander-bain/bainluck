@@ -21,6 +21,26 @@ nonisolated struct DiscoverGuestFeedbackGate: Equatable, Sendable {
         return startedWith == current
     }
 
+    /// Call 71 (#14193 Part 2a): guest horizontal swipes never reach the server,
+    /// so they never animate the card, paint "More/Less like this", or open a
+    /// sign-in sheet.
+    static func allowsSwipeFeedback(startedWith: AuthState, current: AuthState) -> Bool {
+        allowsFeedback(startedWith: startedWith, current: current)
+    }
+
+    static func showsSwipeFeedbackUI(current: AuthState) -> Bool {
+        guard case .signedIn = current else { return false }
+        return true
+    }
+
+    static func shouldShowSwipeHint(authState: AuthState, hasDismissedHint: Bool) -> Bool {
+        showsSwipeFeedbackUI(current: authState) && !hasDismissedHint
+    }
+
+    static func shouldOpenSignInSheetOnSwipe(startedWith: AuthState, current: AuthState) -> Bool {
+        false
+    }
+
     /// One invitation per Discover sitting. Dismissal leaves guest browsing
     /// available and does not retain a pending action to replay after sign-in.
     mutating func requestInvitation(current: AuthState) -> Bool {

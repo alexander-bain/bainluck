@@ -251,7 +251,7 @@ describe("the story below the top screen (Alex, Nov 6, 2:04 PM)", () => {
 
   it("the worked example says For example, holds no measured figure, and shows the one chance both sources mean", async () => {
     const page = await mountPage();
-    const example = page.querySelector("[data-evals-example]");
+    const example = page.querySelector("figure[data-evals-example]");
     expect(example?.querySelector("figcaption")?.textContent).toBe(STORY_COPY.exampleLabel);
     expect(example?.querySelector("[data-evals-figure]")).toBeNull();
     expect(example?.textContent).toContain(americanOddsText(EXAMPLE_AMERICAN_ODDS));

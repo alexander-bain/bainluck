@@ -165,7 +165,13 @@ def is_a_proven_duplicate():
     )
 
 
-async def bridged_canonical_ids(db, recall_filter, *, limit: int) -> list[int]:
+async def bridged_canonical_ids(
+    db,
+    recall_filter,
+    *,
+    limit: int,
+    commence_cutoff: datetime | None = None,
+) -> list[int]:
     """The canonical ids named by the proven duplicates ``recall_filter`` reaches.
 
     #5821. :func:`not_a_proven_duplicate` can only ever REMOVE a row the recall
@@ -188,12 +194,22 @@ async def bridged_canonical_ids(db, recall_filter, *, limit: int) -> list[int]:
     references it is a league-token arm, and a caller holding one has no business
     bridging to a single fixture.
 
+    #14216: ``commence_cutoff`` optionally bounds the ghost probe via
+    ``ix_events_commence_time`` so non-trigram terms (such as 2-character ``AI``)
+    do not force an all-time sequential scan of historical ``events`` rows. A
+    proven duplicate shares an id-anchored fixture with its canonical and sits
+    within days of it; omitting ``commence_cutoff`` keeps the unbounded query
+    for direct callers.
+
     ``limit`` truncates in the safe direction only. The ids are deduped and the
     caller still scopes them, so a cut scan offers FEWER ways in, never a wrong
     one.
     """
+    conditions = [recall_filter, is_a_proven_duplicate()]
+    if commence_cutoff is not None:
+        conditions.append(Event.commence_time >= commence_cutoff)
     rows = await db.execute(
-        select(Event.event_tags).where(recall_filter, is_a_proven_duplicate()).limit(limit)
+        select(Event.event_tags).where(*conditions).limit(limit)
     )
     return sorted(
         {

@@ -28,7 +28,17 @@ function renderHtml(element: React.ReactElement): string {
   return html;
 }
 
+const CAPTURED_AT = new Date('2026-11-03T12:00:00Z');
+
 describe('Step F1 — Atlas futures headline, result, and shared details sheet (#883)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: CAPTURED_AT });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   describe('atlasStateCopy shared helpers', () => {
     it('exports the canonical shared state wording including "No recent probability"', () => {
       expect(ATLAS_STATE_COPY.loading).toBe('Loading');

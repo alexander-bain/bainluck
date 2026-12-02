@@ -2019,6 +2019,7 @@ struct MachineryDiscoverEntryCardView: View {
     var onOpenMarket: ((Int) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.machineryPreloadedImages12288) private var preloadedImages
+    @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
 
     var body: some View {
         if card.formId == .pairedStageBars, let pset = pairedMetricSet, !pset.entries.isEmpty {
@@ -2068,13 +2069,15 @@ struct MachineryDiscoverEntryCardView: View {
         )
 
         if let onOpenContainer {
-            Button {
-                onOpenContainer(card.slug, card.title)
-            } label: {
-                label.contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("machinery.card.openContainer.\(card.slug)")
+            label
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard tapGuard?.allowsTap() != false else { return }
+                    onOpenContainer(card.slug, card.title)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityIdentifier("machinery.card.openContainer.\(card.slug)")
         } else {
             NavigationLink(value: Route.containerHub(slug: card.slug, name: card.title)) {
                 label.contentShape(Rectangle())
@@ -2094,6 +2097,7 @@ struct MachineryDiscoverCardView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.machineryPreloadedImages12288) private var preloadedImages
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
     @ScaledMetric(relativeTo: .caption2) private var ordinaryKickerSize: CGFloat = 11
     @ScaledMetric(relativeTo: .headline) private var rawTitleSize: CGFloat = 17
     @ScaledMetric(relativeTo: .subheadline) private var ordinaryRowSize: CGFloat = 14
@@ -2229,12 +2233,13 @@ struct MachineryDiscoverCardView: View {
 
         VStack(spacing: 0) {
             if let onOpenContainer {
-                Button {
-                    onOpenContainer(card.slug, card.title)
-                } label: {
-                    content.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                content
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard tapGuard?.allowsTap() != false else { return }
+                        onOpenContainer(card.slug, card.title)
+                    }
+                    .accessibilityAddTraits(.isButton)
             } else {
                 NavigationLink(value: Route.containerHub(slug: card.slug, name: card.title)) {
                     content.contentShape(Rectangle())
@@ -2274,9 +2279,11 @@ struct MachineryDiscoverCardView: View {
                     fittedCardHeroFrame(nil)
                         .accessibilityHidden(true)
                 case .failure:
-                    EmptyView()
+                    fittedCardHeroFrame(nil)
+                        .accessibilityHidden(true)
                 @unknown default:
-                    EmptyView()
+                    fittedCardHeroFrame(nil)
+                        .accessibilityHidden(true)
                 }
             }
         }

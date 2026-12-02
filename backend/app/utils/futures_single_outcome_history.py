@@ -7,6 +7,7 @@ endpoint handlers.
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
@@ -16,9 +17,16 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import FuturesOddsSnapshot
+from app.utils.folded_futures_snapshots import (
+    expand_folded_snapshot_rows,
+    fetch_straddling_folded_rows,
+    is_folded_confirmed_row,
+)
+from app.utils.futures_chart_budget import CURRENT_CHART_DEADLINE, run_bounded_db_stage
 
 _SINGLE_OUTCOME_DENSE_THRESHOLD = 360
 _SINGLE_OUTCOME_TARGET_BUCKETS = 120
+_FOLDED_STEP_CAP_SECONDS = 14400
 
 
 @dataclass(slots=True)
@@ -33,6 +41,8 @@ class _SingleOutcomeSnapshotRow:
     yes_bid: float | None = None
     yes_ask: float | None = None
     last_price: float | None = None
+    valid_until: datetime | None = None
+    reading_count: int = 1
 
 
 def _to_float_or_none(value: object) -> float | None:
@@ -41,7 +51,10 @@ def _to_float_or_none(value: object) -> float | None:
     return float(value)
 
 
-def _row_from_tuple(raw: tuple) -> _SingleOutcomeSnapshotRow:
+def _row_from_tuple(raw: tuple, *, has_is_target: bool = False) -> _SingleOutcomeSnapshotRow:
+    offset = 9 if has_is_target else 8
+    valid_until = raw[offset] if len(raw) > offset else None
+    reading_count_raw = raw[offset + 1] if len(raw) > offset + 1 else 1
     return _SingleOutcomeSnapshotRow(
         id=int(raw[0]),
         outcome_id=int(raw[1]),
@@ -51,6 +64,8 @@ def _row_from_tuple(raw: tuple) -> _SingleOutcomeSnapshotRow:
         yes_bid=_to_float_or_none(raw[5]),
         yes_ask=_to_float_or_none(raw[6]),
         last_price=_to_float_or_none(raw[7]),
+        valid_until=valid_until,
+        reading_count=int(reading_count_raw or 1),
     )
 
 
@@ -68,11 +83,45 @@ _TARGET_INSTANTS_SQL = text(
 
 _MAX_FIELD_TS_SQL = text(
     """
-    SELECT max(captured_at)
+    SELECT max(
+        GREATEST(
+            captured_at,
+            CASE
+                WHEN COALESCE(reading_count, 1) > 1 AND valid_until IS NOT NULL
+                THEN LEAST(valid_until, :upper_bound)
+                ELSE captured_at
+            END
+        )
+    )
     FROM futures_odds_snapshots
     WHERE outcome_id = ANY(:all_oids)
       AND captured_at >= :cutoff
       AND captured_at <= :upper_bound
+    """
+)
+
+_TARGET_FOLDED_WINDOW_SQL = text(
+    """
+    SELECT
+        id,
+        outcome_id,
+        bookmaker,
+        probability::float8 AS probability,
+        captured_at,
+        yes_bid::float8 AS yes_bid,
+        yes_ask::float8 AS yes_ask,
+        last_price::float8 AS last_price,
+        valid_until,
+        COALESCE(reading_count, 1) AS reading_count
+    FROM futures_odds_snapshots
+    WHERE outcome_id = :target_oid
+      AND captured_at >= :cutoff
+      AND captured_at <= :upper_bound
+      AND COALESCE(reading_count, 1) > 1
+      AND valid_until IS NOT NULL
+      AND valid_until > captured_at
+      AND probability IS NOT NULL
+    ORDER BY captured_at ASC, id ASC
     """
 )
 
@@ -86,10 +135,20 @@ _LATEST_FIELD_ROW_SQL = text(
         captured_at,
         yes_bid::float8 AS yes_bid,
         yes_ask::float8 AS yes_ask,
-        last_price::float8 AS last_price
+        last_price::float8 AS last_price,
+        valid_until,
+        COALESCE(reading_count, 1) AS reading_count
     FROM futures_odds_snapshots
     WHERE outcome_id = ANY(:all_oids)
-      AND captured_at = :max_ts
+      AND (
+          captured_at = :max_ts
+          OR (
+              COALESCE(reading_count, 1) > 1
+              AND valid_until IS NOT NULL
+              AND valid_until >= :max_ts
+              AND captured_at <= :max_ts
+          )
+      )
       AND probability IS NOT NULL
     ORDER BY id ASC
     LIMIT 1
@@ -106,7 +165,9 @@ _NON_EXCLUSIVE_TARGET_SPARSE_SQL = text(
         captured_at,
         yes_bid::float8 AS yes_bid,
         yes_ask::float8 AS yes_ask,
-        last_price::float8 AS last_price
+        last_price::float8 AS last_price,
+        valid_until,
+        COALESCE(reading_count, 1) AS reading_count
     FROM futures_odds_snapshots
     WHERE outcome_id = :target_oid
       AND captured_at >= :cutoff
@@ -127,7 +188,9 @@ _NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
             probability::float8 AS probability,
             yes_bid::float8 AS yes_bid,
             yes_ask::float8 AS yes_ask,
-            last_price::float8 AS last_price
+            last_price::float8 AS last_price,
+            valid_until,
+            COALESCE(reading_count, 1) AS reading_count
         FROM futures_odds_snapshots
         WHERE outcome_id = :target_oid
           AND captured_at >= :cutoff
@@ -179,15 +242,28 @@ _NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
         r.yes_bid,
         r.yes_ask,
         r.last_price,
-        TRUE AS is_target_ts
+        TRUE AS is_target_ts,
+        r.valid_until,
+        r.reading_count
     FROM raw_rows r
     WHERE r.captured_at = ANY(SELECT ts FROM kept_ts)
+       OR (r.reading_count > 1 AND r.valid_until IS NOT NULL AND r.valid_until > r.captured_at)
     ORDER BY r.captured_at ASC, r.id ASC
     """
 )
 
-_SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
-    """
+def _build_dense_single_pass_sql(*, omit_over_sum_cap: bool):
+    """Build the single-pass dense query, optionally masking over-160% instants."""
+    omit_branch = (
+        """
+                WHEN field_sum > 1.6
+                 AND seen_outcomes >= :n_outcomes
+                THEN NULL"""
+        if omit_over_sum_cap
+        else ""
+    )
+    return text(
+        f"""
     WITH raw_rows AS MATERIALIZED (
         SELECT
             id,
@@ -197,7 +273,9 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
             probability::float8 AS probability,
             yes_bid::float8 AS yes_bid,
             yes_ask::float8 AS yes_ask,
-            last_price::float8 AS last_price
+            last_price::float8 AS last_price,
+            valid_until,
+            COALESCE(reading_count, 1) AS reading_count
         FROM futures_odds_snapshots
         WHERE outcome_id = ANY(:all_oids)
           AND captured_at >= :cutoff
@@ -240,7 +318,7 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
             yes_bid,
             field_sum,
             probability / NULLIF(field_sum, 0.0) AS ratio,
-            CASE
+            CASE{omit_branch}
                 WHEN field_sum > 0.0
                  AND field_sum <= 1.6
                  AND seen_outcomes >= :n_outcomes
@@ -291,7 +369,40 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
             ]) AS ts
             FROM per_instant
             UNION
-            SELECT max(captured_at) AS ts
+            SELECT generate_series(
+                r.captured_at,
+                LEAST(r.valid_until, :upper_bound),
+                make_interval(
+                    secs => GREATEST(
+                        LEAST(:bucket_sec, 14400)::double precision,
+                        (EXTRACT(EPOCH FROM (r.valid_until - r.captured_at))
+                            / GREATEST(1, r.reading_count - 1))::double precision
+                    )
+                )
+            ) AS ts
+            FROM raw_rows r
+            WHERE r.outcome_id = :target_oid
+              AND r.reading_count > 1
+              AND r.valid_until IS NOT NULL
+              AND r.valid_until > r.captured_at
+            UNION
+            SELECT LEAST(r.valid_until, :upper_bound) AS ts
+            FROM raw_rows r
+            WHERE r.outcome_id = :target_oid
+              AND r.reading_count > 1
+              AND r.valid_until IS NOT NULL
+              AND r.valid_until > r.captured_at
+            UNION
+            SELECT max(
+                GREATEST(
+                    captured_at,
+                    CASE
+                        WHEN reading_count > 1 AND valid_until IS NOT NULL
+                        THEN LEAST(valid_until, :upper_bound)
+                        ELSE captured_at
+                    END
+                )
+            ) AS ts
             FROM raw_rows
             WHERE EXISTS (SELECT 1 FROM per_instant)
         ) u
@@ -313,7 +424,9 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
         r.yes_bid,
         r.yes_ask,
         r.last_price,
-        (r.captured_at = ANY(th.ts_arr)) AS is_target_ts
+        (r.captured_at = ANY(th.ts_arr)) AS is_target_ts,
+        r.valid_until,
+        r.reading_count
     FROM raw_rows r
     CROSS JOIN thresholds th
     WHERE th.max_ts IS NOT NULL
@@ -325,17 +438,54 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
         r.captured_at DESC,
         r.id DESC
     """
-)
+    )
+
+
+_SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = _build_dense_single_pass_sql(omit_over_sum_cap=False)
+_SINGLE_OUTCOME_DENSE_OMIT_OVER_CAP_SQL = _build_dense_single_pass_sql(omit_over_sum_cap=True)
 
 
 def session_is_postgres(db: AsyncSession) -> bool:
     """Return True only when ``db`` is bound to a real PostgreSQL engine."""
+    get_bind = getattr(db, "get_bind", None)
+    if get_bind is None or inspect.iscoroutinefunction(get_bind):
+        return False
     try:
-        bind = db.get_bind()
+        bind = get_bind()
     except Exception:
+        return False
+    if inspect.iscoroutine(bind):
+        bind.close()
         return False
     dialect = getattr(bind, "dialect", None)
     return getattr(dialect, "name", None) == "postgresql"
+
+
+async def _run_bounded_call(db: AsyncSession, deadline: float | None, call):
+    if deadline is not None:
+        return await run_bounded_db_stage(db, deadline, call)
+    return await call()
+
+
+async def _exec(
+    db: AsyncSession,
+    deadline: float | None,
+    stmt,
+    params: dict | None = None,
+):
+    call = (lambda: db.execute(stmt, params)) if params is not None else (lambda: db.execute(stmt))
+    return await _run_bounded_call(db, deadline, call)
+
+
+async def _exec_straddling(
+    db: AsyncSession,
+    deadline: float | None,
+    *args,
+    **kwargs,
+):
+    return await _run_bounded_call(
+        db, deadline, lambda: fetch_straddling_folded_rows(db, *args, **kwargs)
+    )
 
 
 async def fetch_single_outcome_window_snapshots(
@@ -347,6 +497,8 @@ async def fetch_single_outcome_window_snapshots(
     hours: int,
     mutually_exclusive: bool | None = True,
     timings: dict[str, int] | None = None,
+    omit_over_sum_cap: bool = False,
+    deadline: float | None = None,
 ) -> tuple[list[_SingleOutcomeSnapshotRow], set[datetime]]:
     """Fetch bounded snapshot context for a single-outcome long chart (#14002).
 
@@ -355,15 +507,25 @@ async def fetch_single_outcome_window_snapshots(
     markets preserve sparse series verbatim (<= 360 instants) and, on dense long
     windows, run one single-pass PostgreSQL query that selects per-bucket and
     global normalized extrema while aligning field carries via ``width_bucket``.
+    Also honors ``valid_until`` + ``reading_count > 1`` on folded rows (#14185).
     """
     if not all_outcome_ids or target_outcome_id not in all_outcome_ids:
         return [], set()
 
-    upper_bound = max(datetime.now(timezone.utc), cutoff) + timedelta(days=1)
+    if deadline is None:
+        deadline = CURRENT_CHART_DEADLINE.get()
+
+    now_utc = datetime.now(timezone.utc)
+    upper_bound = max(now_utc, cutoff)
+    is_pg = session_is_postgres(db)
+    bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
+    folded_step_floor = min(bucket_sec, _FOLDED_STEP_CAP_SECONDS)
 
     t_inst = perf_counter()
     try:
-        sparse_res = await db.execute(
+        sparse_res = await _exec(
+            db,
+            deadline,
             _TARGET_INSTANTS_SQL,
             {
                 "target_oid": target_outcome_id,
@@ -379,21 +541,30 @@ async def fetch_single_outcome_window_snapshots(
 
     if timings is not None:
         timings["instants_rows"] = len(target_instants)
+
+    straddling_all: list = []
     if not target_instants:
-        if timings is not None:
-            timings["mode_dense"] = 0
-            timings["dense_ms"] = 0
-            timings["dense_rows"] = 0
-            timings["field_ms"] = 0
-            timings["field_rows"] = 0
-        return [], set()
+        if is_pg:
+            straddling_all = await _exec_straddling(
+                db, deadline, all_outcome_ids, cutoff, []
+            )
+        if not any(r.outcome_id == target_outcome_id for r in straddling_all):
+            if timings is not None:
+                timings["mode_dense"] = 0
+                timings["dense_ms"] = 0
+                timings["dense_rows"] = 0
+                timings["field_ms"] = 0
+                timings["field_rows"] = 0
+            return [], set()
 
     is_dense = len(target_instants) > _SINGLE_OUTCOME_DENSE_THRESHOLD
 
     if mutually_exclusive is False:
         t_max = perf_counter()
         try:
-            max_field_res = await db.execute(
+            max_field_res = await _exec(
+                db,
+                deadline,
                 _MAX_FIELD_TS_SQL,
                 {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
             )
@@ -405,7 +576,9 @@ async def fetch_single_outcome_window_snapshots(
         t_field = perf_counter()
         try:
             if not is_dense:
-                res = await db.execute(
+                res = await _exec(
+                    db,
+                    deadline,
                     _NON_EXCLUSIVE_TARGET_SPARSE_SQL,
                     {
                         "target_oid": target_outcome_id,
@@ -420,8 +593,9 @@ async def fetch_single_outcome_window_snapshots(
                     timings["dense_ms"] = 0
                     timings["dense_rows"] = 0
             else:
-                bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
-                res = await db.execute(
+                res = await _exec(
+                    db,
+                    deadline,
                     _NON_EXCLUSIVE_TARGET_DENSE_SQL,
                     {
                         "target_oid": target_outcome_id,
@@ -431,21 +605,66 @@ async def fetch_single_outcome_window_snapshots(
                     },
                 )
                 raw_tuples = res.all()
-                field_rows = [_row_from_tuple(r) for r in raw_tuples]
+                field_rows = [_row_from_tuple(r, has_is_target=True) for r in raw_tuples]
                 target_ts = {row.captured_at for row in field_rows}
                 if timings is not None:
                     timings["mode_dense"] = 1
                     timings["dense_ms"] = 0
                     timings["dense_rows"] = len(target_ts)
 
+            if is_pg:
+                if not straddling_all:
+                    straddling_target = await _exec_straddling(
+                        db, deadline, [target_outcome_id], cutoff, field_rows
+                    )
+                else:
+                    straddling_target = [
+                        r for r in straddling_all if r.outcome_id == target_outcome_id
+                    ]
+                folded_candidates = [
+                    r for r in (field_rows + straddling_target) if is_folded_confirmed_row(r)
+                ]
+                if folded_candidates:
+                    total_target_readings = len(target_instants) + sum(
+                        max(0, int(r.reading_count or 1) - 1) for r in folded_candidates
+                    )
+                    step_floor = (
+                        folded_step_floor
+                        if total_target_readings >= _SINGLE_OUTCOME_DENSE_THRESHOLD
+                        else None
+                    )
+                    field_rows = expand_folded_snapshot_rows(
+                        field_rows + straddling_target,
+                        cutoff=cutoff,
+                        upper_bound=upper_bound,
+                        step_floor_seconds=step_floor,
+                    )
+                    target_ts = {
+                        row.captured_at
+                        for row in field_rows
+                        if row.outcome_id == target_outcome_id
+                    }
+
             if max_field_ts is not None and (not target_ts or max_field_ts > max(target_ts)):
-                latest_res = await db.execute(
+                latest_res = await _exec(
+                    db,
+                    deadline,
                     _LATEST_FIELD_ROW_SQL,
                     {"all_oids": all_outcome_ids, "max_ts": max_field_ts},
                 )
                 latest_raw = latest_res.first()
                 if latest_raw is not None:
-                    field_rows.append(_row_from_tuple(latest_raw))
+                    latest_row = _row_from_tuple(latest_raw)
+                    if is_folded_confirmed_row(latest_row):
+                        expanded_latest = expand_folded_snapshot_rows(
+                            [latest_row],
+                            cutoff=cutoff,
+                            upper_bound=max_field_ts,
+                            step_floor_seconds=folded_step_floor,
+                        )
+                        field_rows.extend(expanded_latest)
+                    else:
+                        field_rows.append(latest_row)
                 target_ts.add(max_field_ts)
         finally:
             if timings is not None:
@@ -459,7 +678,9 @@ async def fetch_single_outcome_window_snapshots(
     if not is_dense:
         t_max = perf_counter()
         try:
-            max_field_res = await db.execute(
+            max_field_res = await _exec(
+                db,
+                deadline,
                 _MAX_FIELD_TS_SQL,
                 {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
             )
@@ -468,7 +689,46 @@ async def fetch_single_outcome_window_snapshots(
             if timings is not None:
                 timings["max_field_ts_ms"] = round((perf_counter() - t_max) * 1000)
 
-        target_ts_set = set(target_instants)
+        target_folded_rows: list = []
+        if is_pg:
+            tf_res = await _exec(
+                db,
+                deadline,
+                _TARGET_FOLDED_WINDOW_SQL,
+                {
+                    "target_oid": target_outcome_id,
+                    "cutoff": cutoff,
+                    "upper_bound": upper_bound,
+                },
+            )
+            target_folded_rows = [_row_from_tuple(r) for r in tf_res.all()]
+            if not straddling_all:
+                straddling_all = await _exec_straddling(
+                    db, deadline, all_outcome_ids, cutoff, []
+                )
+
+        straddling_target = [
+            r for r in straddling_all if r.outcome_id == target_outcome_id
+        ]
+        folded_target_all = target_folded_rows + straddling_target
+        step_floor: float | None = None
+        expanded_target_points: list = []
+        expanded_target_ts: set[datetime] = set()
+        if folded_target_all:
+            total_target_readings = len(target_instants) + sum(
+                max(0, int(r.reading_count or 1) - 1) for r in folded_target_all
+            )
+            if total_target_readings >= _SINGLE_OUTCOME_DENSE_THRESHOLD:
+                step_floor = folded_step_floor
+            expanded_target_points = expand_folded_snapshot_rows(
+                folded_target_all,
+                cutoff=cutoff,
+                upper_bound=upper_bound,
+                step_floor_seconds=step_floor,
+            )
+            expanded_target_ts = {p.captured_at for p in expanded_target_points}
+
+        target_ts_set = set(target_instants) | expanded_target_ts
         if max_field_ts is not None:
             target_ts_set.add(max_field_ts)
         target_ts = sorted(target_ts_set)
@@ -493,6 +753,8 @@ async def fetch_single_outcome_window_snapshots(
                 FuturesOddsSnapshot.yes_bid,
                 FuturesOddsSnapshot.yes_ask,
                 FuturesOddsSnapshot.last_price,
+                FuturesOddsSnapshot.valid_until,
+                FuturesOddsSnapshot.reading_count,
             )
             .distinct(
                 FuturesOddsSnapshot.outcome_id,
@@ -515,29 +777,58 @@ async def fetch_single_outcome_window_snapshots(
         )
         t_field = perf_counter()
         try:
-            field_result = await db.execute(field_stmt)
+            field_result = await _exec(db, deadline, field_stmt)
             raw_tuples = field_result.all()
         finally:
             if timings is not None:
                 timings["field_ms"] = round((perf_counter() - t_field) * 1000)
 
-        field_rows = sorted(
-            (_row_from_tuple(r) for r in raw_tuples),
-            key=lambda row: (row.captured_at, row.id),
-        )
+        field_rows = [_row_from_tuple(r) for r in raw_tuples]
+        if expanded_target_points or straddling_all or any(
+            is_folded_confirmed_row(r) for r in field_rows
+        ):
+            replaced_target_keepers = {
+                (r.outcome_id, r.bookmaker, r.captured_at) for r in folded_target_all
+            }
+            kept_raw = [
+                r
+                for r in field_rows
+                if (r.outcome_id, r.bookmaker, r.captured_at) not in replaced_target_keepers
+            ]
+            straddling_rivals = [
+                r for r in straddling_all if r.outcome_id != target_outcome_id
+            ]
+            rival_step_floor = step_floor
+            if rival_step_floor is None and len(target_ts) >= _SINGLE_OUTCOME_DENSE_THRESHOLD:
+                rival_step_floor = folded_step_floor
+            field_rows = expand_folded_snapshot_rows(
+                kept_raw + straddling_rivals,
+                cutoff=cutoff,
+                upper_bound=upper_bound,
+                step_floor_seconds=rival_step_floor,
+            )
+            field_rows.extend(expanded_target_points)
+            # Expand any folded rival rows without adding them to target_ts
+        field_rows.sort(key=lambda row: (row.captured_at, row.id))
         if timings is not None:
             timings["field_rows"] = len(field_rows)
         return field_rows, set(target_ts)
 
-    bucket_sec = max(3600, int((hours * 3600) // _SINGLE_OUTCOME_TARGET_BUCKETS))
     if timings is not None:
         timings["mode_dense"] = 1
         timings["dense_ms"] = 0
 
     t_field = perf_counter()
     try:
-        res = await db.execute(
-            _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL,
+        stmt = (
+            _SINGLE_OUTCOME_DENSE_OMIT_OVER_CAP_SQL
+            if omit_over_sum_cap
+            else _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL
+        )
+        res = await _exec(
+            db,
+            deadline,
+            stmt,
             {
                 "target_oid": target_outcome_id,
                 "all_oids": all_outcome_ids,
@@ -555,12 +846,40 @@ async def fetch_single_outcome_window_snapshots(
     field_rows: list[_SingleOutcomeSnapshotRow] = []
     target_ts_set: set[datetime] = set()
     for r in raw_tuples:
-        row = _row_from_tuple(r)
+        row = _row_from_tuple(r, has_is_target=True)
         field_rows.append(row)
         if bool(r[8]):
             target_ts_set.add(row.captured_at)
+
+    if is_pg:
+        if not straddling_all:
+            straddling_all = await _exec_straddling(
+                db, deadline, all_outcome_ids, cutoff, field_rows
+            )
+        combined = field_rows + straddling_all
+        if any(is_folded_confirmed_row(r) for r in combined):
+            non_target_raw_ts = {
+                r.captured_at
+                for r in field_rows
+                if r.outcome_id == target_outcome_id and r.captured_at not in target_ts_set
+            }
+            field_rows = expand_folded_snapshot_rows(
+                combined,
+                cutoff=cutoff,
+                upper_bound=upper_bound,
+                step_floor_seconds=folded_step_floor,
+            )
+            target_ts_set.update(
+                p.captured_at
+                for p in field_rows
+                if p.outcome_id == target_outcome_id
+                and p.captured_at not in non_target_raw_ts
+            )
+
     field_rows.sort(key=lambda row: (row.captured_at, row.id))
     if timings is not None:
+        timings["mode_dense"] = 1
+        timings["dense_ms"] = 0
         timings["dense_rows"] = len(target_ts_set)
         timings["field_rows"] = len(field_rows)
     return field_rows, target_ts_set

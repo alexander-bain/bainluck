@@ -1016,6 +1016,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // no longer removes the card (and its chips) for the length of the request.
   const trendEmptyShown = historyOutcomes.length === 0 && !historyIsForeign
     && (heldRangeNote != null || (!historyLoading && !historyError));
+  const historyTimedOut = (historyError as { status?: number } | undefined)?.status === 504;
   // #8135 / #10074: the Probability Trend card's ONE cadence sentence. Printed by the
   // range controls on a sparse board; the chart's empty state is told it is already
   // on screen so "Final — probabilities no longer update" does not appear twice.
@@ -1517,7 +1518,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           line by default, fixed 0–100 axis, no smoothing. */}
       {/* #7547: only when there is no held chart. A failed rung over a chart
           that did arrive says so inside that card, next to its chips. */}
-      {historyError && !historyLoading && !trendCardShown && !trendEmptyShown && (
+      {historyError && !historyTimedOut && !historyLoading && !trendCardShown && !trendEmptyShown && (
         <div className="bg-surface-card rounded-card shadow-card p-6">
           <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2 mb-4">
             <span>📈</span>

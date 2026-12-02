@@ -3,9 +3,22 @@ import SwiftUI
 // MARK: - View
 
 struct WeatherView: View {
-    @StateObject private var viewModel = WeatherViewModel()
+    @StateObject private var viewModel: WeatherViewModel
     @State private var citySearch = ""
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        preloadedFeatured: [WeatherFeaturedItem]? = nil,
+        preloadedCities: [WeatherCity]? = nil
+    ) {
+        _viewModel = StateObject(
+            wrappedValue: WeatherViewModel(
+                preloadedFeatured: preloadedFeatured,
+                preloadedCities: preloadedCities
+            )
+        )
+    }
 
     private var contentMaxWidth: CGFloat {
         #if os(macOS)
@@ -19,7 +32,7 @@ struct WeatherView: View {
         Group {
             if viewModel.loading {
                 ProgressView("Loading weather markets...")
-            } else if let error = viewModel.error, viewModel.featured.isEmpty {
+            } else if let error = viewModel.error, viewModel.featured.isEmpty && viewModel.cities.isEmpty {
                 ContentUnavailableView("Error", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
                 weatherContent
@@ -49,7 +62,9 @@ struct WeatherView: View {
                 weatherFooter
             }
             .padding(.vertical)
-            .frame(maxWidth: contentMaxWidth)
+            .containerRelativeFrame(.horizontal) { length, _ in
+                contentMaxWidth.isFinite ? min(length, contentMaxWidth) : length
+            }
             .frame(maxWidth: .infinity)
         }
     }
@@ -64,9 +79,11 @@ struct WeatherView: View {
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(DS.textPrimary)
                 .tracking(-0.3)
+                .fixedSize(horizontal: false, vertical: true)
             Text("Live temperature and weather probabilities from prediction markets.")
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Label("\(totalCount) markets", systemImage: "chart.bar")
             }
@@ -136,42 +153,73 @@ struct WeatherView: View {
 
             tagBadge(item.tag)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(item.q)
                     .font(.subheadline)
                     .fontWeight(.medium)
-                    .lineLimit(2)
-                HStack(spacing: 8) {
-                    // #5908 / D91: the source mark is a NAME. This row squeezes
-                    // two Labels into ~120pt, both wrapped, and SwiftUI
-                    // hyphenated the brand across the break — the card read
-                    // "Polymar-" / "ket". A wrapped date is a date; a
-                    // hyphenated brand is not the brand. So the name never
-                    // compresses and never breaks, and the closing date takes
-                    // the two lines instead.
-                    Label(item.src.capitalized, systemImage: "chart.bar.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(item.src.capitalized, systemImage: "chart.bar.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Label("Closes \(item.closes)", systemImage: "clock")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        // #5908 / D91: the source mark is a NAME. This row squeezes
+                        // two Labels into ~120pt, both wrapped, and SwiftUI
+                        // hyphenated the brand across the break — the card read
+                        // "Polymar-" / "ket". A wrapped date is a date; a
+                        // hyphenated brand is not the brand. So the name never
+                        // compresses and never breaks, and the closing date takes
+                        // the two lines instead.
+                        Label(item.src.capitalized, systemImage: "chart.bar.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Label("Closes \(item.closes)", systemImage: "clock")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if dynamicTypeSize >= .xxLarge {
+                    Text("\(item.prob)%")
+                        .font(.title3)
+                        .fontWeight(.black)
+                        .monospacedDigit()
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(accentColor.opacity(0.1))
+                        .clipShape(Capsule())
                         .fixedSize(horizontal: true, vertical: false)
-                    Label("Closes \(item.closes)", systemImage: "clock")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
             }
 
-            Spacer()
+            if dynamicTypeSize < .xxLarge {
+                Spacer()
 
-            // Probability pill
-            Text("\(item.prob)%")
-                .font(.title3)
-                .fontWeight(.black)
-                .monospacedDigit()
-                .foregroundStyle(accentColor)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(accentColor.opacity(0.1))
-                .clipShape(Capsule())
+                // Probability pill
+                Text("\(item.prob)%")
+                    .font(.title3)
+                    .fontWeight(.black)
+                    .monospacedDigit()
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(accentColor.opacity(0.1))
+                    .clipShape(Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 12)
@@ -257,7 +305,9 @@ struct WeatherView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal)
 
-            let columns = [GridItem(.adaptive(minimum: 300), spacing: 14)]
+            let columns = sizeClass == .regular
+                ? [GridItem(.adaptive(minimum: 300), spacing: 14)]
+                : [GridItem(.flexible())]
             LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(filteredCities) { city in
                     if let marketId = city.marketId {
@@ -292,6 +342,7 @@ struct WeatherView: View {
 
 private struct CityForecastCard: View {
     let city: WeatherCity
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showAllHigh = false
     @State private var showAllLow = false
 
@@ -446,39 +497,53 @@ private struct CityForecastCard: View {
         accentColor: Color,
         maxProb: Int
     ) -> some View {
-        HStack(spacing: 8) {
-            Text(bracket.label)
-                .font(.caption)
-                .fontWeight(isPeak ? .bold : .regular)
-                .foregroundStyle(isPeak ? .primary : .secondary)
-                .frame(width: 80, alignment: .leading)
+        let labelView = Text(bracket.label)
+            .font(.caption)
+            .fontWeight(isPeak ? .bold : .regular)
+            .foregroundStyle(isPeak ? .primary : .secondary)
+            .fixedSize(horizontal: false, vertical: true)
 
-            // Visual bar
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    // Track
-                    Capsule()
-                        .fill(Color.secondary.opacity(0.08))
+        let barView = GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.08))
 
-                    // Fill
-                    Capsule()
-                        .fill(
-                            isPeak
-                                ? accentColor
-                                : accentColor.opacity(0.35)
-                        )
-                        .frame(width: max(2, geo.size.width * Double(bracket.prob) / Double(max(maxProb, 1))))
+                Capsule()
+                    .fill(
+                        isPeak
+                            ? accentColor
+                            : accentColor.opacity(0.35)
+                    )
+                    .frame(width: max(2, geo.size.width * Double(bracket.prob) / Double(max(maxProb, 1))))
+            }
+        }
+        .frame(height: isPeak ? 14 : 10)
+
+        let probView = Text("\(bracket.prob)%")
+            .font(isPeak ? .caption : .caption2)
+            .fontWeight(isPeak ? .black : .semibold)
+            .monospacedDigit()
+            .foregroundStyle(isPeak ? accentColor : .secondary)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 36, alignment: .trailing)
+
+        return Group {
+            if dynamicTypeSize >= .xxLarge {
+                VStack(alignment: .leading, spacing: 4) {
+                    labelView
+                    HStack(spacing: 8) {
+                        barView
+                        probView
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    labelView
+                        .frame(minWidth: 72, maxWidth: 88, alignment: .leading)
+                    barView
+                    probView
                 }
             }
-            .frame(height: isPeak ? 14 : 10)
-
-            // Probability label
-            Text("\(bracket.prob)%")
-                .font(isPeak ? .caption : .caption2)
-                .fontWeight(isPeak ? .black : .semibold)
-                .monospacedDigit()
-                .foregroundStyle(isPeak ? accentColor : .secondary)
-                .frame(width: 32, alignment: .trailing)
         }
     }
 

@@ -387,6 +387,7 @@ from app.utils.personalization import (
     compute_sport_affinity_multiplier,
     followed_sport_categories,
     followed_team_ids_from_ctx,
+    is_new_discover_reader,
     is_returning_reader,
     my_stuff_admits_followed_sport,
 )
@@ -5687,6 +5688,18 @@ async def get_feed(
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "personalization"
         )
+        _defer_odd_for_new_reader = bool(
+            (mode or "discover").strip().lower() == "discover"
+            and not my_teams_only
+            and sport is None
+            and category is None
+            and tags is None
+            and not debug
+            and not exclude_reviewed
+            and include_events
+            and include_futures
+            and is_new_discover_reader(ctx)
+        )
 
         # --- T4-B2 / #5102: an INERT session reads the ANONYMOUS edition ------
         #
@@ -6043,6 +6056,7 @@ async def get_feed(
                         machinery_only=True,
                         include_preview=_include_machinery_preview,
                         apply_opening_mix=bool(_opening_seating),
+                        defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
                     _base_body = {
                         **_base_body,
@@ -6117,6 +6131,7 @@ async def get_feed(
                         requested_token=_edition_request,
                         requested_policy=_edition_policy,
                         now=_request_now,
+                        defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
                     _log_opening_outcome(
                         _base_opening,
@@ -6173,11 +6188,33 @@ async def get_feed(
                     offset=offset,
                 )
             else:
-                _base_page = (
-                    render_feed_page_from_base(_base_body, limit=limit, offset=offset)
-                    if _base_body is not None
-                    else None
-                )
+                if (
+                    _defer_odd_for_new_reader
+                    and _base_body is not None
+                    and isinstance(_base_body.get("items"), list)
+                ):
+                    from app.utils.discover_odd_filter import (
+                        defer_odd_cards_from_first_seats,
+                    )
+
+                    _deferred_base_items = defer_odd_cards_from_first_seats(
+                        _base_body["items"]
+                    )
+                    _base_page = render_feed_page_from_base(
+                        {
+                            **_base_body,
+                            "items": _deferred_base_items,
+                            "total": len(_deferred_base_items),
+                        },
+                        limit=limit,
+                        offset=offset,
+                    )
+                else:
+                    _base_page = (
+                        render_feed_page_from_base(_base_body, limit=limit, offset=offset)
+                        if _base_body is not None
+                        else None
+                    )
             if _base_page is not None and _edition_status is not None:
                 _base_page[FEED_EDITION_STATUS_FIELD] = _edition_status
                 if _base_pinned_items is not None:
@@ -7474,6 +7511,7 @@ async def get_feed(
                     machinery_only=True,
                     include_preview=_include_machinery_preview,
                     apply_opening_mix=bool(_opening_seating),
+                    defer_odd_from_first_three=_defer_odd_for_new_reader,
                 )
             if _capture is not None and feed_items is not _before_roundups:
                 _capture.abandon("roundup_containers")
@@ -7483,6 +7521,10 @@ async def get_feed(
         feed_items = _filter_dismissed_bundle_items(
             feed_items, ctx, my_teams_only=my_teams_only
         )
+        if _defer_odd_for_new_reader:
+            from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
+
+            feed_items = defer_odd_cards_from_first_seats(feed_items)
 
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —
@@ -7533,6 +7575,7 @@ async def get_feed(
                 requested_token=_edition_request,
                 requested_policy=_edition_policy,
                 now=now,
+                defer_odd_from_first_three=_defer_odd_for_new_reader,
             )
             _log_opening_outcome(
                 _opening,

@@ -308,7 +308,8 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
             startIsTbd: event.startIsTbd == true,
             venueClosedNoWinner: event.venueClosedNoWinner == true,
             gameCardPlain182: true,
-            gameCardLeadingDot: leadingDot
+            gameCardLeadingDot: leadingDot,
+            sportKey: event.sport
         )
     }
 

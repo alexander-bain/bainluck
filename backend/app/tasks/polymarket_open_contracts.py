@@ -281,6 +281,26 @@ def open_contract_markets_stmt():
     ).where(*_open_market_clauses())
 
 
+def open_contract_markets_by_ids_stmt(market_ids: Iterable[int] = ()):
+    """Targeted PK lookup variant of :func:`open_contract_markets_stmt` (#14141).
+
+    Reads only ``market_ids`` under ``*_open_market_clauses()``, with the exact
+    same 7-column projection so incremental ``reason=held`` refreshes can admit
+    newly opened pages without scanning ~48k unsettled Polymarket markets.
+    """
+    from sqlalchemy import Integer, any_, bindparam
+    from sqlalchemy.dialects.postgresql import ARRAY
+
+    from app.models.models import FuturesMarket
+
+    ids = bindparam(
+        "market_ids",
+        value=sorted({int(mid) for mid in market_ids}),
+        type_=ARRAY(Integer),
+    )
+    return open_contract_markets_stmt().where(FuturesMarket.id == any_(ids))
+
+
 def open_contract_scope_markets_stmt():
     """#10090: the open markets whose OWN event the socket slate holds.
 
@@ -902,6 +922,74 @@ def game_mirror_market_ids(
         if token in taken
         for _oid, mid in legs
     }
+
+
+def merge_open_contract_admission(
+    *,
+    slate_assets: Iterable[str],
+    slate_markets: Iterable[int],
+    current_asset_to_outcome: Mapping[str, int],
+    current_asset_to_market: Mapping[str, int],
+    current_asset_mirrors: Mapping[str, Iterable[tuple[int, int]]],
+    current_complement_of: Mapping[int, int],
+    delta: OpenContractAdmission,
+    base_counts: Optional[Mapping[str, int]] = None,
+) -> OpenContractAdmission:
+    """Fold an incremental held admission onto the installed slate catalog (#14141).
+
+    Drops any token or market promoted onto the game slate, preserves existing
+    open ownership and mirrors, adds ``delta`` without re-owning an active
+    token, and prunes complements whose legs are no longer open.
+    """
+    slate_asset_set = set(slate_assets)
+    slate_market_set = set(slate_markets)
+
+    out = OpenContractAdmission(scope=OPEN_SCOPE_SLATE)
+    for token, outcome_id in current_asset_to_outcome.items():
+        market_id = current_asset_to_market.get(token)
+        if token in slate_asset_set or market_id in slate_market_set or market_id is None:
+            continue
+        out.asset_to_outcome[token] = outcome_id
+        out.asset_to_market[token] = market_id
+
+    for token, outcome_id in delta.asset_to_outcome.items():
+        market_id = delta.asset_to_market.get(token)
+        if token in slate_asset_set or market_id in slate_market_set or market_id is None:
+            continue
+        if token in out.asset_to_outcome:
+            continue
+        out.asset_to_outcome[token] = outcome_id
+        out.asset_to_market[token] = market_id
+
+    live_tokens = slate_asset_set | out.asset_to_outcome.keys()
+    for mirror_source in (current_asset_mirrors, delta.asset_mirrors):
+        for token, legs in mirror_source.items():
+            if token not in live_tokens:
+                continue
+            bucket = out.asset_mirrors.setdefault(token, [])
+            seen_oids = {oid for oid, _mid in bucket}
+            for outcome_id, market_id in legs:
+                if market_id in slate_market_set or outcome_id in seen_oids:
+                    continue
+                bucket.append((outcome_id, market_id))
+                seen_oids.add(outcome_id)
+            if not bucket:
+                del out.asset_mirrors[token]
+
+    kept_legs = set(out.asset_to_outcome.values()) | set(out.mirrored_outcomes())
+    for pair_source in (current_complement_of, delta.complement_of):
+        for leg_a, leg_b in pair_source.items():
+            if leg_a in kept_legs and leg_b in kept_legs:
+                out.complement_of[leg_a] = leg_b
+
+    if base_counts:
+        out.counts.update(base_counts)
+    out.counts["scope_assets_kept"] = len(out.asset_to_outcome)
+    out.counts["scope_mirrored_legs_kept"] = sum(
+        len(legs) for legs in out.asset_mirrors.values()
+    )
+    out.counts["scope_incremental"] = 1
+    return out
 
 
 @dataclass

@@ -9,7 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.routes.futures import _movers_payload, get_futures_movers, movers_cache_key
+from app.routes.futures import (
+    _movers_candidate_limit,
+    _movers_payload,
+    build_and_cache_movers,
+    get_futures_movers,
+    movers_cache_key,
+)
 from app.utils.futures_market_snapshot import DATED_BASIS_METADATA_KEY
 
 
@@ -112,10 +118,10 @@ def test_flat_dated_move_and_stale_cache_rows_are_filtered_out():
 
 
 @pytest.mark.asyncio
-async def test_route_uses_v2_cache_key_and_drops_null_or_zero_delta_cached_rows(monkeypatch):
+async def test_route_uses_v3_cache_key_and_drops_null_or_zero_delta_cached_rows(monkeypatch):
     from app.tasks import redis_state
 
-    assert ":v2:" in movers_cache_key(24, 10)
+    assert ":v3:" in movers_cache_key(24, 10)
     stale_cached = {
         "movers": [
             {"outcome_id": 1, "current_probability": 0.30, "probability_change_24h": None},
@@ -135,3 +141,444 @@ async def test_route_uses_v2_cache_key_and_drops_null_or_zero_delta_cached_rows(
         "movers": [{"outcome_id": 4, "current_probability": 0.45, "probability_change_24h": 0.12}],
         "timeframe_hours": 24,
     }
+
+
+def test_garbage_outcome_names_excluded_even_with_fresh_dated_basis():
+    """Fable 7321912764 item 3: _GARBAGE_OUTCOME_RE placeholders never enter /movers."""
+    rows = [
+        _make_outcome(
+            oid=301,
+            mid=7001,
+            name="Player A",
+            market_name="PGA Event",
+            source="kalshi",
+            current_prob=0.80,
+            stored_change=0.50,
+            basis=0.30,
+        ),
+        _make_outcome(
+            oid=302,
+            mid=7002,
+            name="player AB",
+            market_name="PGA Event",
+            source="polymarket",
+            current_prob=0.75,
+            stored_change=0.45,
+            basis=0.30,
+        ),
+        _make_outcome(
+            oid=303,
+            mid=7003,
+            name="PLAYER XYZ",
+            market_name="PGA Event",
+            source="datagolf",
+            current_prob=0.70,
+            stored_change=0.40,
+            basis=0.30,
+        ),
+        _make_outcome(
+            oid=304,
+            mid=7004,
+            name="Scottie Scheffler",
+            market_name="PGA Event",
+            source="datagolf",
+            current_prob=0.60,
+            stored_change=0.25,
+            basis=0.35,
+        ),
+        _make_outcome(
+            oid=305,
+            mid=7005,
+            name="Player 1",
+            market_name="MVP Winner",
+            source="kalshi",
+            current_prob=0.55,
+            stored_change=0.20,
+            basis=0.35,
+        ),
+    ]
+    payload = _movers_payload(rows, 24)
+    assert [r["name"] for r in payload["movers"]] == ["Scottie Scheffler", "Player 1"]
+
+
+@pytest.mark.asyncio
+async def test_overfetch_surfaces_valid_rank_11_plus_movers_when_top_raw_rows_lack_dated_basis():
+    """Fable 7321912764 item 2: stale top-10 raw rows do not yield an empty list when 11+ are valid."""
+    from sqlalchemy.dialects import postgresql
+
+    stale_top_10 = [
+        _make_outcome(
+            oid=1001 + i,
+            mid=8001 + i,
+            name=f"Stale {i}",
+            market_name=f"Market {i}",
+            source="kalshi",
+            current_prob=0.30,
+            stored_change=-round(0.90 - 0.01 * i, 2),
+            basis=None if i % 2 == 0 else 0.70,
+            age_hours=30.0,
+        )
+        for i in range(10)
+    ]
+    # Ranks 11..15 have smaller raw deltas (0.50..0.46) and valid 18h dated moves
+    # of varying sizes so post-filter order sorts by descending printed dated
+    # magnitude (#14183 Call 77) rather than SQL's stored per-write delta order.
+    valid_11_to_15 = [
+        _make_outcome(
+            oid=1011, mid=8011, name="Valid 15pp", market_name="Valid M1",
+            source="kalshi", current_prob=0.45, stored_change=0.50, basis=0.30,
+        ),
+        _make_outcome(
+            oid=1012, mid=8012, name="Valid -45pp", market_name="Valid M2",
+            source="polymarket", current_prob=0.15, stored_change=-0.49, basis=0.60,
+        ),
+        _make_outcome(
+            oid=1013, mid=8013, name="Valid 25pp", market_name="Valid M3",
+            source="kalshi", current_prob=0.55, stored_change=0.48, basis=0.30,
+        ),
+        _make_outcome(
+            oid=1014, mid=8014, name="Valid 35pp", market_name="Valid M4",
+            source="odds_api", current_prob=0.65, stored_change=0.47, basis=0.30,
+        ),
+        _make_outcome(
+            oid=1015, mid=8015, name="Valid -5pp", market_name="Valid M5",
+            source="datagolf", current_prob=0.25, stored_change=-0.46, basis=0.30,
+        ),
+    ]
+    ranked_raw = sorted(
+        stale_top_10 + valid_11_to_15,
+        key=lambda o: abs(float(o.probability_change_24h)),
+        reverse=True,
+    )
+
+    class _FakeDB:
+        def __init__(self) -> None:
+            self.compiled_sqls: list[str] = []
+
+        async def execute(self, query):
+            sql = " ".join(
+                str(
+                    query.compile(
+                        dialect=postgresql.dialect(),
+                        compile_kwargs={"literal_binds": True},
+                    )
+                ).split()
+            )
+            self.compiled_sqls.append(sql)
+            # Parse trailing LIMIT from query to prove SQL limit uses candidate over-fetch.
+            lim = int(sql.rsplit("LIMIT ", 1)[1])
+            rows = ranked_raw[:lim]
+            return SimpleNamespace(
+                unique=lambda: SimpleNamespace(
+                    scalars=lambda: SimpleNamespace(all=lambda: rows)
+                )
+            )
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, tuple[int, str]] = {}
+
+        def setex(self, key: str, ttl: int, val: str) -> None:
+            self.store[key] = (ttl, val)
+
+    db10 = _FakeDB()
+    redis10 = _FakeRedis()
+    expected_cand = _movers_candidate_limit(10)
+    assert expected_cand > 10
+    res10 = await build_and_cache_movers(24, 10, db10, redis10)
+    assert db10.compiled_sqls[0].endswith(f"LIMIT {expected_cand}")
+    assert [r["outcome_id"] for r in res10["movers"]] == [1012, 1014, 1013, 1011, 1015]
+    printed_mags = [abs(r["probability_change_24h"]) for r in res10["movers"]]
+    assert printed_mags == sorted(printed_mags, reverse=True)
+    assert list(redis10.store) == [movers_cache_key(24, 10)]
+
+    # And when more valid rows exist than `limit`, the output is capped at `limit`.
+    res3 = await build_and_cache_movers(24, 3, _FakeDB(), None)
+    assert [r["outcome_id"] for r in res3["movers"]] == [1012, 1014, 1013]
+
+
+def _attach_outcomes(
+    *,
+    mid: int,
+    market_name: str,
+    source: str,
+    specs: list[tuple[int, str, float | None, float | None, float | None]],
+):
+    stamp = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
+    basis_map = {
+        str(oid): [basis, stamp]
+        for oid, _name, _prob, _chg, basis in specs
+        if basis is not None
+    }
+    market_obj = SimpleNamespace(
+        id=mid,
+        source=source,
+        name=market_name,
+        market_metadata={DATED_BASIS_METADATA_KEY: basis_map},
+        outcomes=[],
+    )
+    rows = []
+    for oid, name, prob, stored_chg, _basis in specs:
+        rows.append(
+            SimpleNamespace(
+                id=oid,
+                market_id=mid,
+                external_id=f"EXT-{oid}",
+                name=name,
+                market=market_obj,
+                current_probability=prob,
+                probability_change_24h=Decimal(str(stored_chg)) if stored_chg is not None else None,
+                current_american_odds=200,
+                rank=1,
+                rank_change_24h=0,
+            )
+        )
+    market_obj.outcomes = rows
+    return rows
+
+
+def test_call77_excludes_decided_tennis_match_both_legs_and_weather_bracket():
+    """#14183 Call 77: decided tennis/weather markets leave /api/futures/movers."""
+    tennis_rows = _attach_outcomes(
+        mid=73518152,
+        market_name="W15 Gurugram: Jaya Kapoor vs Fang An Lin",
+        source="polymarket",
+        specs=[
+            (279595587, "Jaya Kapoor", 0.9995, 0.8945, 0.1050),
+            (279595588, "Fang An Lin", 0.0005, -0.8945, 0.8950),
+        ],
+    )
+    # Multi-bracket market where only the losing 32°C leg has a mover row, while
+    # sibling 33°C is already >= 0.99 and every other bracket is <= 0.01.
+    weather_rows = _attach_outcomes(
+        mid=73269560,
+        market_name="Highest temperature in Singapore today?",
+        source="polymarket",
+        specs=[
+            (278367101, "33°C", 0.9950, None, None),
+            (278367102, "30°C", 0.0005, None, None),
+            (278367103, "32°C", 0.0005, -0.4245, 0.4250),
+        ],
+    )
+    open_rows = _attach_outcomes(
+        mid=70442903,
+        market_name="Will Qatar join the Mecca Agreement?",
+        source="polymarket",
+        specs=[
+            (265346822, "Yes", 0.70, 0.60, 0.10),
+            (265346823, "No", 0.30, -0.60, 0.90),
+        ],
+    )
+
+    payload = _movers_payload(tennis_rows + [weather_rows[2]] + open_rows, 24)
+    assert [r["market_id"] for r in payload["movers"]] == [70442903, 70442903]
+
+
+def test_call77_keeps_independent_market_with_99pct_leg_beside_60pct_legs():
+    """#14183 Call 77 Done-when #1: an independent Yes/No at 99% beside legs at 60% stays."""
+    independent_rows = _attach_outcomes(
+        mid=91001,
+        market_name="Which teams make the playoffs?",
+        source="polymarket",
+        specs=[
+            (910011, "Team Alpha", 0.995, 0.10, 0.895),
+            (910012, "Team Beta", 0.60, 0.25, 0.35),
+            (910013, "Team Gamma", 0.40, -0.25, 0.65),
+        ],
+    )
+    payload = _movers_payload(independent_rows, 24)
+    assert {r["outcome_id"] for r in payload["movers"]} == {910011, 910012, 910013}
+
+
+def test_call77_orders_by_printed_dated_delta_not_stored_per_write_delta():
+    """#14183 Call 77 Done-when #2: movers list orders by printed probability_change_24h."""
+    a_rows = _attach_outcomes(
+        mid=92001,
+        market_name="Market A",
+        source="kalshi",
+        specs=[(920011, "A Yes", 0.25, 0.40, 0.85)],  # stored 0.40, printed -0.60
+    )
+    b_rows = _attach_outcomes(
+        mid=92002,
+        market_name="Market B",
+        source="polymarket",
+        specs=[(920021, "B Yes", 0.18, 0.50, 0.60)],  # stored 0.50, printed -0.42
+    )
+    c_rows = _attach_outcomes(
+        mid=92003,
+        market_name="Market C",
+        source="kalshi",
+        specs=[(920031, "C Yes", 0.74, 0.45, 0.30)],  # stored 0.45, printed +0.44
+    )
+    payload = _movers_payload(b_rows + c_rows + a_rows, 24)
+    assert [r["market_id"] for r in payload["movers"]] == [92001, 92003, 92002]
+    assert [r["probability_change_24h"] for r in payload["movers"]] == pytest.approx(
+        [-0.60, 0.44, -0.42]
+    )
+
+
+@pytest.mark.asyncio
+async def test_call77_build_and_cache_movers_end_to_end_real_sqlite_loads_siblings(monkeypatch):
+    """Real ORM query loads market.outcomes siblings on both pooled and oracle arms."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import Session
+
+    @compiles(JSONB, "sqlite")
+    def _jsonb_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _array_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+        return "JSON"
+
+    from app.models.models import Base, Event, FuturesMarket, FuturesOutcome, Sport
+    from app.routes import futures as futures_routes
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(
+        eng,
+        tables=[
+            Sport.__table__,
+            Event.__table__,
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+        ],
+    )
+    stamp_iso = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
+
+    class _SyncAsyncDB:
+        def __init__(self, sess: Session) -> None:
+            self._sess = sess
+
+        async def execute(self, query):
+            return self._sess.execute(query)
+
+    with Session(eng) as s:
+        # 1. Decided tennis match (0.9995 / 0.0005) — excluded even with huge move.
+        s.add(
+            FuturesMarket(
+                id=1,
+                source="polymarket",
+                external_id="M1",
+                name="W15 Tennis Decided",
+                status="open",
+                max_movement_24h=0.8945,
+                market_metadata={
+                    DATED_BASIS_METADATA_KEY: {
+                        "11": [0.1050, stamp_iso],
+                        "12": [0.8950, stamp_iso],
+                    }
+                },
+            )
+        )
+        s.add_all(
+            [
+                FuturesOutcome(
+                    id=11, market_id=1, external_id="O11", name="Winner",
+                    current_probability=0.9995, probability_change_24h=Decimal("0.8945"),
+                ),
+                FuturesOutcome(
+                    id=12, market_id=1, external_id="O12", name="Loser",
+                    current_probability=0.0005, probability_change_24h=Decimal("-0.8945"),
+                ),
+            ]
+        )
+
+        # 2. Decided multi-bracket weather market — sibling 33°C at 0.995 has no
+        #    probability_change_24h so SQL never fetches it directly; selectinload
+        #    must load it so the losing 32°C leg is recognized as decided!
+        s.add(
+            FuturesMarket(
+                id=2,
+                source="polymarket",
+                external_id="M2",
+                name="Weather Singapore High Temp",
+                status="open",
+                max_movement_24h=0.4245,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"22": [0.4250, stamp_iso]}},
+            )
+        )
+        s.add_all(
+            [
+                FuturesOutcome(
+                    id=21, market_id=2, external_id="O21", name="33°C",
+                    current_probability=0.9950, probability_change_24h=None,
+                ),
+                FuturesOutcome(
+                    id=22, market_id=2, external_id="O22", name="32°C",
+                    current_probability=0.0005, probability_change_24h=Decimal("-0.4245"),
+                ),
+            ]
+        )
+
+        # 3. Independent Yes/No with 0.995 leg beside 0.60 leg — must stay.
+        s.add(
+            FuturesMarket(
+                id=3,
+                source="polymarket",
+                external_id="M3",
+                name="Independent Playoffs",
+                status="open",
+                max_movement_24h=0.25,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"31": [0.8950, stamp_iso]}},
+            )
+        )
+        s.add_all(
+            [
+                FuturesOutcome(
+                    id=31, market_id=3, external_id="O31", name="Team 99",
+                    current_probability=0.9950, probability_change_24h=Decimal("0.10"),
+                ),
+                FuturesOutcome(
+                    id=32, market_id=3, external_id="O32", name="Team 60",
+                    current_probability=0.60, probability_change_24h=Decimal("0.25"),
+                ),
+            ]
+        )
+
+        # 4. Printed-order pair (#4079 test_8 inversion): stored 0.05/dated 0.15 vs stored 0.12/dated 0.08.
+        s.add(
+            FuturesMarket(
+                id=4,
+                source="kalshi",
+                external_id="M4",
+                name="Printed Bigger",
+                status="open",
+                max_movement_24h=0.05,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"41": [0.35, stamp_iso]}},
+            )
+        )
+        s.add(
+            FuturesOutcome(
+                id=41, market_id=4, external_id="O41", name="Yes",
+                current_probability=0.50, probability_change_24h=Decimal("0.05"),
+            )
+        )
+        s.add(
+            FuturesMarket(
+                id=5,
+                source="kalshi",
+                external_id="M5",
+                name="Stored Bigger",
+                status="open",
+                max_movement_24h=0.12,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"51": [0.50, stamp_iso]}},
+            )
+        )
+        s.add(
+            FuturesOutcome(
+                id=51, market_id=5, external_id="O51", name="Yes",
+                current_probability=0.58, probability_change_24h=Decimal("0.12"),
+            )
+        )
+        s.commit()
+
+        for pooled in (True, False):
+            monkeypatch.setattr(futures_routes, "_MOVERS_POOLED", pooled)
+            res = await build_and_cache_movers(24, 10, _SyncAsyncDB(s), None)
+            assert [r["outcome_id"] for r in res["movers"]] == [41, 31, 51]
+            assert [r["probability_change_24h"] for r in res["movers"]] == pytest.approx(
+                [0.15, 0.10, 0.08]
+            )

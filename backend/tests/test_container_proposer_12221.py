@@ -1207,7 +1207,8 @@ def test_13696_rework_five_fable_fixes():
     ), out_dup_person["ranked_audit"]
 
 
-def test_13696_fable_nov26_rework_six_invariants():
+def test_13696_fable_nov26_rework_six_invariants(monkeypatch):
+    import app.utils.kit_container_page_builder as kcpb
     from app.utils.kit_container_page_builder import (
         _build_countdown_section,
         _build_dated_tiles_section,
@@ -1217,6 +1218,22 @@ def test_13696_fable_nov26_rework_six_invariants():
         _derive_section_headline,
         _parse_date_marker,
     )
+
+    _real_datetime = datetime
+
+    class _FrozenDateTimeMeta(type(_real_datetime)):
+        def __instancecheck__(cls, obj):
+            return isinstance(obj, _real_datetime)
+
+        def __subclasscheck__(cls, sub):
+            return issubclass(sub, _real_datetime)
+
+    class _FrozenDateTime(_real_datetime, metaclass=_FrozenDateTimeMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return REF_NOW.astimezone(tz) if tz is not None else REF_NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(kcpb, "datetime", _FrozenDateTime)
 
     # 1a. Cross-venue verb-s / -ies twin collapse inside dated_tiles (testifies vs testify)
     jensen_mkts = [

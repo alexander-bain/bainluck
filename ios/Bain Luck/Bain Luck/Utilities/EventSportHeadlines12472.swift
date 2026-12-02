@@ -220,6 +220,7 @@ enum EventSportHeadlines12472 {
         var quietNoticeColumns: Set<Int> = []
         var abbreviation: String? = nil
         var opponentAbbreviation: String? = nil
+        var teamRouteSlug: String? = nil
     }
 
     nonisolated struct TennisSetColumn: Equatable, Sendable {
@@ -512,6 +513,18 @@ enum EventSportHeadlines12472 {
 
     nonisolated static func phase(for event: EventDetail, now: Date = Date()) -> Phase {
         let commenceDate = event.commenceTime?.asDate
+        let silentWithinLive = EventState.isSilentWithinLiveWindow(
+            event.status,
+            commenceTime: commenceDate,
+            sportKey: event.sport,
+            venueSettled: event.venueSettled,
+            venueClosedNoWinner: event.venueClosedNoWinner,
+            authorityPeriod: event.espn?.period,
+            now: now
+        )
+        let hasAuthorityStoppage =
+            EventState.authorityStoppageLabel(event.espn?.period) != nil
+            || EventState.authoritySourceStoppageLabel(event.espn?.period) != nil
         if EventState.isFinished(event.status)
             || EventState.showsVenueSettledVerdict(
                 event.status,
@@ -525,10 +538,14 @@ enum EventSportHeadlines12472 {
                 venueClosedNoWinner: event.venueClosedNoWinner,
                 commenceTime: commenceDate,
                 now: now
-            ) {
+            )
+            || (EventState.isSuspendedAndStarted(event.status, commenceTime: commenceDate, now: now)
+                && !silentWithinLive
+                && !hasAuthorityStoppage) {
             return .after
         }
         if event.status == "live"
+            || silentWithinLive
             || EventState.isSuspendedAndStarted(
                 event.status,
                 commenceTime: commenceDate,
@@ -624,6 +641,16 @@ enum EventSportHeadlines12472 {
         true
     }
 
+    nonisolated static func teamRouteSlug(for teamData: TeamData?) -> String? {
+        if let slug = teamData?.slug?.trimmingCharacters(in: .whitespacesAndNewlines), !slug.isEmpty {
+            return slug
+        }
+        if let teamId = teamData?.teamId {
+            return "\(teamId)"
+        }
+        return nil
+    }
+
     /// Resolves the single unified view-value model for every sport and state.
     /// Never returns `nil`.
     nonisolated static func resolve(
@@ -706,6 +733,8 @@ enum EventSportHeadlines12472 {
         }
         let awayAbbr = event.awayTeamData?.abbreviation
         let homeAbbr = event.homeTeamData?.abbreviation
+        let awayTeamSlug = Self.teamRouteSlug(for: event.awayTeamData)
+        let homeTeamSlug = Self.teamRouteSlug(for: event.homeTeamData)
         model.away.abbreviation = awayAbbr
         model.away.opponentAbbreviation = homeAbbr
         model.home.abbreviation = homeAbbr
@@ -716,9 +745,11 @@ enum EventSportHeadlines12472 {
             case .away:
                 copy.abbreviation = awayAbbr
                 copy.opponentAbbreviation = homeAbbr
+                copy.teamRouteSlug = awayTeamSlug
             case .home:
                 copy.abbreviation = homeAbbr
                 copy.opponentAbbreviation = awayAbbr
+                copy.teamRouteSlug = homeTeamSlug
             case .draw:
                 break
             }
@@ -1037,15 +1068,31 @@ enum EventSportHeadlines12472 {
         gameMarkets: GameMarketsResponse?,
         now: Date
     ) -> Model {
-        let isSuspendedStarted = event.status != "live" && EventState.isSuspendedAndStarted(
+        let silentWithinLive = EventState.isSilentWithinLiveWindow(
             event.status,
             commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            venueSettled: event.venueSettled,
+            venueClosedNoWinner: event.venueClosedNoWinner,
+            authorityPeriod: event.espn?.period,
             now: now
         )
-        let isLive = event.status == "live" && !isSuspendedStarted
+        let calledOffStoppage = EventState.authorityStoppageLabel(event.espn?.period)
+        let sourceStoppage = EventState.authoritySourceStoppageLabel(event.espn?.period)
+        let isSuspendedStarted =
+            !silentWithinLive
+            && event.status != "live"
+            && EventState.isSuspendedAndStarted(
+                event.status,
+                commenceTime: event.commenceTime?.asDate,
+                now: now
+            )
+        let isLive = (event.status == "live" || silentWithinLive) && !isSuspendedStarted
 
         let liveBadge: String? = {
             guard isLive else { return nil }
+            if silentWithinLive { return "LIVE" }
+            if let sourceStoppage { return sourceStoppage }
             if isTennisSport(event.sport) {
                 return tennisLiveStatusBadge(event: event, liveStatusText: liveStatusText)
             }
@@ -1057,15 +1104,20 @@ enum EventSportHeadlines12472 {
             return periodStatus.map { "LIVE · \($0)" } ?? "LIVE"
         }()
 
-        let plainMeta: String? = isSuspendedStarted ? "\(league) · Suspended" : nil
+        let plainMeta: String? = isSuspendedStarted
+            ? (calledOffStoppage ?? sourceStoppage).map { "\(league) · \($0)" }
+                ?? "\(league) · Ended · no result reported"
+            : nil
 
         let isTennis = isTennisSport(event.sport)
         let isScoreless = isMMASport(event.sport) || isBoxingSport(event.sport)
-        let scoreUnavailable = isLive && event.scoreSourceUnavailable == true
+        let scoreUnavailable = silentWithinLive || (isLive && event.scoreSourceUnavailable == true)
         let effectiveHasScore = hasScore && !scoreUnavailable
         let omitsScoreColumn = isScoreless || scoreUnavailable
-        let noLiveScoreNotice = resolveScoreUnavailableNotice(for: event, isLive: isLive)
-        let hasProjCol = carriesProjectedScoreColumn(sport: event.sport)
+        let noLiveScoreNotice = silentWithinLive
+            ? nil
+            : resolveScoreUnavailableNotice(for: event, isLive: isLive)
+        let hasProjCol = !silentWithinLive && carriesProjectedScoreColumn(sport: event.sport)
 
         var liveProjNumbers = isLive ? admittedLiveProjectedNumberPair(
             event: event,

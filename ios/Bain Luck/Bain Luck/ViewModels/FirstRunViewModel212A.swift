@@ -38,6 +38,7 @@ final class FirstRunViewModel212A: ObservableObject {
     @Published private(set) var pickedMarketIds: Set<Int> = []
     @Published private(set) var boostedTerms: [String] = []
     @Published private(set) var isSearching: Bool = false
+    @Published private(set) var isSlowSearch: Bool = false
     @Published private(set) var searchCompletedOnce: Bool = false
     @Published private(set) var categoryInterests: [String: Double] = [:]
     @Published private(set) var isFinishing: Bool = false
@@ -57,10 +58,16 @@ final class FirstRunViewModel212A: ObservableObject {
     private let defaults: UserDefaults
     private let debounceNs: UInt64
     private let sentenceTimeoutNs: UInt64
+    private let slowSearchThresholdNs: UInt64
+    private let exampleValidationTimeoutNs: UInt64
+    private let shouldValidateServedExamples: Bool
 
     private var didStartInteraction = false
     private var didAttemptPairLoad = false
     private var debounceTask: Task<Void, Never>?
+    private var slowSearchTask: Task<Void, Never>?
+    private var activeTypeaheadId: UUID?
+    private var immediateExampleQuery: String?
 
     init(
         arrivedHeadline: String? = nil,
@@ -70,6 +77,9 @@ final class FirstRunViewModel212A: ObservableObject {
         defaults: UserDefaults = .standard,
         debounceNs: UInt64 = 240_000_000,
         sentenceTimeoutNs: UInt64 = 5_000_000_000,
+        slowSearchThresholdNs: UInt64 = 3_000_000_000,
+        exampleValidationTimeoutNs: UInt64 = 4_000_000_000,
+        validateServedExamplesOnLoad: Bool? = nil,
         feedLoader: FeedLoader? = nil,
         sportsFeedLoader: FeedLoader? = nil,
         searchSuggestionsLoader: SearchSuggestionsLoader? = nil,
@@ -86,6 +96,10 @@ final class FirstRunViewModel212A: ObservableObject {
         self.defaults = defaults
         self.debounceNs = debounceNs
         self.sentenceTimeoutNs = sentenceTimeoutNs
+        self.slowSearchThresholdNs = slowSearchThresholdNs
+        self.exampleValidationTimeoutNs = exampleValidationTimeoutNs
+        self.shouldValidateServedExamples = validateServedExamplesOnLoad
+            ?? (feedLoader == nil || searchLocationTeams != nil || searchTeamsByName != nil || searchGlobal != nil)
         self.discoverFeedLoader = feedLoader ?? {
             try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 0).items
         }
@@ -176,10 +190,47 @@ final class FirstRunViewModel212A: ObservableObject {
         } else if pairs.isEmpty {
             pairsLoadFailed = true
         }
-        if servedExamples.isEmpty && !builtExamples.isEmpty {
-            servedExamples = builtExamples
-        }
         isLoadingPairs = false
+        if servedExamples.isEmpty && !builtExamples.isEmpty {
+            let finalExamples: [FirstRunExamplePrompt212A]
+            if shouldValidateServedExamples {
+                finalExamples = await validateServedExamples(builtExamples)
+            } else {
+                finalExamples = builtExamples
+            }
+            if servedExamples.isEmpty {
+                servedExamples = finalExamples
+            }
+        }
+    }
+
+    /// Dynamically checks each candidate against the real follow-search endpoints
+    /// and keeps only topics that resolve at least one followable item within timeout.
+    func validateServedExamples(
+        _ candidates: [FirstRunExamplePrompt212A],
+        timeoutNs: UInt64? = nil
+    ) async -> [FirstRunExamplePrompt212A] {
+        guard !candidates.isEmpty else { return [] }
+        let effectiveTimeout = timeoutNs ?? exampleValidationTimeoutNs
+        let kept = await withTaskGroup(of: (Int, FirstRunExamplePrompt212A?).self) { group in
+            for (idx, candidate) in candidates.enumerated() {
+                group.addTask { [weak self] in
+                    guard let self else { return (idx, nil) }
+                    let found = (try? await self.raceWithTimeout(nanoseconds: effectiveTimeout) {
+                        await self.fetchTypeaheadSuggestions(query: candidate.query)
+                    }) ?? []
+                    return (idx, found.isEmpty ? nil : candidate)
+                }
+            }
+            var accepted: [(Int, FirstRunExamplePrompt212A)] = []
+            for await (idx, candidate) in group {
+                if let candidate {
+                    accepted.append((idx, candidate))
+                }
+            }
+            return accepted.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        return kept
     }
 
     // MARK: - Step 2A..2C Card Toggle & Next
@@ -302,15 +353,25 @@ final class FirstRunViewModel212A: ObservableObject {
     func onQueryChange(followManager: FollowManager295A? = nil) {
         debounceTask?.cancel()
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pendingExample = immediateExampleQuery, pendingExample == trimmed {
+            immediateExampleQuery = nil
+            return
+        }
+        immediateExampleQuery = nil
         guard trimmed.count >= 2 else {
+            slowSearchTask?.cancel()
+            slowSearchTask = nil
+            activeTypeaheadId = nil
             suggestions = []
             isSearching = false
+            isSlowSearch = false
             searchCompletedOnce = false
             sentenceState = .idle
             return
         }
 
         isSearching = true
+        isSlowSearch = false
         let delay = debounceNs
         debounceTask = Task { [weak self] in
             if delay > 0 {
@@ -329,30 +390,32 @@ final class FirstRunViewModel212A: ObservableObject {
     }
 
     func applyExampleQuery(_ query: String) {
-        searchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         debounceTask?.cancel()
+        slowSearchTask?.cancel()
+        slowSearchTask = nil
+        immediateExampleQuery = trimmed
+        searchQuery = query
         sentenceState = .idle
+        if trimmed.count >= 2 {
+            isSearching = true
+            isSlowSearch = false
+            searchCompletedOnce = false
+        }
         Task { [weak self] in
             await self?.performTypeahead(query: query)
         }
     }
 
-    func performTypeahead(query: String) async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else {
-            suggestions = []
-            isSearching = false
-            searchCompletedOnce = false
-            return
-        }
-        isSearching = true
+    func fetchTypeaheadSuggestions(query rawQuery: String) async -> [FirstRunSuggestion212A] {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return [] }
 
         async let locTask: [TeamSearchResult] = (try? await searchLocationTeams(trimmed)) ?? []
         async let nameTask: [TeamSearchResult] = (try? await searchTeamsByName(trimmed)) ?? []
         async let globalTask: SearchResponse? = try? await searchGlobal(trimmed)
 
         let (locResults, nameResults, globalResponse) = await (locTask, nameTask, globalTask)
-        guard searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
 
         var combined: [FirstRunSuggestion212A] = []
         let prioritizedCityTeams = Self.prioritizedCityTeams(locResults, query: trimmed)
@@ -370,8 +433,49 @@ final class FirstRunViewModel212A: ObservableObject {
             combined.append(contentsOf: FirstRunSuggestion212A.fromTeamSearchResults(nameResults))
         }
 
-        suggestions = FirstRunSuggestion212A.mergeDeduplicating(combined)
+        return FirstRunSuggestion212A.mergeDeduplicating(combined)
+    }
+
+    func performTypeahead(query: String) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            slowSearchTask?.cancel()
+            slowSearchTask = nil
+            activeTypeaheadId = nil
+            suggestions = []
+            isSearching = false
+            isSlowSearch = false
+            searchCompletedOnce = false
+            return
+        }
+        let searchId = UUID()
+        activeTypeaheadId = searchId
+        slowSearchTask?.cancel()
+        isSearching = true
+        isSlowSearch = false
+        searchCompletedOnce = false
+
+        let thresholdNs = slowSearchThresholdNs
+        slowSearchTask = Task { [weak self] in
+            if thresholdNs > 0 {
+                try? await Task.sleep(nanoseconds: thresholdNs)
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.activeTypeaheadId == searchId,
+                  self.isSearching else { return }
+            self.isSlowSearch = true
+        }
+
+        let merged = await fetchTypeaheadSuggestions(query: trimmed)
+        guard activeTypeaheadId == searchId,
+              searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+
+        slowSearchTask?.cancel()
+        slowSearchTask = nil
+        suggestions = merged
         isSearching = false
+        isSlowSearch = false
         searchCompletedOnce = true
     }
 
@@ -509,8 +613,28 @@ final class FirstRunViewModel212A: ObservableObject {
         sentenceState = .chips(chips: chips, selectedIds: selectedIds, isSampleData: isSampleData)
     }
 
+    private var seededSuggestionIds: Set<String> = []
+
+    func syncFollowedSubjects(_ subjects: [FollowedSubject295A]) {
+        for subject in subjects {
+            let candidate = FirstRunSuggestion212A.fromFollowedSubject(subject)
+            if !pickedItems.contains(where: { suggestionMatches($0, candidate) }) {
+                pickedItems.append(candidate)
+                seededSuggestionIds.insert(candidate.id)
+            }
+        }
+    }
+
+    private func suggestionMatches(_ lhs: FirstRunSuggestion212A, _ rhs: FirstRunSuggestion212A) -> Bool {
+        if lhs.id == rhs.id { return true }
+        if let s1 = lhs.followedSubject, let s2 = rhs.followedSubject {
+            return s1.matches(s2)
+        }
+        return false
+    }
+
     func isPicked(_ item: FirstRunSuggestion212A) -> Bool {
-        pickedItems.contains { $0.id == item.id }
+        pickedItems.contains { suggestionMatches($0, item) }
     }
 
     /// Immediate single-tap pick/unpick preserving `searchQuery` AND `suggestions`.
@@ -520,7 +644,7 @@ final class FirstRunViewModel212A: ObservableObject {
         pinManager: PinManager? = nil
     ) {
         didStartInteraction = true
-        if pickedItems.contains(where: { $0.id == item.id }) {
+        if pickedItems.contains(where: { suggestionMatches($0, item) }) {
             removePickedItem(item, followManager: followManager)
         } else {
             applyPickedItem(item, followManager: followManager, pinManager: pinManager)
@@ -532,7 +656,8 @@ final class FirstRunViewModel212A: ObservableObject {
         followManager: FollowManager295A?,
         pinManager: PinManager?
     ) {
-        if !pickedItems.contains(where: { $0.id == item.id }) {
+        seededSuggestionIds.remove(item.id)
+        if !pickedItems.contains(where: { suggestionMatches($0, item) }) {
             pickedItems.append(item)
         }
         if let cat = item.affinityCategory, !cat.isEmpty {
@@ -556,7 +681,12 @@ final class FirstRunViewModel212A: ObservableObject {
         _ item: FirstRunSuggestion212A,
         followManager: FollowManager295A
     ) {
-        pickedItems.removeAll { $0.id == item.id }
+        let removedIds = pickedItems
+            .filter { suggestionMatches($0, item) }
+            .map(\.id)
+        pickedItems.removeAll { suggestionMatches($0, item) }
+        seededSuggestionIds.subtract(removedIds)
+        seededSuggestionIds.remove(item.id)
         if let mid = item.marketId {
             pickedMarketIds.remove(mid)
         }
@@ -628,9 +758,10 @@ final class FirstRunViewModel212A: ObservableObject {
         )
         prefs.save(defaults: defaults)
 
-        let teamRefs = pickedItems.compactMap(\.teamId).map { TeamRef(teamId: $0) }
+        let newPicks = pickedItems.filter { !seededSuggestionIds.contains($0.id) }
+        let teamRefs = newPicks.compactMap(\.teamId).map { TeamRef(teamId: $0) }
         for item in pickedItems {
-            if let subject = item.followedSubject, !followManager.isFollowing(subject) {
+            if let subject = item.followedSubject, !seededSuggestionIds.contains(item.id), !followManager.isFollowing(subject) {
                 _ = followManager.toggle(subject)
             }
             if let mid = item.marketId, let pinManager, !pinManager.isPinned(type: "future", id: mid) {
@@ -647,7 +778,7 @@ final class FirstRunViewModel212A: ObservableObject {
                 almaMaterTeams: [],
                 rivalTeams: [],
                 sportAffinities: categoryInterests,
-                rawInputs: ["212a_picks": pickedItems.map(\.chipDisplayText)]
+                rawInputs: ["212a_picks": newPicks.map(\.chipDisplayText)]
             )
             let submit = submitOnboarding
             Task { [weak authManager] in

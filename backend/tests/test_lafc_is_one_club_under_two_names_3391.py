@@ -165,6 +165,15 @@ class TestTheFoldServesTonightsGameOnceWithItsPrice:
         etf._pair_matches.cache_clear()
         without = {k: v for k, v in stm.CLUB_NAME_ALIASES.items() if v != ("lafc",)}
         monkeypatch.setattr(stm, "CLUB_NAME_ALIASES", without)
+        without_league = {
+            k: (
+                {sk: sv for sk, sv in v.items() if sv != "lafc"}
+                if k == "soccer/usa.1"
+                else v
+            )
+            for k, v in etf._LEAGUE_SQUASHED.items()
+        }
+        monkeypatch.setattr(etf, "_LEAGUE_SQUASHED", without_league)
         try:
             priced, espn = _tonights_pair()
             fold = fold_twin_events([priced, espn])

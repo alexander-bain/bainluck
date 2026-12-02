@@ -437,24 +437,15 @@ def _field_has_result(outcomes: list[dict]) -> bool:
     )
 
 
-def display_probability_divisor(
+def _eligible_field_values(
     outcomes: list[dict],
     key: str = "probability",
-    mutually_exclusive: bool = True,
+    mutually_exclusive: bool | None = True,
     *,
     field_complete: bool = True,
     question: str | None = None,
-) -> float | None:
-    """One venue-blind served-number rule; never turn unknown mass into zero.
-
-    Alex's clarification: normalize a healthy, complete one-winner field to
-    100%, using the full field before slicing a preview. A recorded Kalshi
-    zero bid gives the ask no share. A field with a no-bid row can only scale
-    down, and an unpriced row without book evidence keeps the field incomplete.
-    A raw sum above 160% refuses conversion without identifying a stale leg.
-    Legacy one-cent upper bounds retain their existing exclusion.
-    A cumulative ladder is refused even if its stored exclusivity flag is wrong.
-    """
+) -> tuple[list, float] | None:
+    """Validate field eligibility and return ``(priced_values, raw_mass)`` or ``None``."""
     import math
 
     if _field_has_result(outcomes):
@@ -474,7 +465,110 @@ def display_probability_divisor(
         for p in values
     ):
         return None
-    raw_mass = math.fsum(float(p) for p in values)
+    return values, math.fsum(float(p) for p in values)
+
+
+def is_over_field_sum_cap(
+    outcomes: list[dict],
+    key: str = "probability",
+    mutually_exclusive: bool | None = True,
+    *,
+    field_complete: bool = True,
+    question: str | None = None,
+) -> bool:
+    """Return True when a one-winner field exceeds ``_FIELD_SUM_MAX`` (160%, #14043)."""
+    eligible = _eligible_field_values(
+        outcomes,
+        key,
+        mutually_exclusive,
+        field_complete=field_complete,
+        question=question,
+    )
+    if eligible is None:
+        return False
+    _, raw_mass = eligible
+    return raw_mass > _FIELD_SUM_MAX
+
+
+def board_uses_scaled_display(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    withheld_ids: Collection[int],
+    stale_outcome_ids: Collection[int] = (),
+    no_bid_ids: Collection[int] = (),
+) -> bool:
+    """Return True when the market's current displayed board is scaled via ``normalize_display_probs``."""
+    del no_bid_ids  # derived uniformly through mark_kalshi_ask_ceilings
+    field_complete = display_field_is_complete(
+        market,
+        outcomes,
+        withheld_ids=withheld_ids,
+        stale_outcome_ids=stale_outcome_ids,
+    )
+    withheld = set(withheld_ids)
+    rows: list[dict] = []
+    source_by_id: dict[int, Any] = {}
+    for o in outcomes:
+        oid = getattr(o, "id", None)
+        if oid is None:
+            continue
+        source_by_id[oid] = o
+        prob = None if oid in withheld else getattr(o, "current_probability", None)
+        rows.append(
+            {
+                "id": oid,
+                "name": getattr(o, "name", "") or "",
+                "probability": float(prob) if prob is not None else None,
+                "is_winner": getattr(o, "is_winner", None),
+                "resolution_source": getattr(o, "resolution_source", None),
+            }
+        )
+    mark_kalshi_ask_ceilings(
+        market,
+        rows,
+        source_by_id,
+        stale_outcome_ids=stale_outcome_ids,
+    )
+    return (
+        display_probability_divisor(
+            rows,
+            mutually_exclusive=getattr(market, "mutually_exclusive", True),
+            field_complete=field_complete,
+            question=getattr(market, "name", None),
+        )
+        is not None
+    )
+
+
+def display_probability_divisor(
+    outcomes: list[dict],
+    key: str = "probability",
+    mutually_exclusive: bool = True,
+    *,
+    field_complete: bool = True,
+    question: str | None = None,
+) -> float | None:
+    """One venue-blind served-number rule; never turn unknown mass into zero.
+
+    Alex's clarification: normalize a healthy, complete one-winner field to
+    100%, using the full field before slicing a preview. A recorded Kalshi
+    zero bid gives the ask no share. A field with a no-bid row can only scale
+    down, and an unpriced row without book evidence keeps the field incomplete.
+    A raw sum above 160% refuses conversion without identifying a stale leg.
+    Legacy one-cent upper bounds retain their existing exclusion.
+    A cumulative ladder is refused even if its stored exclusivity flag is wrong.
+    """
+    eligible = _eligible_field_values(
+        outcomes,
+        key,
+        mutually_exclusive,
+        field_complete=field_complete,
+        question=question,
+    )
+    if eligible is None:
+        return None
+    values, raw_mass = eligible
     book_backed = any("kalshi_no_bid" in row for row in outcomes)
     if mutually_exclusive and book_backed:
         has_no_bid = len(values) < len(outcomes)
@@ -666,6 +760,51 @@ def leader_pick_order(
         if named_idx is not None:
             outcomes.insert(0, outcomes.pop(named_idx))
     return outcomes
+
+
+def prefer_in_doubt_leader(
+    outcomes: list[dict],
+    name_key: str = "name",
+    prob_key: str = "probability",
+    *,
+    market_is_open: bool = True,
+    mutually_exclusive: bool = False,
+    is_graded_of: Callable[[dict], bool] | None = None,
+) -> list[dict]:
+    """Reorder an open browse card's outcomes so an in-doubt option leads when one exists.
+
+    On an open multi-winner or ladder market holding reached/graded steps
+    (``is_winner=True`` / ``api_settlement``) or rungs that already round to
+    100% (``>= 0.995``), keep already-decided options behind options still in
+    doubt, preserving relative order inside each bucket. On one-winner
+    (``mutually_exclusive=True``) or non-open markets, or when every priced
+    option is already decided, leave the order unchanged (in a one-winner field,
+    a graded winner or 100% option means nothing else is in doubt).
+    """
+    if not market_is_open or mutually_exclusive or not outcomes:
+        return list(outcomes)
+
+    in_doubt: list[dict] = []
+    decided: list[dict] = []
+    zero_or_unpriced: list[dict] = []
+
+    for row in outcomes:
+        prob = row.get(prob_key)
+        graded = bool(is_graded_of(row)) if is_graded_of is not None else False
+        if prob is None or float(prob) <= 0.0:
+            zero_or_unpriced.append(row)
+            continue
+        p = float(prob)
+        pct = rendered_percent(p)
+        row_decided = graded or (pct is not None and pct >= 100)
+        if row_decided:
+            decided.append(row)
+        else:
+            in_doubt.append(row)
+
+    if in_doubt:
+        leader_pick_order(in_doubt, name_key=name_key, prob_key=prob_key)
+    return in_doubt + decided + zero_or_unpriced
 
 
 def assign_display_ranks(

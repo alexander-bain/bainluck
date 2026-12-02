@@ -42,8 +42,8 @@ describe("#9780 — the specimen", () => {
     expect(label).not.toMatch(/^Starts/);
   });
 
-  it("with no countdown it is paused, never pregame", () => {
-    expect(startBadgeLabel(hasStarted, "", false, played)).toBe("Paused");
+  it("with no countdown it does not fabricate Paused and never says Pregame (#14177 / 520: A)", () => {
+    expect(startBadgeLabel(hasStarted, "", false, played)).toBe("Resumes soon");
   });
 
   it("the hero shows the games the match has produced", () => {
