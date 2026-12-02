@@ -320,3 +320,122 @@ def test_now_lines_issue_single_source_of_truth_and_workflow_agreement(tmp_path)
     assert "status lines: #12779" not in claude_text
     matches = re.findall(r"^NOW #11852 is the priority list; status lines: #(\d+)\.$", claude_text, re.MULTILINE)
     assert matches == [str(expected)]
+
+
+def test_head_ci_timeout_assess_and_main_alerts_once_past_40_minutes(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 1, 20, 45, 0, tzinfo=timezone.utc)
+    head_sha = "5f1c9b6e" + "0" * 32
+
+    # 35 minutes old with cancelled run -> within 40m window, not stuck.
+    within = alarm.assess_head_ci_timeout(
+        head_sha=head_sha,
+        commit_date="2026-12-01T20:10:00Z",
+        ci_runs=[
+            {
+                "id": 100,
+                "event": "push",
+                "head_branch": "master",
+                "head_sha": head_sha,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "created_at": "2026-12-01T20:10:00Z",
+                "html_url": "https://github.com/o/r/actions/runs/100",
+            }
+        ],
+        now=now,
+    )
+    assert within["stuck"] is False
+
+    # 45 minutes old with completed success/failure/timed_out -> finished, not stuck.
+    for conclusion in ("success", "failure", "timed_out"):
+        done = alarm.assess_head_ci_timeout(
+            head_sha=head_sha,
+            commit_date="2026-12-01T20:00:00Z",
+            ci_runs=[
+                {
+                    "id": 101,
+                    "event": "push",
+                    "head_branch": "master",
+                    "head_sha": head_sha,
+                    "status": "completed",
+                    "conclusion": conclusion,
+                    "created_at": "2026-12-01T20:00:00Z",
+                    "html_url": "https://github.com/o/r/actions/runs/101",
+                }
+            ],
+            now=now,
+        )
+        assert done["stuck"] is False
+
+    # 45 minutes old with only cancelled or queued run or zero runs -> stuck and deduped in main().
+    posted: list[str] = []
+    monkeypatch.setenv("REPO", "o/r")
+    monkeypatch.setenv("NOW_LINES_ISSUE", "13580")
+    monkeypatch.delenv("RUN_ID", raising=False)
+
+    def _run_case(runs, comments):
+        def fake_gh(path, *rest, body=None):
+            if path.endswith("/commits/master"):
+                return json.dumps(
+                    {
+                        "sha": head_sha,
+                        "commit": {
+                            "message": "head merge (#14175)",
+                            "committer": {"date": "2026-12-01T20:00:00Z"},
+                        },
+                    }
+                )
+            if "/workflows/ci.yml/runs" in path:
+                return json.dumps({"workflow_runs": runs})
+            if "/issues/13580/comments?" in path:
+                return "\n".join(json.dumps(c) for c in comments)
+            if path.endswith("/issues/13580/comments"):
+                posted.append(body["body"])
+                return "{}"
+            raise AssertionError(path)
+
+        monkeypatch.setattr(alarm, "_gh", fake_gh)
+        assert alarm.main(["--check-head-timeout"]) == 0
+
+    cancelled_run = [
+        {
+            "id": 102,
+            "event": "push",
+            "head_branch": "master",
+            "head_sha": head_sha,
+            "status": "completed",
+            "conclusion": "cancelled",
+            "created_at": "2026-12-01T20:00:00Z",
+            "html_url": "https://github.com/o/r/actions/runs/102",
+        }
+    ]
+    _run_case(cancelled_run, [])
+    assert len(posted) == 1
+    assert f"master head `{head_sha[:10]}` has no finished CI run" in posted[0]
+    assert "latest run cancelled" in posted[0]
+    assert alarm.head_timeout_marker(head_sha) in posted[0]
+
+    # Duplicate check stops second post for the same head SHA.
+    _run_case(cancelled_run, [posted[0]])
+    assert len(posted) == 1
+
+    # Zero CI runs falls back to commit_date.
+    no_run = alarm.assess_head_ci_timeout(
+        head_sha=head_sha,
+        commit_date="2026-12-01T20:00:00Z",
+        ci_runs=[],
+        now=now,
+    )
+    assert no_run["stuck"] is True and no_run["state_summary"] == "no CI run found"
+
+
+def test_head_ci_alarm_workflow_reads_now_lines_issue_without_hardcoding():
+    wf_path = REPO_ROOT / ".github" / "workflows" / "master-head-ci-alarm.yml"
+    wf_text = wf_path.read_text(encoding="utf-8")
+    assert "13580" not in wf_text
+    assert ".github/now-lines-issue.txt" in wf_text
+    assert "--check-head-timeout" in wf_text
+    wf = yaml.safe_load(wf_text)
+    assert wf["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}

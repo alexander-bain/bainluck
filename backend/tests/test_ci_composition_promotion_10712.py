@@ -35,6 +35,8 @@ from tests.test_ci_matrix_required_contexts import (
     RUNS,
     LIVE,
     NOT_DRAFT,
+    NOT_SUPERSEDED_ANY,
+    NOT_SUPERSEDED_CHANGE_SCOPE,
     REUSE,
     SCOPE_RUNS,
     SEARCH_RECALL,
@@ -51,7 +53,8 @@ DEPLOY_IF = (
     "needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && "
     "needs.release-required.outputs.wait_full == 'false' && needs.change-scope.result == 'success' && "
     "(needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend') && "
-    "needs.fast-gate.result == 'success'"
+    "needs.fast-gate.result == 'success' && "
+    "needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'"
 )
 DEPLOY_AFTER_FULL_IF = (
     "always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && "
@@ -61,7 +64,8 @@ DEPLOY_AFTER_FULL_IF = (
     "needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && "
     "needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || "
     "(needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && "
-    "needs.frontend-build.result == 'success'))"
+    "needs.frontend-build.result == 'success')) && "
+    "needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'"
 )
 
 # Exact approved shell grammar prevents overwriting FILES, component-only tests
@@ -412,7 +416,7 @@ def _validate_current_composed_promotion(
         "EVENT_FRAME_REDIS_SERVER",
     ], exported
     verifier = jobs["shard-completeness"]
-    assert verifier.get("if") == f"{SCOPE_RUNS} && {LIVE} && {NOT_DRAFT}"
+    assert verifier.get("if") == f"{SCOPE_RUNS} && {LIVE} && {NOT_DRAFT} && {NOT_SUPERSEDED_CHANGE_SCOPE}"
     assert verifier["steps"][-1].get("if") == REUSE
     aggregate = jobs["search-recall"]
     assert set(aggregate["needs"]) == {"change-scope", "database-integration", "backend-tests"}
@@ -421,7 +425,9 @@ def _validate_current_composed_promotion(
     assert aggregate["if"] == SEARCH_RECALL
     for name in ("frontend-build", "e2e-contract", "release-required", "deploy", "deploy-after-full", "native-backend-readers"):
         _current_checkout(jobs[name])
-    assert jobs["frontend-build"].get("if") == f"{LIVE} && needs.change-scope.outputs.scope != 'native' && {NOT_DRAFT}"
+    assert jobs["frontend-build"].get("if") == (
+        f"{LIVE} && needs.change-scope.outputs.scope != 'native' && {NOT_DRAFT} && {NOT_SUPERSEDED_ANY}"
+    )
     assert jobs["e2e-contract"].get("if") is None
     for release_job in (deploy, deploy_full):
         # Ruling 394 Change 1 adds the 3-step boot check right before Heroku deploy.
