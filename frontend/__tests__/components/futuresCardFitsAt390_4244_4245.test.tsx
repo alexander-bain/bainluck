@@ -199,6 +199,16 @@ function isFlexContainer(n: Node): boolean {
   return n.classes.includes("flex") || n.classes.includes("inline-flex");
 }
 
+const CAPTURED_AT = new Date("2026-09-09T16:00:00Z");
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: CAPTURED_AT });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("#4244 — the leader pill yields, the resolution date does not", () => {
   it("the headline pill can shrink and ellipsises instead of overprinting the date", () => {
     // #4403 — the fixture's own headline ("Alexander Volkanovski leads at 48%")

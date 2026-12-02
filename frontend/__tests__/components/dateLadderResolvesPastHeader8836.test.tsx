@@ -74,7 +74,17 @@ const aliens: Point[] = [
 ];
 const SERVED_RESOLUTION = "2027-01-01T15:00:00+00:00";
 
+const CAPTURED_AT = new Date("2026-09-26T14:57:00Z");
+
 describe("#8836 a date ladder's header never names one rung's close as the card's", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: CAPTURED_AT });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   test("the production card prints no 'Resolves Jan 1, 2027' over rungs to 2029", () => {
     const html = render(aliens, SERVED_RESOLUTION);
     expect(html).toContain("Before Jan 20, 2029");
