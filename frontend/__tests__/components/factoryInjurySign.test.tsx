@@ -2,6 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import InjurySign from "@/app/factory/InjurySign";
 import type { InjuryClock } from "@/app/factory/types";
 
+beforeAll(() => {
+  jest.useFakeTimers().setSystemTime(new Date("2026-12-02T20:15:00Z"));
+});
+
+afterAll(() => {
+  jest.useRealTimers();
+});
+
 const reading: InjuryClock = {
   from: "2026-11-19T22:00:00Z",
   available: true,
