@@ -26,7 +26,7 @@ from daily_picture import (
 from dock import server_dock_from
 from events import add_events
 from journeys import add_journeys
-from signs import add_signs, switched_off, wrong_numbers
+from signs import WRONG_NUMBER_ISSUES, add_signs, switched_off, wrong_numbers
 from notes import ModelBudget, make_notes
 from speech import make_speech
 from ship_summary import add_live_today, copy_fields, failed_release_posts
@@ -522,7 +522,7 @@ def deployment_start(context):
     return None
 
 
-def history_signals(api, midnight, injury_since):
+def history_signals(api, midnight):
     """Read actual status contexts on master ancestry, including batched merges."""
     first_parent = set(git("rev-list", "--first-parent", "origin/master").splitlines())
     receipts = []
@@ -533,10 +533,9 @@ def history_signals(api, midnight, injury_since):
     # Each commit can carry 100 nested checks. Keep pages small enough for
     # GitHub to finish the query and follow the cursor to the same receipts.
     while True:
-        query = """query($cursor:String,$reports:String!,$firstPage:Boolean!) {
-          reports: search(query:$reports,type:ISSUE,first:100) @include(if:$firstPage) {
-            issueCount pageInfo { hasNextPage } nodes { ... on Issue { number title createdAt } }
-          }
+        query = ("""query($cursor:String,$reportCursor:String,$firstPage:Boolean!) {
+          reports: repository(owner:"alexander-bain",name:"bainluck") @include(if:$firstPage) {
+          """ + WRONG_NUMBER_ISSUES + """}
           repository(owner:"alexander-bain",name:"bainluck") {
           defaultBranchRef { target { ... on Commit { history(first:24,after:$cursor) {
             pageInfo {hasNextPage endCursor} nodes { oid committedDate
@@ -548,15 +547,13 @@ def history_signals(api, midnight, injury_since):
               } } }
             }
           } } } }
-        } }"""
-        search = f'repo:{REPO} is:issue in:title "Wrong number" created:>={injury_since[:10]}'
+        } }""")
         data = api.request(
             "graphql",
             {
                 "query": query,
                 "variables": {
                     "cursor": cursor,
-                    "reports": search,
                     "firstPage": cursor is None,
                 },
             },
@@ -677,9 +674,7 @@ def collect(api, previous=None, cache=None, open_summaries=None):
     )
     coverage = []
     injury_since = previous.get("observed_since") or iso(now)
-    receipts, latest, starts, injury_reports = history_signals(
-        api, midnight, injury_since
-    )
+    receipts, latest, starts, injury_reports = history_signals(api, midnight)
     try:
         health = api.public_json("https://api.bainluck.com/api/health")
         deployed = git("rev-parse", "--verify", f"{health['commit']}^{{commit}}")
@@ -840,6 +835,7 @@ def collect(api, previous=None, cache=None, open_summaries=None):
     flight_run = next((r for r in runs if r["name"] == "TestFlight release"), None)
     if flight_run and flight_run["conclusion"] in {"failure", "cancelled", "timed_out"}:
         master["testflight"] = flight_run["conclusion"]
+    labelled_reports = wrong_numbers(api, injury_reports)
     captured = datetime.now(timezone.utc)
     return {
         "captured_at": iso(captured),
@@ -851,7 +847,7 @@ def collect(api, previous=None, cache=None, open_summaries=None):
         "deploy_starts": starts,
         "injury_source": {
             "from": injury_since,
-            "wrong_numbers": wrong_numbers(injury_reports, injury_since),
+            "wrong_numbers": labelled_reports,
             "switches": switched_off(comments, injury_since),
         },
         "master": master,
