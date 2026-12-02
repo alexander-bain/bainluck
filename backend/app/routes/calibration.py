@@ -2607,6 +2607,14 @@ async def calibration_examples(
             "limit": limit,
             "sampled_at": datetime.now(timezone.utc).isoformat(),
             "published_generation_membership": "unverified",
+            **(
+                {
+                    "seed_rule": "recent_settled_at_desc",
+                    "seed_limit": _EXAMPLES_CANDIDATE_MARKETS,
+                }
+                if candidate_chunked
+                else {}
+            ),
         }
     elif source in ("odds_api", "odds_api_spreads", "odds_api_totals"):
         # Event-sourced markets: reconstruct the same outcome rows the curve buckets.

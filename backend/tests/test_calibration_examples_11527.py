@@ -393,6 +393,81 @@ async def test_shared_async_redis_cache_serves_and_fails_open(
     assert len(third_owned.statements) > 0
 
 
+@pytest.mark.asyncio
+async def test_shared_redis_cache_keys_isolate_range_filter_and_population_version(
+    clock, monkeypatch
+) -> None:
+    """#11527 review: two ranges, two price-moved filters, and two versions never collide."""
+    from app.tasks import precompute_calibration as pc
+    from app.utils import request_cache as rc_mod
+
+    store: dict[str, str] = {}
+
+    class _FakeAsyncRedis:
+        async def get(self, key: str):
+            return store.get(key)
+
+        async def set(self, key: str, value: str, ex=None):
+            store[key] = value
+            return True
+
+    fake_redis = _FakeAsyncRedis()
+
+    async def _get_redis():
+        return fake_redis
+
+    monkeypatch.setattr(cal, "_examples_redis_enabled", lambda _db: True)
+    monkeypatch.setattr(rc_mod, "get_shared_async_redis", _get_redis)
+
+    def _run_with_rows(mid: int, oid: int, price: float, *, bucket: int, wt: int):
+        seeds = [SimpleNamespace(market_id=mid, group_id=None, event_id=None)]
+        roster = [SimpleNamespace(market_id=mid, vm_id=f"m:{mid}", is_grouped=False)]
+        owned = _FakeCandidateDB(
+            clock,
+            settled_seeds=seeds,
+            roster=roster,
+            chunk_rows=[_sample_row(mid, oid, price=price)],
+        )
+        monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+        return owned, cal.calibration_examples(
+            db=_UntouchableRequestDB(owned),
+            source="kalshi",
+            bucket=bucket,
+            well_traded=wt,
+            limit=5,
+        )
+
+    # 1. Range isolation: bucket 7 vs bucket 2
+    monkeypatch.setattr(pc, "CALIBRATION_POPULATION_VERSION", "pop-v1")
+    owned7, coro7 = _run_with_rows(701, 7010, 0.75, bucket=7, wt=1)
+    res7 = _body(await coro7)
+    assert [e["outcome_id"] for e in res7["examples"]] == [7010]
+    assert len(owned7.statements) > 0
+
+    cal._examples_cache.clear()
+    owned2, coro2 = _run_with_rows(201, 2010, 0.25, bucket=2, wt=1)
+    res2 = _body(await coro2)
+    assert [e["outcome_id"] for e in res2["examples"]] == [2010]
+    assert len(owned2.statements) > 0
+
+    # 2. Price-moved filter isolation: well_traded=1 vs well_traded=0
+    cal._examples_cache.clear()
+    owned_all, coro_all = _run_with_rows(702, 7020, 0.76, bucket=7, wt=0)
+    res_all = _body(await coro_all)
+    assert [e["outcome_id"] for e in res_all["examples"]] == [7020]
+    assert len(owned_all.statements) > 0
+
+    # 3. Population version isolation: pop-v1 vs pop-v2
+    cal._examples_cache.clear()
+    monkeypatch.setattr(pc, "CALIBRATION_POPULATION_VERSION", "pop-v2")
+    owned_v2, coro_v2 = _run_with_rows(703, 7030, 0.77, bucket=7, wt=1)
+    res_v2 = _body(await coro_v2)
+    assert [e["outcome_id"] for e in res_v2["examples"]] == [7030]
+    assert len(owned_v2.statements) > 0
+
+    assert len(store) == 4
+
+
 @pytest.mark.parametrize("wt", [True, False])
 @pytest.mark.parametrize("use_settled_at", [True, False])
 def test_candidate_sql_compiles_for_postgresql_asyncpg(wt: bool, use_settled_at: bool) -> None:
