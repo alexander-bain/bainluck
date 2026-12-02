@@ -1083,10 +1083,11 @@ def compose_binary_card_copy(
 ) -> BinaryCardCopy:
     """Compose a yes/no card's three strings, freshest real signal first.
 
-    The order below IS the editorial rule: what moved, then what is about to
-    resolve, then — only if nothing else is true — a dated lifetime move, then
-    the deadline this leg is a bound on, then nothing. A lifetime move never
-    outranks a live one and never appears undated.
+    The order below IS the editorial rule: what moved today, then what resolves
+    within a week, then a dated lifetime move, then what resolves within a
+    month, then the deadline this leg is a bound on, then resolving within one
+    or two days, then nothing. A lifetime move never outranks a live one and
+    never appears undated.
 
     ``deadline_label`` is :func:`deadline_level_label`'s verdict — the bare date
     this single leg is a bound on, or None. Defaults to None so a caller that
@@ -1119,10 +1120,6 @@ def compose_binary_card_copy(
         return composed(
             RESOLVING_WITHIN_WEEK_HEADLINE, f"{answer}, resolving within a week"
         )
-    if "resolving_soon_30d" in reasons:
-        return composed(
-            RESOLVING_WITHIN_MONTH_HEADLINE, f"{answer}, resolves within a month"
-        )
 
     since = format_baseline_date(top_surprise_opened_at, now=now)
     if since and _is_printable_move(top_surprise_change):
@@ -1149,6 +1146,16 @@ def compose_binary_card_copy(
         else:
             context = f"{move} — now {answer}"
         return composed(move, context)
+
+    # #13093 — checked AFTER a dated lifetime move: `stripResolutionWindowClause`
+    # (#7872) + `stripHeroProbabilityRestatement` (#8151) strip `"{answer}, resolves
+    # within a month"` to `""` on a Web Discover binary card because the eyebrow and
+    # hero already print both facts. Putting this ahead of `since` erased the card's
+    # real dated lifetime move inside the 30-day window and left it blank.
+    if "resolving_soon_30d" in reasons:
+        return composed(
+            RESOLVING_WITHIN_MONTH_HEADLINE, f"{answer}, resolves within a month"
+        )
 
     # #4056 — nothing about the world is true of this market right now: it has not
     # moved, it is not resolving, and it has no dated lifetime move. The rung that

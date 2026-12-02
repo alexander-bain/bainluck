@@ -4440,9 +4440,118 @@ def is_first_page_quality_offender(item: dict) -> bool:
 _CARD_TEXT_DOORS_TOP = ("headline", "reason", "context_summary")
 _CARD_TEXT_DOORS_DATA = ("hook_description",)
 
+_DISCOVER_TRUNCATED_HEAD_RE = re.compile(r"^(.{12,}?)\.\.\.(?=[\s:,;\u2013\u2014-]|$)")
+_DISCOVER_HEAD_SEP_RE = re.compile(r"^[\s:,;?\u2013\u2014-]+")
+_DISCOVER_TRAILING_QM_RE = re.compile(r"\s*\?\s*$")
+_DISCOVER_RES_WINDOW = (
+    r"resolv(?:es|ing) within (?:a day|two days|a week|a month)"
+)
+_DISCOVER_RES_ONLY_RE = re.compile(
+    rf"^(?:{_DISCOVER_RES_WINDOW})\.?$", re.IGNORECASE
+)
+_DISCOVER_RES_TAIL_RE = re.compile(
+    rf"\s*[;,]\s*(?:{_DISCOVER_RES_WINDOW})\.?\s*$", re.IGNORECASE
+)
+_DISCOVER_RES_HEAD_RE = re.compile(
+    rf"^(?:{_DISCOVER_RES_WINDOW})\s*,\s*", re.IGNORECASE
+)
+_DISCOVER_NON_HERO_FORMATS = frozenset(
+    {"outcome_distribution", "threshold_heatmap"}
+)
+
+
+def _strip_discover_title_head(text: str, heading: str) -> str:
+    """Mirror `frontend/components/discover/utils.ts::stripCardTitleHead` (#6903)."""
+    raw = text.strip()
+    name = _DISCOVER_TRAILING_QM_RE.sub("", heading.strip())
+    if not raw or not name:
+        return raw
+
+    cut = -1
+    if raw.lower().startswith(name.lower()):
+        cut = len(name)
+    else:
+        matched = _DISCOVER_TRUNCATED_HEAD_RE.match(raw)
+        if matched and name.lower().startswith(matched.group(1).strip().lower()):
+            cut = len(matched.group(0))
+    if cut < 0:
+        return raw
+
+    rest = _DISCOVER_HEAD_SEP_RE.sub("", raw[cut:])
+    if not rest:
+        return ""
+    return rest[0].upper() + rest[1:]
+
+
+def _strip_discover_resolution_window(text: str) -> str:
+    """Mirror `frontend/components/discover/utils.ts::stripResolutionWindowClause` (#7872)."""
+    raw = text.strip()
+    if not raw:
+        return ""
+    if _DISCOVER_RES_ONLY_RE.match(raw):
+        return ""
+    rest = _DISCOVER_RES_TAIL_RE.sub("", raw)
+    rest = _DISCOVER_RES_HEAD_RE.sub("", rest).strip()
+    if not rest:
+        return ""
+    return rest[0].upper() + rest[1:]
+
+
+def _strip_discover_hero_percent(text: str, hero_percent: str) -> str:
+    """Mirror `frontend/components/discover/utils.ts::stripHeroProbabilityRestatement` (#8151)."""
+    raw = text.strip()
+    hero = hero_percent.strip()
+    if not raw or not hero:
+        return raw
+    escaped_answer = re.escape(f"{hero} chance")
+    if re.match(rf"^{escaped_answer}\.?$", raw, re.IGNORECASE):
+        return ""
+    rest = re.sub(
+        rf"\s*\u2014\s*now {escaped_answer}\.?\s*$",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    rest = re.sub(
+        rf"^{escaped_answer}\s*,\s*",
+        "",
+        rest,
+        flags=re.IGNORECASE,
+    ).strip()
+    if not rest:
+        return ""
+    return rest[0].upper() + rest[1:]
+
+
+def _discover_binary_hero_percent(data: dict) -> Optional[str]:
+    """Printed hero string (e.g. ``'7%'``, ``'<1%'``) when Web draws a binary hero."""
+    discover_card = data.get("discover_card")
+    if (
+        isinstance(discover_card, dict)
+        and discover_card.get("suggested_format") in _DISCOVER_NON_HERO_FORMATS
+    ):
+        return None
+    outcomes = data.get("top_outcomes")
+    if not isinstance(outcomes, list):
+        return None
+    from app.utils.feed_reasons import _display_pct, binary_affirmative_outcome
+
+    affirmative = binary_affirmative_outcome(outcomes)
+    if affirmative is None:
+        return None
+    try:
+        prob = float(affirmative["probability"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(prob):
+        return None
+    rendered = affirmative.get("rendered_percent")
+    rendered_int = int(rendered) if isinstance(rendered, (int, float)) else None
+    return f"{_display_pct(prob, rendered_int)}%"
+
 
 def is_wholly_silent_card(item: dict) -> bool:
-    """Does this card print no sentence at all? (#4695, repair of CERT-2470.)
+    """Does this card print no sentence at all? (#4695, repair of CERT-2470, extended #13093.)
 
     A hero percentage, a bar, a question — and nothing that says why any of it
     is on the screen. Distinct from `is_first_page_quality_offender`, which is
@@ -4474,6 +4583,13 @@ def is_wholly_silent_card(item: dict) -> bool:
     and hand the floor a page with nothing clean to swap in. A served card
     always carries the keys — with ``None`` or ``""`` in them when it has
     nothing to say — so the real population is unaffected by the guard.
+
+    **Stripped-to-empty on Web (#13093).** On a binary hero card carrying
+    `resolution_date`, `feedContextSnippet` strips title heads (#6903),
+    resolution-window clauses (#7872), and `{pct}% chance` restatements
+    (#8151), so a card carrying only `"{pct}% chance, resolves within a month"`
+    across its doors and `hook_description=None` renders empty on screen and
+    must also yield its page-one slot.
     """
     if item.get("type") != "futures":
         return False
@@ -4485,9 +4601,36 @@ def is_wholly_silent_card(item: dict) -> bool:
     if not has_a_door:
         return False
 
+    if (
+        data.get("status") == "open"
+        and data.get("field_price_coverage_incomplete") is True
+    ):
+        return False
+
     spoken = [item.get(door) for door in _CARD_TEXT_DOORS_TOP]
     spoken += [data.get(door) for door in _CARD_TEXT_DOORS_DATA]
-    return not any(str(text or "").strip() for text in spoken)
+    if not any(str(text or "").strip() for text in spoken):
+        return True
+
+    has_resolution_date = bool(str(data.get("resolution_date") or "").strip())
+    hero_percent = _discover_binary_hero_percent(data)
+    if not has_resolution_date and hero_percent is None:
+        return False
+
+    heading = str(data.get("name") or "")
+    for text in spoken:
+        candidate = str(text or "").strip()
+        if not candidate:
+            continue
+        if heading:
+            candidate = _strip_discover_title_head(candidate, heading)
+        if has_resolution_date and candidate:
+            candidate = _strip_discover_resolution_window(candidate)
+        if hero_percent is not None and candidate:
+            candidate = _strip_discover_hero_percent(candidate, hero_percent)
+        if candidate.strip():
+            return False
+    return True
 
 
 #: Clause (d)'s window (#4080) — TEN served slots, not the twenty the ladder
