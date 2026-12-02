@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import FeedCard from "@/components/FeedCard";
 import ErrorBoundary from "@/components/ErrorBoundary";
@@ -25,7 +26,38 @@ export function isRelatedMixedListing(member: CollectionMember, relatedGame?: Co
   return market.market_type === "field" && market.source === "polymarket";
 }
 
-export function CollectionMemberCard({ member, relatedGame, presentation }: { member: CollectionMember; relatedGame?: CollectionMember; presentation?: string }) {
+const SETTLED_SOURCE_LABELS: Record<string, string> = {
+  kalshi: "Kalshi",
+  polymarket: "Polymarket",
+  espn: "ESPN",
+  mlb: "MLB",
+  datagolf: "DataGolf",
+  betting: "Sportsbooks",
+};
+
+function settledSourceLabel(source: string | null | undefined): string {
+  if (!source) return "Official source";
+  const key = source.trim().toLowerCase();
+  return SETTLED_SOURCE_LABELS[key] ?? source.trim();
+}
+
+function settledTimeLabel(at: string | null | undefined): string {
+  if (!at) return "Settlement time unavailable";
+  const parsed = new Date(at);
+  if (Number.isNaN(parsed.getTime())) return "Settlement time unavailable";
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+  }).format(parsed);
+  return `${formatted} UTC`;
+}
+
+export function CollectionMemberCard({ member, relatedGame, presentation, initialSheetOpen = false }: { member: CollectionMember; relatedGame?: CollectionMember; presentation?: string; initialSheetOpen?: boolean }) {
+  const [sheetOpen, setSheetOpen] = useState(initialSheetOpen);
   const market = member.type === "market" ? member.item.data as FeedFuturesData : null;
   if (market && isRelatedMixedListing(member, relatedGame)) {
     const count = market.outcome_count > 0 ? market.outcome_count : 0;
@@ -55,10 +87,14 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
   if (presentation && market && !resolved && !hasVerdict && !missingPrices) {
     return <MidtermsMarketCard market={market} presentation={fieldPreview ? "field" : presentation} />;
   }
+  const settledMark =
+    resolved && market?.source_mark?.state === "settled" && market.source_mark.settled
+      ? market.source_mark.settled
+      : null;
   // The existing sports card owns game lifecycle and probabilities. A missing
   // price or served result uses the existing verdict/format rule, never nil -> 0%.
-  const card = market && (resolved || hasVerdict || missingPrices) ? (
-    <Link href={member.href} className="block rounded-card border border-surface-border bg-surface-card p-4 hover:bg-surface-elevated transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand">
+  const cardBody = market && (resolved || hasVerdict || missingPrices) ? (
+    <Link href={member.href} className={`block rounded-card hover:bg-surface-elevated transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand ${settledMark ? "p-4 pr-12" : "border border-surface-border bg-surface-card p-4"}`}>
       <h3 className="font-semibold text-text-primary mb-3">{market.name}</h3>
       {winner ? (
         <p className="flex items-center gap-2 font-semibold text-text-primary">
@@ -90,6 +126,68 @@ export function CollectionMemberCard({ member, relatedGame, presentation }: { me
       </div>}
     </Link>
   ) : <FeedCard item={member.item} collectionCard />;
+  const card = settledMark && market ? (
+    <div className="relative rounded-card border border-surface-border bg-surface-card">
+      {cardBody}
+      <button
+        type="button"
+        aria-label="Where this result comes from"
+        aria-expanded={sheetOpen}
+        onClick={() => setSheetOpen(true)}
+        data-testid="settled-source-mark-trigger"
+        className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand"
+      >
+        <svg viewBox="0 0 20 20" fill="none" className="h-4 w-4" aria-hidden="true">
+          <circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M10 9v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <circle cx="10" cy="6.25" r="0.85" fill="currentColor" />
+        </svg>
+      </button>
+      {sheetOpen && (
+        <div
+          className="fixed inset-0 z-[100] flex items-end justify-center bg-surface-deep/60 p-3 sm:items-center"
+          onClick={(e) => { if (e.target === e.currentTarget) setSheetOpen(false); }}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setSheetOpen(false); } }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Where this result comes from"
+            className="w-full max-w-md rounded-2xl border border-surface-border bg-surface-card p-5 shadow-lg"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-base font-semibold text-text-primary">Where this result comes from</h4>
+                <p className="mt-1 text-sm text-text-secondary">{market.name}</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setSheetOpen(false)}
+                className="min-h-[36px] px-2 text-sm font-medium text-accent-brand focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-brand"
+              >
+                Close
+              </button>
+            </div>
+            <div className="mt-4 space-y-2 rounded-xl border border-surface-border bg-surface-elevated p-3 text-sm">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-text-secondary">Official result</span>
+                <span className="font-semibold text-text-primary">{settledMark.result}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-text-secondary">Source</span>
+                <span className="font-medium text-text-primary">{settledSourceLabel(settledMark.source)}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-text-secondary">Recorded</span>
+                <span className="text-text-secondary">{settledTimeLabel(settledMark.at)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  ) : cardBody;
   // #11040: the card a collection draws has no action bar, so its
   // existing age mark never shows. Say when an open market's number is old, with
   // the same mark and the same futures cadence (draws nothing when fresh).
