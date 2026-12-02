@@ -44,13 +44,10 @@ struct LeagueGridView: View {
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .league(slug: slug, sportKey: slug, name: viewModel.displayName),
-                    pageContextId: "league-grid:\(slug)",
-                    compact: true
-                )
-            }
+            FollowToolbarItem295A(
+                subject: .league(slug: slug, sportKey: slug, name: viewModel.displayName),
+                pageContextId: "league-grid:\(slug)"
+            )
         }
         .task {
             await viewModel.load()
