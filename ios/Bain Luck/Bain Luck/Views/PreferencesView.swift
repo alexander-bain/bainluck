@@ -4,27 +4,21 @@ import UserNotifications
 
 // MARK: - Affinity row layout metrics
 
-/// The geometry of one Settings → Your Interests row, named in one place so the
-/// guard test measures the row the view actually draws (#6681).
+/// The geometry of one Settings → Your Interests card, named in one place so the
+/// guard test measures the layout the view actually draws (#6681, #14221).
 ///
-/// These were literals scattered through `affinityCard`, which is why nothing
-/// could tell that the name label had only ~100pt to live in on the device the
-/// defect was filed from. A test that re-declared them would drift from the
-/// view on the first padding change and then pass forever; sharing them is what
-/// makes `SettingsInterestTileNamesAreReadable6681Tests` a real check.
-///
-/// Not a full model of SwiftUI layout — the row is
-/// `[emoji | name] Spacer() [four capsules]` inside two levels of horizontal
-/// padding, and only the name is compressible. Validated against a photograph:
-/// at 402pt these numbers predict exactly the three names that truncate on the
-/// device, and no others.
+/// Under Decision 530: A (#14221), the four choices are spelled out ("Love it",
+/// "Big moments", "If wild", "Nah"), so each card uses two rows:
+/// `[emoji | name]` on top, and `[four spelled-out capsules]` underneath
+/// (falling back to 2×2 via `ViewThatFits` when narrow or at AX sizes).
 enum AffinityRowMetrics {
-    /// `VStack(spacing: 6) { … }.padding(.horizontal)` around the rows.
+    /// `VStack(spacing: 6) { … }.padding(.horizontal)` around the cards.
     /// SwiftUI's default horizontal padding is 16pt on iPhone.
     static let gridHorizontalPadding: CGFloat = 16
     /// The card's own inset, inside the grid padding.
     static let cardHorizontalPadding: CGFloat = 14
-    /// `HStack(spacing:)` holding [name group, Spacer, capsules] — two gaps.
+    /// Legacy 1-row `HStack(spacing:)` kept so #6681 / #14221 control guards can
+    /// prove a single row cannot carry spelled-out choices alongside long names.
     static let rowSpacing: CGFloat = 10
     static let emojiWidth: CGFloat = 28
     static let emojiNameSpacing: CGFloat = 8
@@ -34,30 +28,23 @@ enum AffinityRowMetrics {
     static let capsuleHorizontalPadding: CGFloat = 10
     static let capsuleFontSize: CGFloat = 11
 
-    /// How far the tile name may shrink before it truncates instead.
-    ///
-    /// 0.65 and not the 0.85 first proposed on #6681. Measured against the real
-    /// font at the three widths that matter, the scale each name NEEDS is:
-    ///
-    ///   | name               | 375pt | 393pt | 402pt |
-    ///   |--------------------|-------|-------|-------|
-    ///   | College Football   | 0.632 | 0.788 | 0.866 |
-    ///   | College Basketball | 0.553 | 0.689 | 0.757 |
-    ///   | Entertainment      | 0.718 | 0.894 | 0.983 |
-    ///
-    /// A floor of 0.85 clears College Football and Entertainment but leaves
-    /// College Basketball truncated on every phone — the longest name, and the
-    /// one whose neighbour two rows up shares its first eight characters. 0.65
-    /// clears all three at 393pt and above with margin. 375pt (SE 3rd gen,
-    /// 13 mini) keeps a named residual; see the guard test.
-    static let nameMinimumScaleFactor: CGFloat = 0.65
-
-    /// Width left for the name on a screen `width` points across, with the
-    /// capsule block measured by the caller (it depends on the font).
-    static func nameBudget(screenWidth: CGFloat, capsuleBlockWidth: CGFloat) -> CGFloat {
+    /// Horizontal width inside a card at screen `width` points across.
+    static func cardContentWidth(screenWidth: CGFloat) -> CGFloat {
         screenWidth
             - 2 * gridHorizontalPadding
             - 2 * cardHorizontalPadding
+    }
+
+    /// Width available to the sport/category name on its dedicated top row.
+    static func nameRowBudget(screenWidth: CGFloat) -> CGFloat {
+        cardContentWidth(screenWidth: screenWidth)
+            - emojiWidth
+            - emojiNameSpacing
+    }
+
+    /// Width left for the name in the legacy 1-row layout (used by control guards).
+    static func nameBudget(screenWidth: CGFloat, capsuleBlockWidth: CGFloat) -> CGFloat {
+        cardContentWidth(screenWidth: screenWidth)
             - emojiWidth
             - emojiNameSpacing
             - 2 * rowSpacing
@@ -108,7 +95,6 @@ struct PreferencesView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var interestNameSizeAX: CGFloat = 15
     @ScaledMetric(relativeTo: .caption2) private var capsuleFontSizeAX: CGFloat = 11
-    @State private var interestsRowWidth: CGFloat = 0
 
     init() {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
@@ -605,26 +591,43 @@ struct PreferencesView: View {
 
     // MARK: - Interests Section
 
+    static let interestsExplanationCopy14221 = "More or less of each on Discover. Nothing is hidden."
+
     private var interestsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isAX = dynamicTypeSize.isAccessibilitySize
+
+        return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(
                 emoji: "\u{2728}", // sparkles
                 title: "Your Interests",
                 count: viewModel.sportAffinities.filter { $0.value > 0 }.count
             )
 
-            Text("More or less of a whole category")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(Self.interestsExplanationCopy14221)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal)
 
             // Legend
-            HStack(spacing: 8) {
-                ForEach(AffinityLevel.allCases, id: \.rawValue) { level in
-                    legendChip(level)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    ForEach(AffinityLevel.allCases, id: \.rawValue) { level in
+                        legendChip(level, isAccessibility: isAX)
+                    }
                 }
-                Spacer()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(AffinityLevel.allCases.prefix(2)), id: \.rawValue) { level in
+                            legendChip(level, isAccessibility: isAX)
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        ForEach(Array(AffinityLevel.allCases.dropFirst(2)), id: \.rawValue) { level in
+                            legendChip(level, isAccessibility: isAX)
+                        }
+                    }
+                }
             }
             .padding(.horizontal)
 
@@ -633,9 +636,6 @@ struct PreferencesView: View {
                 ForEach(OnboardingSportsData.sports) { item in
                     affinityCard(item: item)
                 }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-                if w > 0 { interestsRowWidth = w }
             }
             .padding(.horizontal)
 
@@ -657,22 +657,25 @@ struct PreferencesView: View {
                     affinityCard(item: item)
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-                if w > 0 { interestsRowWidth = w }
-            }
             .padding(.horizontal)
         }
     }
 
-    private func legendChip(_ level: AffinityLevel) -> some View {
+    private func legendChip(_ level: AffinityLevel, isAccessibility: Bool) -> some View {
         let color = affinityColor[level] ?? .gray
         return HStack(spacing: 4) {
             Circle()
                 .fill(color)
                 .frame(width: 6, height: 6)
-            Text(level.shortLabel)
-                .font(.system(size: 10, weight: .medium))
+            Text(level.label)
+                .font(
+                    isAccessibility
+                        ? .system(size: min(capsuleFontSizeAX, 15), weight: .medium)
+                        : .caption2.weight(.medium)
+                )
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 
@@ -681,99 +684,50 @@ struct PreferencesView: View {
         let isActive = currentLevel != .nah
         let activeColor = affinityColor[currentLevel] ?? .gray
         let isAX = dynamicTypeSize.isAccessibilitySize
-        // #6681 + #13832: keep the 1-line AffinityRowMetrics layout first (and
-        // active at 390pt+ where the row width >= 345pt) so the #6681 guard and
-        // 402pt width arithmetic hold unchanged, while stacking cleanly below 345pt
-        // (e.g. 320pt) and at accessibility sizes so long names never break mid-word.
-        let stackVertical = isAX || (interestsRowWidth > 0 && interestsRowWidth < 345)
 
-        return Group {
-            if !stackVertical {
-                HStack(spacing: AffinityRowMetrics.rowSpacing) {
-                    // Emoji + name
-                    HStack(spacing: AffinityRowMetrics.emojiNameSpacing) {
-                        Text(item.emoji)
-                            .font(.title3)
-                            .frame(width: AffinityRowMetrics.emojiWidth)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: AffinityRowMetrics.emojiNameSpacing) {
+                Text(item.emoji)
+                    .font(isAX ? .system(size: min(interestNameSizeAX * 1.15, 28)) : .title3)
+                    .frame(width: isAX ? nil : AffinityRowMetrics.emojiWidth, alignment: .center)
+                    .frame(minWidth: isAX ? AffinityRowMetrics.emojiWidth : nil)
 
-                        // #6681 — the four capsules are `.fixedSize()` and the Spacer
-                        // absorbs nothing, so the name is the only thing in this row
-                        // that can give, and three of the 22 gave: "College Foo…",
-                        // "College Basketball", "Entertainm…". The name is also the
-                        // ONLY thing telling one row from the next — every row's
-                        // capsules read Love/Big/Wild/Nah — so a truncated name is a
-                        // row a reader cannot identify.
-                        //
-                        // A floor, not a size: `minimumScaleFactor` shrinks only the
-                        // labels that would otherwise truncate, so 19 of 22 are
-                        // untouched. Wrapping to two lines was the alternative and was
-                        // weighed — it keeps full size but makes 3 of 22 rows taller,
-                        // and the ragged rhythm costs more scanning than a slightly
-                        // smaller label on three rows.
-                        Text(item.name)
-                            .font(.subheadline)
-                            .fontWeight(isActive ? .semibold : .regular)
-                            .foregroundStyle(isActive ? .primary : .secondary)
-                            .lineLimit(2)
-                            .allowsTightening(true)
-                            .minimumScaleFactor(AffinityRowMetrics.nameMinimumScaleFactor)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                Text(item.name)
+                    .font(
+                        isAX
+                            ? .system(size: min(interestNameSizeAX, 27), weight: isActive ? .semibold : .regular)
+                            : .subheadline.weight(isActive ? .semibold : .regular)
+                    )
+                    .foregroundStyle(isActive ? .primary : .secondary)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
-                    Spacer()
-
-                    // Affinity capsules
-                    affinityCapsulesRow(
+            ViewThatFits(in: .horizontal) {
+                affinityCapsulesRow(
+                    itemKey: item.key,
+                    currentLevel: currentLevel,
+                    isAccessibility: isAX
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    affinityCapsulesSubset(
                         itemKey: item.key,
+                        levels: Array(AffinityLevel.allCases.prefix(2)),
                         currentLevel: currentLevel,
-                        isAccessibility: false
+                        isAccessibility: isAX
+                    )
+                    affinityCapsulesSubset(
+                        itemKey: item.key,
+                        levels: Array(AffinityLevel.allCases.dropFirst(2)),
+                        currentLevel: currentLevel,
+                        isAccessibility: isAX
                     )
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline, spacing: AffinityRowMetrics.emojiNameSpacing) {
-                        Text(item.emoji)
-                            .font(.system(size: min(interestNameSizeAX * 1.15, 28)))
-                            .frame(minWidth: AffinityRowMetrics.emojiWidth)
-
-                        Text(item.name)
-                            .font(
-                                isAX
-                                    ? .system(size: min(interestNameSizeAX, 27), weight: isActive ? .semibold : .regular)
-                                    : .subheadline.weight(isActive ? .semibold : .regular)
-                            )
-                            .foregroundStyle(isActive ? .primary : .secondary)
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    ViewThatFits(in: .horizontal) {
-                        affinityCapsulesRow(
-                            itemKey: item.key,
-                            currentLevel: currentLevel,
-                            isAccessibility: isAX
-                        )
-                        VStack(alignment: .leading, spacing: 6) {
-                            affinityCapsulesSubset(
-                                itemKey: item.key,
-                                levels: Array(AffinityLevel.allCases.prefix(2)),
-                                currentLevel: currentLevel,
-                                isAccessibility: isAX
-                            )
-                            affinityCapsulesSubset(
-                                itemKey: item.key,
-                                levels: Array(AffinityLevel.allCases.dropFirst(2)),
-                                currentLevel: currentLevel,
-                                isAccessibility: isAX
-                            )
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, AffinityRowMetrics.cardHorizontalPadding)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(
             isActive
                 ? AnyShapeStyle(activeColor.opacity(0.04))
@@ -819,7 +773,7 @@ struct PreferencesView: View {
                         viewModel.setAffinity(itemKey, level: level)
                     }
                 } label: {
-                    Text(level.shortLabel)
+                    Text(level.label)
                         .font(
                             isAccessibility
                                 ? .system(
