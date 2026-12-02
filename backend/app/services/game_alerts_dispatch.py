@@ -62,7 +62,12 @@ from app.utils.activitykit_payload import OBSERVATION_MAX_AGE
 from app.utils.activitykit_projection import project_activitykit_snapshot
 from app.utils.activitykit_start_payload import build_activitykit_start_alert
 from app.utils.draw_priced_winner import sport_prices_a_draw
-from app.utils.game_alert_title import alert_team_locations, build_game_alert_title
+from app.utils.game_alert_title import (
+    BANNER_TITLE_MAX_WIDTH,
+    alert_team_locations,
+    banner_title_width,
+    build_game_alert_title,
+)
 from app.utils.game_state import normalize_live_game_state
 from app.utils.graded_card import rendered_percent
 
@@ -576,8 +581,6 @@ def build_game_alert_payload(
         else:
             between = _matchup_separator(snapshot.sport)
         title = build_game_alert_title(snapshot, between=between, locations=locations)
-        if title is None:
-            return None
         leader = _leader_summary(snapshot, detail)
         if _is_soccer_sport(snapshot.sport):
             parsed_clock = parse_soccer_clock(
@@ -630,8 +633,6 @@ def build_game_alert_payload(
             home_first=home_first,
             locations=locations,
         )
-        if title is None:
-            return None
         if snapshot.result == "home":
             body = f"{home} won"
         elif snapshot.result == "away":
@@ -785,6 +786,7 @@ class GameAlertDispatchSummary:
     retryable: int = 0
     rejected: int = 0
     failed: int = 0
+    title_not_fitted: int = 0
 
     def as_dict(self) -> dict[str, int | str]:
         terminal = "partial" if self.failed > 0 else "ok"
@@ -807,6 +809,7 @@ class GameAlertDispatchSummary:
             "retryable": self.retryable,
             "rejected": self.rejected,
             "failed": self.failed,
+            "title_not_fitted": self.title_not_fitted,
         }
 
 
@@ -1074,6 +1077,8 @@ async def _deliver_for_targets(
                 continue
 
             counters["attempted"] += 1
+            if banner_title_width(push.title) > BANNER_TITLE_MAX_WIDTH:
+                counters["title_not_fitted"] += 1
             jwt = await provider_token()
             transport = transports.for_env(target.apns_env)
             result: APNsResult = await transport.send(
@@ -1162,6 +1167,7 @@ async def dispatch_game_alerts(
         "retryable": 0,
         "rejected": 0,
         "failed": 0,
+        "title_not_fitted": 0,
     }
 
     if not bootstrapped:

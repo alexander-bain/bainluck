@@ -135,6 +135,7 @@ class StartDispatchSummary:
     token_forgotten: int = 0
     retryable: int = 0
     rejected: int = 0
+    title_not_fitted: int = 0
 
     @property
     def events_truncated(self) -> int:
@@ -155,6 +156,7 @@ class StartDispatchSummary:
             "token_forgotten": self.token_forgotten,
             "retryable": self.retryable,
             "rejected": self.rejected,
+            "title_not_fitted": self.title_not_fitted,
         }
 
 
@@ -281,7 +283,7 @@ async def dispatch_kickoff_starts(
         return StartDispatchSummary(events_scanned=0, events_matched=events_matched)
 
     attempted = accepted = skipped_dedup = skipped_active = 0
-    token_forgotten = retryable = rejected = 0
+    token_forgotten = retryable = rejected = title_not_fitted = 0
 
     for event_id in event_ids:
         async with sessions() as db:
@@ -344,6 +346,7 @@ async def dispatch_kickoff_starts(
                 push=push,
             )
             attempted += 1
+            title_not_fitted += int(push.title_not_fitted)
             try:
                 result: APNsResult = await transports.for_env(target.apns_env).send(
                     command,
@@ -397,4 +400,5 @@ async def dispatch_kickoff_starts(
         token_forgotten=token_forgotten,
         retryable=retryable,
         rejected=rejected,
+        title_not_fitted=title_not_fitted,
     )

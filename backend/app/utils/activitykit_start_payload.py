@@ -26,7 +26,12 @@ from app.utils.activitykit_payload import (
     OBSERVATION_MAX_AGE,
 )
 
-from app.utils.game_alert_title import TeamLocations, build_game_alert_title
+from app.utils.game_alert_title import (
+    BANNER_TITLE_MAX_WIDTH,
+    TeamLocations,
+    banner_title_width,
+    build_game_alert_title,
+)
 
 #: Apple's Live Activity attributes type name in Swift (`GameActivityAttributes.swift`).
 GAME_ACTIVITY_ATTRIBUTES_TYPE = "GameActivityAttributes"
@@ -66,8 +71,6 @@ def build_activitykit_start_alert(
     """
     sent_at_utc = _aware_utc(sent_at, "sent_at")
     title = build_game_alert_title(snapshot, between=" at ", locations=locations)
-    if title is None:
-        raise ActivityKitPayloadError("A start alert needs two distinct names that fit")
     body = "Starting now"
 
     home_pct = snapshot.home_rendered_percent
@@ -160,4 +163,8 @@ def build_activitykit_start(
         raise ActivityKitPayloadError(
             "ActivityKit start payload exceeds the APNs 4 KiB limit"
         )
-    return ActivityKitPush(body=body, priority=priority)
+    return ActivityKitPush(
+        body=body,
+        priority=priority,
+        title_not_fitted=banner_title_width(aps["alert"]["title"]) > BANNER_TITLE_MAX_WIDTH,
+    )

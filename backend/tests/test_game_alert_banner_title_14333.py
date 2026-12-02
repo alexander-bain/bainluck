@@ -11,13 +11,14 @@ from uuid import UUID
 import pytest
 
 from app.routes import events
-from app.services.game_alerts_dispatch import build_game_alert_payload
+from app.services.game_alerts_dispatch import _deliver_for_targets, build_game_alert_payload
 from app.utils.activitykit_projection import project_activitykit_snapshot
 from app.utils.activitykit_start_payload import build_activitykit_start
 from app.utils.game_alert_title import (
     BANNER_TITLE_MAX_WIDTH,
     alert_team_locations,
     banner_title_width,
+    build_game_alert_title,
 )
 from app.utils.sport_keys import SPORT_LEAGUE_MAP
 from tests.test_game_alerts_13081 import NOW, _event_detail
@@ -56,7 +57,7 @@ def _longest_names(sport: str) -> tuple[str, str]:
 
 @pytest.mark.parametrize("sport", sorted(_NAMES.keys() | SPORT_LEAGUE_MAP.keys()))
 @pytest.mark.parametrize("kind", ("start", "close_late", "final"))
-def test_long_held_names_fit_by_league_and_alert(sport, kind):
+def test_long_held_names_still_get_alerts(sport, kind):
     away, home = _longest_names(sport)
     away_score, home_score = (3, 2) if sport.startswith("tennis_") else (188, 180)
     detail = _event_detail(
@@ -88,7 +89,10 @@ def test_long_held_names_fit_by_league_and_alert(sport, kind):
         detail, trigger_kind=kind, device_id=_DEVICE, now=NOW
     )
     assert push is not None
-    assert banner_title_width(push.title) <= BANNER_TITLE_MAX_WIDTH
+    if banner_title_width(push.title) > BANNER_TITLE_MAX_WIDTH:
+        prefix = "Final: " if kind == "final" else ""
+        between = " at " if kind == "start" else f" {away_score}–{home_score} "
+        assert push.title == f"{prefix}{away}{between}{home}"
     if kind == "start":
         first, second = push.title.split(" at ")
         activity = build_activitykit_start(
@@ -208,7 +212,7 @@ def test_fables_college_specimen(kind, period, away_score, home_score, title, bo
             "Chicago Bulls",
             "New York",
             "CHI",
-            "Final: Boston 110–98 CHI",
+            "Final: BOS 110–98 CHI",
         ),
     ],
 )
@@ -283,3 +287,108 @@ async def test_only_alert_reads_get_locations_from_canonical_team_ids(monkeypatc
     db.execute.assert_awaited_once()
     statement = db.execute.await_args.args[0].compile()
     assert list(statement.params.values()) == [[71, 72]]
+
+
+def _fables_games():
+    path = Path(__file__).parent / "fixtures" / "game_alert_titles_20261202.json"
+    return json.loads(path.read_text())
+
+
+@pytest.mark.parametrize(
+    ("sport", "home", "away", "home_code", "away_code"),
+    _fables_games(),
+)
+def test_fables_slate_uses_two_labels_from_the_same_source(
+    sport, home, away, home_code, away_code
+):
+    score = " 118–115 " if sport.startswith("basketball_") else " 2–1 "
+    detail = _event_detail(sport=sport, home_team=home, away_team=away)
+    detail.update(
+        home_team_data={"abbreviation": home_code},
+        away_team_data={"abbreviation": away_code},
+    )
+    snapshot = project_activitykit_snapshot(detail)
+    original = f"Final: {home}{score}{away}"
+    title = build_game_alert_title(
+        snapshot, between=score, prefix="Final: ", home_first=True
+    )
+    if banner_title_width(original) <= BANNER_TITLE_MAX_WIDTH:
+        assert title == original
+    elif home_code and away_code and home_code.casefold() != away_code.casefold():
+        coded_title = f"Final: {home_code}{score}{away_code}"
+        assert title == (
+            coded_title if banner_title_width(coded_title) <= BANNER_TITLE_MAX_WIDTH else original
+        )
+    else:
+        assert title == original
+
+
+def test_missing_short_label_keeps_delivery_with_the_original_title():
+    away = "Cultural Leonesa"
+    home = "Club Deportivo Castellón"
+    detail = _event_detail(
+        sport="soccer_spain_copa_del_rey",
+        away_team=away,
+        home_team=home,
+        commence_time=NOW - timedelta(minutes=5),
+        period="1st Half",
+        status="live",
+    )
+    push = build_game_alert_payload(detail, trigger_kind="start", device_id=_DEVICE, now=NOW)
+    assert push is not None
+    assert push.title == f"{away} at {home}"
+    activity = build_activitykit_start(project_activitykit_snapshot(detail), sent_at=NOW)
+    assert activity.title_not_fitted
+    assert json.loads(activity.body)["aps"]["alert"] == {
+        "title": push.title,
+        "body": push.body,
+    }
+
+
+def test_full_names_win_when_both_fit():
+    detail = _event_detail(sport="soccer_epl", home_team="Aston Villa", away_team="Everton")
+    detail.update(
+        home_team_data={"abbreviation": "AVL"},
+        away_team_data={"abbreviation": "EVE"},
+    )
+    snapshot = project_activitykit_snapshot(detail)
+    assert build_game_alert_title(
+        snapshot, between=" 2–1 ", prefix="Final: ", home_first=True,
+        locations=("Everton", "Aston"),
+    ) == "Final: Aston Villa 2–1 Everton"
+
+
+async def test_dispatch_counts_an_unfitted_title_and_still_sends_it():
+    home, away = "Cultural Leonesa", "Club Deportivo Castellón"
+    detail = _event_detail(
+        sport="soccer_spain_copa_del_rey",
+        status="completed",
+        completed_at=NOW - timedelta(minutes=2),
+        home_team=home,
+        away_team=away,
+        home_score=2,
+        away_score=1,
+        result="home",
+    )
+    transport = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(outcome="accepted")))
+    counts = {
+        "attempted": 0, "title_not_fitted": 0, "accepted": 0, "final_accepted": 0, "failed": 0,
+    }
+
+    await _deliver_for_targets(
+        sessions=None,
+        transports=SimpleNamespace(for_env=lambda _: transport),
+        provider_token=AsyncMock(return_value="local-test"),
+        dedup=SimpleNamespace(claim=AsyncMock(return_value=True)),
+        detail=detail,
+        event_id=detail["id"],
+        trigger_kind="final",
+        targets=[SimpleNamespace(device_id=_DEVICE, apns_env="sandbox", token="test", topic="test")],
+        clock=NOW,
+        counters=counts,
+    )
+
+    sent = transport.send.await_args.args[0]
+    assert sent.title == f"Final: {home} 2–1 {away}"
+    assert sent.body == f"{home} won"
+    assert counts["attempted"] == counts["title_not_fitted"] == counts["accepted"] == 1
