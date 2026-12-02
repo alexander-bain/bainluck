@@ -583,6 +583,8 @@ class TestEnforcementScope:
             "collapse_snapshots:futures",
             # #14183 row 1: movement retirement, dated-basis banking, and movers warm.
             "update_max_movement",
+            # #14183 row 8: team-link backfill + phase budget + soft time limit handling.
+            "backfill_team_links",
             # #13081: Live Activity push-to-start dispatch sweep.
             "deliver_activitykit_starts",
         }
