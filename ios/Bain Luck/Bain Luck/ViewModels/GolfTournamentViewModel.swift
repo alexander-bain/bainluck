@@ -320,6 +320,8 @@ nonisolated struct GolfTournamentPresentation: Equatable, Sendable {
                     movement24h: golfer.movement24h,
                     renderedPercent: golfer.renderedPercent,
                     openingProbability: golfer.openingProbability,
+                    pregameProbability: golfer.pregameProbability,
+                    pregameSourceMark: golfer.pregameSourceMark,
                     isWinner: Self.resolvedWinnerFlag(for: golfer),
                     sourceMark: golfer.sourceMark
                 )
@@ -362,6 +364,8 @@ nonisolated struct GolfTournamentFieldRow: Equatable, Identifiable, Sendable {
     let movement24h: Double?
     var renderedPercent: Int? = nil
     var openingProbability: Double? = nil
+    var pregameProbability: Double? = nil
+    var pregameSourceMark: SourceMark? = nil
     var isWinner: Bool? = nil
     var sourceMark: SourceMark? = nil
 
