@@ -1,0 +1,161 @@
+import Foundation
+import SwiftUI
+
+/// #14337 — Class-level stability primitives for My Stuff.
+///
+/// Enforces two invariants across cold open, slow network, failures, tab return,
+/// and pull-to-refresh:
+/// 1. Every section on My Stuff occupies a fixed vertical slot order top-to-bottom.
+///    Once content is on screen, NO section above the lowest rendered section may
+///    appear afterwards while the reader is viewing this screen.
+/// 2. The dedicated `Pinned` section renders synchronously from on-device
+///    `PinManager.savedPins` in fixed-height slots so pin content arriving,
+///    timing out after 5 seconds, or failing moves content below by `0.0 pt`.
+
+nonisolated enum MyStuffSectionSlot14337: Int, CaseIterable, Comparable, Hashable, Sendable {
+    case checklistBanner = 0
+    case topStrip = 1
+    case pinned = 2
+    case loadErrorBanner = 3
+    case teamFuturesBanner = 4
+    case liveNow = 5
+    case nextForYou = 6
+    case moved = 7
+    case fromDiscover = 8
+
+    static func < (lhs: MyStuffSectionSlot14337, rhs: MyStuffSectionSlot14337) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// Class guard preventing any My Stuff section from inserting above content
+/// that is already on screen (#14337).
+nonisolated struct MyStuffSectionStabilityGuard14337: Equatable, Sendable {
+    private(set) var committedSections: Set<MyStuffSectionSlot14337> = []
+
+    var lowestCommittedSection: MyStuffSectionSlot14337? {
+        committedSections.max()
+    }
+
+    /// True when showing `slot` at its natural vertical position cannot push any
+    /// already-rendered section downward.
+    func canDisplayAtNaturalPosition(_ slot: MyStuffSectionSlot14337) -> Bool {
+        guard let lowest = lowestCommittedSection else {
+            return true
+        }
+        if committedSections.contains(slot) {
+            return true
+        }
+        return slot > lowest
+    }
+
+    /// Reserves slots known synchronously on frame 1 (such as `.topStrip` and `.pinned`).
+    mutating func reserveInitialSlots(_ slots: Set<MyStuffSectionSlot14337>) {
+        guard !slots.isEmpty else { return }
+        if committedSections.isEmpty {
+            committedSections = slots
+        } else {
+            _ = admit(slots)
+        }
+    }
+
+    /// Admits every section in `candidateSections` that either was already
+    /// visible on screen or sits strictly below the lowest already-drawn section.
+    mutating func admit(_ candidateSections: Set<MyStuffSectionSlot14337>) -> Set<MyStuffSectionSlot14337> {
+        if committedSections.isEmpty {
+            committedSections = candidateSections
+            return candidateSections
+        }
+        let admitted = Set(candidateSections.filter { canDisplayAtNaturalPosition($0) })
+        committedSections.formUnion(admitted)
+        return admitted
+    }
+
+    /// Clears locked screen slots only on explicit account switch or full navigation reset.
+    mutating func resetForFreshPresentation() {
+        committedSections.removeAll()
+    }
+}
+
+/// Deterministic slot geometry so `.loading`, `.event`, `.market`, `.unavailable`,
+/// and `.failed` share the exact same vertical height (`0.0 pt` delta on resolution).
+nonisolated enum MyStuffPinnedSlotLayout14337 {
+    static let slotSpacing: CGFloat = 10
+
+    static func slotHeight(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        switch dynamicTypeSize {
+        case .xSmall, .small, .medium, .large:
+            return 148
+        case .xLarge:
+            return 164
+        case .xxLarge:
+            return 178
+        case .xxxLarge:
+            return 206
+        case .accessibility1:
+            return 250
+        case .accessibility2:
+            return 275
+        case .accessibility3:
+            return 300
+        case .accessibility4:
+            return 330
+        case .accessibility5:
+            return 370
+        @unknown default:
+            return 148
+        }
+    }
+}
+
+/// Resolved presentation state for a single saved pin slot inside My Stuff.
+nonisolated enum MyStuffPinnedSlotState14337: Sendable {
+    case loading
+    case event(FeedEventData)
+    case market(FeedFuturesData)
+    case unavailable
+    case failed
+
+    static func resolve(
+        pin: SavedPin,
+        feed: [FeedItem],
+        content: [SavedPin: SavedPinContent]
+    ) -> MyStuffPinnedSlotState14337 {
+        if case .unavailable = content[pin] {
+            return .unavailable
+        }
+        if pin.type == "future", case .market(let futures) = content[pin] {
+            return .market(futures)
+        }
+        if let feedMatch = feed.first(where: { item in
+            if pin.type == "event", item.type == "event", let ev = item.event {
+                return ev.id == pin.value
+            }
+            if pin.type == "future", item.type == "futures", let f = item.futures {
+                return f.id == pin.value
+            }
+            return false
+        }) {
+            if let ev = feedMatch.event {
+                return .event(ev)
+            }
+            if let futures = feedMatch.futures {
+                return .market(futures)
+            }
+        }
+        switch content[pin] {
+        case .event(let ev) where pin.type == "event":
+            return .event(ev)
+        case .market(let futures) where pin.type == "future":
+            return .market(futures)
+        case .unavailable:
+            return .unavailable
+        case .failed:
+            return .failed
+        case .none:
+            return .loading
+        default:
+            return .loading
+        }
+    }
+}

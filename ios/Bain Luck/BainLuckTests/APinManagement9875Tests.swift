@@ -377,11 +377,10 @@ final class APinManagement9875Tests: XCTestCase {
         let button = try String(contentsOf: root.appendingPathComponent("Components/PinButton.swift"), encoding: .utf8)
         let list = try String(contentsOf: root.appendingPathComponent("Views/PinManagementView.swift"), encoding: .utf8)
         XCTAssertTrue(myStuff.contains("myStuffManagePins"))
-        // #10011 superseded the feed-only `pinnedItems`: every saved pin now has
-        // content, and a pin the feed carries still keeps its live feed card
-        // (`testAPinTheFeedAlreadyCarriesKeepsItsFeedCard`).
-        XCTAssertTrue(myStuff.contains("SavedPinContent.section(pins: pinManager.savedPins, feed: vm.items"), "pins in the feed keep their existing live cards")
-        XCTAssertTrue(myStuff.contains("feedSection(title: \"Pinned\""))
+        // #10011 superseded feed-only pins and #14337 renders Pinned in fixed-height
+        // slot cards while still resolving live feed cards from `vm.items` + `pinContent`.
+        XCTAssertTrue(myStuff.contains("MyStuffPinnedSlotState14337.resolve"), "pins resolve through fixed-height My Stuff slots")
+        XCTAssertTrue(myStuff.contains("title: \"Pinned\""))
         XCTAssertTrue(button.contains("if isPresented, let feedback"))
         XCTAssertTrue(button.contains("Button(\"Manage pins\") { showPinManagement = true }"))
         XCTAssertTrue(list.contains("pinManager.savedPins.filter"))
