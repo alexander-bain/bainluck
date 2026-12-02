@@ -10899,6 +10899,7 @@ async def _lookup_existing_wbb_orientation(
     Prefers non-synthetic (Odds API / ESPN schedule-backed) rows over market-born
     rows so an already-correct schedule row always dictates orientation.
     """
+    from app.models.models import Event, Sport
     from app.utils.name_normalization import names_match as _names_match
 
     window_start = commence_time - timedelta(hours=36)
