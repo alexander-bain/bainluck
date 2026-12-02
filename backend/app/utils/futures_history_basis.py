@@ -228,6 +228,7 @@ def devigged_consensus_by_time(
     question: str | None = None,
     kalshi_no_bid_by_time: Mapping[datetime, Mapping[str, Mapping[int, bool]]] | None = None,
     no_bid_outcome_ids: Collection[int] = (),
+    omit_over_sum_cap: bool = False,
 ) -> dict[datetime, dict[int, float]]:
     """Return ``{captured_at: {outcome_id: probability}}`` on the PRINTED scale.
 
@@ -262,7 +263,7 @@ def devigged_consensus_by_time(
         _DEVIGGED_AT_INGEST_SOURCES,
     )
     from app.utils.odds_math import devig_consensus, remove_vig_nway
-    from app.utils.outcome_display import normalize_display_probs
+    from app.utils.outcome_display import is_over_field_sum_cap, normalize_display_probs
     from app.utils.ladder_monotonicity import cumulative_outcome_ladder
 
     nonexclusive = mutually_exclusive is not True or bool(
@@ -385,14 +386,22 @@ def devigged_consensus_by_time(
                     "kalshi_no_bid": True,
                 }
             )
+        instant_field_complete = field_complete and complete_instant
         normalize_display_probs(
             entries,
             mutually_exclusive=mutually_exclusive,
             # A refused historical tick is unknown mass at THIS instant, even
             # when the board's current quotes are complete (#11995 / #7548).
-            field_complete=field_complete and complete_instant,
+            field_complete=instant_field_complete,
             question=question,
         )
+        if omit_over_sum_cap and is_over_field_sum_cap(
+            entries,
+            mutually_exclusive=mutually_exclusive,
+            field_complete=instant_field_complete,
+            question=question,
+        ):
+            continue
 
         point = {
             entry["_key"]: entry["probability"]

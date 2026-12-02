@@ -464,7 +464,7 @@ function SizePairsSession() {
                         <span className="font-semibold text-text-primary">
                           Pair {d.index} · {sizePairKindLabel(d.kind)}
                         </span>
-                        <span>Gap {d.score_gap.toFixed(1)} pts</span>
+                        <span>Gap {d.score_gap.toFixed(1)} points</span>
                       </div>
                       <p className="mt-1 text-sm text-text-primary">
                         {d.a_title} ({d.a_score.toFixed(1)}) vs {d.b_title} ({d.b_score.toFixed(1)})

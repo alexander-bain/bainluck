@@ -95,7 +95,14 @@ function usOpenHeader(over: Partial<ConceptEvent> = {}): string {
   );
 }
 
+const CAPTURED_AT = new Date("2026-09-06T12:00:00Z");
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: CAPTURED_AT });
+});
+
 afterEach(() => {
+  jest.useRealTimers();
   jest.restoreAllMocks();
 });
 

@@ -7117,6 +7117,71 @@ def _nickname_names_participant(
     )
 
 
+#: Multi-word club names whose other feed spelling is a single abbreviated
+#: token (`_CLUB_NAME_ALIASES` in `name_normalization.py` is one-way from the
+#: single token -> full phrase; #14142 needs the reverse on event recall so
+#: `?q=Los Angeles FC` fetches BOTH ESPN's `LAFC` row and Odds API's
+#: `Los Angeles FC` row and `fold_twin_events` collapses them onto ESPN's row).
+_CLUB_PHRASE_EVENT_ALIASES: dict[tuple[str, ...], tuple[str, ...]] = {
+    ("los", "angeles", "fc"): ("LAFC",),
+}
+
+
+def _club_phrase_event_rewrites(
+    terms: list[str],
+) -> list[tuple[list[str], list]]:
+    """Every curated club-phrase rewrite of ``terms`` (#14142).
+
+    Mirrors :func:`_team_nickname_event_rewrites` for multi-word club phrases:
+    matches a contiguous lowercase span, keeps surrounding terms so matchup
+    queries compose ("Los Angeles FC St. Louis" -> "LAFC St. Louis"), and
+    returns ``[(rewritten_terms, expanded_pairs), ...]``.
+    Returns ``[]`` for every non-matching query.
+    """
+    if not terms:
+        return []
+    lowered = [term.lower() for term in terms]
+    rewrites: list[tuple[list[str], list]] = []
+    seen: set[tuple[str, ...]] = set()
+    for alias, replacement in _CLUB_PHRASE_EVENT_ALIASES.items():
+        width = len(alias)
+        for start in range(len(lowered) - width + 1):
+            if tuple(lowered[start : start + width]) != alias:
+                continue
+            alternative = terms[:start] + list(replacement) + terms[start + width :]
+            key = tuple(term.lower() for term in alternative)
+            if key == tuple(lowered) or key in seen:
+                continue
+            seen.add(key)
+            expanded = _event_arm_expanded(
+                _apply_search_synonyms(expand_search_terms(alternative))
+            )
+            if expanded:
+                rewrites.append((alternative, expanded))
+            break
+    return rewrites
+
+
+def _club_phrase_event_arms(terms: list[str]) -> list:
+    """UNION event-recall arms for curated multi-word club phrases (#14142).
+
+    Separate UNION arms, additive by construction, and ``[]`` on every query
+    not naming a curated phrase so common-path SQL stays byte-identical.
+    """
+    return [
+        and_(*[_event_name_match(t, e) for t, e in expanded])
+        for _rewritten, expanded in _club_phrase_event_rewrites(terms)
+    ]
+
+
+def _club_phrase_event_admissions(terms: list[str]) -> list[str]:
+    """Rewritten query strings ``/typeahead``'s Python participant gate reads."""
+    return [
+        " ".join(rewritten)
+        for rewritten, _expanded in _club_phrase_event_rewrites(terms)
+    ]
+
+
 def _build_expanded_fts(column, term: str, expansion: str | None):
     """Build an FTS match for a term, OR'd with its expansion if present."""
     base = _fts_filter(column, term)
@@ -9127,6 +9192,9 @@ _SEARCH_DEADLINE_MS = int(os.getenv("SEARCH_DEADLINE_MS", "20000"))
 _SEARCH_BRIDGE_GHOST_SCAN_LIMIT = int(
     os.getenv("SEARCH_BRIDGE_GHOST_SCAN_LIMIT", "64")
 )
+# #14216: bound proven_duplicate bridge scans near the caller's commence window
+# so non-trigram terms (e.g. "AI") can use ix_events_commence_time.
+_SEARCH_BRIDGE_GHOST_LOOKBACK_SLACK_DAYS = 7
 
 # Floor: never hand a stage a bound so small that a healthy query cannot finish.
 # If less than this remains, the deadline check skips the stage outright (an honest
@@ -9865,6 +9933,24 @@ def _has_extractable_trigram(term: str) -> bool:
     return any(
         len(run) >= _SEARCH_MIN_OUTCOME_MATCH_CHARS
         for run in re.findall(r"[^\W_]+", term or "", re.UNICODE)
+    )
+
+
+def _can_resolved_team_rewrite_futures(
+    terms: Sequence[str],
+    expanded: Sequence[tuple[str, str | None]],
+) -> bool:
+    """True when the resolved-team rescue can rewrite ``futures_query`` (#14216).
+
+    Matches the guard inside ``search_events`` so parallel futures Phase A can
+    release immediately after input expansion for queries (multi-term, refused
+    round tokens, or non-trigram terms like ``AI``) that can never rewrite it.
+    """
+    return (
+        len(terms) <= 1
+        and len(expanded) == 1
+        and _has_extractable_trigram(expanded[0][0])
+        and expanded[0][0].lower() not in _TEAM_PREFIX_REFUSED_TOKENS
     )
 
 
@@ -11405,6 +11491,8 @@ async def search_events(
     # whether one fired — see the `_event_nickname_arms` clause on its trigger.
     _event_nickname_arms = _team_nickname_event_arms(terms)
     _event_recall_arms.extend(_event_nickname_arms)
+    _event_club_phrase_arms = _club_phrase_event_arms(terms)
+    _event_recall_arms.extend(_event_club_phrase_arms)
 
     if _broadcast_slot:
         # `mnf` is the league narrowed to Monday nights, so it takes the league
@@ -12280,7 +12368,7 @@ async def search_events(
             }
             _register_search_parallel_gate(_pf_phase_a_ready, _pf_phase_a_box)
             _register_search_parallel_gate(_pf_phase_b_ready, _pf_phase_b_box)
-            if len(terms) > 1:
+            if not _can_resolved_team_rewrite_futures(terms, expanded):
                 _pf_phase_a_ready.set()
             _parallel_futures_task = _register_search_parallel_task(
                 asyncio.create_task(
@@ -12539,6 +12627,9 @@ async def search_events(
                 db,
                 or_(*_event_recall_arms),
                 limit=_SEARCH_BRIDGE_GHOST_SCAN_LIMIT,
+                commence_cutoff=cutoff - timedelta(
+                    days=_SEARCH_BRIDGE_GHOST_LOOKBACK_SLACK_DAYS
+                ),
             )
 
             if _bridged_canonical_ids:
@@ -12607,6 +12698,7 @@ async def search_events(
             logger.warning("search proven-duplicate bridge failed: %s", exc)
             await _recover_search_session(db, _deadline)
             _bridged_canonical_ids = []
+    _mark("proven_duplicate_bridge")
 
     # Fuzzy fallback: re-query with trigram similarity when ILIKE finds nothing
     fuzzy_corrected: str | None = None
@@ -12673,6 +12765,7 @@ async def search_events(
             had_substring_match = True
     else:
         had_substring_match = False
+    _mark("substring_guard")
 
     # #5773 — THE RESOLVED-TEAM RESCUE ARM: reuse the club this page has ALREADY
     # matched, instead of guessing at a spelling neighbour.
@@ -12850,15 +12943,12 @@ async def search_events(
             await _recover_search_session(db, _deadline)
             _resolved_teams = []
             _roster_team_ids = []
+    _mark("resolved_team_rescue")
 
-    if len(terms) <= 1 and _resolved_teams:
+    if _resolved_teams and _can_resolved_team_rewrite_futures(terms, expanded):
         _rt_term, _rt_exp = expanded[0]
         _rt_club_words = _resolved_club_words(_rt_term, _resolved_teams)
-        if (
-            _rt_club_words
-            and _has_extractable_trigram(_rt_term)
-            and _rt_term.lower() not in _TEAM_PREFIX_REFUSED_TOKENS
-        ):
+        if _rt_club_words:
             futures_outcome_match = _resolved_club_outcome_match(
                 _rt_term, _rt_exp, _rt_club_words
             )
@@ -12924,6 +13014,7 @@ async def search_events(
         and not sport_alias_keys
         and not had_substring_match
         and not _event_nickname_arms
+        and not _event_club_phrase_arms
         and not _resolved_teams
     ):
         try:
@@ -13041,6 +13132,7 @@ async def search_events(
                 await _recover_search_session(db, _deadline)
                 degraded.append("did_you_mean")
             fuzzy_corrected = None
+    _mark("fuzzy_fallback")
 
     if _pf_phase_b_ready is not None and not _pf_phase_b_ready.is_set():
         _pf_phase_b_box["resolved_sport_category"] = _resolved_search_sport_category(
@@ -16094,6 +16186,10 @@ async def typeahead_search(
     if _ta_nickname_arms:
         event_team_filter = or_(event_team_filter, *_ta_nickname_arms)
         event_name_filter = or_(event_name_filter, *_ta_nickname_arms)
+    _ta_club_phrase_arms = _club_phrase_event_arms(terms)
+    if _ta_club_phrase_arms:
+        event_team_filter = or_(event_team_filter, *_ta_club_phrase_arms)
+        event_name_filter = or_(event_name_filter, *_ta_club_phrase_arms)
 
     # #9333: the round's games, from the same builder `/search` uses. Upcoming
     # pool only: a round names no participant, so the or-last arm's admission
@@ -16435,12 +16531,18 @@ async def typeahead_search(
     # avoid. A Python test looser than the arm that fetched the row is how a
     # promotion test stops meaning what the recall predicate meant.
     _ta_nickname_admissions = _team_nickname_event_admissions(terms)
+    _ta_club_phrase_admissions = _club_phrase_event_admissions(terms)
 
     def _ta_names_participant(ev) -> bool:
         names = (ev.home_team_name, ev.away_team_name)
         # The SUBJECT (T2-3): this asks whether the reader NAMED a participant,
         # which is an identity question. "red sox tonight" names the Red Sox.
         if query_names_participant(_q_matchup, names):
+            return True
+        if _ta_club_phrase_admissions and any(
+            query_names_participant(rewritten, names)
+            for rewritten in _ta_club_phrase_admissions
+        ):
             return True
         return _nickname_names_participant(
             _ta_nickname_admissions,

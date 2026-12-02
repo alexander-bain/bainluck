@@ -112,6 +112,17 @@ struct EventSportHeadlineCard12472: View {
         }
     }
 
+    private func teamLinkAccessibilityIdentifier(for role: EventSportHeadlines12472.RowRole) -> String {
+        switch role {
+        case .away:
+            return "headline-12472-away-team-link"
+        case .home:
+            return "headline-12472-home-team-link"
+        case .draw:
+            return "headline-12472-draw-team-link"
+        }
+    }
+
     private var showsActiveEkgControl: Bool {
         guard model.showsEkg,
               model.kind.phase == .during,
@@ -492,14 +503,36 @@ struct EventSportHeadlineCard12472: View {
     }
 
     @ViewBuilder
+    private func competitorIdentityControl(
+        _ row: EventSportHeadlines12472.CompetitorRow,
+        tint: Color,
+        spacing: CGFloat
+    ) -> some View {
+        let identity = HStack(alignment: .center, spacing: spacing) {
+            rowBadge(row, tint: tint)
+            competitorIdentityStack(row)
+        }
+        if row.role != .draw, let slug = row.teamRouteSlug, !slug.isEmpty {
+            NavigationLink(value: Route.teamDetail(slug: slug)) {
+                identity
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(teamLinkAccessibilityIdentifier(for: row.role))
+            .accessibilityLabel(row.fullName)
+            .accessibilityHint("Opens team page")
+        } else {
+            identity
+        }
+    }
+
+    @ViewBuilder
     private func competitorRowView(_ row: EventSportHeadlines12472.CompetitorRow) -> some View {
         let tint = rowTint(for: row.role)
+        let hasTeamLink = row.role != .draw && !(row.teamRouteSlug ?? "").isEmpty
         if stacksRowsVertically {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .center, spacing: 8) {
-                    rowBadge(row, tint: tint)
-                    competitorIdentityStack(row)
-                }
+                competitorIdentityControl(row, tint: tint, spacing: 8)
                 if hasVisibleColumns {
                     HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
                         Spacer(minLength: 0)
@@ -507,12 +540,11 @@ struct EventSportHeadlineCard12472: View {
                     }
                 }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: hasTeamLink ? .contain : .combine)
             .accessibilityIdentifier(rowAccessibilityIdentifier(for: row.role))
         } else {
             HStack(alignment: .center, spacing: 6) {
-                rowBadge(row, tint: tint)
-                competitorIdentityStack(row)
+                competitorIdentityControl(row, tint: tint, spacing: 6)
                 if hasVisibleColumns {
                     Spacer(minLength: 4)
                     HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
@@ -522,7 +554,7 @@ struct EventSportHeadlineCard12472: View {
                     Spacer(minLength: 0)
                 }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: hasTeamLink ? .contain : .combine)
             .accessibilityIdentifier(rowAccessibilityIdentifier(for: row.role))
         }
     }
