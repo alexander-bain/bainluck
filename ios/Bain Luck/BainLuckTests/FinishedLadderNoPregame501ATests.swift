@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Bain_Luck
 
@@ -90,19 +91,92 @@ final class FinishedLadderNoPregame501ATests: XCTestCase {
         XCTAssertNil(card.finishedResultSummary)
     }
 
+    @MainActor
     func testBeforeAndDuringLaddersWithNilPregameKeepNormalLayout() {
+        let collapsedCard = NBALadderCard9483(
+            family: .total,
+            phase: .after,
+            points: [
+                makePoint(key: "o:1", x: 204.5, label: "Over 204.5", chance: nil, result: true),
+                makePoint(key: "o:2", x: 206.5, label: "Over 206.5", chance: nil, result: false),
+            ],
+            actual: 205,
+            forecast: nil,
+            awayShort: "Warriors",
+            homeShort: "Clippers"
+        )
+        let collapsedHeight = measuredHeight(of: NBALadderCardView9483(
+            card: collapsedCard, awayColor: .blue, homeColor: .red, state: NFLCardDeckState9483()
+        ))
+
         for phase in [NBALadderCard9483.Phase.before, .during] {
             let card = NBALadderCard9483(
                 family: .total,
                 phase: phase,
-                points: [makePoint(key: "o:1", x: 204.5, label: "Over 204.5", chance: nil, result: nil)],
+                points: [
+                    makePoint(key: "o:1", x: 204.5, label: "Over 204.5", chance: nil, result: phase == .during ? true : nil),
+                    makePoint(key: "o:2", x: 206.5, label: "Over 206.5", chance: nil, result: nil),
+                ],
                 actual: phase == .during ? 98 : nil,
                 forecast: nil,
                 awayShort: "Warriors",
                 homeShort: "Clippers"
             )
-            XCTAssertFalse(card.isFinishedWithoutPregame)
-            XCTAssertNil(card.finishedResultSummary)
+            XCTAssertFalse(card.isFinishedWithoutPregame, "\(phase) ladder must not collapse")
+            XCTAssertNil(card.finishedResultSummary, "\(phase) ladder must not produce collapsed summary")
+            let height = measuredHeight(of: NBALadderCardView9483(
+                card: card, awayColor: .blue, homeColor: .red, state: NFLCardDeckState9483()
+            ))
+            XCTAssertGreaterThan(
+                height, collapsedHeight + 80,
+                "\(phase) ladder with nil pregame must draw full chart view rather than one-line result"
+            )
         }
+    }
+
+    func testSingularUnitsForOneRunOneGameAndOneGoal() {
+        let cases: [(unit: String, singular: String, plural: String, line: String, result: Bool, spoken: String)] = [
+            ("runs", "1 run", "2 runs", "Over 7.5", false, "did not happen"),
+            ("games", "1 game", "2 games", "Over 0.5", true, "happened"),
+            ("goals", "1 goal", "2 goals", "Over 0.5", true, "happened"),
+        ]
+        for entry in cases {
+            let singularCard = NBALadderCard9483(
+                family: .total,
+                phase: .after,
+                points: [makePoint(key: "o:1", x: 7.5, label: entry.line, chance: nil, result: entry.result)],
+                actual: 1,
+                forecast: nil,
+                awayShort: "Away",
+                homeShort: "Home",
+                unit: entry.unit
+            )
+            let mark = entry.result ? "✓" : "✗"
+            XCTAssertEqual(singularCard.finishedResultSummary?.text, "Final: \(entry.singular) · \(mark) \(entry.line)")
+            XCTAssertEqual(
+                singularCard.finishedResultSummary?.accessibilityLabel,
+                "Final: \(entry.singular), \(entry.line) \(entry.spoken)"
+            )
+
+            let pluralCard = NBALadderCard9483(
+                family: .total,
+                phase: .after,
+                points: [makePoint(key: "o:1", x: 7.5, label: entry.line, chance: nil, result: entry.result)],
+                actual: 2,
+                forecast: nil,
+                awayShort: "Away",
+                homeShort: "Home",
+                unit: entry.unit
+            )
+            XCTAssertEqual(pluralCard.finishedResultSummary?.text, "Final: \(entry.plural) · \(mark) \(entry.line)")
+        }
+    }
+
+    @MainActor
+    private func measuredHeight<V: View>(of view: V) -> CGFloat {
+        let host = hostForMeasurement(view.frame(width: 358), at: .large)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        return host.sizeThatFits(in: CGSize(width: 358, height: CGFloat.greatestFiniteMagnitude)).height
     }
 }

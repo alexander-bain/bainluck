@@ -386,6 +386,15 @@ class LatencyMiddleware(BaseHTTPMiddleware):
             except Exception:
                 logger.debug("Timing split setup failed", exc_info=True)
 
+        _rss_before_mb: Optional[float] = None
+        try:
+            from app.utils.web_memory_obs import read_self_rss_mb, web_memory_obs_enabled
+
+            if web_memory_obs_enabled():
+                _rss_before_mb = read_self_rss_mb()
+        except Exception:
+            logger.debug("Pre-request RSS read skipped", exc_info=True)
+
         start = time.perf_counter()
         try:
             response = await call_next(request)
@@ -466,6 +475,24 @@ class LatencyMiddleware(BaseHTTPMiddleware):
         # (#1500 / r329 B2). Read AFTER call_next — that is when scope["route"]
         # exists.
         normalized = _endpoint_bucket(request, path)
+
+        if _rss_before_mb is not None:
+            try:
+                from app.utils.web_memory_obs import (
+                    maybe_log_request_memory_growth,
+                    read_self_rss_mb,
+                )
+
+                maybe_log_request_memory_growth(
+                    _rss_before_mb,
+                    read_self_rss_mb(),
+                    method=request.method,
+                    route=normalized,
+                    status_code=getattr(response, "status_code", 0),
+                    elapsed_ms=duration_ms,
+                )
+            except Exception:
+                logger.debug("Post-request RSS growth check skipped", exc_info=True)
 
         # #1459: record the tail BEFORE the sampling gate. A slow request on a
         # 1-in-10 endpoint is precisely the observation worth keeping, and

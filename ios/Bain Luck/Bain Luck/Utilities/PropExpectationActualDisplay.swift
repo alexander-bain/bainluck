@@ -85,10 +85,26 @@ nonisolated enum PropExpectationActualDisplay {
         }
     }
 
+    static func markSymbol(_ mark: Mark) -> String {
+        switch mark {
+        case .reached: return "✓"
+        case .below: return "✗"
+        case .unknown: return ""
+        }
+    }
+
+    static func spokenMark(_ mark: Mark) -> String {
+        switch mark {
+        case .reached: return "happened"
+        case .below: return "did not happen"
+        case .unknown: return "unknown"
+        }
+    }
+
     static func markText(_ mark: Mark) -> String {
         switch mark {
-        case .reached: return "Reached"
-        case .below: return "Below"
+        case .reached: return "✓ Happened"
+        case .below: return "✗ Did not happen"
         case .unknown: return "Unknown"
         }
     }
@@ -118,7 +134,7 @@ nonisolated enum PropExpectationActualDisplay {
                 .replacingOccurrences(of: "%", with: " percent")
         } ?? "unavailable"
         return [question.subject.label, spokenQuestion, "saved pregame chance \(chance)",
-                "result \(markText(mark(question, actual: actual)).lowercased())"].joined(separator: ", ")
+                "result \(spokenMark(mark(question, actual: actual)))"].joined(separator: ", ")
     }
 
     private static func supportedQuestion(_ question: AfterPropQuestion) -> Bool {

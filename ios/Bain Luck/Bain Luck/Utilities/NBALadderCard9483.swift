@@ -124,13 +124,25 @@ nonisolated struct NBALadderCard9483: Equatable, Identifiable {
         let accessibilityLabel: String
     }
 
+    /// Singularizes ladder units for a `1` final total (`1 run`, `1 game`, `1 goal`, `1 point`).
+    static func unitWord(for value: Double, unit: String) -> String {
+        guard value == 1 else { return unit }
+        switch unit {
+        case "goals": return "goal"
+        case "runs": return "run"
+        case "games": return "game"
+        case "points": return "point"
+        default: return unit
+        }
+    }
+
     /// One-line result for a finished ladder with no pregame chance on any line.
     var finishedResultSummary: FinishedResultSummary? {
         guard isFinishedWithoutPregame else { return nil }
         let actualText: String? = actual.map { value in
             if family == .margin { return words(value) }
-            let unitWord = value == 1 && unit == "goals" ? "goal" : unit
-            return "\(Self.number(value)) \(unitWord)"
+            let word = Self.unitWord(for: value, unit: unit)
+            return "\(Self.number(value)) \(word)"
         }
         if let index = defaultIndex, points.indices.contains(index) {
             let point = points[index]

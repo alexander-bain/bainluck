@@ -568,3 +568,100 @@ def test_sealed_scorecard_reports_every_card_and_family_deduped_numbers():
     table = format_scorecard_table(res)
     assert "1. Every card (300 cards):" in table
     assert "2. Each repeated family counted once (249 families across 300 cards):" in table
+    assert "Family rule:" in table
+    assert "within the same venue" in table
+
+
+def test_accuracy_counts_blanks_against_denominator():
+    answers = [
+        {"market_id": "b1", "source": "kalshi", "title": "Market B1", "answers": {"topic": "sports"}},
+        {"market_id": "b2", "source": "kalshi", "title": "Market B2", "answers": {"topic": "sports"}},
+    ]
+    preds = [
+        {"market_id": "b1", "profile": {"topic": "sports"}},
+        {"market_id": "b2", "profile": {"topic": None}},
+    ]
+    res = score_cu_eval_run(answers, preds, as_of="2026-06-15", dataset="sealed")
+    overall = res["every_card"]["decider_totals"]["overall"]
+    assert overall["right"] == 1
+    assert overall["wrong"] == 0
+    assert overall["blank"] == 1
+    assert overall["total"] == 2
+    assert overall["accuracy"] == 0.5
+    fam_overall = res["family_deduped"]["decider_totals"]["overall"]
+    assert fam_overall["accuracy"] == 0.5
+
+
+def test_cross_venue_short_and_singleton_template_guards():
+    # 1. Identical Will-templates across kalshi vs polymarket MUST NOT merge across venues
+    cross_venue = [
+        {
+            "market_id": "cv1",
+            "source": "kalshi",
+            "title": "Will the Bruins make the 2027 NHL playoffs?",
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": "cv2",
+            "source": "polymarket",
+            "title": "Will the Oilers make the 2027 NHL playoffs?",
+            "answers": {"topic": "sports"},
+        },
+    ]
+    cv_preds = [
+        {"market_id": "cv1", "profile": {"topic": "sports"}},
+        {"market_id": "cv2", "profile": {"topic": "sports"}},
+    ]
+    cv_res = score_cu_eval_run(cross_venue, cv_preds, as_of="2026-06-15", dataset="sealed")
+    assert cv_res["family_deduped"]["family_count"] == 2
+    assert cv_res["family_deduped"]["repeated_families"] == []
+
+    # 2. Short predicates (< 12 chars after Will <entity>) and non-Will series never merge
+    short_rows = [
+        {
+            "market_id": "sh1",
+            "source": "kalshi",
+            "title": "Will Alpha win it?",
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": "sh2",
+            "source": "kalshi",
+            "title": "Will Beta win it?",
+            "answers": {"topic": "sports"},
+        },
+        {
+            "market_id": "gr1",
+            "source": "kalshi",
+            "title": "Grammys 2027: Best Pop Solo Performance",
+            "answers": {"topic": "entertainment"},
+        },
+        {
+            "market_id": "gr2",
+            "source": "kalshi",
+            "title": "Grammys 2027: Best Rock Album",
+            "answers": {"topic": "entertainment"},
+        },
+    ]
+    sh_preds = [{"market_id": r["market_id"], "profile": r["answers"]} for r in short_rows]
+    sh_res = score_cu_eval_run(short_rows, sh_preds, as_of="2026-06-15", dataset="sealed")
+    assert sh_res["family_deduped"]["family_count"] == 4
+    assert sh_res["family_deduped"]["repeated_families"] == []
+
+    # 3. Singletons (even matching a long template) are omitted from repeated_families
+    singleton = [
+        {
+            "market_id": "s1",
+            "source": "polymarket",
+            "title": "Will Sunderland be relegated from the 2026 Premier League?",
+            "answers": {"topic": "sports"},
+        }
+    ]
+    s_res = score_cu_eval_run(
+        singleton,
+        [{"market_id": "s1", "profile": {"topic": "sports"}}],
+        as_of="2026-06-15",
+        dataset="sealed",
+    )
+    assert s_res["family_deduped"]["family_count"] == 1
+    assert s_res["family_deduped"]["repeated_families"] == []

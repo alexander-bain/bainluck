@@ -3513,7 +3513,13 @@ class _CornerFlip:
 
 
 _NON_ORIENTED_SOURCE_KEYS: frozenset[str] = frozenset(
-    {"espn_not_started_at", "statpal_later_session_start"}
+    {
+        "espn_not_started_at",
+        "statpal_later_session_start",
+        "deep_straggler_asked_at",
+        "unstarted_recovery_asked_at",
+        "espn_stopped_at",
+    }
 )
 
 

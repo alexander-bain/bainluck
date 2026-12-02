@@ -387,6 +387,7 @@ from app.utils.personalization import (
     compute_sport_affinity_multiplier,
     followed_sport_categories,
     followed_team_ids_from_ctx,
+    is_new_discover_reader,
     is_returning_reader,
     my_stuff_admits_followed_sport,
 )
@@ -4116,8 +4117,142 @@ def _schedule_anonymous_stale_feed_refresh(
 
 
 #: Hard Postgres statement bound for ``_load_live_sports_size_scores`` so a
-#: slow pregame lookup can never stall ``GET /api/feed`` (#11937).
+#: slow pregame lookup can never stall ``GET /api/feed`` (#11937, #14094).
 LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS = 250
+#: Once a live game starts (`commence_time <= now`), its pregame sportsbook
+#: count (`captured_at <= commence_time`) is immutable, so repeat Sports builds
+#: read it in one Redis MGET instead of re-querying `odds_snapshots` (#14094).
+LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS = 43200
+_LIVE_SPORTS_PREGAME_CACHE_PREFIX = "sports_live_pregame_books:v2:"
+_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS = 50
+
+
+def _commence_timestamp(value: object) -> int | None:
+    """Normalize a datetime or ISO string to UTC epoch seconds, or ``None``."""
+    import datetime as _dt_mod
+
+    if value is None:
+        return None
+    if isinstance(value, _dt_mod.datetime):
+        dt = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            dt = _dt_mod.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return int(dt.timestamp())
+
+
+def _live_pregame_cache_key(event_id: int, commence_time: object) -> str | None:
+    """Cache key scoped by ``(event_id, commence_ts)`` so rescheduled starts miss (#14094)."""
+    if isinstance(commence_time, int) and not isinstance(commence_time, bool):
+        ts: int | None = commence_time
+    else:
+        ts = _commence_timestamp(commence_time)
+    if ts is None:
+        return None
+    return f"{_LIVE_SPORTS_PREGAME_CACHE_PREFIX}{int(event_id)}:{ts}"
+
+
+async def _read_cached_live_pregame_counts(
+    commence_ts_by_id: dict[int, int],
+) -> dict[int, int]:
+    """Best-effort fail-open batch read of cached started-game pregame counts.
+
+    Only positive counts (> 0) are accepted so negative/corrupt entries and zeros
+    are never trusted from cache.
+    """
+    keyed_ids: list[tuple[int, str]] = []
+    for eid, ts in commence_ts_by_id.items():
+        key = _live_pregame_cache_key(eid, ts)
+        if key is not None:
+            keyed_ids.append((int(eid), key))
+    if not keyed_ids:
+        return {}
+    from app.utils import request_cache as _rc
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+    except Exception:
+        return {}
+    if redis is None or not callable(getattr(redis, "mget", None)):
+        return {}
+
+    keys = [key for _eid, key in keyed_ids]
+    result = await _rc.bounded_redis_call(
+        lambda: redis.mget(keys),
+        deadline_ms=_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS,
+    )
+    if not result.is_ok or not isinstance(result.value, (list, tuple)):
+        return {}
+    cached: dict[int, int] = {}
+    for (eid, _key), raw in zip(keyed_ids, result.value):
+        if raw is None:
+            continue
+        try:
+            text_val = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+            parsed = int(text_val)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            continue
+        if parsed > 0:
+            cached[eid] = parsed
+    return cached
+
+
+async def _write_cached_live_pregame_counts(
+    entries: dict[int, tuple[int, int]],
+) -> None:
+    """Best-effort fail-open write of positive started-game pregame counts."""
+    writable: list[tuple[str, str]] = []
+    for eid, (ts, cnt) in entries.items():
+        if int(cnt) <= 0:
+            continue
+        key = _live_pregame_cache_key(eid, ts)
+        if key is not None:
+            writable.append((key, str(int(cnt))))
+    if not writable:
+        return
+    from app.utils import request_cache as _rc
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+    except Exception:
+        return
+    if redis is None:
+        return
+
+    async def _store() -> None:
+        if callable(getattr(redis, "pipeline", None)):
+            pipe = redis.pipeline(transaction=False)
+            for key, val in writable:
+                pipe.set(
+                    key,
+                    val,
+                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                )
+            await pipe.execute()
+            return
+        if callable(getattr(redis, "set", None)):
+            for key, val in writable:
+                await redis.set(
+                    key,
+                    val,
+                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                )
+
+    await _rc.bounded_redis_call(
+        _store,
+        deadline_ms=_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS,
+    )
 
 
 async def _load_live_sports_size_scores(
@@ -4138,7 +4273,10 @@ async def _load_live_sports_size_scores(
     from types import SimpleNamespace
     from sqlalchemy import text as sa_text
 
+    now_utc = datetime.now(timezone.utc)
+    now_ts = int(now_utc.timestamp())
     live_ids: list[int] = []
+    started_feed_commence_ts: dict[int, int] = {}
     seen: set[int] = set()
     for item in feed_items:
         if item.get("type") != "event":
@@ -4153,16 +4291,34 @@ async def _load_live_sports_size_scores(
         if isinstance(eid, int) and not isinstance(eid, bool) and eid not in seen:
             seen.add(eid)
             live_ids.append(eid)
+            feed_ts = _commence_timestamp(data.get("commence_time"))
+            if feed_ts is not None and feed_ts <= now_ts:
+                started_feed_commence_ts[eid] = feed_ts
     if db is None:
         return {}
     if not live_ids:
-        logger.info("sports_live_size_lookup path=no_live_events live_count=0 scored=0 elapsed_ms=0.0")
+        logger.info(
+            "sports_live_size_lookup path=no_live_events live_count=0 scored=0 cache_hits=0 cache_misses=0 elapsed_ms=0.0"
+        )
         return {}
 
-    from app.utils.size_score import _is_postgres_session, compute_game_size_scores
+    from app.utils import size_score as _size_score_mod
+    from app.utils.size_score import _is_postgres_session
 
     started = time.monotonic()
+    # Read immutable pregame bookmaker counts before opening the DB savepoint so
+    # Redis round-trips never extend the Postgres savepoint lifetime (#14094).
+    raw_cached_pregame = (
+        await _read_cached_live_pregame_counts(started_feed_commence_ts)
+        if started_feed_commence_ts
+        else {}
+    )
+
     nested = None
+    scores: dict[int, float] = {}
+    new_pregame_to_cache: dict[int, tuple[int, int]] = {}
+    lookup_succeeded = False
+
     try:
         if hasattr(db, "begin_nested"):
             nested = await db.begin_nested()
@@ -4176,43 +4332,80 @@ async def _load_live_sports_size_scores(
                 select(
                     Event.id,
                     Event.sport_id,
+                    Sport.key.label("sport_key"),
                     Event.home_team_name,
                     Event.away_team_name,
                     Event.win_probability_sources,
                     Event.espn_win_prob_home,
                     Event.commence_time,
-                ).where(Event.id.in_(live_ids))
+                )
+                .outerjoin(Sport, Sport.id == Event.sport_id)
+                .where(Event.id.in_(live_ids))
             )
         ).all()
         if not rows:
             elapsed_ms = (time.monotonic() - started) * 1000.0
             logger.info(
-                "sports_live_size_lookup path=stored_empty live_count=%d scored=0 elapsed_ms=%.1f",
+                "sports_live_size_lookup path=stored_empty live_count=%d scored=0 cache_hits=0 cache_misses=0 elapsed_ms=%.1f",
                 len(live_ids),
                 elapsed_ms,
             )
             return {}
-        events = [
-            SimpleNamespace(
-                id=int(r.id),
-                sport_id=r.sport_id,
-                home_team_name=r.home_team_name,
-                away_team_name=r.away_team_name,
-                win_probability_sources=r.win_probability_sources,
-                espn_win_prob_home=r.espn_win_prob_home,
-                commence_time=r.commence_time,
+
+        db_now_utc = datetime.now(timezone.utc)
+        sport_keys_by_id: dict[int, str] = {}
+        started_db_ts: dict[int, int] = {}
+        events = []
+        for r in rows:
+            eid = int(r.id)
+            if r.sport_id is not None and r.sport_key:
+                sport_keys_by_id[int(r.sport_id)] = str(r.sport_key)
+            ct = r.commence_time
+            if ct is not None:
+                ct_utc = ct.replace(tzinfo=timezone.utc) if ct.tzinfo is None else ct
+                if ct_utc <= db_now_utc:
+                    ts = _commence_timestamp(ct_utc)
+                    if ts is not None:
+                        started_db_ts[eid] = ts
+            events.append(
+                SimpleNamespace(
+                    id=eid,
+                    sport_id=r.sport_id,
+                    sport_key=r.sport_key,
+                    home_team_name=r.home_team_name,
+                    away_team_name=r.away_team_name,
+                    win_probability_sources=r.win_probability_sources,
+                    espn_win_prob_home=r.espn_win_prob_home,
+                    commence_time=r.commence_time,
+                )
             )
-            for r in rows
-        ]
-        scores = await compute_game_size_scores(db, events)
-        elapsed_ms = (time.monotonic() - started) * 1000.0
-        logger.info(
-            "sports_live_size_lookup path=stored live_count=%d scored=%d elapsed_ms=%.1f",
-            len(live_ids),
-            len(scores),
-            elapsed_ms,
+
+        usable_cached = {
+            eid: cnt
+            for eid, cnt in raw_cached_pregame.items()
+            if (
+                cnt > 0
+                and eid in started_db_ts
+                and started_feed_commence_ts.get(eid) == started_db_ts[eid]
+            )
+        }
+        cache_hits = len(usable_cached)
+        cache_misses = len(events) - cache_hits
+        resolved_pregame: dict[int, int] = {}
+
+        scores = await _size_score_mod.compute_game_size_scores(
+            db,
+            events,
+            sport_keys_by_id=sport_keys_by_id,
+            pregame_counts=usable_cached or None,
+            out_pregame_counts=resolved_pregame,
         )
-        return scores
+        new_pregame_to_cache = {
+            eid: (started_db_ts[eid], int(cnt))
+            for eid, cnt in resolved_pregame.items()
+            if eid in started_db_ts and eid not in usable_cached and int(cnt) > 0
+        }
+        lookup_succeeded = True
     except Exception as exc:
         elapsed_ms = (time.monotonic() - started) * 1000.0
         logger.warning(
@@ -4228,6 +4421,20 @@ async def _load_live_sports_size_scores(
                 await nested.rollback()
             except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
                 pass
+
+    if lookup_succeeded and new_pregame_to_cache:
+        await _write_cached_live_pregame_counts(new_pregame_to_cache)
+
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    logger.info(
+        "sports_live_size_lookup path=stored live_count=%d scored=%d cache_hits=%d cache_misses=%d elapsed_ms=%.1f",
+        len(live_ids),
+        len(scores),
+        cache_hits,
+        cache_misses,
+        elapsed_ms,
+    )
+    return scores
 
 
 @router.get("")
@@ -5481,6 +5688,18 @@ async def get_feed(
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "personalization"
         )
+        _defer_odd_for_new_reader = bool(
+            (mode or "discover").strip().lower() == "discover"
+            and not my_teams_only
+            and sport is None
+            and category is None
+            and tags is None
+            and not debug
+            and not exclude_reviewed
+            and include_events
+            and include_futures
+            and is_new_discover_reader(ctx)
+        )
 
         # --- T4-B2 / #5102: an INERT session reads the ANONYMOUS edition ------
         #
@@ -5837,6 +6056,7 @@ async def get_feed(
                         machinery_only=True,
                         include_preview=_include_machinery_preview,
                         apply_opening_mix=bool(_opening_seating),
+                        defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
                     _base_body = {
                         **_base_body,
@@ -5911,6 +6131,7 @@ async def get_feed(
                         requested_token=_edition_request,
                         requested_policy=_edition_policy,
                         now=_request_now,
+                        defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
                     _log_opening_outcome(
                         _base_opening,
@@ -5967,11 +6188,33 @@ async def get_feed(
                     offset=offset,
                 )
             else:
-                _base_page = (
-                    render_feed_page_from_base(_base_body, limit=limit, offset=offset)
-                    if _base_body is not None
-                    else None
-                )
+                if (
+                    _defer_odd_for_new_reader
+                    and _base_body is not None
+                    and isinstance(_base_body.get("items"), list)
+                ):
+                    from app.utils.discover_odd_filter import (
+                        defer_odd_cards_from_first_seats,
+                    )
+
+                    _deferred_base_items = defer_odd_cards_from_first_seats(
+                        _base_body["items"]
+                    )
+                    _base_page = render_feed_page_from_base(
+                        {
+                            **_base_body,
+                            "items": _deferred_base_items,
+                            "total": len(_deferred_base_items),
+                        },
+                        limit=limit,
+                        offset=offset,
+                    )
+                else:
+                    _base_page = (
+                        render_feed_page_from_base(_base_body, limit=limit, offset=offset)
+                        if _base_body is not None
+                        else None
+                    )
             if _base_page is not None and _edition_status is not None:
                 _base_page[FEED_EDITION_STATUS_FIELD] = _edition_status
                 if _base_pinned_items is not None:
@@ -7268,6 +7511,7 @@ async def get_feed(
                     machinery_only=True,
                     include_preview=_include_machinery_preview,
                     apply_opening_mix=bool(_opening_seating),
+                    defer_odd_from_first_three=_defer_odd_for_new_reader,
                 )
             if _capture is not None and feed_items is not _before_roundups:
                 _capture.abandon("roundup_containers")
@@ -7277,6 +7521,10 @@ async def get_feed(
         feed_items = _filter_dismissed_bundle_items(
             feed_items, ctx, my_teams_only=my_teams_only
         )
+        if _defer_odd_for_new_reader:
+            from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
+
+            feed_items = defer_odd_cards_from_first_seats(feed_items)
 
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —
@@ -7327,6 +7575,7 @@ async def get_feed(
                 requested_token=_edition_request,
                 requested_policy=_edition_policy,
                 now=now,
+                defer_odd_from_first_three=_defer_odd_for_new_reader,
             )
             _log_opening_outcome(
                 _opening,
@@ -20444,6 +20693,7 @@ async def _candidate_tag_counts(
     # hand-written SQL duplication, while preserving the `text(...)` literal
     # shape required by `test_tag_counts_category_vocabulary.py` and
     # `scripts/evals/tag_counts_group_by_mutations.py`.
+    from sqlalchemy import bindparam
     from sqlalchemy.dialects import postgresql
 
     candidate_conditions = candidate_window_conditions(
@@ -20454,16 +20704,32 @@ async def _candidate_tag_counts(
         marquee_upcoming_cutoff=now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS),
         marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
     )
-    candidate_where_sql = str(
-        and_(*candidate_conditions).compile(
-            dialect=postgresql.dialect(),
-            compile_kwargs={"literal_binds": True},
-        )
+    compiled_where = and_(*candidate_conditions).compile(
+        dialect=postgresql.dialect(paramstyle="named"),
     )
+    candidate_where_sql = re.sub(
+        r"\(__\[POSTCOMPILE_([a-zA-Z0-9_]+)\]\)",
+        r":\1",
+        str(compiled_where),
+    )
+    expanding_binds = [
+        bindparam(compiled_where.bind_names[bp], expanding=True)
+        for bp in compiled_where.binds.values()
+        if bp.expanding
+    ]
+    candidate_where_params = {
+        name: (
+            sorted(val)
+            if isinstance(val, (set, frozenset))
+            else list(val)
+            if isinstance(val, tuple)
+            else val
+        )
+        for name, val in compiled_where.params.items()
+    }
 
     # Count events by sport key prefix (first segment before '_')
-    event_counts_result = await db.execute(
-        text(f"""
+    event_counts_stmt = text(f"""
             SELECT
                 CASE
                     WHEN sports.key LIKE 'americanfootball_%' THEN 'football'
@@ -20489,8 +20755,10 @@ async def _candidate_tag_counts(
             JOIN sports ON events.sport_id = sports.id
             WHERE ({candidate_where_sql})
             GROUP BY 1
-        """),
-    )
+        """)
+    if expanding_binds:
+        event_counts_stmt = event_counts_stmt.bindparams(*expanding_binds)
+    event_counts_result = await db.execute(event_counts_stmt, candidate_where_params)
     event_counts: dict[str, int] = {}
     for row in event_counts_result.all():
         event_counts[row.category] = row.cnt

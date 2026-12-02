@@ -506,12 +506,30 @@ class TestEveryGatePassOrFail:
             == 13224
         )
 
-    def test_nhl_100_points_players_and_teams_never_mix_when_both_present(self) -> None:
+    def test_nhl_100_points_players_and_teams_never_mix_when_both_present(self, monkeypatch) -> None:
         import asyncio
+        from datetime import datetime as _real_datetime, timezone as _tz
         from pathlib import Path
 
+        from app.utils import sibling_family as sf
         from app.utils.roundup_containers import RoundupMembers, load_roundup_definition
         from app.utils.sibling_family import produce_sibling_family
+
+        _pinned = _real_datetime(2026, 11, 10, 18, 30, tzinfo=_tz.utc)
+
+        class _FrozenMeta(type(_real_datetime)):
+            pass
+
+        class _FrozenDateTime(_real_datetime, metaclass=_FrozenMeta):
+            @classmethod
+            def now(cls, tz=None):
+                return _pinned if tz is not None else _pinned.replace(tzinfo=None)
+
+            @classmethod
+            def utcnow(cls):
+                return _pinned.replace(tzinfo=None)
+
+        monkeypatch.setattr(sf, "datetime", _FrozenDateTime)
 
         containers_dir = Path(__file__).resolve().parents[1] / "data" / "containers"
         liga_defn = load_roundup_definition(
@@ -559,9 +577,7 @@ class TestEveryGatePassOrFail:
         }
 
         shared_res = "2027-04-30T03:59:00+00:00"
-        from datetime import datetime, timezone
-
-        fresh_obs = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        fresh_obs = _pinned.isoformat().replace("+00:00", "Z")
         mixed_pool_without_gids = [
             {
                 "id": 63105212,

@@ -843,6 +843,10 @@ def format_scorecard_table(scorecard: dict[str, Any]) -> str:
             f"overall={_fmt_acc(fam_dt['overall'])} ({_fmt_counts(fam_dt['overall'])}) | "
             f"code={_fmt_acc(fam_dt['code'])} | model={_fmt_acc(fam_dt['model'])}"
         )
+        lines.append(
+            "   Family rule: groups cards sharing five 'Will ...' title templates within the same venue; "
+            "all other templates (e.g. 'Grammys 2027: Best ...' or 'released by') stay separate."
+        )
         for rf in fam.get("repeated_families") or []:
             lines.append(
                 f"   - Repeated family ({rf['card_count']}x -> weight 1.0): {rf['family_key']}"

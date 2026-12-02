@@ -116,7 +116,10 @@ final class MyStuffViewModel: ObservableObject {
     /// screen. The one place that shows is a bug report saying "my match is
     /// gone", which is a harder thing to notice than a wrong badge.
     var liveNow: [FeedItem] {
-        items.filter { EventState.section(of: $0.event) == .live }
+        items.filter {
+            !EventState.isAgedOutSuspendedWithoutResult(of: $0.event)
+                && EventState.section(of: $0.event) == .live
+        }
     }
 
     /// True when the live bucket is holding a match nobody is watching, so the

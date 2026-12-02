@@ -331,7 +331,7 @@ final class MLBFinalReader11284Tests: XCTestCase {
             ("captured-final-2-target-8", 2, 8, "Finished 6 short"),
             ("captured-final-2-target-9", 2, 9, "Finished 7 short"),
             ("captured-final-2-target-10", 2, 10, "Finished 8 short"),
-            ("reached", 2, 2, "Reached the milestone"),
+            ("reached", 2, 2, "✓ Happened"),
             ("above", 5, 2, "Finished 3 above"),
             ("unknown-actual", nil, 6, "Final result unavailable"),
             ("unknown-target", 2, nil, "Final result unavailable"),
@@ -339,7 +339,7 @@ final class MLBFinalReader11284Tests: XCTestCase {
             ("negative-target", 2, -1, "Final result unavailable"),
             ("fractional-actual", 2.5, 6, "Final result unavailable"),
             ("fractional-target", 2, 6.5, "Final result unavailable"),
-            ("zero", 0, 0, "Reached the milestone"),
+            ("zero", 0, 0, "✓ Happened"),
             ("actual-NaN", .nan, 6, "Final result unavailable"),
             ("actual-Infinity", .infinity, 6, "Final result unavailable"),
             ("milestone-NaN", 2, .nan, "Final result unavailable"),
@@ -571,7 +571,7 @@ final class MLBFinalReader11284Tests: XCTestCase {
         XCTAssertEqual(card.entries.map(\.saved), [0.31])
         XCTAssertEqual(card.entries.map(\.finalCount), [2])
         XCTAssertEqual(value("Final source", in: card.entries[0].original), ["ESPN final statistic"])
-        XCTAssertEqual(value("Against 1+", in: card.entries[0].original), ["Reached 1+"])
+        XCTAssertEqual(value("Against 1+", in: card.entries[0].original), ["✓ Happened"])
     }
 
     func testAPendingFinalIsUnavailableAndAFinalZeroStaysZero() throws {

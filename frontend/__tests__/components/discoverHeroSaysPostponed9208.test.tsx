@@ -121,13 +121,21 @@ describe("#9208 — the Discover hero takes the authority's stoppage word", () =
     expect(heroScores(html)).toEqual(["2", "1"]);
   });
 
-  it("CONTROL: a suspended card with no stoppage word is unchanged — Paused, last score drawn", () => {
+  it("CONTROL: a silent suspended card with no source stoppage never says Paused (#14177 / 520: A)", () => {
     for (const espn of [undefined, null, { period: null }, { period: "End 9th" }]) {
       const html = render({ espn });
-      expect(slot(html)).toBe("Paused");
+      expect(slot(html)).toBe("");
+      expect(html).not.toContain(">Paused<");
       expect(heroScores(html)).toEqual(["0", "0"]);
       expect(ariaLabel(html)).toBe("Tampa Bay Rays vs Cleveland Guardians - No result reported");
     }
+  });
+
+  it("source-reported stoppage prints Paused and Rain Delay prints Rain Delay (#14177)", () => {
+    const pausedHtml = render({ espn: { period: "Play Suspended" } });
+    expect(slot(pausedHtml)).toBe("Paused");
+    const delayHtml = render({ status: "live", espn: { period: "Rain Delay" } });
+    expect(slot(delayHtml)).toBe("Rain Delay");
   });
 
   it("CONTROL: a live row holding a stale 'Postponed' period is not a stoppage card", () => {

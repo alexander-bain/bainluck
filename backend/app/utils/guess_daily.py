@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+import statistics
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -1578,4 +1579,238 @@ async def sweep_expired_guess_data(
         "cutoff_day_pt": None,
         "deleted_entries": 0,
         "deleted_editions": 0,
+    }
+
+
+def _row_field(row: Any, name: str, default: Any = None) -> Any:
+    if isinstance(row, Mapping):
+        return row.get(name, default)
+    return getattr(row, name, default)
+
+
+def _is_int_value(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _edition_carries_slider_answers(pack: Mapping[str, Any]) -> bool:
+    cards = pack.get("cards")
+    if not isinstance(cards, Sequence) or isinstance(cards, (str, bytes)):
+        return False
+    for card in cards:
+        if not isinstance(card, Mapping):
+            continue
+        kind = card.get("kind")
+        if kind == "chance" and _is_int_value(card.get("answer")):
+            return True
+        if kind == "duo":
+            parts = card.get("parts")
+            if (
+                isinstance(parts, Sequence)
+                and not isinstance(parts, (str, bytes))
+                and len(parts) >= 2
+                and isinstance(parts[0], Mapping)
+                and isinstance(parts[1], Mapping)
+                and _is_int_value(parts[0].get("answer"))
+                and _is_int_value(parts[1].get("answer"))
+            ):
+                return True
+    return False
+
+
+def summarize_guess_eval_window(
+    editions_by_day: Mapping[date, Mapping[str, Any]],
+    entries: Sequence[Any],
+    *,
+    end_day: date,
+    days: int = 7,
+) -> dict[str, Any]:
+    """Aggregate read-only /guess eval counts across stored tables (#14082, #12619).
+
+    Privacy invariant: NEVER returns nicknames, group codes, raw answers, or
+    individual entry scores — aggregate counts, shares, and step medians only.
+    """
+    safe_days = max(1, min(30, int(days)))
+    start_day = end_day - timedelta(days=safe_days - 1)
+    day_list = [start_day + timedelta(days=offset) for offset in range(safe_days)]
+
+    entries_by_day: dict[date, list[Any]] = {d: [] for d in day_list}
+    boards_by_day: dict[date, dict[str, int]] = {d: {} for d in day_list}
+    day_pairs: dict[date, set[tuple[str, str]]] = {d: set() for d in day_list}
+
+    for row in entries:
+        if _row_field(row, "hidden_at", None) is not None:
+            continue
+        day_val = _row_field(row, "day_pt", None)
+        if not isinstance(day_val, date) or day_val < start_day or day_val > end_day:
+            continue
+        entries_by_day[day_val].append(row)
+        group_code = str(_row_field(row, "group_code", "") or "")
+        if group_code:
+            boards_by_day[day_val][group_code] = boards_by_day[day_val].get(group_code, 0) + 1
+            nick_lower = str(_row_field(row, "nickname_lower", "") or "").strip().lower()
+            if nick_lower:
+                day_pairs[day_val].add((group_code, nick_lower))
+
+    per_day: list[dict[str, Any]] = []
+    for d in day_list:
+        board_counts = boards_by_day[d]
+        per_day.append(
+            {
+                "day": d.isoformat(),
+                "finished_games_joined_board": len(entries_by_day[d]),
+                "boards_with_two_or_more": sum(1 for c in board_counts.values() if c >= 2),
+                "total_boards": len(board_counts),
+            }
+        )
+
+    finished_in_window = sum(item["finished_games_joined_board"] for item in per_day)
+    boards_2plus_in_window = sum(item["boards_with_two_or_more"] for item in per_day)
+    total_boards_in_window = sum(item["total_boards"] for item in per_day)
+
+    # Metric 2: share of guesses within 10 percentage points on frozen chance/duo cards.
+    within_10_count = 0
+    evaluable_guesses = 0
+    any_edition_has_answers = any(
+        _edition_carries_slider_answers(pack)
+        for day_val, pack in editions_by_day.items()
+        if start_day <= day_val <= end_day and isinstance(pack, Mapping)
+    )
+    entries_with_evaluable_pack = 0
+    entries_without_slider_answers = 0
+
+    # Metric 3: per-step and total completion step times.
+    total_times: list[int] = []
+    step_buckets: dict[int, list[int]] = {}
+
+    for d in day_list:
+        pack = editions_by_day.get(d)
+        cards = pack.get("cards") if isinstance(pack, Mapping) else None
+        pack_has_answers = isinstance(pack, Mapping) and _edition_carries_slider_answers(pack)
+        for row in entries_by_day[d]:
+            step_times = _row_field(row, "step_times", None)
+            if isinstance(step_times, Sequence) and not isinstance(step_times, (str, bytes)):
+                valid_steps = [int(t) for t in step_times if _is_int_value(t) and int(t) >= 0]
+                if len(valid_steps) == len(step_times) and valid_steps:
+                    total_times.append(sum(valid_steps))
+                    for idx, val in enumerate(valid_steps):
+                        step_buckets.setdefault(idx, []).append(val)
+
+            answers = _row_field(row, "answers", None)
+            if (
+                not pack_has_answers
+                or not isinstance(cards, Sequence)
+                or isinstance(cards, (str, bytes))
+            ):
+                entries_without_slider_answers += 1
+                continue
+            if not isinstance(answers, Sequence) or isinstance(answers, (str, bytes)):
+                continue
+
+            entries_with_evaluable_pack += 1
+            for idx, card in enumerate(cards):
+                if idx >= len(answers) or not isinstance(card, Mapping):
+                    continue
+                guess_val = answers[idx]
+                if not _is_int_value(guess_val) or int(guess_val) < 0:
+                    continue
+                kind = card.get("kind")
+                if kind == "chance":
+                    ans = card.get("answer")
+                    if _is_int_value(ans) and 0 <= int(guess_val) <= 100:
+                        evaluable_guesses += 1
+                        if abs(int(guess_val) - int(ans)) <= 10:
+                            within_10_count += 1
+                elif kind == "duo":
+                    parts = card.get("parts")
+                    if (
+                        isinstance(parts, Sequence)
+                        and not isinstance(parts, (str, bytes))
+                        and len(parts) >= 2
+                        and isinstance(parts[0], Mapping)
+                        and isinstance(parts[1], Mapping)
+                        and _is_int_value(parts[0].get("answer"))
+                        and _is_int_value(parts[1].get("answer"))
+                    ):
+                        a, b = divmod(int(guess_val), DUO_BASE)
+                        if 0 <= a <= 100 and 0 <= b <= 100:
+                            evaluable_guesses += 2
+                            if abs(a - int(parts[0]["answer"])) <= 10:
+                                within_10_count += 1
+                            if abs(b - int(parts[1]["answer"])) <= 10:
+                                within_10_count += 1
+
+    share_within_10 = (
+        round(within_10_count / evaluable_guesses, 4) if evaluable_guesses > 0 else None
+    )
+    if evaluable_guesses > 0:
+        within_10_note = (
+            f"{within_10_count} of {evaluable_guesses} guesses landed within 10 points."
+        )
+    elif not any_edition_has_answers:
+        within_10_note = (
+            "Frozen set does not carry answers for finished percentage-slider cards in this window."
+        )
+    else:
+        within_10_note = "No finished percentage-slider guesses in this window yet."
+
+    max_step_idx = max(step_buckets.keys(), default=-1)
+    step_medians_seconds: list[Optional[float]] = [
+        round(float(statistics.median(step_buckets[idx])), 1)
+        if step_buckets.get(idx)
+        else None
+        for idx in range(max_step_idx + 1)
+    ]
+    median_total_seconds: Optional[float] = (
+        round(float(statistics.median(total_times)), 1) if total_times else None
+    )
+
+    # Metric 4: same nickname on the same board on the next PT day (a floor, not unique people).
+    repeat_count = 0
+    prior_day_pairs = 0
+    for idx in range(len(day_list) - 1):
+        prev_pairs = day_pairs[day_list[idx]]
+        next_pairs = day_pairs[day_list[idx + 1]]
+        prior_day_pairs += len(prev_pairs)
+        repeat_count += len(prev_pairs & next_pairs)
+
+    repeat_share = (
+        round(repeat_count / prior_day_pairs, 4) if prior_day_pairs > 0 else None
+    )
+
+    return {
+        "window_days": safe_days,
+        "start_day": start_day.isoformat(),
+        "end_day": end_day.isoformat(),
+        "per_day": per_day,
+        "today": per_day[-1],
+        "yesterday": per_day[-2] if len(per_day) >= 2 else None,
+        "finished_games_in_window": finished_in_window,
+        "boards_with_two_or_more_in_window": boards_2plus_in_window,
+        "total_boards_in_window": total_boards_in_window,
+        "within_10_points": {
+            "label": "share of guesses within 10 points",
+            "share": share_within_10,
+            "within_10_count": within_10_count,
+            "evaluable_guesses": evaluable_guesses,
+            "frozen_set_carries_answers": any_edition_has_answers,
+            "entries_without_slider_answers": entries_without_slider_answers,
+            "covered_card_kinds": ["chance", "duo"],
+            "note": within_10_note,
+        },
+        "step_times": {
+            "sample_entries": len(total_times),
+            "median_total_seconds": median_total_seconds,
+            "step_medians_seconds": step_medians_seconds,
+        },
+        "same_nickname_next_day": {
+            "label": "same nickname, next day",
+            "count": repeat_count,
+            "prior_day_pairs": prior_day_pairs,
+            "share": repeat_share,
+            "note": "A nickname is not a person, so this is a floor on returning to the same board the next day.",
+        },
+        "cannot_count_note": (
+            "Server tables hold finished games that joined a board only; starts, "
+            "solo finishes, share opens and post-result taps live in consent-gated analytics."
+        ),
     }

@@ -15,6 +15,7 @@ import type { ResolutionFailure } from "@/lib/unresolvedShareMeta";
 import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 import { withSettledResultCertainty } from "@/lib/settledResultDisplay";
 import { VERIFIED_TITLE } from "@/lib/verifiedTitleDetail";
+import { withMetadataTimeout } from "@/lib/metadataFetch";
 
 export const runtime = "edge";
 export const alt = "Bain Luck market probability";
@@ -48,12 +49,16 @@ async function fetchMarket(id: string): Promise<MarketLookup> {
   }
 
   try {
-    const response = await fetch(`${API_URL}/api/futures/${marketId}?representation=${VERIFIED_TITLE}`, {
-      next: { revalidate: 60 },
+    // #14065: read live board on first visit within a 2s budget instead of stale-while-revalidate.
+    return await withMetadataTimeout(async (signal) => {
+      const response = await fetch(`${API_URL}/api/futures/${marketId}?representation=${VERIFIED_TITLE}`, {
+        cache: "no-store",
+        signal,
+      });
+      if (response.status === 404) return { ok: false, failure: "not-found" };
+      if (!response.ok) return { ok: false, failure: "unavailable" };
+      return { ok: true, market: await response.json() };
     });
-    if (response.status === 404) return { ok: false, failure: "not-found" };
-    if (!response.ok) return { ok: false, failure: "unavailable" };
-    return { ok: true, market: await response.json() };
   } catch {
     return { ok: false, failure: "unavailable" };
   }

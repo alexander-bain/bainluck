@@ -79,6 +79,7 @@ _UNIT_PAIRS: tuple[tuple[str, str], ...] = (
     ("completed", "total"),
     ("done", "total"),
     ("chunks_done", "chunks_total"),
+    ("events_scanned", "events_matched"),
 )
 
 #: Error collections a task uses to report per-item damage. Only consulted on a
@@ -690,6 +691,17 @@ ENFORCED_TASKS = frozenset({
     # was unreadable or filing failed. A run that returned without posting
     # must not read GREEN.
     "grouping_sentinel",               # terminal + report.action + filing
+    # #14164: nightly snapshot collapse (`collapse_snapshots:{table}`), enrolled
+    # with explicit terminals and structured `collapse_snapshots_alert` logging
+    # so a timed-out or failing pass is loud instead of silent.
+    "collapse_snapshots:odds",
+    "collapse_snapshots:winprob",
+    "collapse_snapshots:futures",
+    # #13081: Live Activity push-to-start sweep (`deliver_activitykit_starts`).
+    # Enrolled so a pass whose pre-cut candidate pool exceeds MAX_EVENTS_PER_BEAT
+    # (`events_scanned < events_matched`, `terminal: "partial"`) is loud via both
+    # the `_UNIT_PAIRS` check and explicit `terminal` rather than reading GREEN.
+    "deliver_activitykit_starts",
 })
 
 

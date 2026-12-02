@@ -198,11 +198,16 @@ import {
   SharedMoreFromDiscoverSection,
 } from "@/components/event/SharedEventLanding1D";
 const EventCardReader = dynamic(() => import("@/components/event/EventCardReader"), { ssr: false });
-import { authorityStoppageLabel, formatLiveClockLabel } from "@/lib/gameTimeLabel";
+import {
+  authoritySourceStoppageLabel,
+  authorityStoppageLabel,
+  formatLiveClockLabel,
+} from "@/lib/gameTimeLabel";
 import { restingGameClock } from "@/lib/restingGameClock";
 import {
   blendCaptionIsStale,
   hasNoReportedResult,
+  isSilentGameWithinLiveWindow,
   serverHeldPastKickoff,
   isFinishedStatus,
   playedBeforeItsClock,
@@ -772,25 +777,43 @@ export default function EventPage({ params }: EventPageProps) {
   // payload field has no business in it. Widened rather than forked because
   // #4015 exists precisely so the hero badge, the games map (`noResultReported`)
   // and the projected-final suppression cannot answer this question three ways.
-  const isSuspended =
+  const calledOffStoppage = authorityStoppageLabel(event?.espn?.period);
+  const sourceStoppage = authoritySourceStoppageLabel(event?.espn?.period);
+  const rawNoResult =
     hasNoReportedResult(
       event?.status,
       event?.commence_time,
       undefined,
       event?.started_without_result,
     ) || liveClaimUnbacked;
+  const venueSettledRaw = rawNoResult
+    ? venueSettledSummary(
+        event?.venue_settled,
+        event?.venue_settled_result,
+        event?.venue_closed_no_winner,
+      )
+    : null;
+  const silentWithinLive =
+    !liveClaimUnbacked &&
+    !venueSettledRaw &&
+    isSilentGameWithinLiveWindow(
+      event?.status,
+      event?.commence_time,
+      event?.sport ?? event?.sport_key,
+      undefined,
+      {
+        servedStartedWithoutResult: event?.started_without_result,
+        stoppage: calledOffStoppage,
+        sourceStoppage,
+        venueSettled: event?.venue_settled,
+        venueSettledResult: event?.venue_settled_result,
+        venueClosedNoWinner: event?.venue_closed_no_winner,
+        awayScore: event?.away_score,
+        homeScore: event?.home_score,
+      },
+    );
+  const isSuspended = !silentWithinLive && rawNoResult;
 
-  // #6381 — WHAT THAT STATE SAYS, when a source that carried this match's
-  // markets has already graded it. Null on every other row, so the badge keeps the sentence
-  // it had.
-  //
-  // Computed BESIDE `isSuspended` and not inside it: the flag's other four
-  // consumers (the suppressed countdown, the suppressed projected final, the
-  // map's past-tense marks, the withdrawn age stamp) are all still right about
-  // a venue-settled match — it has no forecast left and no update to promise —
-  // and flipping the flag to move one sentence would quietly un-suppress them.
-  // Only the words were wrong. The page keeps its ONE `hasNoReportedResult`
-  // answer (#4015) and gains one string derived from it.
   const venueSettledSentence = isSuspended
     ? venueSettledSummary(
         event?.venue_settled,
@@ -799,23 +822,10 @@ export default function EventPage({ params }: EventPageProps) {
       )
     : null;
 
-  // #9798 — and whether that close was a VOID. Not `venueSettledSentence !==
-  // null`: the sentence is the same honest pill for both, but the market rows
-  // under it mean opposite things. A void pays every leg at the void price
-  // (`is_winner=false` on both sides, 0.5), so the settled reading printed
-  // "Lost" beside both players and the 0.5 read as a coin-flip price. The
-  // Additional Markets section says "Void" instead, and the maps stand down.
   const venueVoided = isVenueVoided(event?.venue_settled, event?.venue_closed_no_winner);
 
-  // #8810 — and the AUTHORITY'S word, when it reported the match stopped before
-  // it could be played ("Postponed"). Same shape as #6381: beside `isSuspended`,
-  // never inside it, so the flag's suppressions (countdown, projected final,
-  // age stamp) stay exactly as they are — a postponed match has nothing to
-  // forecast either. The venue's grade still outranks it.
   const stoppageLabel =
-    isSuspended && !venueSettledSentence
-      ? authorityStoppageLabel(event?.espn?.period)
-      : null;
+    isSuspended && !venueSettledSentence ? authorityStoppageLabel(event?.espn?.period) : null;
 
   // When the stream stops delivering, refetch ONCE. This does two jobs: it
   // settles the page on a number that came from the database rather than the
@@ -2905,7 +2915,18 @@ export default function EventPage({ params }: EventPageProps) {
     homeShort: heroShortNames.home,
     awayScore: nflScored ? bestAwayScore : null,
     homeScore: nflScored ? bestHomeScore : null,
-    stateLabel: stoppageLabel ?? (isFinished ? "Final" : effectivelyLive ? liveClockLabel || "Live" : isLive ? "Live" : "Pregame"),
+    stateLabel:
+      stoppageLabel ??
+      sourceStoppage ??
+      (isFinished
+        ? "Final"
+        : effectivelyLive || silentWithinLive
+          ? silentWithinLive
+            ? "Live"
+            : liveClockLabel || "Live"
+          : isLive
+            ? "Live"
+            : "Pregame"),
     awayChance: readerShowsChance && awayProb != null ? formatProbability(awayProb, { rendered: awayPct }) : null,
     homeChance: readerShowsChance && homeProb != null ? formatProbability(homeProb, { rendered: homePct }) : null,
     finished: isFinished,
@@ -3119,6 +3140,8 @@ export default function EventPage({ params }: EventPageProps) {
           venueVoided,
           venueSettledSentence,
           stoppageLabel,
+          sourceStoppageLabel: sourceStoppage,
+          silentWithinLive,
           startClock,
           pregameStateLabel: startBadgeLabel(
             hasStarted,
@@ -3454,7 +3477,7 @@ export default function EventPage({ params }: EventPageProps) {
       )}
       </div>
 
-      <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-featured-projection">
+      <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving
@@ -3465,7 +3488,7 @@ export default function EventPage({ params }: EventPageProps) {
             {projectedFinalPointsModule}
           </ErrorBoundary>
         ) : (
-          <SectionErrorBoundary label="The projected final points" resetKey={projectedFinalPoints}>
+          <SectionErrorBoundary label="The projected final score" resetKey={projectedFinalPoints}>
             {projectedFinalPointsModule}
           </SectionErrorBoundary>
         )
@@ -3479,7 +3502,7 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-side-column">
-      <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-side-lead">
+      <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-side-lead">
       {showSharedPinBanner && showConsentBanner && (
         <SharedLinkPinBanner
           inline

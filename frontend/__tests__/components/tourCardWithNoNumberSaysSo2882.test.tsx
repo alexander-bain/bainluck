@@ -232,9 +232,11 @@ describe("#2882 — the scope bounds", () => {
   });
 
   test("ARM 8 (CONTROL): an unreported card with no price says nothing extra", () => {
-    // `hasNoReportedResult` — a scheduled row hours past its own start (#3211).
+    // `hasNoReportedResult` — a scheduled row aged past tennis's 6h silent
+    // live window without a result (#3211, #14177 / 520: A Rule 3).
     // Its "no result reported" summary is likewise the whole statement.
-    const html = card({ commence_time: IN_THE_PAST } as unknown as Partial<Event>);
+    const agedOut = new Date(Date.now() - 7 * 3600_000).toISOString();
+    const html = card({ commence_time: agedOut } as unknown as Partial<Event>);
     expect(html).not.toContain("No price yet");
   });
 });

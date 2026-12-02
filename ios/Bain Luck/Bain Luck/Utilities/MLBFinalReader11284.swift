@@ -433,8 +433,8 @@ struct MLBHomeRunCard11284: Equatable {
         }
         let comparison: String
         switch question.comparison?.state {
-        case "reached"?: comparison = "Reached \(question.predicate.label)"
-        case "below"?: comparison = "Below \(question.predicate.label)"
+        case "reached"?: comparison = "✓ Happened"
+        case "below"?: comparison = "✗ Did not happen"
         default: comparison = "Unavailable"
         }
         result.append(Field(label: "Against \(question.predicate.label)", value: comparison))
@@ -467,7 +467,7 @@ nonisolated enum MLBMilestoneResult11284 {
               actual >= 0, milestone >= 0, actual.rounded() == actual, milestone.rounded() == milestone
         else { return "Final result unavailable" }
         let difference = actual - milestone
-        if difference == 0 { return "Reached the milestone" }
+        if difference == 0 { return "✓ Happened" }
         let amount = String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), abs(difference))
         return difference > 0 ? "Finished \(amount) above" : "Finished \(amount) short"
     }

@@ -29,9 +29,10 @@ from typing import Literal, Optional
 from uuid import UUID
 
 from sqlalchemy import and_, delete, exists, or_, select, update
+from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import UserPin
+from app.models.models import Event, UserPin
 from app.models.push_device import PushDevice
 
 _DEVICES = PushDevice.__table__
@@ -86,6 +87,33 @@ class KickoffPlan:
 
 def alert_topic(platform: str) -> str:
     return CLIP_TOPIC if platform == "appclip" else APP_TOPIC
+
+
+def event_has_pinned_device(*device_filters):
+    """Correlated EXISTS predicate matching at least one device pinning ``Event.id``.
+
+    Uses two 1-level ``EXISTS`` subqueries explicitly correlated to ``Event``
+    (phone ``pinned_event_ids`` GIN array or signed-in ``user_pins`` join)
+    instead of nesting ``EXISTS`` two ``SELECT`` levels deep, which SQLAlchemy
+    fails to correlate to the outer ``events`` table (#13081).
+    """
+    direct_pin = exists(
+        select(1).where(
+            *device_filters,
+            _DEVICES.c.pinned_event_ids.contains(pg_array([Event.id])),
+        )
+    ).correlate(Event)
+    account_pin = exists(
+        select(1)
+        .select_from(_DEVICES.join(_PINS, _PINS.c.user_id == _DEVICES.c.user_id))
+        .where(
+            *device_filters,
+            _DEVICES.c.user_id.is_not(None),
+            _PINS.c.pin_type == "event",
+            _PINS.c.target_id == Event.id,
+        )
+    ).correlate(Event)
+    return or_(direct_pin, account_pin)
 
 
 def _version(value: Optional[str]) -> Optional[tuple[int, ...]]:

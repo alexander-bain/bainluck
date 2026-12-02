@@ -19,7 +19,11 @@ import { resolveEventOutcome } from "@/lib/eventOutcome";
 import { prematchReading } from "@/lib/prematchReading";
 import { awayIsTheComplement } from "@/lib/drawPricedWinner";
 import { suspendedSummary, venueSettledSummary } from "@/lib/eventState";
-import { authorityStoppageLabel } from "@/lib/gameTimeLabel";
+import {
+  authoritySourceStoppageLabel,
+  authorityStoppageLabel,
+} from "@/lib/gameTimeLabel";
+import { withMetadataTimeout } from "@/lib/metadataFetch";
 
 export const runtime = "edge";
 export const alt = "Bain Luck game probability";
@@ -49,12 +53,16 @@ async function fetchEvent(id: string): Promise<EventLookup> {
   }
 
   try {
-    const response = await fetch(`${API_URL}/api/events/${eventId}`, {
-      next: { revalidate: 60 },
+    // #14065: read live game on first visit within a 2s budget instead of stale-while-revalidate.
+    return await withMetadataTimeout(async (signal) => {
+      const response = await fetch(`${API_URL}/api/events/${eventId}`, {
+        cache: "no-store",
+        signal,
+      });
+      if (response.status === 404) return { ok: false, failure: "not-found" };
+      if (!response.ok) return { ok: false, failure: "unavailable" };
+      return { ok: true, event: await response.json() };
     });
-    if (response.status === 404) return { ok: false, failure: "not-found" };
-    if (!response.ok) return { ok: false, failure: "unavailable" };
-    return { ok: true, event: await response.json() };
   } catch {
     return { ok: false, failure: "unavailable" };
   }
@@ -122,7 +130,13 @@ function eventStatus(event: EventDetailResponse): string {
   if (noReportedResult(event)) {
     return (
       venueSettledSummary(event.venue_settled, event.venue_settled_result, event.venue_closed_no_winner) ??
-      suspendedSummary(event.away_score, event.home_score, "away-home", authorityStoppageLabel(event.espn?.period))
+      suspendedSummary(
+        event.away_score,
+        event.home_score,
+        "away-home",
+        authorityStoppageLabel(event.espn?.period) ??
+          authoritySourceStoppageLabel(event.espn?.period),
+      )
     );
   }
   if (event.status === "live") return "Live now";

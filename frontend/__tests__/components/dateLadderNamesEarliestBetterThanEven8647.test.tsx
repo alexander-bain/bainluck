@@ -96,7 +96,28 @@ const anthropicIpo: Point[] = [
   date("Before Apr 1, 2027", 20270401, 0.895),
 ];
 
+/**
+ * The fixture above is a production capture from 2026-09-25 16:20Z, and the card
+ * reads the clock: since #13722 it never names a date rung whose day has passed
+ * (by the UTC calendar) when a later rung has a number. So "Before Dec 1, 2026"
+ * is the right answer only while the clock is on or before Dec 1, 2026.
+ *
+ * This file ran against the wall clock and turned master red at 2026-12-02
+ * 00:19Z with no code change (run 46776965498; the class of #14091, gotcha 44).
+ * Every test here now runs at the capture instant, and the calendar rule has
+ * its own two tests at fixed clocks either side of the boundary.
+ */
+const CAPTURED_AT = new Date("2026-09-25T16:20:00Z");
+
 describe("#8647 a date ladder names the earliest rung over even", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: CAPTURED_AT });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   test("the production card captions Dec 1, not the last drawn rung", () => {
     const html = render(anthropicIpo);
     expect(footerSentence(html)).toBe("More likely than not: Before Dec 1, 2026");
@@ -112,6 +133,21 @@ describe("#8647 a date ladder names the earliest rung over even", () => {
     const html = render(anthropicIpo.slice(0, 7));
     expect(footerSentence(html)).toBe("More likely than not: Before Dec 1, 2026");
     expect(highlightedRungs(html)).toEqual(["Before Dec 1, 2026"]);
+  });
+
+  // #13722's calendar rule, pinned on both sides of the day this file went red.
+  test("on the rung's own day (Dec 1, 23:59Z) the card still names Dec 1", () => {
+    jest.setSystemTime(new Date("2026-12-01T23:59:00Z"));
+    const html = render(anthropicIpo);
+    expect(footerSentence(html)).toBe("More likely than not: Before Dec 1, 2026");
+    expect(highlightedRungs(html)).toEqual(["Before Dec 1, 2026"]);
+  });
+
+  test("the day after (Dec 2, 00:19Z) Dec 1 has passed, and the card names the next rung over even", () => {
+    jest.setSystemTime(new Date("2026-12-02T00:19:00Z"));
+    const html = render(anthropicIpo);
+    expect(footerSentence(html)).toBe("More likely than not: Before Jan 1, 2027");
+    expect(highlightedRungs(html)).toEqual(["Before Jan 1, 2027"]);
   });
 
   // #8788 — this control used to pin the mark on "Above 52", the highest rung.

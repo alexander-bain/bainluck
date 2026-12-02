@@ -52,6 +52,7 @@ struct MyStuffLandingView295A: View {
     let onRefresh: () async -> Void
     var onRetryTeamFutures: (() async -> Void)? = nil
     var showsEarnedSignIn212A: Bool = false
+    var isWaitingForSessionOrFeed14107: Bool = false
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
@@ -60,6 +61,54 @@ struct MyStuffLandingView295A: View {
     @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var pinManager: PinManager
     @Environment(\.colorScheme) private var colorScheme
+
+    static func disambiguatedChipLabel(
+        for subject: FollowedSubject295A,
+        in subjects: [FollowedSubject295A]
+    ) -> String {
+        let normalizedName = subject.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matchesCount = subjects.reduce(into: 0) { count, item in
+            if item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedName {
+                count += 1
+            }
+        }
+        guard matchesCount > 1 else { return subject.name }
+
+        let tag: String? = {
+            switch subject.kind {
+            case .team:
+                if let key = subject.sportKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+                    let label = sportCategoryDisplayName(key)
+                    if !label.isEmpty { return label }
+                }
+                return "Team"
+            case .league:
+                if let key = subject.sportKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+                    let label = sportCategoryDisplayName(key)
+                    if !label.isEmpty { return label }
+                }
+                return "League"
+            case .set:
+                switch subject.setKind ?? .container {
+                case .golfTournament: return "Golf"
+                case .tournament: return "Tournament"
+                case .concept: return "Spotlight"
+                case .container: return "Collection"
+                }
+            case .subject:
+                if let cat = subject.affinityCategory?.trimmingCharacters(in: .whitespacesAndNewlines), !cat.isEmpty {
+                    return cat.capitalized
+                }
+                return "Topic"
+            }
+        }()
+
+        guard let tag, !tag.isEmpty else { return subject.name }
+        if normalizedName.contains(tag.lowercased()) {
+            return subject.name
+        }
+        return "\(subject.name) · \(tag)"
+    }
 
     var body: some View {
         MyStuffLandingBody295A(
@@ -72,6 +121,7 @@ struct MyStuffLandingView295A: View {
             onRefresh: onRefresh,
             onRetryTeamFutures: onRetryTeamFutures,
             showsEarnedSignIn212A: showsEarnedSignIn212A,
+            isWaitingForSessionOrFeed14107: isWaitingForSessionOrFeed14107,
             onAppleSignIn212A: onAppleSignIn212A,
             onGoogleSignIn212A: onGoogleSignIn212A,
             showsChecklistBanner364A: showsChecklistBanner364A,
@@ -90,6 +140,7 @@ private struct MyStuffLandingBody295A: View {
     let onRefresh: () async -> Void
     let onRetryTeamFutures: (() async -> Void)?
     var showsEarnedSignIn212A: Bool = false
+    var isWaitingForSessionOrFeed14107: Bool = false
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
@@ -131,8 +182,16 @@ private struct MyStuffLandingBody295A: View {
     }
 
     private var liveSectionTitle: String {
-        let hasSuspended = landingVM.liveEvents.contains { EventState.isSuspended($0.event.status) }
-        return hasSuspended ? EventState.liveSectionTitle(hasSuspended: true) : "Live now"
+        EventState.liveSectionTitle(hasSuspended: false)
+    }
+
+    private var isShowingInitialLoadingPlaceholder: Bool {
+        (landingVM.loading || isWaitingForSessionOrFeed14107)
+            && landingVM.liveEvents.isEmpty
+            && landingVM.nextEvents.isEmpty
+            && landingVM.nextMarkets.isEmpty
+            && landingVM.movedEntries.isEmpty
+            && landingVM.discoverItems.isEmpty
     }
 
     @ScaledMetric(relativeTo: .caption) private var sectionIconSize12312: CGFloat = 11
@@ -154,15 +213,8 @@ private struct MyStuffLandingBody295A: View {
                 }
                 followingAndPinsStrip
 
-                if landingVM.loading
-                    && landingVM.liveEvents.isEmpty
-                    && landingVM.nextEvents.isEmpty
-                    && landingVM.nextMarkets.isEmpty
-                    && landingVM.movedEntries.isEmpty
-                    && landingVM.discoverItems.isEmpty {
-                    ProgressView("Loading your stuff")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
+                if isShowingInitialLoadingPlaceholder {
+                    reservedInitialLoadingPlaceholder
                 } else if landingVM.hydratingRemainingCount > 0 {
                     HStack(spacing: 8) {
                         ProgressView()
@@ -175,7 +227,7 @@ private struct MyStuffLandingBody295A: View {
                     .accessibilityIdentifier("myStuff295A.hydratingInline")
                 }
 
-                if landingVM.loadFailed && !landingVM.loading {
+                if landingVM.loadFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107 {
                     HStack(spacing: 12) {
                         Image(systemName: "wifi.exclamationmark")
                             .font(.subheadline.weight(.semibold))
@@ -212,7 +264,7 @@ private struct MyStuffLandingBody295A: View {
                     .noteReviewPromptTrouble12304()
                 }
 
-                if !landingVM.loadFailed && landingVM.teamFuturesFailed && !landingVM.loading {
+                if !landingVM.loadFailed && landingVM.teamFuturesFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107 {
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.subheadline.weight(.semibold))
@@ -366,7 +418,7 @@ private struct MyStuffLandingBody295A: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("myStuff295A.openAllDiscover")
                     }
-                } else {
+                } else if !isShowingInitialLoadingPlaceholder {
                     Button(action: onOpenDiscover) {
                         Group {
                             if dynamicTypeSize.isAccessibilitySize {
@@ -408,7 +460,12 @@ private struct MyStuffLandingBody295A: View {
                     .accessibilityIdentifier("myStuff295A.openAllDiscover")
                 }
 
-                if showsEarnedSignIn212A && !earnedSignInDismissed && (!followManager.subjects.isEmpty || !pinManager.savedPins.isEmpty) {
+                if showsEarnedSignIn212A
+                    && !earnedSignInDismissed
+                    && !isShowingInitialLoadingPlaceholder
+                    && !isWaitingForSessionOrFeed14107
+                    && !landingVM.loading
+                    && (!followManager.subjects.isEmpty || !pinManager.savedPins.isEmpty) {
                     EarnedSignInCard212A(
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
@@ -503,7 +560,7 @@ private struct MyStuffLandingBody295A: View {
                             .font(.system(size: sectionIconSize12312, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
-                    Text(subject.name)
+                    Text(MyStuffLandingView295A.disambiguatedChipLabel(for: subject, in: followManager.subjects))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(fullWidthWrapping ? nil : 1)
@@ -811,6 +868,44 @@ private struct MyStuffLandingBody295A: View {
         case .market(let market):
             marketCardButton(market, movementBanner: entry.movementSummary)
         }
+    }
+
+    @ViewBuilder
+    private var reservedInitialLoadingPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Loading your stuff")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 22)
+
+            ForEach(0..<2, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.secondary.opacity(0.14))
+                        .frame(width: 140, height: 14)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.secondary.opacity(0.10))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 18)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.secondary.opacity(0.08))
+                        .frame(width: 200, height: 14)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+                .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("myStuff295A.reservedLoadingPlaceholder")
     }
 
     @ViewBuilder

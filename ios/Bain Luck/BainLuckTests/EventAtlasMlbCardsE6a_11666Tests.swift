@@ -41,7 +41,7 @@ final class EventAtlasMlbCardsE6a_11666Tests: XCTestCase {
                     title: "After the final",
                     fields: [
                         .init(label: "Official final", value: "1 home run"),
-                        .init(label: "Against 1+", value: "Reached 1+"),
+                        .init(label: "Against 1+", value: "✓ Happened"),
                         .init(label: "Venue settlement", value: "Won"),
                     ]
                 ),
@@ -112,7 +112,7 @@ final class EventAtlasMlbCardsE6a_11666Tests: XCTestCase {
         XCTAssertEqual(details.primaryReadingValue, "✓ Won · 1 home run")
         XCTAssertEqual(details.pregameBaseline, "9%")
         XCTAssertEqual(details.observedAtText, "Oct 19, 4:55 PM PT")
-        XCTAssertEqual(details.statusSummary, "Reached 1+")
+        XCTAssertEqual(details.statusSummary, "✓ Happened")
         XCTAssertEqual(details.statusLabel, "Comparison")
         XCTAssertEqual(details.sourceLabel, "Kalshi")
         XCTAssertEqual(details.originalSections.count, 2)

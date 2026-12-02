@@ -376,6 +376,8 @@ struct EventDetailView: View {
                 .navigationTitle(dynamicTitle)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Color.systemBackground, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
                 #endif
                 .toolbar {
                     #if os(iOS)
@@ -727,78 +729,19 @@ struct EventDetailView: View {
             let projectedInput = projectedPointsInput(event)
             let projectionReplacesDifferential = ProjectedFinalPointsMount.replacesScoreDifferential(projectedInput)
             let postChartBlock = stackBoundary12278 {
-                // #10830 — Alex, build 46: Start Live Activity sat between the
-                // hero and the chart and took "too much prime real estate".
-                // It follows the chart now, a small leading control.
-                #if os(iOS)
-                if let reading = GameActivitySnapshot.liveActivityReading(for: event) {
-                    GameActivityControl(snapshot: reading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
-                        // The Live Activity's crests, fetched while the page is open.
-                        .task(id: event.id) { await Self.prefetchActivityCrests(event) }
-                }
-                #endif
-                // #9483 — the NFL cards sit directly under the paired chart:
-                // the forecast against what happened, and the top player
-                // milestones. Each opens full size. Every section below,
-                // including the full projected-points chart and all props,
-                // stays where it is.
-                let nflDeck = nflCardDeck(event, projectedInput: projectedInput)
-                if !nflDeck.isEmpty {
-                    // #9483 v445 — compact NBA: the story stream replaces
-                    // the deck's scroller; elsewhere the deck as before.
-                    NFLEventCardDeckView9483(
-                        cards: nflDeck, awayName: nflNames(event).away, homeName: nflNames(event).home,
-                        awayColor: teamColors(event).away, homeColor: teamColors(event).home,
-                        state: nflCards, stream: nbaStreamPage(event, cards: nflDeck))
-                }
-                // #9483 C3 — the venue's winner price is read under the
-                // chart, never between the hero's result and the chart.
-                if let gameMarkets = vm.gameMarkets,
-                   let quote = gameMarkets.openWinnerQuote {
-                    FinalGameWinnerQuoteView(
-                        quote: quote, eventId: event.id, eventStatus: event.status,
-                        closedMarketIds: Set(gameMarkets.closedWinnerMarketIds ?? [])
-                    )
-                }
-                // #8320 — the score by inning sat between the hero and the
-                // chart, pushing the chart off the first screen. It is detail
-                // for the score the hero already states, so it follows the
-                // chart instead of standing in front of it.
-                // #9067 — the stored line score needs no history, so a
-                // failed history fetch no longer hides the card with it.
-                if (isLive || isFinished),
-                   event.scoreSourceUnavailable != true,
-                   vm.history != nil || event.boxScoreData != nil {
-                    GameSegmentsView(
-                        history: vm.history,
-                        lineScore: event.boxScoreData,
-                        isFinished: isFinished,
-                        sportKey: event.sport,
-                        homeTeam: event.homeTeam,
-                        awayTeam: event.awayTeam,
-                        homeTeamColor: teamColors(event).home,
-                        awayTeamColor: teamColors(event).away,
-                        homeTeamAbbrev: event.homeTeamData?.abbreviation,
-                        awayTeamAbbrev: event.awayTeamData?.abbreviation,
-                        // #1831: the scoreboard's own totals, so the card can
-                        // never disagree with the hero above it.
-                        finalHomeScore: event.homeScore,
-                        finalAwayScore: event.awayScore
-                    )
-                }
                 // "Why the Line Moved" removed — content was low quality
                 // (obvious statements, minor injuries). See #745 for revamp plan.
-                // #10239 / #10478 / #10549 — the ONE projected-points
-                // decision. Football and basketball leagues the series
+                // #10239 / #10478 / #10549 / #14113 — the ONE projected-points
+                // decision sits directly below the win probability chart with
+                // nothing between them. Football and basketball leagues the series
                 // names (#10549 follow-through), before, during and after
                 // the game, secondary to the win probability above, on the
                 // page's own sport key; before and during read the
                 // clock the history arrived on. When it admits a drawable
                 // chart, that chart takes the Score Differential card's place
-                // (never two answers to one question); every refusal keeps
-                // the differential.
+                // (never two answers to one question) and omits the redundant
+                // quarter-by-quarter score strip below; every refusal keeps
+                // the differential and segment strip.
                 // Score Differential Chart
                 if let history = vm.history, (isLive || isFinished), event.scoreSourceUnavailable != true, !projectionReplacesDifferential {
                     ScoreDifferentialChartView(
@@ -834,6 +777,65 @@ struct EventDetailView: View {
                     .padding(16)
                     .background(Color.cardBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                // #10830 — Alex, build 46: Start Live Activity sat between the
+                // hero and the chart and took "too much prime real estate".
+                // It follows the chart now, a small leading control.
+                #if os(iOS)
+                if let reading = GameActivitySnapshot.liveActivityReading(for: event) {
+                    GameActivityControl(snapshot: reading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
+                        // The Live Activity's crests, fetched while the page is open.
+                        .task(id: event.id) { await Self.prefetchActivityCrests(event) }
+                }
+                #endif
+                // #9483 — the game story cards follow the paired charts:
+                // the forecast against what happened, and the top player
+                // milestones. Each opens full size.
+                let nflDeck = nflCardDeck(event, projectedInput: projectedInput)
+                if !nflDeck.isEmpty {
+                    // #9483 v445 — compact NBA: the story stream replaces
+                    // the deck's scroller; elsewhere the deck as before.
+                    NFLEventCardDeckView9483(
+                        cards: nflDeck, awayName: nflNames(event).away, homeName: nflNames(event).home,
+                        awayColor: teamColors(event).away, homeColor: teamColors(event).home,
+                        state: nflCards, stream: nbaStreamPage(event, cards: nflDeck))
+                }
+                // #9483 C3 — the venue's winner price is read under the
+                // charts, never between the hero's result and the chart.
+                if let gameMarkets = vm.gameMarkets,
+                   let quote = gameMarkets.openWinnerQuote {
+                    FinalGameWinnerQuoteView(
+                        quote: quote, eventId: event.id, eventStatus: event.status,
+                        closedMarketIds: Set(gameMarkets.closedWinnerMarketIds ?? [])
+                    )
+                }
+                // #8320 — the score by inning/period follows the charts.
+                // #9067 — the stored line score needs no history, so a
+                // failed history fetch no longer hides the card with it.
+                // #14113 — omitted when ProjectedFinalPointsChartView is shown,
+                // because it already draws the observed period scores.
+                if (isLive || isFinished),
+                   event.scoreSourceUnavailable != true,
+                   !projectionReplacesDifferential,
+                   vm.history != nil || event.boxScoreData != nil {
+                    GameSegmentsView(
+                        history: vm.history,
+                        lineScore: event.boxScoreData,
+                        isFinished: isFinished,
+                        sportKey: event.sport,
+                        homeTeam: event.homeTeam,
+                        awayTeam: event.awayTeam,
+                        homeTeamColor: teamColors(event).home,
+                        awayTeamColor: teamColors(event).away,
+                        homeTeamAbbrev: event.homeTeamData?.abbreviation,
+                        awayTeamAbbrev: event.awayTeamData?.abbreviation,
+                        // #1831: the scoreboard's own totals, so the card can
+                        // never disagree with the hero above it.
+                        finalHomeScore: event.homeScore,
+                        finalAwayScore: event.awayScore
+                    )
                 }
             }
             let propsAndMapsBlock = stackBoundary12278 {
@@ -2999,7 +3001,8 @@ struct EventDetailView: View {
                 venueSettled: event.venueSettled == true,
                 // #5811 — both arms again, for the same reason as the flag
                 // above: each one claims the contest is unplayed.
-                venueClosedNoWinner: event.venueClosedNoWinner == true)
+                venueClosedNoWinner: event.venueClosedNoWinner == true,
+                sportKey: event.sport)
         } else {
             StatusBadge(
                 status: "scheduled",

@@ -995,7 +995,8 @@ final class MarketMapRailTests: XCTestCase {
         XCTAssertEqual(MarketMapRail.totalLadderResult(threshold: 11, finalTotal: 11), .push)
         XCTAssertEqual(MarketMapRail.totalLadderResult(threshold: 10.5, finalTotal: 11), .over)
         XCTAssertEqual(MarketMapRail.totalLadderResult(threshold: 11.5, finalTotal: 11), .under)
-        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(.push), "PUSH")
+        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(.push), "TIE")
+        XCTAssertEqual(MarketMapRail.totalLadderResultAccessibilityLabel(.push), "exactly on the line")
     }
 
     /// Every verdict is four characters or fewer, which is what lets them share
