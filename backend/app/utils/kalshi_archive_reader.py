@@ -77,6 +77,7 @@ from typing import Any, Iterable, Optional
 
 from sqlalchemy import text
 
+from app.utils.futures_chart_budget import ChartBudgetExceeded, run_budgeted_db_call
 from app.utils.kalshi_archive_history import COVERAGE_COMPLETE, COVERAGE_INCOMPLETE
 
 logger = logging.getLogger(__name__)
@@ -432,34 +433,43 @@ async def load_archive_history(
     if getattr(market, "source", None) != "kalshi" or not ids or db is None:
         return history
     try:
-        if not await _store_present(db):
+        target_since = LIFETIME_FLOOR if full_range else since
+
+        async def _read_archive_db() -> tuple[bool, list, list, list]:
+            if not await _store_present(db):
+                return False, [], [], []
+            fetched_rows: list = []
+            skeleton_rows: list = []
+            evidence_rows: list = []
+            async with db.begin_nested():
+                # Not `result = await db.execute(`: that exact text is a typeahead
+                # mutant's replacement, and the residue scan's Pass B flags it in any
+                # changed file (test_mutation_guard; CI on 0bbfafd348, shard 8).
+                fetched_rows = (
+                    await db.execute(
+                        READ_SQL, {"ids": ids, "since": target_since, "cap": READ_CAP_PER_OUTCOME}
+                    )
+                ).fetchall()
+                if full_range:
+                    counts: dict[int, int] = defaultdict(int)
+                    for r in fetched_rows:
+                        counts[int(r.outcome_id)] += 1
+                    over = sorted(o for o, n in counts.items() if n >= READ_CAP_PER_OUTCOME)
+                    if over:
+                        skeleton_rows = (
+                            await db.execute(
+                                SKELETON_SQL, {"ids": over, "cap": READ_CAP_PER_OUTCOME}
+                            )
+                        ).fetchall()
+                    evidence_rows = (await db.execute(EVIDENCE_SQL, {"ids": ids})).fetchall()
+            return True, fetched_rows, skeleton_rows, evidence_rows
+
+        present, fetched, skeleton, evidence = await run_budgeted_db_call(
+            db, _read_archive_db
+        )
+        if not present:
             history.state = "absent"
             return history
-        if full_range:
-            since = LIFETIME_FLOOR
-        skeleton: list = []
-        evidence: list = []
-        async with db.begin_nested():
-            # Not `result = await db.execute(`: that exact text is a typeahead
-            # mutant's replacement, and the residue scan's Pass B flags it in any
-            # changed file (test_mutation_guard; CI on 0bbfafd348, shard 8).
-            fetched = (
-                await db.execute(
-                    READ_SQL, {"ids": ids, "since": since, "cap": READ_CAP_PER_OUTCOME}
-                )
-            ).fetchall()
-            if full_range:
-                counts: dict[int, int] = defaultdict(int)
-                for r in fetched:
-                    counts[int(r.outcome_id)] += 1
-                over = sorted(o for o, n in counts.items() if n >= READ_CAP_PER_OUTCOME)
-                if over:
-                    skeleton = (
-                        await db.execute(
-                            SKELETON_SQL, {"ids": over, "cap": READ_CAP_PER_OUTCOME}
-                        )
-                    ).fetchall()
-                evidence = (await db.execute(EVIDENCE_SQL, {"ids": ids})).fetchall()
         by_outcome: dict[int, list[ArchiveRow]] = defaultdict(list)
         for r in fetched:
             by_outcome[int(r.outcome_id)].append(_archive_row(r))
@@ -492,6 +502,8 @@ async def load_archive_history(
                 history.venue_open[oid] = r.venue_open_ts
         history.rows = dict(by_outcome)
         history.state = "warm" if history.rows else "empty"
+    except ChartBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 — archive history never fails a chart
         logger.warning(
             "kalshi archive history unavailable for market %s: %s",

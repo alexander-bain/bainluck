@@ -22,6 +22,7 @@ from app.utils.folded_futures_snapshots import (
     fetch_straddling_folded_rows,
     is_folded_confirmed_row,
 )
+from app.utils.futures_chart_budget import CURRENT_CHART_DEADLINE, run_bounded_db_stage
 
 _SINGLE_OUTCOME_DENSE_THRESHOLD = 360
 _SINGLE_OUTCOME_TARGET_BUCKETS = 120
@@ -446,6 +447,33 @@ def session_is_postgres(db: AsyncSession) -> bool:
     return getattr(dialect, "name", None) == "postgresql"
 
 
+async def _run_bounded_call(db: AsyncSession, deadline: float | None, call):
+    if deadline is not None:
+        return await run_bounded_db_stage(db, deadline, call)
+    return await call()
+
+
+async def _exec(
+    db: AsyncSession,
+    deadline: float | None,
+    stmt,
+    params: dict | None = None,
+):
+    call = (lambda: db.execute(stmt, params)) if params is not None else (lambda: db.execute(stmt))
+    return await _run_bounded_call(db, deadline, call)
+
+
+async def _exec_straddling(
+    db: AsyncSession,
+    deadline: float | None,
+    *args,
+    **kwargs,
+):
+    return await _run_bounded_call(
+        db, deadline, lambda: fetch_straddling_folded_rows(db, *args, **kwargs)
+    )
+
+
 async def fetch_single_outcome_window_snapshots(
     db: AsyncSession,
     *,
@@ -455,6 +483,7 @@ async def fetch_single_outcome_window_snapshots(
     hours: int,
     mutually_exclusive: bool | None = True,
     timings: dict[str, int] | None = None,
+    deadline: float | None = None,
 ) -> tuple[list[_SingleOutcomeSnapshotRow], set[datetime]]:
     """Fetch bounded snapshot context for a single-outcome long chart (#14002).
 
@@ -468,6 +497,9 @@ async def fetch_single_outcome_window_snapshots(
     if not all_outcome_ids or target_outcome_id not in all_outcome_ids:
         return [], set()
 
+    if deadline is None:
+        deadline = CURRENT_CHART_DEADLINE.get()
+
     now_utc = datetime.now(timezone.utc)
     upper_bound = max(now_utc, cutoff)
     is_pg = session_is_postgres(db)
@@ -476,7 +508,9 @@ async def fetch_single_outcome_window_snapshots(
 
     t_inst = perf_counter()
     try:
-        sparse_res = await db.execute(
+        sparse_res = await _exec(
+            db,
+            deadline,
             _TARGET_INSTANTS_SQL,
             {
                 "target_oid": target_outcome_id,
@@ -496,8 +530,8 @@ async def fetch_single_outcome_window_snapshots(
     straddling_all: list = []
     if not target_instants:
         if is_pg:
-            straddling_all = await fetch_straddling_folded_rows(
-                db, all_outcome_ids, cutoff, []
+            straddling_all = await _exec_straddling(
+                db, deadline, all_outcome_ids, cutoff, []
             )
         if not any(r.outcome_id == target_outcome_id for r in straddling_all):
             if timings is not None:
@@ -513,7 +547,9 @@ async def fetch_single_outcome_window_snapshots(
     if mutually_exclusive is False:
         t_max = perf_counter()
         try:
-            max_field_res = await db.execute(
+            max_field_res = await _exec(
+                db,
+                deadline,
                 _MAX_FIELD_TS_SQL,
                 {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
             )
@@ -525,7 +561,9 @@ async def fetch_single_outcome_window_snapshots(
         t_field = perf_counter()
         try:
             if not is_dense:
-                res = await db.execute(
+                res = await _exec(
+                    db,
+                    deadline,
                     _NON_EXCLUSIVE_TARGET_SPARSE_SQL,
                     {
                         "target_oid": target_outcome_id,
@@ -540,7 +578,9 @@ async def fetch_single_outcome_window_snapshots(
                     timings["dense_ms"] = 0
                     timings["dense_rows"] = 0
             else:
-                res = await db.execute(
+                res = await _exec(
+                    db,
+                    deadline,
                     _NON_EXCLUSIVE_TARGET_DENSE_SQL,
                     {
                         "target_oid": target_outcome_id,
@@ -559,8 +599,8 @@ async def fetch_single_outcome_window_snapshots(
 
             if is_pg:
                 if not straddling_all:
-                    straddling_target = await fetch_straddling_folded_rows(
-                        db, [target_outcome_id], cutoff, field_rows
+                    straddling_target = await _exec_straddling(
+                        db, deadline, [target_outcome_id], cutoff, field_rows
                     )
                 else:
                     straddling_target = [
@@ -591,7 +631,9 @@ async def fetch_single_outcome_window_snapshots(
                     }
 
             if max_field_ts is not None and (not target_ts or max_field_ts > max(target_ts)):
-                latest_res = await db.execute(
+                latest_res = await _exec(
+                    db,
+                    deadline,
                     _LATEST_FIELD_ROW_SQL,
                     {"all_oids": all_outcome_ids, "max_ts": max_field_ts},
                 )
@@ -621,7 +663,9 @@ async def fetch_single_outcome_window_snapshots(
     if not is_dense:
         t_max = perf_counter()
         try:
-            max_field_res = await db.execute(
+            max_field_res = await _exec(
+                db,
+                deadline,
                 _MAX_FIELD_TS_SQL,
                 {"all_oids": all_outcome_ids, "cutoff": cutoff, "upper_bound": upper_bound},
             )
@@ -632,7 +676,9 @@ async def fetch_single_outcome_window_snapshots(
 
         target_folded_rows: list = []
         if is_pg:
-            tf_res = await db.execute(
+            tf_res = await _exec(
+                db,
+                deadline,
                 _TARGET_FOLDED_WINDOW_SQL,
                 {
                     "target_oid": target_outcome_id,
@@ -642,8 +688,8 @@ async def fetch_single_outcome_window_snapshots(
             )
             target_folded_rows = [_row_from_tuple(r) for r in tf_res.all()]
             if not straddling_all:
-                straddling_all = await fetch_straddling_folded_rows(
-                    db, all_outcome_ids, cutoff, []
+                straddling_all = await _exec_straddling(
+                    db, deadline, all_outcome_ids, cutoff, []
                 )
 
         straddling_target = [
@@ -716,7 +762,7 @@ async def fetch_single_outcome_window_snapshots(
         )
         t_field = perf_counter()
         try:
-            field_result = await db.execute(field_stmt)
+            field_result = await _exec(db, deadline, field_stmt)
             raw_tuples = field_result.all()
         finally:
             if timings is not None:
@@ -759,7 +805,9 @@ async def fetch_single_outcome_window_snapshots(
 
     t_field = perf_counter()
     try:
-        res = await db.execute(
+        res = await _exec(
+            db,
+            deadline,
             _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL,
             {
                 "target_oid": target_outcome_id,
@@ -785,8 +833,8 @@ async def fetch_single_outcome_window_snapshots(
 
     if is_pg:
         if not straddling_all:
-            straddling_all = await fetch_straddling_folded_rows(
-                db, all_outcome_ids, cutoff, field_rows
+            straddling_all = await _exec_straddling(
+                db, deadline, all_outcome_ids, cutoff, field_rows
             )
         combined = field_rows + straddling_all
         if any(is_folded_confirmed_row(r) for r in combined):
