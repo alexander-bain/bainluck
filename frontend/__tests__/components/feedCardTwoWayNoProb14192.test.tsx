@@ -30,6 +30,14 @@ jest.mock("@/lib/gameCard183AFlag", () => ({
 
 const KICKOFF = "2026-12-03T01:00:00+00:00";
 
+beforeAll(() => {
+  jest.useFakeTimers({ now: new Date("2026-12-02T12:00:00Z") });
+});
+
+afterAll(() => {
+  jest.useRealTimers();
+});
+
 function stripText(html: string): string {
   return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
