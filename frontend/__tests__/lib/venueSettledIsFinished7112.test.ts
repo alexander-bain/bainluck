@@ -114,8 +114,9 @@ describe("A · CONTROL — the corpus is the shape every arm below assumes", () 
 
 describe("B · THE LADDER — the new rung, and everything it must not touch", () => {
   const settled = { venue_settled: true, venue_settled_result: "Blanch wins" };
+  const withinLiveAt = Date.parse("2026-09-18T23:30:00+00:00");
   const suspendedAt = (settlement?: unknown) =>
-    eventSectionKey("suspended", "2026-09-18T22:00:00+00:00", CAPTURED_AT, settlement as never);
+    eventSectionKey("suspended", "2026-09-18T22:00:00+00:00", withinLiveAt, settlement as never);
 
   test("THE SHIP: a venue-graded suspended row is finished", () => {
     // Parent: "live".

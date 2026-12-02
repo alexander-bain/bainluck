@@ -287,8 +287,16 @@ struct GameActivityReading {
         guard matches else { return "UNAVAILABLE" }
         let chip = snapshot.periodLabel.map { " · \($0)" } ?? ""
         switch snapshot.lifecycle {
-        case .live: return "LIVE" + chip
-        case .suspended: return "PAUSED" + chip
+        case .live:
+            if let stoppage = EventState.authoritySourceStoppageLabel(snapshot.periodLabel) {
+                return stoppage == "Paused" ? "PAUSED" : stoppage.uppercased()
+            }
+            return "LIVE" + chip
+        case .suspended:
+            if let stoppage = EventState.authoritySourceStoppageLabel(snapshot.periodLabel) {
+                return stoppage == "Paused" ? "PAUSED" + chip : stoppage.uppercased()
+            }
+            return "LIVE"
         case .final: return "FINAL"
         case .closed: return "CLOSED"
         case .scheduled: return "UPCOMING"
@@ -299,7 +307,8 @@ struct GameActivityReading {
     /// drops `"LIVE · "` / `"PAUSED · "` while keeping the full game clock intact.
     var compactStatusText: String {
         guard matches else { return "UNAVAILABLE" }
-        if (snapshot.lifecycle == .live || snapshot.lifecycle == .suspended),
+        if snapshot.lifecycle == .live ||
+            (snapshot.lifecycle == .suspended && EventState.authoritySourceStoppageLabel(snapshot.periodLabel) != nil),
            let chip = snapshot.periodLabel {
             return chip
         }
@@ -952,8 +961,11 @@ struct GameActivityCompactTrailing: View {
                     .foregroundStyle(.primary)
             } else if let value = reading.percent(reading.lead) ?? reading.singleChance {
                 Text(reading.percentText(value))
+            } else if reading.snapshot.lifecycle == .suspended,
+                      let stoppage = EventState.authoritySourceStoppageLabel(reading.snapshot.periodLabel) {
+                Text(stoppage)
             } else if reading.snapshot.lifecycle == .suspended {
-                Text("Paused")
+                Text("Live")
             } else {
                 Text("—")
             }

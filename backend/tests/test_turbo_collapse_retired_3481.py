@@ -58,4 +58,6 @@ def test_the_daily_collapse_passes_are_untouched():
         if entry.get("task") == "app.tasks.collapse_snapshots"
     }
     tables = sorted(entry["kwargs"]["table"] for entry in daily.values())
-    assert tables == ["futures", "odds", "winprob"]
+    # Decision 68 (#14164/#14185): `collapse-futures-snapshots-daily` is off
+    # until futures chart readers honor `valid_until`; odds & winprob stay on.
+    assert tables == ["odds", "winprob"]

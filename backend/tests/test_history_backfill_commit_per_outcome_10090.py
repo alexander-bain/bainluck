@@ -64,6 +64,8 @@ class _TxnSession:
             return _Result(rowcount=1)
         if "SELECT fo.id" in sql:
             return _Result(rows=self.rows)
+        if "FROM futures_odds_snapshots" in sql:
+            return _Result()
         # The snapshot insert: read its outcome id off the bound values.
         oid = stmt.compile().params.get("outcome_id_m0")
         self.pending.append(("snapshots", oid))

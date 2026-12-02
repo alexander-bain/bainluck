@@ -295,7 +295,10 @@ def test_the_movers_strip_serves_a_datagolf_legs_dated_move() -> None:
     other = _outcome(
         oid=8,
         change=Decimal("0.05"),
-        market=SimpleNamespace(name="K", **vars(_market(source="kalshi", oid=8, now=None))),
+        market=SimpleNamespace(
+            name="K",
+            **vars(_market(source="kalshi", oid=8, basis=0.10, now=None)),
+        ),
     )
     rows = {r["outcome_id"]: r for r in _movers_payload([dg, other], 24)["movers"]}
     assert rows[7]["probability_change_24h"] == pytest.approx(0.13)
@@ -307,7 +310,7 @@ def test_the_movers_strip_refuses_an_undated_datagolf_leg() -> None:
 
     market = SimpleNamespace(name="Dunhill - Winner", source="datagolf", market_metadata={})
     rows = _movers_payload([_outcome(change=Decimal("0.04"), market=market)], 24)["movers"]
-    assert rows[0]["probability_change_24h"] is None
+    assert rows == []
 
 
 def test_the_golf_card_never_takes_the_undated_fallback_for_datagolf() -> None:
@@ -357,7 +360,6 @@ _RAW_PRINT = re.compile(r"float\(\s*\w+\.probability_change_24h\s*\)")
 
 #: (module, function, reader calls expected, raw prints allowed and why)
 D5_SITES = [
-    ("app.routes.futures", "_movers_payload", 2, 0),
     ("app.routes.futures", "browse_futures", 1, 0),
     ("app.routes.futures", "faceted_futures_search", 1, 0),
     ("app.routes.futures", "get_playoff_grid", 1, 0),
@@ -400,6 +402,14 @@ def test_d5d_the_push_loop_uses_the_served_change() -> None:
     assert "_served_change(row)" in source
     # The alert prints the dated move, so a DataGolf row clears the bar on it.
     assert "change is None or abs(float(change)) < BIG_MOVE_THRESHOLD" in source
+
+
+def test_d5d_movers_payload_uses_dated_movement_points_not_raw() -> None:
+    from app.routes.futures import _movers_payload
+
+    source = inspect.getsource(_movers_payload)
+    assert source.count("dated_movement_points(") == 1
+    assert not _RAW_PRINT.findall(source)
 
 
 def test_d5d_the_discover_classifier_dates_through_a_carrier_not_the_dict() -> None:

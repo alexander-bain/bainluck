@@ -199,3 +199,9 @@ d23076ccf7f6d89ec2bcaeab539516176c29ec5c:ios/Bain Luck/BainLuckTests/SignOutDevi
 # (renamed to low-entropy CU_SENT_LEDGER_SLOT = "cu_sent_v1" in follow-up commit); not a secret.
 # Exact finding from gitleaks run 46312622942 on PR #13993.
 64039dd16545905f22e781133ee28f0001754715:frontend/lib/cuLabelingOffline.ts:generic-api-key:113
+
+# #14082 / #14139: unit-test placeholder admin token in superseded commit 16d39fd579
+# (renamed to low-entropy "test" placeholder in follow-up commit); not a credential.
+# Exact findings from gitleaks run 46596757394 on PR #14139.
+16d39fd579b0c06d79268651ca7a0ebebf94fb99:backend/tests/test_guess_admin_eval_summary_14082.py:generic-api-key:82
+16d39fd579b0c06d79268651ca7a0ebebf94fb99:backend/tests/test_guess_admin_eval_summary_14082.py:generic-api-key:263

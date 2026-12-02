@@ -143,6 +143,7 @@ struct ProjectedFinalPointsChartView: View {
                             .overlay {
                                 Button { expanded = true } label: {
                                     Image(systemName: Self.expandSymbol)
+                                        .foregroundStyle(DS.blueReadable)
                                         .frame(minWidth: Self.minimumTapTarget, minHeight: Self.minimumTapTarget)
                                         .contentShape(Rectangle())
                                 }
@@ -162,7 +163,7 @@ struct ProjectedFinalPointsChartView: View {
             }
             // #12578 — the method notes and the recorded times live behind
             // "How to read this"; the card itself carries no grey sentence.
-            DisclosureGroup("How to read this", isExpanded: details) {
+            DisclosureGroup(isExpanded: details) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(Self.recordedLine(for: full))
                     Text(Self.legend(for: full))
@@ -183,11 +184,15 @@ struct ProjectedFinalPointsChartView: View {
                         Text(Self.markerExplanation(sportKey: input.sportKey))
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 4)
+            } label: {
+                Text("How to read this")
+                    .foregroundStyle(DS.blueReadable)
             }
+            .tint(DS.blueReadable)
             .font(.caption)
         }
         // No implicit movement or animation, so there is nothing for Reduce Motion to stop.
@@ -335,7 +340,7 @@ struct ProjectedFinalPointsChartView: View {
                 .font(.subheadline.monospacedDigit())
             if let actual {
                 Text("\(Self.wholePoints(actual)) scored")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(.caption.monospacedDigit()).foregroundStyle(DS.textSecondaryReadable)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -568,7 +573,7 @@ struct ProjectedFinalPointsChartView: View {
                 ForEach(placements, id: \.key) { placement in
                     Text(markers[placement.key].label)
                         .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 3)
                         .padding(.vertical, 1)
                         .position(x: plotFrame.minX + placement.centerX,

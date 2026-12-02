@@ -249,7 +249,7 @@ final class SuspendedCardSaysItOnce6528Tests: XCTestCase {
     func testTheCardAndTheBadgeShareOnePredicate() throws {
         XCTAssertTrue(
             try cardCode().contains(
-                "privatevarisSuspended:Bool{EventState.isSuspendedAndStarted("
+                "privatevarisSuspended:Bool{!silentWithinLive&&EventState.isSuspendedAndStarted("
                 + "event.status,commenceTime:event.commenceTime?.asDate)}"),
             "the card's isSuspended must stay delegated to the predicate the badge uses"
         )

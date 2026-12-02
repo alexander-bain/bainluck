@@ -105,6 +105,7 @@ async def lifespan(app: FastAPI):
     from app.services.database import engine
     from app.services.onboarding_team_aliases import refresh_onboarding_venue_aliases
     from app.utils.team_futures_shared_cache import warm_open_fk_index_l1
+    from app.utils.web_memory_obs import run_worker_memory_logger, web_memory_obs_enabled
 
     alias_refresh = asyncio.create_task(
         refresh_onboarding_venue_aliases(engine), name="onboarding-venue-aliases"
@@ -112,10 +113,18 @@ async def lifespan(app: FastAPI):
     open_fk_warm = asyncio.create_task(
         warm_open_fk_index_l1(engine), name="team-futures-open-fk-warm"
     )
+    bg_tasks = [alias_refresh, open_fk_warm]
+    if web_memory_obs_enabled():
+        bg_tasks.append(
+            asyncio.create_task(
+                run_worker_memory_logger(started_at=time.monotonic()),
+                name="web-memory-obs",
+            )
+        )
     try:
         yield
     finally:
-        for bg_task in (alias_refresh, open_fk_warm):
+        for bg_task in bg_tasks:
             bg_task.cancel()
             with suppress(asyncio.CancelledError):
                 await bg_task

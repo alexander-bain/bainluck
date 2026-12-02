@@ -38,10 +38,11 @@ from app.utils.feed_event_candidates import (
     candidate_window_conditions,
     event_candidate_ids,
 )
+from app.utils import tonights_games
 from app.utils.feed_reasons import generate_event_reason
-from app.utils.highlights import compute_highlight, get_highlight_label
+from app.utils.highlights import WEIGHTS, compute_highlight, get_highlight_label
 from app.utils.sports_all_order import order_sports_all_feed
-from app.utils.tonights_games import compose_lead
+from app.utils.tonights_games import SOON_WINDOW_HOURS, compose_lead
 
 
 @compiles(PG_JSONB, "sqlite")
@@ -376,53 +377,43 @@ def test_candidate_tag_counts_shares_candidate_window_conditions():
 async def test_candidate_tag_counts_counts_past_tip_inside_grace_and_excludes_past_grace(
     monkeypatch,
 ):
-    """Categories candidate query counts 5m-past scheduled game and skips 26m-past game."""
+    """Categories candidate query counts 5m-past, 20h marquee NFL, and skips 26m-past/20h non-marquee."""
 
     class _FakeDateTime:
         @classmethod
         def now(cls, tz=None):
             return NOW if tz is not None else NOW.replace(tzinfo=None)
 
-    captured_sql: list[str] = []
+    # Capture (stmt, params) emitted by _candidate_tag_counts and execute on SQLite.
+    class _SyncCapture:
+        calls: list[tuple] = []
 
-    class _MockAsyncDB:
         async def execute(self, stmt, params=None):
-            captured_sql.append(str(stmt))
+            self.calls.append((stmt, params or {}))
+
             class _R:
                 @staticmethod
                 def all():
                     return []
+
             return _R()
 
     monkeypatch.setattr(feed_module, "datetime", _FakeDateTime)
-    await feed_module._candidate_tag_counts(_MockAsyncDB())
-    assert len(captured_sql) == 2
-
-    # Compile & run the exact SQLAlchemy statement against SQLite to prove end-to-end filtering.
-    class _SyncCapture:
-        stmts = []
-
-        async def execute(self, stmt, params=None):
-            self.stmts.append(stmt)
-            class _R:
-                @staticmethod
-                def all():
-                    return []
-            return _R()
-
     cap = _SyncCapture()
     await feed_module._candidate_tag_counts(cap)
-    events_stmt = cap.stmts[0]
+    assert len(cap.calls) == 2
+
+    events_stmt, events_params = cap.calls[0]
     compiled_pg = str(events_stmt.compile(dialect=postgresql.dialect()))
     assert "GROUP BY 1" in compiled_pg
     assert "FROM events" in compiled_pg
 
-    # Execute the compiled statement on SQLite (stripping '+00:00' only if needed
-    # for SQLite naive storage comparison? No — verify direct execution works).
     with _sqlite_session() as db:
         db.add_all(
             [
                 Sport(id=1, key="basketball_nba", name="NBA"),
+                Sport(id=2, key="americanfootball_nfl", name="NFL"),
+                Sport(id=3, key="soccer_sweden_superettan", name="Superettan"),
                 Event(
                     id=1,
                     sport_id=1,
@@ -441,9 +432,204 @@ async def test_candidate_tag_counts_counts_past_tip_inside_grace_and_excludes_pa
                     commence_time=NOW - SCHEDULED_TIPOFF_GRACE - timedelta(minutes=1),
                     status="scheduled",
                 ),
+                # Tomorrow's NFL game: outside regular 12h window, inside 36h marquee window.
+                Event(
+                    id=3,
+                    sport_id=2,
+                    external_id="c3",
+                    home_team_name="Chiefs",
+                    away_team_name="Bills",
+                    commence_time=NOW + timedelta(hours=20),
+                    status="scheduled",
+                ),
+                # Tomorrow's non-marquee soccer game at +20h: outside regular 12h window.
+                Event(
+                    id=4,
+                    sport_id=3,
+                    external_id="c4",
+                    home_team_name="Team E",
+                    away_team_name="Team F",
+                    commence_time=NOW + timedelta(hours=20),
+                    status="scheduled",
+                ),
             ]
         )
         db.commit()
-        rows = db.execute(events_stmt).all()
+        rows = db.execute(events_stmt, events_params).all()
         counts = {row.category: row.cnt for row in rows}
-        assert counts == {"basketball": 1}
+        assert counts == {"basketball": 1, "football": 1}
+
+
+@pytest.mark.asyncio
+async def test_candidate_tag_counts_sql_text_is_identical_one_minute_apart(
+    monkeypatch,
+):
+    """#14115 Done-when #4: SQL text is identical across calls 1 minute apart; times live in params."""
+    current = {"now": NOW}
+
+    class _MovingDateTime:
+        @classmethod
+        def now(cls, tz=None):
+            t = current["now"]
+            return t if tz is not None else t.replace(tzinfo=None)
+
+    calls: list[tuple] = []
+
+    class _SyncCapture:
+        async def execute(self, stmt, params=None):
+            calls.append((stmt, params or {}))
+
+            class _R:
+                @staticmethod
+                def all():
+                    return []
+
+            return _R()
+
+    monkeypatch.setattr(feed_module, "datetime", _MovingDateTime)
+    await feed_module._candidate_tag_counts(_SyncCapture())
+    current["now"] = NOW + timedelta(minutes=1)
+    await feed_module._candidate_tag_counts(_SyncCapture())
+
+    assert len(calls) == 4
+    stmt_t1, params_t1 = calls[0]
+    stmt_t2, params_t2 = calls[2]
+    assert str(stmt_t1) == str(stmt_t2)
+    assert str(stmt_t1.compile(dialect=postgresql.dialect())) == str(
+        stmt_t2.compile(dialect=postgresql.dialect())
+    )
+    assert params_t1 != params_t2
+
+
+def test_tonights_games_is_eligible_and_promotes_card_past_listed_start():
+    """#14115 Fault 1: tonights_games._is_eligible keeps scheduled game past listed start through grace."""
+    card_5m = _discover_marquee_card(event_id=8901, minutes_to_tip=-5)
+    card_25m = _discover_marquee_card(event_id=8902, minutes_to_tip=-25)
+    card_26m = _discover_marquee_card(event_id=8903, minutes_to_tip=-26)
+
+    assert tonights_games._is_eligible(card_5m, NOW, SOON_WINDOW_HOURS) is True
+    assert tonights_games._is_eligible(card_25m, NOW, SOON_WINDOW_HOURS) is True
+    assert tonights_games._is_eligible(card_26m, NOW, SOON_WINDOW_HOURS) is False
+
+    # Place card at the END so compose_lead must actively promote it to index 0.
+    deck = [_futures_card(i) for i in range(4)] + [copy.deepcopy(card_5m)]
+    led = compose_lead(deck, NOW, include_tonights_games=True)
+    assert led[0]["data"]["id"] == 8901
+
+    stale_deck = [_futures_card(i) for i in range(4)] + [copy.deepcopy(card_26m)]
+    stale_led = compose_lead(stale_deck, NOW, include_tonights_games=True)
+    assert stale_led[0]["data"]["id"] != 8903
+
+
+@pytest.mark.parametrize("mins_past", [26, 60, 300])
+def test_compute_highlight_refuses_awaiting_start_past_grace_at_1h_and_5h(
+    mins_past: int,
+):
+    """#14115 Fault 2: past SCHEDULED_TIPOFF_GRACE (26m, 1h, 5h), awaiting_start must NOT fire."""
+    hi = compute_highlight(
+        status="scheduled",
+        commence_time=NOW - timedelta(minutes=mins_past),
+        sport_key="basketball_nba",
+        current_home_prob=0.72,
+        current_away_prob=0.28,
+        opening_home_prob=0.72,
+        opening_away_prob=0.28,
+        now=NOW,
+    )
+    assert not hi.flags.is_awaiting_start
+    assert "awaiting_start" not in hi.reasons
+    assert hi.primary_reason != "Starting soon"
+    reason = generate_event_reason(
+        home_team="Pistons",
+        away_team="Nuggets",
+        status="scheduled",
+        highlight_reasons=hi.reasons,
+        home_probability=0.72,
+        away_probability=0.28,
+        opening_home_prob=0.72,
+        opening_away_prob=0.28,
+        sport="basketball_nba",
+        now=NOW,
+    )
+    assert reason != "Starting soon"
+
+
+def test_short_label_primary_reason_is_starting_soon_at_5m_past_and_not_at_1h_past():
+    """#14115 Fault 3 + Done-when #3 (gotcha 43): 5m past says 'Starting soon', 1h past does not."""
+    hi_5m = compute_highlight(
+        status="scheduled",
+        commence_time=NOW - timedelta(minutes=5),
+        sport_key="basketball_nba",
+        current_home_prob=0.72,
+        current_away_prob=0.28,
+        opening_home_prob=0.72,
+        opening_away_prob=0.28,
+        now=NOW,
+    )
+    assert hi_5m.primary_reason == "Starting soon"
+    assert "under an hour" not in (hi_5m.primary_reason or "").lower()
+
+    hi_1h = compute_highlight(
+        status="scheduled",
+        commence_time=NOW - timedelta(hours=1),
+        sport_key="basketball_nba",
+        current_home_prob=0.72,
+        current_away_prob=0.28,
+        opening_home_prob=0.72,
+        opening_away_prob=0.28,
+        now=NOW,
+    )
+    assert hi_1h.primary_reason != "Starting soon"
+    assert hi_1h.primary_reason is None
+
+
+def test_compute_highlight_keeps_awaiting_start_score_boost():
+    """#14115 Fault 5: scheduled game inside grace keeps starting_soon_3h + starting_soon_1h boost."""
+    kwargs = dict(
+        status="scheduled",
+        sport_key="basketball_nba",
+        current_home_prob=0.72,
+        current_away_prob=0.28,
+        opening_home_prob=0.72,
+        opening_away_prob=0.28,
+        now=NOW,
+    )
+    hi_5m = compute_highlight(commence_time=NOW - timedelta(minutes=5), **kwargs)
+    hi_1h = compute_highlight(commence_time=NOW - timedelta(hours=1), **kwargs)
+    hi_future_10m = compute_highlight(
+        commence_time=NOW + timedelta(minutes=10), **kwargs
+    )
+
+    expected_boost = WEIGHTS["starting_soon_3h"] + WEIGHTS["starting_soon_1h"]
+    assert hi_5m.score - hi_1h.score == expected_boost
+    assert hi_5m.score == hi_future_10m.score
+
+
+def test_compute_highlight_closeness_counts_inside_tipoff_grace_without_trend():
+    """#14115 Fault 6: closeness stays interesting inside grace even when no_trend_data is False."""
+    # Delta = 0.01 (>= 0.005 so no_trend_data=False, < 0.05 so has_movement=False,
+    # and both opening & current sit inside [0.40, 0.60] so opening_was_close=True).
+    kwargs = dict(
+        status="scheduled",
+        sport_key="basketball_nba",
+        current_home_prob=0.51,
+        current_away_prob=0.49,
+        opening_home_prob=0.50,
+        opening_away_prob=0.50,
+        now=NOW,
+    )
+    hi_5m = compute_highlight(commence_time=NOW - timedelta(minutes=5), **kwargs)
+    hi_1h = compute_highlight(commence_time=NOW - timedelta(hours=1), **kwargs)
+
+    assert "close_matchup" in hi_5m.reasons
+    assert "very_close" in hi_5m.reasons
+    assert get_highlight_label(hi_5m) == "Close matchup"
+    assert "close_matchup" not in hi_1h.reasons
+    assert "very_close" not in hi_1h.reasons
+    expected_diff = (
+        WEIGHTS["starting_soon_3h"]
+        + WEIGHTS["starting_soon_1h"]
+        + WEIGHTS["close_matchup"]
+        + WEIGHTS["very_close"]
+    )
+    assert hi_5m.score - hi_1h.score == expected_diff

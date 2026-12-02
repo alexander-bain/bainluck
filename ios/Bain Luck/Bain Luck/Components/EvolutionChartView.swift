@@ -2294,12 +2294,9 @@ struct EvolutionChartView: View {
 struct EvolutionLeaderboardHeader: View {
     let columns: EvolutionLeaderboardGeometry.Columns
 
-    /// #8429 — at accessibility sizes the rows are two lines (name, then numbers),
+    /// #8429 / #14194 — at accessibility sizes the rows are two lines (name, then numbers),
     /// so the header no longer has columns to sit over; what it must not do is split
-    /// its own word. Measured at `.accessibility5` on a 375pt phone the fixed `#`
-    /// and `Prob` cells left "Participant" too little room and it printed
-    /// **Partici- / pant**. So there it is whole words, one line if they fit, else
-    /// `Prob` on the line beneath.
+    /// its own word (`Partici- / pant` earlier; now `"Outcome"`, #14194).
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -2308,14 +2305,14 @@ struct EvolutionLeaderboardHeader: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
                         Text("#").fixedSize()
-                        Text("Participant").fixedSize()
+                        Text("Outcome").fixedSize()
                         Spacer(minLength: 6)
                         Text("Prob").fixedSize()
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text("#").fixedSize()
-                            Text("Participant").fixedSize()
+                            Text("Outcome").fixedSize()
                         }
                         Text("Prob")
                             .fixedSize()
@@ -2326,7 +2323,7 @@ struct EvolutionLeaderboardHeader: View {
                 HStack {
                     Text("#")
                         .frame(width: 24, alignment: .leading)
-                    Text("Participant")
+                    Text("Outcome")
                     Spacer()
                     Text("Prob")
                         .frame(width: columns.prob, alignment: .trailing)

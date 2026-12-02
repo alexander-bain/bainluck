@@ -73,8 +73,9 @@ describe("A · CONTROL — the corpus is the shape every arm below assumes", () 
 });
 
 describe("B · THE LADDER — the new rung, and what it must not touch", () => {
+  const withinLiveAt = Date.parse("2026-09-27T19:05:00+00:00");
   const at = (status: string, settlement?: unknown) =>
-    eventSectionKey(status, "2026-09-27T17:05:00+00:00", CAPTURED_AT, settlement as never);
+    eventSectionKey(status, "2026-09-27T17:05:00+00:00", withinLiveAt, settlement as never);
 
   test("THE SHIP: a suspended row with a stoppage label is finished", () => {
     // Parent: "live".
@@ -82,7 +83,7 @@ describe("B · THE LADDER — the new rung, and what it must not touch", () => {
     expect(at("suspended", { stoppage: "Canceled" })).toBe("finished");
   });
 
-  test("a suspended row with no label stays live — CERT-786's paused match", () => {
+  test("a suspended row with no label stays live inside sport length (#14177 / 520: A)", () => {
     expect(at("suspended", { stoppage: null })).toBe("live");
     expect(at("suspended", {})).toBe("live");
     expect(at("suspended")).toBe("live");
@@ -100,14 +101,16 @@ describe("B · THE LADDER — the new rung, and what it must not touch", () => {
   });
 
   test("the league helper resolves the label from espn.period itself", () => {
+    const withinLiveAt = Date.parse("2026-09-27T19:05:00+00:00");
     const row = CALLED_OFF[0];
     expect(leagueSectionKey(row, CAPTURED_AT)).toBe("finished");
-    // A live period left on a suspended row is not a stoppage word (#8810's
-    // exact allowlist), so that row stays in the paused bucket.
+    // A live period left on a suspended row stays live inside sport length and ages to finished past it.
     const wentDark = { ...row, espn: { ...row.espn, period: "Top 7th" } } as Event;
-    expect(leagueSectionKey(wentDark, CAPTURED_AT)).toBe("live");
+    expect(leagueSectionKey(wentDark, withinLiveAt)).toBe("live");
+    expect(leagueSectionKey(wentDark, CAPTURED_AT)).toBe("finished");
     const noEspn = { ...row, espn: undefined } as Event;
-    expect(leagueSectionKey(noEspn, CAPTURED_AT)).toBe("live");
+    expect(leagueSectionKey(noEspn, withinLiveAt)).toBe("live");
+    expect(leagueSectionKey(noEspn, CAPTURED_AT)).toBe("finished");
   });
 });
 
@@ -115,7 +118,7 @@ describe("C · THE LEAGUE PAGE — the headings a reader scrolls past", () => {
   const sections = buildLeagueSections(REAL_EVENTS, CAPTURED_AT);
   const byKey = new Map(sections.map((s) => [s.key, s]));
 
-  test("THE SHIP: no Live & Paused section on a day nothing is live", () => {
+  test("THE SHIP: no Live Now section on a day nothing is live", () => {
     // Parent: ["Live & Paused", "Upcoming", "Finished"].
     expect(sections.map((s) => s.title)).toEqual(["Upcoming", "Finished"]);
     expect(byKey.has("live")).toBe(false);
@@ -130,22 +133,23 @@ describe("C · THE LEAGUE PAGE — the headings a reader scrolls past", () => {
     );
   });
 
-  test("…and a paused match still gets its heading beside it", () => {
-    // The rung must not have emptied the bucket by accident: the same row
-    // without its stoppage word is the paused match CERT-786 was written for.
-    // #3016 — with a last score, which is what that match carries: a paused row
-    // with NO score now draws below Upcoming (`leagueSections.test.ts`, block E).
-    const paused = { ...CALLED_OFF[0], espn: undefined, home_score: 3, away_score: 2 } as Event;
-    const withPaused = buildLeagueSections([...COMPLETED, paused], CAPTURED_AT);
-    expect(withPaused[0].title).toBe("Live & Paused");
+  test("…and a paused match inside its source-stoppage window renders under Live Now (#14177)", () => {
+    const withinSourceWindow = Date.parse("2026-09-27T21:05:00+00:00");
+    const paused = {
+      ...CALLED_OFF[0],
+      espn: { ...CALLED_OFF[0].espn, period: "Play Suspended" },
+      home_score: 3,
+      away_score: 2,
+    } as Event;
+    const withPaused = buildLeagueSections([...COMPLETED, paused], withinSourceWindow);
+    expect(withPaused[0].title).toBe("Live Now");
     expect(withPaused[0].events.map((e) => e.id)).toEqual([15319530]);
   });
 
   test("the horizon agrees: a called-off game is not the league playing now", () => {
-    // Parent: the suspended row read as live and answered `false` on its own.
-    // With only it and finished games, nothing is still to play.
+    const withinLiveAt = Date.parse("2026-09-27T19:05:00+00:00");
     expect(needsWiderHorizon([...COMPLETED, ...CALLED_OFF], CAPTURED_AT)).toBe(true);
     const paused = { ...CALLED_OFF[0], espn: undefined } as Event;
-    expect(needsWiderHorizon([...COMPLETED, paused], CAPTURED_AT)).toBe(false);
+    expect(needsWiderHorizon([...COMPLETED, paused], withinLiveAt)).toBe(false);
   });
 });

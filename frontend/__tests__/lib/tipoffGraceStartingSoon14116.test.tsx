@@ -222,3 +222,75 @@ describe("#14116 · game page says 'Starting soon' for 25m past listed start", (
     expect(pageSrc).toMatch(/withinTipoffGrace/);
   });
 });
+
+function extractTopLevelCallArgs(source: string, fnName: string): string[] {
+  const token = `${fnName}(`;
+  const callIdx = source.indexOf(token);
+  if (callIdx < 0) {
+    throw new Error(`Could not find ${token} in page.tsx`);
+  }
+  let depth = 0;
+  let start = callIdx + token.length;
+  const args: string[] = [];
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0 && ch === ")") {
+        const tail = source.slice(start, i).trim();
+        if (tail.length > 0) {
+          args.push(tail);
+        }
+        return args;
+      }
+      depth -= 1;
+    } else if (ch === "," && depth === 0) {
+      args.push(source.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  throw new Error(`Unterminated call to ${token}`);
+}
+
+describe("#14115 · planted-fault pins for #14127 website tipoff grace", () => {
+  const pagePath = path.join(__dirname, "../../app/events/[id]/page.tsx");
+  const pageSrc = fs.readFileSync(pagePath, "utf8");
+
+  it("Fault 1: page.tsx passes withinTipoffGrace to the startBadgeLabel(...) call", () => {
+    const args = extractTopLevelCallArgs(pageSrc, "startBadgeLabel");
+    expect(args.length).toBeGreaterThanOrEqual(5);
+    expect(args[4]).toBe("withinTipoffGrace");
+  });
+
+  it("Fault 2: page.tsx includes || withinTipoffGrace in commenceTimeIsKickoff", () => {
+    const m = pageSrc.match(
+      /const\s+commenceTimeIsKickoff\s*=\s*([\s\S]*?)\s*\?\s*false\s*:/,
+    );
+    expect(m).not.toBeNull();
+    expect(m![1]).toMatch(/\|\|\s*withinTipoffGrace\b/);
+  });
+
+  it("Fault 3: elapsedMs <= SCHEDULED_TIPOFF_GRACE_MS stays true at the exact 25m boundary", () => {
+    expect(
+      isWithinScheduledTipoffGrace("scheduled", COMMENCE_ISO, COMMENCE_MS),
+    ).toBe(true);
+    expect(
+      isWithinScheduledTipoffGrace(
+        "scheduled",
+        COMMENCE_ISO,
+        COMMENCE_MS + SCHEDULED_TIPOFF_GRACE_MS,
+      ),
+    ).toBe(true);
+    expect(
+      isWithinScheduledTipoffGrace(
+        "scheduled",
+        COMMENCE_ISO,
+        COMMENCE_MS + SCHEDULED_TIPOFF_GRACE_MS + 1,
+      ),
+    ).toBe(false);
+    expect(
+      isWithinScheduledTipoffGrace("scheduled", COMMENCE_ISO, COMMENCE_MS - 1),
+    ).toBe(false);
+  });
+});

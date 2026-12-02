@@ -152,3 +152,29 @@ def test_a_candidate_written_as_the_whole_question_prints_as_the_candidate():
     ) == "Kenneth Walker III"
     # Control: a plain candidate outcome is untouched.
     assert extract_entity("MVP Winner?", "Patrick Mahomes") == "Patrick Mahomes"
+
+
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.fixture(autouse=True)
+def _pin_clock(monkeypatch):
+    from datetime import datetime as _real_datetime, timezone as _tz
+
+    from app.utils import prop_families as pf
+
+    _pinned = _real_datetime(2026, 9, 24, 12, 0, tzinfo=_tz.utc)
+
+    class _FrozenMeta(type(_real_datetime)):
+        pass
+
+    class _FrozenDateTime(_real_datetime, metaclass=_FrozenMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return _pinned if tz is not None else _pinned.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return _pinned.replace(tzinfo=None)
+
+    monkeypatch.setattr(pf, "datetime", _FrozenDateTime)

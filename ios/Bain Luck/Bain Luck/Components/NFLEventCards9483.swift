@@ -271,7 +271,7 @@ struct NFLFinishCardView9483: View {
         } label: {
             Image(systemName: "info.circle")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -376,13 +376,13 @@ struct NFLFinishCardView9483: View {
             }
             Text(card.key)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
             // #9483 A3 — live with no current projection: said, so the earlier
             // pair above is never read as the current one.
             if let note = card.missingCurrentNote {
                 Text(note)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -407,6 +407,9 @@ struct NFLFinishCardView9483: View {
         Array(stride(from: domain.lowerBound, through: domain.upperBound, by: card.tickStep))
     }
 
+    /// #14109 — readable green badge ink (>= 4.5:1) in both Light and Dark appearances.
+    static let winnerBadgeInk = DS.greenReadable
+
     @ViewBuilder
     private func teamName(isHome: Bool) -> some View {
         if ReleaseSurfaces.isEventPageAtlasEnabled(),
@@ -419,7 +422,7 @@ struct NFLFinishCardView9483: View {
                     .minimumScaleFactor(0.8)
                 Text(badge)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.green)
+                    .foregroundStyle(Self.winnerBadgeInk)
                     .accessibilityIdentifier("finish-card-winner-badge-11666")
             }
         } else {
@@ -448,7 +451,7 @@ struct NFLFinishCardView9483: View {
             // proje…" at the largest text size).
             Text(label)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -538,7 +541,7 @@ struct NFLMilestoneCardView9483: View {
             }
             Text(card.caption)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
             if ReleaseSurfaces.isEventPageAtlasEnabled() {
                 EventAtlasStoryCardMarkKeyView11666(items: EventAtlasStoryCards11666.milestoneMarkKey(for: card))
@@ -557,7 +560,7 @@ struct NFLMilestoneCardView9483: View {
                 // lines stay, the shape does not.
                 Text(ReleaseSurfaces.isEventPageAtlasEnabled() ? "No recent probability" : "No recent probability updates")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .frame(maxWidth: .infinity, minHeight: expanded ? 120 : 60)
             }
             HStack(spacing: 4) {
@@ -594,7 +597,7 @@ struct NFLMilestoneCardView9483: View {
     private var statLabel: some View {
         Text(card.stat)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DS.textSecondaryReadable)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -615,7 +618,7 @@ struct NFLMilestoneCardView9483: View {
                     .foregroundStyle(color)
                 Text("final")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
             }
         }
     }
@@ -627,14 +630,14 @@ struct NFLMilestoneCardView9483: View {
                     "\(PlayerPropsFamily.targetLabel(rung.threshold)) · \(formatProbability($0))"
                 } ?? "\(PlayerPropsFamily.targetLabel(rung.threshold)) · \(noChance)")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(rung.chance == nil ? Color.secondary : color)
+                    .foregroundStyle(rung.chance == nil ? DS.textSecondaryReadable : color)
                 let verdictDisplay = verdict(rung)
                 let spokenVerdict = verdictDisplay
                     .replacingOccurrences(of: "✓ Happened", with: "happened")
                     .replacingOccurrences(of: "✗ Did not happen", with: "did not happen")
                 Text(verdictDisplay)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(spokenVerdict)
             }
@@ -956,7 +959,7 @@ struct GameStoriesHeader9483: View {
         if let count {
             Text(count == 1 ? "1 card" : "\(count) cards")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
         }
     }
 }
@@ -973,6 +976,8 @@ struct NFLEventCardDeckView9483: View {
     static let openerTitle = "Open story"
     static func openerAccessibilityLabel(_ cardTitle: String) -> String { "Open \(cardTitle)" }
     static let openerIdentifier = "story-card-open"
+    /// #14109 — readable link ink (>= 4.5:1) for card openers in Light and Dark.
+    static let openerInk = DS.blueReadable
 
     let cards: [NFLEventCard9483]
     let awayName: String
@@ -1023,6 +1028,7 @@ struct NFLEventCardDeckView9483: View {
                             Button { state.open(card.id) } label: {
                                 Label(Self.openerTitle, systemImage: "arrow.up.left.and.arrow.down.right")
                                     .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Self.openerInk)
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             }
                             .accessibilityLabel(Self.openerAccessibilityLabel(card.title))

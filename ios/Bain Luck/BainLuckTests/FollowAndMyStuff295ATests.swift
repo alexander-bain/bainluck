@@ -1469,4 +1469,160 @@ final class FollowAndMyStuff295ATests: XCTestCase {
         XCTAssertEqual(idlessManager.subjects.count, 1, "mergeServerFavorites must backfill teamId without duplicating id-less follow")
         XCTAssertEqual(idlessManager.subjects.first?.teamId, 4201)
     }
+
+    func testGameAlertsOfferCardPromisesPinnedGamesOnly14190() throws {
+        XCTAssertEqual(
+            GameAlertsOfferCard295A.bodyCopy(for: "Boston Celtics"),
+            "Pin a Boston Celtics game to know when it starts, gets close late, or finishes. No account needed."
+        )
+        XCTAssertEqual(
+            GameAlertsOfferCard295A.bodyCopy(for: nil),
+            "Pin a game to know when it starts, gets close late, or finishes. No account needed."
+        )
+
+        let defaults = makeIsolatedDefaults()
+        let controller = GameAlertsPromptController295A(defaults: defaults, requestPermissionHandler: {})
+        XCTAssertTrue(controller.offerInlineOnPage(contextId: "team-page:boston-celtics", subjectName: "Boston Celtics"))
+
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14190_RENDER_DIR"] ?? env["TEST_RUNNER_EXPORT_14190_RENDER_DIR"] ?? env["SIMCTL_CHILD_EXPORT_14190_RENDER_DIR"] ?? ""
+        if !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+        }
+
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let rendered = renderInWindow(width: 390, height: 420, scheme: scheme) {
+                VStack(alignment: .leading, spacing: 16) {
+                    GameAlertsInlinePageSlot295A(contextId: "team-page:boston-celtics")
+                    GameAlertsOfferCard295A(subjectName: nil, onTurnOn: {}, onNotNow: {})
+                }
+                .padding(16)
+                .frame(width: 390, alignment: .leading)
+                .background(DS.surface)
+                .environment(\.gameAlertsPrompt295A, controller)
+            }
+
+            if !exportDir.isEmpty {
+                let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                    .appendingPathComponent("14190-alerts-card-\(tag)-390.png")
+                try rendered.pngData()?.write(to: url)
+            }
+
+            let ocr = recognizeText(in: rendered)
+            XCTAssertTrue(ocr.contains("Want game alerts"), "Missing heading in \(ocr)")
+            XCTAssertTrue(ocr.contains("Pin a Boston Celtics game"), "Missing pin instruction for followed team in \(ocr)")
+            XCTAssertTrue(ocr.contains("Pin a game"), "Missing generic pin instruction in \(ocr)")
+            XCTAssertTrue(ocr.contains("starts") && ocr.contains("close late") && ocr.contains("finishes"), "Missing alert trigger labels in \(ocr)")
+            XCTAssertFalse(ocr.localizedCaseInsensitiveContains("games you follow"), "Followed-team promise must not appear in \(ocr)")
+            XCTAssertFalse(ocr.localizedCaseInsensitiveContains("follow or pin"), "'follow or pin' must not appear in \(ocr)")
+        }
+    }
+
+    func testFollowedTeamMatchesScheduleAndAlternateSpellings14179() throws {
+        // #14179 + #14168 — Team schedule briefs omitting home_team_data / away_team_data must carry
+        // the hydrated team's teamId & slug so "Delaware State" / "Delaware State Hornets" on
+        // the team's own game card matches followed "Delaware St Hornets" (id 8990).
+        let team = TeamPageTeam(
+            id: 8990,
+            slug: "delaware-st-hornets-wncaab",
+            name: "Delaware St Hornets",
+            abbreviation: "DSU",
+            location: "Dover",
+            sportKey: "basketball_wncaab",
+            sportName: "WNCAAB",
+            primaryColor: "#D71E28",
+            secondaryColor: "#003594",
+            logoSmall: nil,
+            logoLarge: nil,
+            record: nil,
+            standings: nil,
+            roster: nil
+        )
+        let scheduleEventData = """
+        {
+          "id": 15350241,
+          "sport": "basketball_wncaab",
+          "sport_name": "WNCAAB",
+          "away_team": "Washington Adventist",
+          "home_team": "Delaware State Hornets",
+          "status": "scheduled",
+          "is_home": true
+        }
+        """.data(using: .utf8)!
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let scheduleEvent = try decoder.decode(SearchEvent.self, from: scheduleEventData)
+        let converted = SearchEventCardAdapter183A.fromTeamScheduleBrief(scheduleEvent, team: team)
+        XCTAssertEqual(converted.feedEvent.homeTeamData?.teamId, 8990)
+        XCTAssertEqual(converted.feedEvent.homeTeamData?.slug, "delaware-st-hornets-wncaab")
+
+        let manager = FollowManager295A(defaults: makeIsolatedDefaults())
+        let followedHornets = FollowedSubject295A.team(
+            slug: "delaware-st-hornets-wncaab",
+            teamId: 8990,
+            name: "Delaware St Hornets",
+            sportKey: "basketball_wncaab"
+        )
+        XCTAssertTrue(manager.toggle(followedHornets))
+        let homeChip = try XCTUnwrap(FollowedSubject295A.teamFromEventSide(event: converted.feedEvent, isHome: true))
+        XCTAssertTrue(manager.isFollowing(homeChip), "Schedule-hydrated game must show Following, not + Follow")
+
+        // Also test direct name fallback when a game card omits team_id and spells "St" vs "State" / "Saint".
+        let idlessHornets = FollowedSubject295A.team(
+            slug: "delaware-state-hornets",
+            teamId: nil,
+            name: "Delaware State Hornets",
+            sportKey: "basketball_wncaab"
+        )
+        XCTAssertTrue(followedHornets.matches(idlessHornets))
+        XCTAssertTrue(idlessHornets.matches(followedHornets))
+
+        let followedSaintMarys = FollowedSubject295A.team(
+            slug: "st-marys-gaels-ncaab",
+            teamId: 5001,
+            name: "St. Mary's Gaels",
+            sportKey: "basketball_ncaab"
+        )
+        let idlessSaintMarys = FollowedSubject295A.team(
+            slug: "saint-marys-gaels",
+            teamId: nil,
+            name: "Saint Mary's Gaels",
+            sportKey: "basketball_ncaab"
+        )
+        XCTAssertTrue(followedSaintMarys.matches(idlessSaintMarys))
+
+        // Negative guards: never collapse distinct schools, sport families, or positive team IDs.
+        XCTAssertFalse(
+            FollowedSubject295A.team(slug: "michigan", teamId: 101, name: "Michigan", sportKey: "americanfootball_ncaaf")
+                .matches(FollowedSubject295A.team(slug: "michigan-state", teamId: nil, name: "Michigan State", sportKey: "americanfootball_ncaaf"))
+        )
+        XCTAssertFalse(
+            FollowedSubject295A.team(slug: "ohio", teamId: 102, name: "Ohio", sportKey: "basketball_ncaab")
+                .matches(FollowedSubject295A.team(slug: "ohio-state", teamId: nil, name: "Ohio State", sportKey: "basketball_ncaab"))
+        )
+        XCTAssertFalse(
+            FollowedSubject295A.team(slug: "north-carolina", teamId: 103, name: "North Carolina", sportKey: "basketball_ncaab")
+                .matches(FollowedSubject295A.team(slug: "north-carolina-state", teamId: nil, name: "North Carolina State", sportKey: "basketball_ncaab"))
+        )
+        XCTAssertFalse(followedHornets.matches(FollowedSubject295A.team(
+            slug: "delaware-state-hornets", teamId: nil, name: "Delaware State Hornets", sportKey: "americanfootball_ncaaf"
+        )))
+        XCTAssertFalse(followedHornets.matches(FollowedSubject295A.team(
+            slug: "delaware-state-hornets", teamId: 9999, name: "Delaware State Hornets", sportKey: "basketball_wncaab"
+        )))
+
+        // TeamGameRow.isHome handles omitted is_home when event spells "Delaware State Hornets" vs "Delaware St Hornets".
+        let omittedIsHomeData = """
+        {
+          "id": 15350241,
+          "sport": "basketball_wncaab",
+          "away_team": "Washington Adventist",
+          "home_team": "Delaware State Hornets",
+          "status": "scheduled"
+        }
+        """.data(using: .utf8)!
+        let omittedIsHomeEvent = try decoder.decode(SearchEvent.self, from: omittedIsHomeData)
+        XCTAssertTrue(TeamGameRow.isHome(omittedIsHomeEvent, teamName: "Delaware St Hornets"))
+        XCTAssertFalse(TeamGameRow.isHome(omittedIsHomeEvent, teamName: "Washington Adventist"))
+    }
 }

@@ -668,6 +668,51 @@ def leader_pick_order(
     return outcomes
 
 
+def prefer_in_doubt_leader(
+    outcomes: list[dict],
+    name_key: str = "name",
+    prob_key: str = "probability",
+    *,
+    market_is_open: bool = True,
+    mutually_exclusive: bool = False,
+    is_graded_of: Callable[[dict], bool] | None = None,
+) -> list[dict]:
+    """Reorder an open browse card's outcomes so an in-doubt option leads when one exists.
+
+    On an open multi-winner or ladder market holding reached/graded steps
+    (``is_winner=True`` / ``api_settlement``) or rungs that already round to
+    100% (``>= 0.995``), keep already-decided options behind options still in
+    doubt, preserving relative order inside each bucket. On one-winner
+    (``mutually_exclusive=True``) or non-open markets, or when every priced
+    option is already decided, leave the order unchanged (in a one-winner field,
+    a graded winner or 100% option means nothing else is in doubt).
+    """
+    if not market_is_open or mutually_exclusive or not outcomes:
+        return list(outcomes)
+
+    in_doubt: list[dict] = []
+    decided: list[dict] = []
+    zero_or_unpriced: list[dict] = []
+
+    for row in outcomes:
+        prob = row.get(prob_key)
+        graded = bool(is_graded_of(row)) if is_graded_of is not None else False
+        if prob is None or float(prob) <= 0.0:
+            zero_or_unpriced.append(row)
+            continue
+        p = float(prob)
+        pct = rendered_percent(p)
+        row_decided = graded or (pct is not None and pct >= 100)
+        if row_decided:
+            decided.append(row)
+        else:
+            in_doubt.append(row)
+
+    if in_doubt:
+        leader_pick_order(in_doubt, name_key=name_key, prob_key=prob_key)
+    return in_doubt + decided + zero_or_unpriced
+
+
 def assign_display_ranks(
     outcomes: list[dict],
     rank_key: str = "rank",

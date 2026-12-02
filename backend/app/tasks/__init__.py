@@ -3627,10 +3627,19 @@ def precompute_bookmaker_calibration(self):
 # --- Snapshot Retention ---
 
 @celery_app.task(bind=True, soft_time_limit=1700, time_limit=1800, name="app.tasks.collapse_snapshots")
-def collapse_snapshots(self, min_age_hours: int = 48, table: str = "odds", limit: int = 200):
+def collapse_snapshots(
+    self,
+    min_age_hours: int = 48,
+    table: str = "odds",
+    limit: int | None = None,
+    time_budget_seconds: float | None = None,
+):
     """Collapse consecutive identical snapshot rows for one table at a time."""
     from app.tasks.retention import _collapse_snapshots_impl
-    return run_async(_collapse_snapshots_impl(min_age_hours, table, limit))
+    return _tracked_run(
+        f"collapse_snapshots:{table}",
+        _collapse_snapshots_impl(min_age_hours, table, limit, time_budget_seconds=time_budget_seconds),
+    )
 
 
 # --- Matching Audits ---
@@ -9635,18 +9644,17 @@ celery_app.conf.beat_schedule = {
     "collapse-odds-snapshots-daily": {
         "task": "app.tasks.collapse_snapshots",
         "schedule": crontab(minute=30, hour=6),  # Daily at 6:30 AM UTC
-        "kwargs": {"table": "odds", "limit": 500},
+        "kwargs": {"table": "odds"},
     },
     "collapse-winprob-snapshots-daily": {
         "task": "app.tasks.collapse_snapshots",
         "schedule": crontab(minute=35, hour=6),  # Daily at 6:35 AM UTC
         "kwargs": {"table": "winprob", "limit": 500},
     },
-    "collapse-futures-snapshots-daily": {
-        "task": "app.tasks.collapse_snapshots",
-        "schedule": crontab(minute=40, hour=6),  # Daily at 6:40 AM UTC
-        "kwargs": {"table": "futures", "limit": 500},
-    },
+    # Decision 68 (#14164 / #14185): futures snapshot folding stays off the beat
+    # schedule until futures chart routes read `valid_until` / `reading_count`
+    # (#14185). Game odds and win probability already read `valid_until` and keep
+    # running with the earliest-reading keeper fix.
     # `turbo-collapse-futures` (:30) and `turbo-collapse-odds` (:45), every 6h,
     # were RETIRED 2026-10-02 (#3481 / #3480, latency/1724). Both wrote NOTHING:
     # the last full runs returned `rows_deleted: 0, keepers_updated: 0,

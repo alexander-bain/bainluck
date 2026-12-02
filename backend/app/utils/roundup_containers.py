@@ -5202,6 +5202,7 @@ async def add_roundup_feed_items(
     machinery_only: bool = False,
     include_preview: bool = False,
     apply_opening_mix: bool = False,
+    defer_odd_from_first_three: bool = False,
 ) -> list[dict[str, Any]]:
     """Evaluate registered round-up producers and place their cards on Discover.
 
@@ -5214,14 +5215,21 @@ async def add_roundup_feed_items(
     omitted unless ``include_preview=True`` (``machinery=preview``), so new
     sets never reach public Discover before Fable inspects them with live numbers.
     """
+    def _maybe_defer_odd(seq: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not defer_odd_from_first_three:
+            return seq
+        from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
+
+        return defer_odd_cards_from_first_seats(seq)
+
     if not items or len(items) < seat_floor:
-        return items
+        return _maybe_defer_odd(items)
     if budget_seconds <= 0:
         logger.warning(
             "Discover round-up stage skipped: feed budget exhausted (budget_seconds=%.3f)",
             budget_seconds,
         )
-        return items
+        return _maybe_defer_odd(items)
 
     stage_cap = (
         float(stage_budget_seconds)
@@ -5244,7 +5252,7 @@ async def add_roundup_feed_items(
     if not include_preview:
         producers = [p for p in producers if not _is_preview_producer(p)]
     if not producers:
-        return items
+        return _maybe_defer_odd(items)
     # Keep public producers strictly ahead of preview producers so a slow or
     # cold preview set can never consume the public stage budget or trigger
     # the public all-or-nothing drop.
@@ -5739,8 +5747,13 @@ async def add_roundup_feed_items(
         if apply_opening_mix:
             from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-            return apply_discover_opening_mix(items, now=now, page_window=page_window)
-        return items
+            return apply_discover_opening_mix(
+                items,
+                now=now,
+                page_window=page_window,
+                defer_odd_from_first_three=defer_odd_from_first_three,
+            )
+        return _maybe_defer_odd(items)
     # Ruling 188 (#11937): a market nobody is trading is not featured, and a
     # round-up is rated by its stalest member, so those members leave the card.
     # For `machinery_only=True` splices, `_prewarm_machinery_roundups` already
@@ -5759,8 +5772,13 @@ async def add_roundup_feed_items(
         if apply_opening_mix:
             from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-            return apply_discover_opening_mix(items, now=now, page_window=page_window)
-        return items
+            return apply_discover_opening_mix(
+                items,
+                now=now,
+                page_window=page_window,
+                defer_odd_from_first_three=defer_odd_from_first_three,
+            )
+        return _maybe_defer_odd(items)
     result = insert_roundup_feed_items(
         items,
         produced,
@@ -5777,7 +5795,14 @@ async def add_roundup_feed_items(
     if apply_opening_mix:
         from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-        result = apply_discover_opening_mix(result, now=now, page_window=page_window)
+        result = apply_discover_opening_mix(
+            result,
+            now=now,
+            page_window=page_window,
+            defer_odd_from_first_three=defer_odd_from_first_three,
+        )
+    else:
+        result = _maybe_defer_odd(result)
     return result
 
 
@@ -5840,7 +5865,12 @@ def render_machinery_prewarm_bundle(
             spliced_items,
             now=now_dt,
             page_window=DISCOVER_COMPOSITION_WINDOW,
+            defer_odd_from_first_three=True,
         )
+    else:
+        from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
+
+        spliced_items = defer_odd_cards_from_first_seats(spliced_items)
     for item in spliced_items:
         _publish_feed_item(item)
 
@@ -5868,6 +5898,7 @@ def render_machinery_prewarm_bundle(
             requested_token=None,
             requested_policy=edition_policy,
             now=now_dt,
+            defer_odd_from_first_three=True,
         )
         if not opening.usable:
             return None

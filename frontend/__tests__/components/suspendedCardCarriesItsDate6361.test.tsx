@@ -171,11 +171,17 @@ describe.each(RENDERERS)("$name: a suspended card carries its date", ({ render }
     // live/048's refusal, kept. A suspended match must not advertise a start
     // time, and the "relative" style these cards use for FINISHED fixtures
     // renders `Today 7:00 PM` on a same-day one. The suspended arm is date-only,
-    // so no `7:00 PM`-shaped token may appear.
-    const sameDay = new Date(Date.now() - 2 * 3600_000).toISOString();
-    const rendered = text(render({ commence_time: sameDay } as Partial<Event>));
-    expect(rendered).toContain("No result reported");
-    expect(rendered).not.toMatch(/\d{1,2}:\d{2}\s?(AM|PM)/i);
+    // so no `7:00 PM`-shaped token may appear once the row ages past KBO's 5h
+    // silent live window (#14177 / 520: A).
+    jest.useFakeTimers().setSystemTime(new Date(2026, 8, 3, 18, 0, 0));
+    try {
+      const sameDay = new Date(2026, 8, 3, 12, 0, 0).toISOString();
+      const rendered = text(render({ commence_time: sameDay } as Partial<Event>));
+      expect(rendered).toContain("No result reported");
+      expect(rendered).not.toMatch(/\d{1,2}:\d{2}\s?(AM|PM)/i);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("fails closed on the impossible future fixture (gotcha #14)", () => {

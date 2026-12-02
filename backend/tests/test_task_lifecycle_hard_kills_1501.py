@@ -129,7 +129,7 @@ def _functions_calling_tracked_run(tree) -> set[str]:
 class TestTheZeroStartCase:
     """A task dies before ``_tracked_run``. Is the death observable anywhere?"""
 
-    TASK = "app.tasks.collapse_snapshots"  # one of the 32; never calls the helper
+    TASK = "app.tasks.audit_canonical_keys"  # an untracked scheduled task; never calls the helper
 
     def test_a_death_before_the_helper_is_visible_in_the_lifecycle_gap(self, fake):
         """Prerun fires, the child is SIGKILLed, postrun never runs."""
@@ -207,7 +207,7 @@ class TestTheUntrackedTasksAreCoveredByConstruction:
             f"only {len(untracked)} untracked scheduled tasks — if this class is "
             "genuinely gone, delete this suite deliberately rather than by drift"
         )
-        assert "app.tasks.collapse_snapshots" in untracked
+        assert "app.tasks.audit_canonical_keys" in untracked
 
     def test_the_rail_does_not_depend_on_the_task_body_at_all(self):
         """Why the 32 need no per-task work: the recorders are wired to celery
