@@ -2,14 +2,17 @@ import Foundation
 
 /// #14244 (Call 75): Category follow support policy.
 ///
-/// Category pages whose Follow brings nothing to My Stuff (either zero-market
-/// `/api/leagues/<key>` category feeds or umbrella topic keys with no `/api/playoffs/<key>`
-/// grid) do not offer a Follow button (`ruling 5` & `295: A`), and any previously saved
-/// `.league` entries for those keys are ignored when reading follows without deleting stored data.
+/// Category pages whose Follow brings nothing to My Stuff (either `/api/leagues/<key>`
+/// responses with `allGames: []` and no `/api/playoffs/<key>` grid, or umbrella
+/// topic keys whose `/api/playoffs/<key>` grid has `championship_market_id: nil`) do not
+/// offer a Follow button (`ruling 5` & `295: A`), and any previously saved `.league`
+/// entries for those keys are ignored when reading follows without deleting stored data.
 enum FollowSupportPolicy14244 {
     /// Category/umbrella keys confirmed against `SportCategoryViewModel.nonSportsCategoryKeys`
     /// and live `/api/leagues/<key>` + `/api/playoffs/<key>` reads to hydrate zero My Stuff
-    /// games/movers (`total_markets: 0`, `allGames: []`, `playoffs: 404`).
+    /// games/movers (`allGames: []` with either `playoffs: 404` — including `boxing`, whose
+    /// `sections.matches` futures are not read by `MyStuffLandingViewModel295A` — or
+    /// `championship_market_id: nil` on `golf`).
     static let unsupportedCategoryKeys: Set<String> = [
         "economics",
         "politics",
@@ -26,6 +29,7 @@ enum FollowSupportPolicy14244 {
         "soccer",
         "mma",
         "boxing",
+        "golf",
     ]
 
     /// Whether `SportCategoryView` should show the Follow toolbar control and
