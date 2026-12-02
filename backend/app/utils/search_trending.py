@@ -78,6 +78,7 @@ warmer's head is untouched and stays a separate, later call.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -353,3 +354,116 @@ def merge_resolved_trending(
         key=lambda key: (-totals[key], first_seen[key]),
     )
     return [(displays[key], totals[key]) for key in ranked[:limit]]
+
+
+#: Ten-minute fresh cache for resolved trending entities (#14324).
+TRENDING_RESOLVED_CACHE_KEY = "search:trending:resolved:v1"
+TRENDING_RESOLVED_CACHE_TTL_SECONDS = 600
+
+#: Last non-empty good trending list, served when refresh fails or lock is busy.
+TRENDING_RESOLVED_LAST_GOOD_KEY = "search:trending:resolved:last_good:v1"
+TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS = 7 * 86400
+
+#: Short single-flight mutex so at most one worker resolves per 10-minute window.
+TRENDING_RESOLVED_LOCK_KEY = "search:trending:resolved:lock:v1"
+TRENDING_RESOLVED_LOCK_TTL_SECONDS = 15
+
+
+def _decode_trending_payload(raw: Any) -> list[dict[str, Any]] | None:
+    if not raw:
+        return None
+    try:
+        text = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+        data = json.loads(text)
+    except Exception:
+        return None
+    if not isinstance(data, list):
+        return None
+    items: list[dict[str, Any]] = []
+    for row in data:
+        if (
+            isinstance(row, dict)
+            and isinstance(row.get("query"), str)
+            and isinstance(row.get("count"), int)
+        ):
+            items.append({"query": row["query"], "count": row["count"]})
+    return items
+
+
+def read_cached_trending(rc: Any) -> list[dict[str, Any]] | None:
+    """Return cached resolved trending items if present and valid JSON."""
+    if rc is None:
+        return None
+    try:
+        return _decode_trending_payload(rc.get(TRENDING_RESOLVED_CACHE_KEY))
+    except Exception:
+        return None
+
+
+def read_last_good_trending(rc: Any) -> list[dict[str, Any]] | None:
+    """Return the last-good resolved trending list from Redis if present."""
+    if rc is None:
+        return None
+    try:
+        return _decode_trending_payload(rc.get(TRENDING_RESOLVED_LAST_GOOD_KEY))
+    except Exception:
+        return None
+
+
+def write_cached_trending(rc: Any, items: list[dict[str, Any]]) -> None:
+    """Store resolved trending items for 10 minutes and persist non-empty last-good."""
+    if rc is None:
+        return
+    try:
+        payload = json.dumps(items)
+        if hasattr(rc, "setex"):
+            rc.setex(
+                TRENDING_RESOLVED_CACHE_KEY,
+                TRENDING_RESOLVED_CACHE_TTL_SECONDS,
+                payload,
+            )
+            if items:
+                rc.setex(
+                    TRENDING_RESOLVED_LAST_GOOD_KEY,
+                    TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS,
+                    payload,
+                )
+        elif hasattr(rc, "set"):
+            rc.set(
+                TRENDING_RESOLVED_CACHE_KEY,
+                payload,
+                ex=TRENDING_RESOLVED_CACHE_TTL_SECONDS,
+            )
+            if items:
+                rc.set(
+                    TRENDING_RESOLVED_LAST_GOOD_KEY,
+                    payload,
+                    ex=TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS,
+                )
+    except Exception:
+        pass
+
+
+def try_acquire_trending_refresh_lock(rc: Any) -> bool:
+    """Best-effort single-flight lock; falls back to True for minimal test doubles."""
+    if rc is None or not hasattr(rc, "set"):
+        return True
+    try:
+        acquired = rc.set(
+            TRENDING_RESOLVED_LOCK_KEY,
+            "1",
+            nx=True,
+            ex=TRENDING_RESOLVED_LOCK_TTL_SECONDS,
+        )
+        return bool(acquired)
+    except Exception:
+        return True
+
+
+def release_trending_refresh_lock(rc: Any) -> None:
+    if rc is None or not hasattr(rc, "delete"):
+        return
+    try:
+        rc.delete(TRENDING_RESOLVED_LOCK_KEY)
+    except Exception:
+        pass

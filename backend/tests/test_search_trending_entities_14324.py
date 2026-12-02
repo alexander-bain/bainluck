@@ -1,16 +1,23 @@
-"""#14324 — Search Trending resolves strictly to held entities.
+"""#14324 — Search Trending resolves strictly to held indexed entities.
 
-Regression coverage for Call 87 (#14324):
+Regression coverage for Call 87 (#14324) + Fable CHANGES review:
 - Live symptom: `GET /api/events/search/trending` returned raw typed strings
   such as `"los angeles fc`"` alongside duplicate `"lafc"`, exposing typing
   typos, stray punctuation, duplicate aliases, and arbitrary unresolved strings.
-- Contract: Trending returns only held entities (league, team, person,
-  event_concept / market), under proper canonical names, one row each;
-  unresolved text never appears to another reader.
+- Contract:
+  1. Trending resolves strictly against held leagues, teams, and
+     `entities` / `entity_aliases` (no `futures_markets`/`futures_outcomes` reads),
+     under canonical proper names, one row each; unresolved text never appears.
+  2. The resolved five are cached in Redis for 10 minutes (`EX=600`), resolved at
+     most once per window under concurrency.
+  3. On any DB or resolver error after a good list existed, the route logs a
+     warning and serves the last-good list rather than returning `[]`.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from unittest.mock import patch
 
 import pytest
@@ -19,34 +26,30 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
-from app.models.models import (
-    Base,
-    Entity,
-    EntityAlias,
-    FuturesMarket,
-    FuturesOutcome,
-    Sport,
-    Team,
-)
+from app.models.models import Base, Entity, EntityAlias, Sport, Team
+from app.routes import events as events_route
 from app.routes.events import get_trending_searches
 from app.utils import search_trending as st
+from app.utils import search_trending_resolver as resolver_mod
 from app.utils.search_trending_resolver import resolve_trending_rows
+
+T0 = 1_780_000_000.0
+HOUR = 3600.0
 
 
 @compiles(JSONB, "sqlite")
 def _compile_jsonb_for_sqlite(_type, _compiler, **_kw):
     return "JSON"
 
-T0 = 1_780_000_000.0
-HOUR = 3600.0
-
 
 class FakeRedis:
-    """Minimal ZUNIONSTORE/ZREVRANGE/ZINCRBY test double for trending window reads."""
+    """In-memory Redis test double supporting rolling buckets, 10-min cache, lock, and last-good."""
 
     def __init__(self, initial_counts: dict[str, int] | None = None):
         self._buckets: dict[str, dict[str, float]] = {}
         self._aggs: dict[str, dict[str, float]] = {}
+        self._kv: dict[str, bytes | str] = {}
+        self.ttls: dict[str, int] = {}
         if initial_counts:
             key = st.bucket_key(T0)
             self._buckets[key] = {k: float(v) for k, v in initial_counts.items()}
@@ -57,6 +60,7 @@ class FakeRedis:
         return bucket[member]
 
     def expire(self, key: str, seconds: int) -> bool:
+        self.ttls[key] = seconds
         return True
 
     def zunionstore(self, dest: str, keys: list[str]) -> int:
@@ -76,12 +80,42 @@ class FakeRedis:
             return [(m.encode(), s) for m, s in page]
         return [m.encode() for m in page]
 
+    def get(self, key: str):
+        val = self._kv.get(key)
+        if isinstance(val, str):
+            return val.encode()
+        return val
+
+    def setex(self, key: str, seconds: int, value: str | bytes) -> bool:
+        self._kv[key] = value
+        self.ttls[key] = seconds
+        return True
+
+    def set(
+        self,
+        key: str,
+        value: str | bytes,
+        *,
+        nx: bool = False,
+        ex: int | None = None,
+    ) -> bool:
+        if nx and key in self._kv:
+            return False
+        self._kv[key] = value
+        if ex is not None:
+            self.ttls[key] = ex
+        return True
+
+    def delete(self, key: str) -> int:
+        return 1 if self._kv.pop(key, None) is not None else 0
+
 
 class _SyncAsyncSession:
     """AsyncSession test adapter backed by an in-memory SQLAlchemy Session."""
 
     def __init__(self, session: Session):
         self._session = session
+        self.execute_count = 0
 
     def add(self, obj):
         self._session.add(obj)
@@ -96,7 +130,15 @@ class _SyncAsyncSession:
         self._session.commit()
 
     async def execute(self, stmt, *args, **kwargs):
+        self.execute_count += 1
         return self._session.execute(stmt, *args, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _reset_route_locks():
+    events_route._TRENDING_REFRESH_LOCKS.clear()
+    yield
+    events_route._TRENDING_REFRESH_LOCKS.clear()
 
 
 @pytest.fixture
@@ -109,8 +151,6 @@ def db_session():
             Team.__table__,
             Entity.__table__,
             EntityAlias.__table__,
-            FuturesMarket.__table__,
-            FuturesOutcome.__table__,
         ],
     )
     with Session(engine) as session:
@@ -216,18 +256,40 @@ async def _seed_entities(db: _SyncAsyncSession) -> dict[str, int]:
     )
     await db.flush()
 
+    lafc_entity = Entity(
+        kind="team",
+        canonical_name="LAFC",
+        sport_key="soccer_usa_mls",
+        source_team_id=lafc.id,
+        confidence=1.0,
+    )
     alcaraz = Entity(kind="person", canonical_name="Carlos Alcaraz", confidence=1.0)
+    ohtani = Entity(kind="person", canonical_name="Shohei Ohtani", confidence=1.0)
     masters = Entity(
         kind="event_concept", canonical_name="The Masters", confidence=1.0
     )
     premier_league = Entity(
         kind="competition", canonical_name="Premier League", confidence=1.0
     )
-    db.add_all([alcaraz, masters, premier_league])
+    db.add_all([lafc_entity, alcaraz, ohtani, masters, premier_league])
     await db.flush()
 
     db.add_all(
         [
+            EntityAlias(
+                entity_id=lafc_entity.id,
+                alias="LAFC",
+                alias_norm="lafc",
+                alias_type="canonical",
+                source="seed_teams",
+            ),
+            EntityAlias(
+                entity_id=lafc_entity.id,
+                alias="Los Angeles FC",
+                alias_norm="los angeles fc",
+                alias_type="common_name",
+                source="seed_teams",
+            ),
             EntityAlias(
                 entity_id=alcaraz.id,
                 alias="Carlos Alcaraz",
@@ -240,6 +302,13 @@ async def _seed_entities(db: _SyncAsyncSession) -> dict[str, int]:
                 alias="Alcaraz",
                 alias_norm="alcaraz",
                 alias_type="common_name",
+                source="seed",
+            ),
+            EntityAlias(
+                entity_id=ohtani.id,
+                alias="Shohei Ohtani",
+                alias_norm="shohei ohtani",
+                alias_type="canonical",
                 source="seed",
             ),
             EntityAlias(
@@ -265,46 +334,6 @@ async def _seed_entities(db: _SyncAsyncSession) -> dict[str, int]:
             ),
         ]
     )
-
-    champ_market = FuturesMarket(
-        source="kalshi",
-        external_id="KXNBA-27",
-        name="NBA Championship Winner?",
-        llm_sport_category="basketball",
-        status="open",
-    )
-    mvp_market = FuturesMarket(
-        source="kalshi",
-        external_id="KXMLBMVP-27",
-        name="AL MVP Winner?",
-        llm_sport_category="baseball",
-        status="open",
-    )
-    db.add_all([champ_market, mvp_market])
-    await db.flush()
-
-    db.add_all(
-        [
-            FuturesOutcome(
-                market_id=mvp_market.id,
-                external_id="OHTANI",
-                name="Shohei Ohtani",
-                team_id=None,
-            ),
-            FuturesOutcome(
-                market_id=mvp_market.id,
-                external_id="YES",
-                name="Yes",
-                team_id=None,
-            ),
-            FuturesOutcome(
-                market_id=mvp_market.id,
-                external_id="OTHER",
-                name="Other",
-                team_id=None,
-            ),
-        ]
-    )
     await db.commit()
     return {"lafc_id": lafc.id}
 
@@ -323,8 +352,8 @@ async def test_duplicate_alias_and_stray_backtick_merge_to_one_canonical_row(
 ) -> None:
     """Regression specimen for #14324: `"los angeles fc`"` (9) + `"lafc"` (1)
     collapse into one canonical row (`LAFC`, count 10), `"st. louis city"`
-    resolves to `"St. Louis City SC"`, and `"patriots"` resolves to the NFL
-    `"New England Patriots"` rather than a college namesake.
+    resolves to `"St. Louis City SC"`, and `"patriots"` resolves to NFL
+    `"New England Patriots"`.
     """
     await _seed_entities(db_session)
     rc = FakeRedis(
@@ -352,18 +381,36 @@ async def test_duplicate_alias_and_stray_backtick_merge_to_one_canonical_row(
 async def test_single_team_named_los_angeles_fc_merges_lafc_alias(
     db_session,
 ) -> None:
-    """When the held team row's proper name is `"Los Angeles FC"`, both
+    """When the held marquee team's canonical name is `"Los Angeles FC"`, both
     `"los angeles fc`"` and `"lafc"` collapse onto `"Los Angeles FC"`.
     """
     mls = Sport(key="soccer_usa_mls", name="MLS", group="Soccer", active=True)
     db_session.add(mls)
     await db_session.flush()
+    team = Team(
+        sport_id=mls.id,
+        name="Los Angeles FC",
+        abbreviation="LAFC",
+        alternate_names=["LAFC"],
+    )
+    db_session.add(team)
+    await db_session.flush()
+    ent = Entity(
+        kind="team",
+        canonical_name="Los Angeles FC",
+        sport_key="soccer_usa_mls",
+        source_team_id=team.id,
+        confidence=1.0,
+    )
+    db_session.add(ent)
+    await db_session.flush()
     db_session.add(
-        Team(
-            sport_id=mls.id,
-            name="Los Angeles FC",
-            abbreviation="LAFC",
-            alternate_names=["LAFC"],
+        EntityAlias(
+            entity_id=ent.id,
+            alias="LAFC",
+            alias_norm="lafc",
+            alias_type="abbreviation",
+            source="seed_teams",
         )
     )
     await db_session.commit()
@@ -387,9 +434,7 @@ async def test_unresolved_typed_text_and_stray_punctuation_are_excluded(
             "stanfo": 45,
             "buy my crypto token!": 30,
             "los angeles": 20,  # ambiguous multi-team city prefix
-            "bos": 15,  # ambiguous abbreviation shared by Celtics & Terriers
-            "yes": 12,  # generic outcome word, not a person
-            "other": 11,
+            "bos": 15,  # ambiguous abbreviation shared by Celtics & Bruins
             "`\"boston celtics\"?": 3,
             "boston   celtics!": 2,
         }
@@ -400,11 +445,11 @@ async def test_unresolved_typed_text_and_stray_punctuation_are_excluded(
 
 
 @pytest.mark.asyncio
-async def test_all_four_entity_kinds_resolve_to_proper_names(
+async def test_held_indexed_entity_kinds_resolve_to_proper_names(
     db_session,
 ) -> None:
-    """Held leagues, teams, people, and markets/event concepts each resolve to
-    proper canonical names with one row per entity.
+    """Leagues, teams, and `entities` (`person`, `event_concept`, `competition`)
+    resolve strictly to canonical proper names with no `futures_*` reads.
     """
     await _seed_entities(db_session)
 
@@ -416,7 +461,6 @@ async def test_all_four_entity_kinds_resolve_to_proper_names(
         ("carlos alcaraz", 6.0),
         ("alcaraz", 1.0),
         ("shohei ohtani", 5.0),
-        ("nba championship winner", 4.0),
         ("masters", 3.0),
         ("totally unknown string", 50.0),
     ]
@@ -428,7 +472,6 @@ async def test_all_four_entity_kinds_resolve_to_proper_names(
         ("Kansas City Chiefs", 7),
         ("Carlos Alcaraz", 7),
         ("Shohei Ohtani", 5),
-        ("NBA Championship Winner", 4),
         ("The Masters", 3),
     ]
 
@@ -466,20 +509,90 @@ async def test_top_five_backfills_after_dropping_unresolved_and_merging_dupes(
 
 
 @pytest.mark.asyncio
-async def test_db_error_fails_closed_to_empty_trending(
+async def test_ten_minute_cache_hits_avoid_repeat_db_queries(
     db_session,
 ) -> None:
-    """If the DB query fails, the endpoint fails closed (`trending: []`) and
-    never publishes raw Redis strings.
+    """Second request within the 10-minute TTL reads Redis cache with 0 DB calls."""
+    await _seed_entities(db_session)
+    rc = FakeRedis({"los angeles fc`": 9, "lafc": 1, "boston celtics": 4})
+
+    first = await _call_endpoint(rc, db_session)
+    assert first == [
+        {"query": "LAFC", "count": 10},
+        {"query": "Boston Celtics", "count": 4},
+    ]
+    assert rc.ttls[st.TRENDING_RESOLVED_CACHE_KEY] == st.TRENDING_RESOLVED_CACHE_TTL_SECONDS == 600
+
+    db_session.execute_count = 0
+    second = await _call_endpoint(rc, db_session)
+    assert second == first
+    assert db_session.execute_count == 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_misses_resolve_once_per_window(
+    db_session,
+) -> None:
+    """Concurrent requests on a cold cache resolve at most once per window."""
+    await _seed_entities(db_session)
+    rc = FakeRedis({"boston celtics": 5, "lafc": 3})
+
+    calls = 0
+    orig_resolve = resolver_mod.resolve_trending_rows
+
+    async def _counting_resolve(db, rows, *, limit=5):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.02)
+        return await orig_resolve(db, rows, limit=limit)
+
+    with patch("app.tasks.redis_state.get_redis_client", lambda *a, **kw: rc), patch.object(
+        st, "_now", lambda: T0
+    ), patch.object(resolver_mod, "resolve_trending_rows", _counting_resolve):
+        r1, r2, r3 = await asyncio.gather(
+            get_trending_searches(db=db_session),
+            get_trending_searches(db=db_session),
+            get_trending_searches(db=db_session),
+        )
+
+    assert calls == 1
+    assert r1 == r2 == r3
+    assert r1["trending"] == [
+        {"query": "Boston Celtics", "count": 5},
+        {"query": "LAFC", "count": 3},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_db_error_serves_last_good_list_and_logs_warning(
+    db_session,
+    caplog,
+) -> None:
+    """When a DB error occurs after a good cache existed, serve the last-good
+    list (NOT `[]`) and emit one warning log line.
     """
-    rc = FakeRedis({"raw typed text`": 50})
+    await _seed_entities(db_session)
+    rc = FakeRedis({"los angeles fc`": 9, "lafc": 1, "boston celtics": 2})
+
+    warm = await _call_endpoint(rc, db_session)
+    assert warm == [
+        {"query": "LAFC", "count": 10},
+        {"query": "Boston Celtics", "count": 2},
+    ]
+
+    # Simulate 10-minute cache expiry while last_good stays stored in Redis.
+    rc.delete(st.TRENDING_RESOLVED_CACHE_KEY)
 
     class BrokenSession:
         async def execute(self, *args, **kwargs):
             raise RuntimeError("db unavailable")
 
-    served = await _call_endpoint(rc, BrokenSession())  # type: ignore[arg-type]
-    assert served == []
+    with caplog.at_level(logging.WARNING, logger="app.routes.events"):
+        fallback = await _call_endpoint(rc, BrokenSession())
+
+    assert fallback == warm
+    assert len(caplog.records) == 1
+    assert "last good" in caplog.records[0].getMessage().lower()
 
 
 def test_read_window_for_warmer_remains_uncollapsed() -> None:
