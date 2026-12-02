@@ -109,7 +109,9 @@ def is_chart_cache_enabled() -> bool:
     try:
         from app.tasks.redis_state import get_redis_client
 
-        rc = get_redis_client(socket_timeout=0.5, socket_connect_timeout=0.5)
+        rc = get_redis_client(
+            socket_timeout=0.25, socket_connect_timeout=0.25, fast_fail=True
+        )
         raw = rc.get(CHART_CACHE_DISABLED_REDIS_KEY)
         if raw is not None:
             text_val = (
@@ -1069,6 +1071,9 @@ async def mark_futures_chart_cache_dirty(
     oids = sorted({int(oid) for oid in (outcome_ids or ()) if oid is not None})
     mids: set[int] = {int(mid) for mid in (market_ids or ()) if mid is not None}
 
+    if not isinstance(db, AsyncSession) and not hasattr(db, "get_bind"):
+        return 0
+
     if oids:
         res = await db.execute(
             select(FuturesOutcome.market_id).where(FuturesOutcome.id.in_(oids)).distinct()
@@ -1172,7 +1177,7 @@ def enqueue_futures_chart_cache_fill(market_id: int, scope_key: str) -> bool:
     try:
         from app.tasks.redis_state import get_redis_client
 
-        rc = get_redis_client(socket_timeout=1.5, socket_connect_timeout=1.5)
+        rc = get_redis_client(socket_timeout=0.25, socket_connect_timeout=0.25, fast_fail=True)
         acquired = rc.set(lock_key, "1", ex=ENQUEUE_LOCK_TTL_SECONDS, nx=True)
         if not acquired:
             return False
@@ -1200,7 +1205,7 @@ def _release_fill_lock(market_id: int, scope_key: str) -> None:
     try:
         from app.tasks.redis_state import get_redis_client
 
-        get_redis_client(socket_timeout=1.5, socket_connect_timeout=1.5).delete(lock_key)
+        get_redis_client(socket_timeout=2.0, socket_connect_timeout=2.0).delete(lock_key)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1249,7 +1254,7 @@ def record_chart_cache_read(market_id: int, scope_key: str, now_utc: datetime) -
     try:
         from app.tasks.redis_state import get_redis_client
 
-        rc = get_redis_client(socket_timeout=1.0, socket_connect_timeout=1.0)
+        rc = get_redis_client(socket_timeout=0.25, socket_connect_timeout=0.25, fast_fail=True)
         ttl_s = max(60, int(READER_LAST_READ_TOUCH_MIN_AGE.total_seconds()))
         if not rc.set(throttle_key, "1", ex=ttl_s, nx=True):
             return False
@@ -1268,7 +1273,7 @@ async def flush_recorded_chart_cache_reads(db: AsyncSession) -> int:
     try:
         from app.tasks.redis_state import get_redis_client
 
-        rc = get_redis_client(socket_timeout=1.5, socket_connect_timeout=1.5)
+        rc = get_redis_client(socket_timeout=2.0, socket_connect_timeout=2.0)
         raw_map = rc.hgetall(_LAST_READ_HASH_REDIS_KEY)
         if not raw_map:
             return 0
@@ -2929,7 +2934,7 @@ def _should_run_daily_prune(now_utc: datetime, *, force_prune: bool = False) -> 
     try:
         from app.tasks.redis_state import get_redis_client
 
-        rc = get_redis_client(socket_timeout=1.5, socket_connect_timeout=1.5)
+        rc = get_redis_client(socket_timeout=2.0, socket_connect_timeout=2.0)
         raw = rc.get(_LAST_PRUNE_REDIS_KEY)
         if raw:
             last_ts = float(raw)

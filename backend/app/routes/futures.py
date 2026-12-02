@@ -8122,7 +8122,7 @@ async def get_probability_timeline(
             all_outcome_ids=_tl_market_oids,
             cutoff=None if full_range else cutoff,
             hours=None if full_range else hours,
-            full_range=full_range,
+            full_range=bool(full_range),
         )
         if _tl_cache_res.hit:
             _tl_from_cache = True
@@ -9644,7 +9644,7 @@ async def get_futures_history(
                 all_outcome_ids=_all_field_outcome_ids,
                 cutoff=None if full_range else cutoff,
                 hours=None if full_range else hours,
-                full_range=full_range,
+                full_range=bool(full_range),
             )
             if _hist_cache_res.hit:
                 _hist_from_cache = True
