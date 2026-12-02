@@ -385,8 +385,9 @@ async def test_newer_tick_survives_a_successful_old_write(rig):
 async def _wait_for_lock(rig):
     # Observe the actual blocked backend rather than assuming a sleep means a
     # lock was acquired. Bounded to 2s; private schema is unique to this test.
-    for _ in range(100):
-        async with rig.engine.connect() as conn:
+    # Reuse one observer connection instead of opening one per 20 ms poll (#11482).
+    async with rig.engine.connect() as conn:
+        for _ in range(100):
             count = await conn.scalar(
                 text(
                     "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' "
@@ -394,13 +395,17 @@ async def _wait_for_lock(rig):
                 ),
                 {"pid": rig.price_pid},
             )
-        if count:
-            return
-        await asyncio.sleep(0.02)
+            if count:
+                return
+            await asyncio.sleep(0.02)
     raise AssertionError("bulk statement never waited on the held PostgreSQL row")
 
 
 async def test_concurrent_deletion_of_held_row_signals_only_surviving_row(rig):
+    # Lock timeout is not this test's subject (#11482): give the concurrent write
+    # room so slow observer polling + txn.commit() cannot exhaust the 500 ms budget.
+    rig.ns["PRICE_CHUNK_LOCK_TIMEOUT_MS"] = 60_000
+    rig.ns["PRICE_STATEMENT_LOCK_TIMEOUT_MS"] = 60_000
     async with rig.engine.connect() as holder:
         txn = await holder.begin()
         await holder.execute(text("DELETE FROM futures_outcomes WHERE id=1"))
