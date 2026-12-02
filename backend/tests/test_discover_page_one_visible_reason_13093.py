@@ -298,6 +298,33 @@ class TestEmptyAndCollapsedCardsYieldPageOne:
         ):
             assert not is_wholly_silent_card(card)
 
+    def test_wordless_card_with_incomplete_prices_stays_silent(self):
+        """Fable CHANGES on PR #14292: a card with no text at all cannot keep page one even with incomplete prices."""
+        truly_silent_incomplete = {
+            "type": "futures",
+            "score": 92,
+            "context_summary": "",
+            "headline": None,
+            "reason": "",
+            "data": {
+                "id": 113659,
+                "name": "Wordless incomplete board?",
+                "resolution_date": RES_2025,
+                "top_outcomes": [{"id": 101, "name": "Yes", "probability": 0.07}],
+                "hook_description": None,
+                "status": "open",
+                "field_price_coverage_incomplete": True,
+            },
+        }
+        assert is_wholly_silent_card(truly_silent_incomplete)
+
+        items = [_speaking_card(f"s-{i}", score=90 - i) for i in range(19)]
+        items.insert(4, truly_silent_incomplete)
+        items.append(_speaking_card("tail-replacement", score=50))
+        out, meta = enforce_first_page_quality_floor(items, first_page_size=20)
+        assert meta["silent_in_window"] == 1
+        assert truly_silent_incomplete not in out[:20]
+
 
 class TestBinaryResolvingMonthVsLifetimeMove:
     def test_30d_binary_keeps_dated_lifetime_move_when_present(self):

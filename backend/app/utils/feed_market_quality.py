@@ -4601,16 +4601,16 @@ def is_wholly_silent_card(item: dict) -> bool:
     if not has_a_door:
         return False
 
+    spoken = [item.get(door) for door in _CARD_TEXT_DOORS_TOP]
+    spoken += [data.get(door) for door in _CARD_TEXT_DOORS_DATA]
+    if not any(str(text or "").strip() for text in spoken):
+        return True
+
     if (
         data.get("status") == "open"
         and data.get("field_price_coverage_incomplete") is True
     ):
         return False
-
-    spoken = [item.get(door) for door in _CARD_TEXT_DOORS_TOP]
-    spoken += [data.get(door) for door in _CARD_TEXT_DOORS_DATA]
-    if not any(str(text or "").strip() for text in spoken):
-        return True
 
     has_resolution_date = bool(str(data.get("resolution_date") or "").strip())
     hero_percent = _discover_binary_hero_percent(data)
