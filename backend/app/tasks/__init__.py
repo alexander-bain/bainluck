@@ -8214,11 +8214,19 @@ def deliver_activitykit_updates():
 def deliver_activitykit_starts():
     """One default-off sweep of kickoff Live Activity start pushes (#13052 / 254-A)."""
     from app.tasks.activitykit_start import run_activitykit_start_dispatch
+    from app.utils.task_verdict import FAILED, PARTIAL, verdict_for
 
-    result = run_async(run_activitykit_start_dispatch())
-    if result["terminal"] in {"failed", "partial"}:
-        logger.warning("ActivityKit start dispatch incomplete: %s", result)
-        raise RuntimeError("ActivityKit start dispatch incomplete")
+    result = _tracked_run("deliver_activitykit_starts", run_activitykit_start_dispatch())
+    verdict = verdict_for("deliver_activitykit_starts", result)
+    if verdict.verdict in {FAILED, PARTIAL} or (
+        isinstance(result, dict) and result.get("terminal") in {"failed", "partial"}
+    ):
+        logger.warning(
+            "ActivityKit start dispatch incomplete (%s): %s",
+            verdict.reason,
+            result,
+        )
+        raise RuntimeError(f"ActivityKit start dispatch incomplete ({verdict.reason})")
     return result
 
 

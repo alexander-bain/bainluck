@@ -294,3 +294,340 @@ class TestTheProductionBuildersFindTheRows:
             found.update(ids)
 
         assert market_id not in found
+
+
+# ---------------------------------------------------------------------------
+# #13081: correlated pin candidate queries + newest-live kickoff cap
+#
+# Lives in this `run-12612-pg-gates.sh` file rather than
+# `test_push_devices_177a_pg.py` because `db_177a_push_devices_without_an_account`
+# asserts an exact `13 passed` count in `.github/workflows/ci.yml` and server
+# PRs keep `.github/` untouched (`523: B`). `pg_13081` creates and drops its own
+# random disposable schema so these tests stay completely isolated from
+# `pg_session`.
+# ---------------------------------------------------------------------------
+
+
+def _url_13081():
+    from sqlalchemy.engine import make_url
+
+    url = make_url(DB_URL)
+    assert url.get_backend_name() == "postgresql", "PostgreSQL gate requires PostgreSQL"
+    assert url.database == "bl_searchtest", "Only the hosted disposable test database is permitted"
+    return url
+
+
+@pytest.fixture
+async def pg_13081():
+    from uuid import uuid4
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.models.activitykit import ActivityKitRegistration
+    from app.models.activitykit_delivery import ActivityKitDelivery
+    from app.models.models import UserPin
+    from app.models.push_device import PushDevice
+
+    url = _url_13081()
+    schema = "push_devices_13081_" + uuid4().hex
+    admin = create_async_engine(url)
+    engine = None
+    try:
+        async with admin.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE TABLE users(id INTEGER PRIMARY KEY)"))
+            await conn.execute(
+                text(
+                    "CREATE TABLE events("
+                    "id INTEGER PRIMARY KEY, sport_id INTEGER, "
+                    "home_team_name TEXT, away_team_name TEXT, "
+                    "commence_time TIMESTAMPTZ, completed_at TIMESTAMPTZ, status TEXT)"
+                )
+            )
+            await conn.execute(text("INSERT INTO users (id) VALUES (1), (2)"))
+            await conn.run_sync(PushDevice.__table__.create)
+            await conn.run_sync(ActivityKitRegistration.__table__.create)
+            await conn.run_sync(ActivityKitDelivery.__table__.create)
+            await conn.run_sync(UserPin.__table__.create)
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        if engine is not None:
+            await engine.dispose()
+        async with admin.begin() as conn:
+            await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await admin.dispose()
+
+
+async def _seed_device_13081(pg_13081, **row):
+    from uuid import uuid4
+
+    from sqlalchemy import insert
+
+    from app.models.push_device import PushDevice
+
+    device = row.pop("device_id", None) or uuid4()
+    values = {
+        "device_id": device,
+        "secret_hash": "a" * 64,
+        "platform": "ios",
+        "apns_env": "production",
+        "pinned_event_ids": [],
+        "pinned_market_ids": [],
+        **row,
+    }
+    async with pg_13081() as db:
+        await db.execute(insert(PushDevice.__table__).values(**values))
+        await db.commit()
+    return device
+
+
+async def _seed_events_13081(db, rows: list[dict]) -> None:
+    from sqlalchemy import text
+
+    payload = [
+        {"completed_at": None, **row}
+        for row in rows
+    ]
+    await db.execute(
+        text(
+            "INSERT INTO events "
+            "(id, sport_id, home_team_name, away_team_name, commence_time, completed_at, status) "
+            "VALUES (:id, 1, 'Home', 'Away', :commence_time, :completed_at, :status)"
+        ),
+        payload,
+    )
+
+
+async def test_13081_kickoff_query_excludes_unpinned_games_when_device_holds_unrelated_user_pin(pg_13081):
+    from sqlalchemy import insert
+
+    from app.models.models import UserPin
+    from app.services.activitykit_start_dispatch import find_kickoff_event_candidates
+
+    now = datetime.now(timezone.utc)
+    # Signed-in phone A holds ONLY an unrelated pin (event 100).
+    await _seed_device_13081(pg_13081, user_id=1, la_start_token="31" * 32, pinned_event_ids=[])
+    # Signed-in phone B pins 101 via user_pins; phone C pins 103 directly. Game 102 is unpinned.
+    await _seed_device_13081(pg_13081, user_id=2, la_start_token="34" * 32, pinned_event_ids=[])
+    await _seed_device_13081(pg_13081, user_id=None, la_start_token="35" * 32, pinned_event_ids=[103])
+    async with pg_13081() as db:
+        await _seed_events_13081(
+            db,
+            [
+                {"id": 100, "commence_time": now - timedelta(days=1), "status": "completed"},
+                {"id": 101, "commence_time": now - timedelta(minutes=3), "status": "live"},
+                {"id": 102, "commence_time": now - timedelta(minutes=2), "status": "live"},
+                {"id": 103, "commence_time": now - timedelta(minutes=1), "status": "live"},
+            ],
+        )
+        await db.execute(insert(UserPin.__table__).values(user_id=1, pin_type="event", target_id=100))
+        await db.execute(insert(UserPin.__table__).values(user_id=2, pin_type="event", target_id=101))
+        await db.commit()
+        ids, matched = await find_kickoff_event_candidates(db, now=now)
+    assert ids == [103, 101]
+    assert matched == 2
+
+
+async def test_13081_live_alert_query_excludes_unpinned_games_when_device_holds_unrelated_user_pin(pg_13081):
+    from sqlalchemy import insert
+
+    from app.models.models import UserPin
+    from app.services.game_alerts_dispatch import find_live_alert_event_ids
+
+    now = datetime.now(timezone.utc)
+    await _seed_device_13081(pg_13081, user_id=1, notification_token="32" * 32, pinned_event_ids=[])
+    await _seed_device_13081(pg_13081, user_id=2, notification_token="36" * 32, pinned_event_ids=[])
+    await _seed_device_13081(pg_13081, user_id=None, notification_token="37" * 32, pinned_event_ids=[103])
+    async with pg_13081() as db:
+        await _seed_events_13081(
+            db,
+            [
+                {"id": 100, "commence_time": now - timedelta(days=1), "status": "completed"},
+                {"id": 101, "commence_time": now - timedelta(minutes=3), "status": "live"},
+                {"id": 102, "commence_time": now - timedelta(minutes=2), "status": "live"},
+                {"id": 103, "commence_time": now - timedelta(minutes=1), "status": "live"},
+            ],
+        )
+        await db.execute(insert(UserPin.__table__).values(user_id=1, pin_type="event", target_id=100))
+        await db.execute(insert(UserPin.__table__).values(user_id=2, pin_type="event", target_id=101))
+        await db.commit()
+        ids = await find_live_alert_event_ids(db, now=now)
+    assert ids == [101, 103]
+
+
+async def test_13081_final_alert_query_excludes_unpinned_games_when_device_holds_unrelated_user_pin(pg_13081):
+    from sqlalchemy import insert
+
+    from app.models.models import UserPin
+    from app.services.game_alerts_dispatch import find_final_alert_event_ids
+
+    now = datetime.now(timezone.utc)
+    await _seed_device_13081(pg_13081, user_id=1, notification_token="33" * 32, pinned_event_ids=[])
+    await _seed_device_13081(pg_13081, user_id=2, notification_token="38" * 32, pinned_event_ids=[])
+    await _seed_device_13081(pg_13081, user_id=None, notification_token="39" * 32, pinned_event_ids=[203])
+    async with pg_13081() as db:
+        await _seed_events_13081(
+            db,
+            [
+                {"id": 200, "commence_time": now - timedelta(minutes=10), "status": "live"},
+                {"id": 201, "commence_time": now - timedelta(hours=3), "completed_at": now - timedelta(minutes=5), "status": "completed"},
+                {"id": 202, "commence_time": now - timedelta(hours=3), "completed_at": now - timedelta(minutes=3), "status": "completed"},
+                {"id": 203, "commence_time": now - timedelta(hours=3), "completed_at": now - timedelta(minutes=1), "status": "completed"},
+            ],
+        )
+        await db.execute(insert(UserPin.__table__).values(user_id=1, pin_type="event", target_id=200))
+        await db.execute(insert(UserPin.__table__).values(user_id=2, pin_type="event", target_id=201))
+        await db.commit()
+        ids = await find_final_alert_event_ids(db, now=now)
+    assert ids == [201, 203]
+
+
+async def test_13081_kickoff_serves_newest_live_game_when_more_than_50_truly_pinned_and_stays_bounded(pg_13081):
+    from sqlalchemy import insert
+
+    from app.models.models import UserPin
+    from app.services.activitykit_apns import APNsResult
+    from app.services.activitykit_start_dispatch import (
+        DEDUP_TTL_SECONDS,
+        dispatch_kickoff_starts,
+        find_kickoff_event_candidates,
+    )
+
+    now = datetime.now(timezone.utc)
+    direct_ids = [eid for eid in range(1001, 1056) if eid % 2 == 1]
+    account_ids = [eid for eid in range(1001, 1056) if eid % 2 == 0]
+    await _seed_device_13081(
+        pg_13081,
+        la_start_token="41" * 32,
+        app_version="1.0.8",
+        os_major=18,
+        pinned_event_ids=direct_ids,
+    )
+    await _seed_device_13081(
+        pg_13081,
+        user_id=2,
+        la_start_token="42" * 32,
+        app_version="1.0.8",
+        os_major=18,
+        pinned_event_ids=[],
+    )
+
+    async with pg_13081() as db:
+        await _seed_events_13081(
+            db,
+            [
+                {"id": eid, "commence_time": now - timedelta(minutes=56 - i), "status": "live"}
+                for i, eid in enumerate(range(1001, 1056))
+            ]
+            + [
+                {"id": eid, "commence_time": now - timedelta(seconds=10 - i), "status": "live"}
+                for i, eid in enumerate(range(2001, 2011))
+            ],
+        )
+        await db.execute(
+            insert(UserPin.__table__),
+            [{"user_id": 2, "pin_type": "event", "target_id": eid} for eid in account_ids],
+        )
+        await db.commit()
+
+        ids, matched = await find_kickoff_event_candidates(db, now=now, limit=50)
+
+    assert matched == 55
+    assert len(ids) == 50
+    assert ids[0] == 1055
+    assert ids[-1] == 1006
+    assert set(ids).isdisjoint(range(1001, 1006))
+    assert set(ids).isdisjoint(range(2001, 2011))
+
+    class _FakeMemDedup:
+        async def claim(self, event_id, device_id, ttl_seconds):
+            assert ttl_seconds == DEDUP_TTL_SECONDS
+            return True
+
+        async def release(self, event_id, device_id):
+            pass
+
+    class _FakeTransport:
+        def __init__(self):
+            self.sent = 0
+
+        async def send(self, command, *, activity_token: str, provider_token: str):
+            self.sent += 1
+            return APNsResult("accepted", "apns_accepted")
+
+    class _FakePool:
+        def __init__(self):
+            self.t = _FakeTransport()
+
+        def for_env(self, apns_env: str):
+            return self.t
+
+    seen_events: list[int] = []
+
+    async def _detail_reader(_db, event_id: int):
+        seen_events.append(event_id)
+        return {
+            "id": event_id,
+            "home_team": "Home",
+            "away_team": "Away",
+            "status": "live",
+            "home_score": 2,
+            "away_score": 0,
+            "score_observed_at": (now - timedelta(seconds=10)).isoformat(),
+            "hero_probability": 0.60,
+            "hero_probability_observed_at": (now - timedelta(seconds=10)).isoformat(),
+        }
+
+    async def _jwt():
+        return "hdr.pay.sig"
+
+    summary = await dispatch_kickoff_starts(
+        pg_13081,
+        _FakePool(),
+        _jwt,
+        _FakeMemDedup(),
+        now=now,
+        detail_reader=_detail_reader,
+    )
+    assert len(seen_events) == 50
+    assert seen_events[0] == 1055
+    assert summary.events_scanned == 50
+    assert summary.events_matched == 55
+    assert summary.events_truncated == 5
+    assert summary.as_dict()["terminal"] == "partial"
+    assert summary.accepted == 50
+
+
+async def test_13081_final_alert_serves_oldest_in_window_first_and_bootstrap_newest_first(pg_13081):
+    from app.services.game_alerts_dispatch import (
+        find_bootstrap_final_alert_event_ids,
+        find_final_alert_event_ids,
+    )
+
+    now = datetime.now(timezone.utc)
+    final_ids = list(range(3001, 3056))
+    await _seed_device_13081(pg_13081, notification_token="43" * 32, pinned_event_ids=final_ids)
+    async with pg_13081() as db:
+        await _seed_events_13081(
+            db,
+            [
+                {
+                    "id": eid,
+                    "commence_time": now - timedelta(hours=3),
+                    "completed_at": now - timedelta(seconds=10 * (56 - i)),
+                    "status": "completed",
+                }
+                for i, eid in enumerate(final_ids)
+            ],
+        )
+        await db.commit()
+        normal = await find_final_alert_event_ids(db, now=now, limit=50)
+        bootstrap = await find_bootstrap_final_alert_event_ids(db, now=now, limit=50)
+
+    assert len(normal) == 50
+    assert normal[0] == 3001 and normal[-1] == 3050
+    assert len(bootstrap) == 50
+    assert bootstrap[0] == 3055 and bootstrap[-1] == 3006
