@@ -714,7 +714,6 @@ _MAX_RETRY_QUEUE = 500
 _INITIAL_CHUNK_DELTA = timedelta(days=7)
 _MIN_CHUNK_DELTA = timedelta(hours=6)
 _DAY_WALK_CURSOR_PREFIX = "retention:day_cursor:"
-_DAY_WALK_INITIAL_SLICE = timedelta(hours=1)
 _DAY_WALK_MIN_SLICE = timedelta(minutes=5)
 _DAY_WALK_STMT_TIMEOUT_MS = _PARTITION_STMT_TIMEOUT_MS
 
