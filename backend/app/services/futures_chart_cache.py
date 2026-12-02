@@ -24,7 +24,7 @@ from typing import Any
 
 import os
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -77,6 +77,7 @@ WINDOW_LEFT_CUSHION_HOURS = 12
 SLICE_STATEMENT_TIMEOUT_MS = 15_000
 SLICE_DAYS_SEQUENCE: tuple[int, ...] = (14, 7, 3, 1)
 MAX_FAIL_STREAK = 3
+MAX_CAS_RETRIES = 4
 
 # Background task & Redis dedup settings.
 ENQUEUE_LOCK_TTL_SECONDS = 600
@@ -440,6 +441,59 @@ def decode_carry_state(blob: bytes | None) -> dict[tuple[int, str], dict[str, An
         key = (int(item["outcome_id"]), str(item.get("bookmaker") or ""))
         out[key] = dict(item)
     return out
+
+
+def _format_fold_sig(sig: Sequence[int] | None) -> str | None:
+    if sig is None:
+        return None
+    return ",".join(str(int(v)) for v in sig)
+
+
+def _parse_fold_sig(raw: str | None) -> tuple[int, ...] | None:
+    if not raw:
+        return None
+    try:
+        parts = [int(part.strip()) for part in str(raw).split(",") if part.strip() != ""]
+    except ValueError:
+        return None
+    return tuple(parts) if len(parts) == 5 else None
+
+
+def _looks_like_zlib_header(header_raw: Any, blob_len: int) -> bool:
+    """Validate RFC 1950 zlib header bytes without transferring the full blob."""
+    if int(blob_len or 0) < 8 or not header_raw:
+        return False
+    hdr = bytes(header_raw) if not isinstance(header_raw, str) else header_raw.encode("latin-1", errors="ignore")
+    if len(hdr) < 2:
+        return False
+    cmf, flg = hdr[0], hdr[1]
+    return (cmf & 0x0F) == 8 and ((cmf << 8) | flg) % 31 == 0
+
+
+def _decode_cache_blob_for_read(
+    row: FuturesChartCache,
+    *,
+    market_id: int,
+    scope_key: str,
+    enqueue_on_miss: bool,
+) -> tuple[CachedRowsPayload | None, float]:
+    """Decode ``rows_zlib`` safely on a cache hit, falling back cleanly if corrupt."""
+    t_dec0 = time.monotonic()
+    try:
+        payload = decode_cached_rows_payload(row.rows_zlib)
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "futures_chart_cache: corrupt/unreadable rows_zlib market=%s scope=%s (%s); "
+            "falling back to live read and scheduling rebuild",
+            market_id,
+            scope_key,
+            exc,
+        )
+        if enqueue_on_miss:
+            enqueue_futures_chart_cache_fill(market_id, scope_key)
+        return None, 0.0
+    decode_ms = (time.monotonic() - t_dec0) * 1000.0
+    return payload, decode_ms
 
 
 def _point_to_carry_dict(row: Any) -> dict[str, Any]:
@@ -1085,35 +1139,96 @@ async def mark_futures_chart_cache_dirty(
         return 0
 
     clean_mids = sorted(mids)
-    # Inspect existing cached rows inside an optional savepoint so pre-migration
-    # deploys or minimal-schema PG tests lacking `futures_chart_cache` degrade
-    # safely without aborting the outer writer transaction.
+    # Probe lightweight columns first inside an optional savepoint so
+    # pre-migration deploys, minimal schemas, and up-to-date live polls avoid
+    # loading rows_zlib / carry_state_zlib unless a rewind is actually needed.
+    pre_stmt = select(
+        FuturesChartCache.market_id,
+        FuturesChartCache.scope_key,
+        FuturesChartCache.dirty,
+        FuturesChartCache.fill_status,
+        FuturesChartCache.tail_from,
+    ).where(FuturesChartCache.market_id.in_(clean_mids))
     try:
         if hasattr(db, "begin_nested"):
             async with db.begin_nested():
-                res_existing = await db.execute(
-                    select(FuturesChartCache).where(FuturesChartCache.market_id.in_(clean_mids))
-                )
+                res_existing = await db.execute(pre_stmt)
         else:
-            res_existing = await db.execute(
-                select(FuturesChartCache).where(FuturesChartCache.market_id.in_(clean_mids))
-            )
+            res_existing = await db.execute(pre_stmt)
     except Exception as exc:  # noqa: BLE001
         logger.debug("futures_chart_cache dirty mark skipped (%s)", exc)
         return 0
 
-    existing = res_existing.scalars().all() if hasattr(res_existing, "scalars") else ()
-    if not existing:
+    pre_rows = res_existing.all() if hasattr(res_existing, "all") else (
+        res_existing.fetchall() if hasattr(res_existing, "fetchall") else ()
+    )
+    if not pre_rows:
         return 0
 
     earliest_utc = ensure_utc(earliest_ts) if earliest_ts is not None else None
-    updated_count = 0
-    for row in existing:
+    affected_keys: list[tuple[int, str]] = []
+    for mid_val, skey_val, is_dirty, fill_status_val, tail_from_val in pre_rows:
         # If the historical write landed strictly at/after tail_from on an already-ready
-        # clean row, live tail reads already cover it — unless tail_from is None or stale.
+        # clean row, live tail reads already cover it — unless tail_from is None.
         if (
             earliest_utc is not None
-            and not row.dirty
+            and not is_dirty
+            and fill_status_val == "ready"
+            and tail_from_val is not None
+            and earliest_utc >= ensure_utc(tail_from_val)
+        ):
+            continue
+        affected_keys.append((int(mid_val), str(skey_val)))
+
+    if not affected_keys:
+        return 0
+    affected_keys.sort()
+
+    if earliest_utc is None:
+        from sqlalchemy import tuple_
+
+        updated_count = 0
+        reset_status = case(
+            (FuturesChartCache.fill_status == "failed", "pending"),
+            else_=FuturesChartCache.fill_status,
+        )
+        for start in range(0, len(affected_keys), 200):
+            batch = affected_keys[start : start + 200]
+            upd_res = await db.execute(
+                update(FuturesChartCache)
+                .where(tuple_(FuturesChartCache.market_id, FuturesChartCache.scope_key).in_(batch))
+                .values(
+                    dirty=True,
+                    fill_fail_streak=0,
+                    last_fill_error=None,
+                    fill_status=reset_status,
+                    fill_cursor_at=None,
+                    watermark_captured_at=None,
+                    tail_from=None,
+                    carry_state_zlib=None,
+                    row_count=0,
+                    rows_zlib=b"",
+                    fold_sig_text=None,
+                    row_version=FuturesChartCache.row_version + 1,
+                )
+            )
+            updated_count += int(upd_res.rowcount or 0)
+        return updated_count
+
+    updated_count = 0
+    is_pg = session_is_postgres(db)
+    for mid, skey in affected_keys:
+        row_stmt = select(FuturesChartCache).where(
+            FuturesChartCache.market_id == mid,
+            FuturesChartCache.scope_key == skey,
+        )
+        if is_pg:
+            row_stmt = row_stmt.with_for_update()
+        row = (await db.execute(row_stmt)).scalar_one_or_none()
+        if row is None:
+            continue
+        if (
+            not row.dirty
             and row.fill_status == "ready"
             and row.tail_from is not None
             and earliest_utc >= ensure_utc(row.tail_from)
@@ -1123,47 +1238,63 @@ async def mark_futures_chart_cache_dirty(
         row.dirty = True
         row.fill_fail_streak = 0
         row.last_fill_error = None
+        row.fold_sig_text = None
+        row.row_version = int(getattr(row, "row_version", 0) or 0) + 1
         if row.fill_status == "failed":
             row.fill_status = "pending"
 
-        if earliest_utc is None:
-            row.fill_cursor_at = None
-            row.watermark_captured_at = None
-            row.tail_from = None
-            row.carry_state_zlib = None
-            row.row_count = 0
-            row.rows_zlib = b""
-        else:
-            parsed = parse_scope_key(row.scope_key)
-            align_sec = (
-                single_outcome_bucket_seconds(parsed.hours or 168)
-                if parsed.scope_type == "outcome"
-                else 3600
-            )
-            rewind_ts = bin_start_utc(earliest_utc, align_sec)
-            if row.fill_cursor_at is None or rewind_ts < ensure_utc(row.fill_cursor_at):
-                row.fill_cursor_at = rewind_ts
-            # Prune already-cached prefix rows >= rewind_ts so resumed slices replace cleanly.
-            if row.rows_zlib:
+        parsed = parse_scope_key(row.scope_key)
+        align_sec = (
+            single_outcome_bucket_seconds(parsed.hours or 168)
+            if parsed.scope_type == "outcome"
+            else 3600
+        )
+        rewind_ts = bin_start_utc(earliest_utc, align_sec)
+        if row.fill_cursor_at is None or rewind_ts < ensure_utc(row.fill_cursor_at):
+            row.fill_cursor_at = rewind_ts
+        # Prune already-cached prefix rows >= rewind_ts so resumed slices replace cleanly.
+        if row.rows_zlib:
+            try:
                 payload = decode_cached_rows_payload(row.rows_zlib)
-                kept_rows = [
-                    r for r in payload.rows if ensure_utc(r.captured_at) < rewind_ts
-                ]
-                kept_ts = [
-                    ts for ts in payload.target_timestamps if ensure_utc(ts) < rewind_ts
-                ]
-                new_blob = encode_cached_rows_payload(
-                    kept_rows,
-                    dense_mode=payload.dense_mode,
-                    bucket_sec=payload.bucket_sec,
-                    target_timestamps=kept_ts,
-                    omit_over_sum_cap=payload.omit_over_sum_cap,
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "futures_chart_cache: unreadable blob while marking dirty market=%s scope=%s (%s); resetting scope",
+                    mid,
+                    skey,
+                    exc,
                 )
-                row.rows_zlib = new_blob
-                row.row_count = len(kept_rows)
+                row.rows_zlib = b""
+                row.row_count = 0
+                row.fill_cursor_at = None
                 row.carry_state_zlib = None
-                row.watermark_captured_at = rewind_ts
-                row.tail_from = rewind_ts
+                row.watermark_captured_at = None
+                row.tail_from = None
+                updated_count += 1
+                continue
+            kept_rows = [
+                r for r in payload.rows if ensure_utc(r.captured_at) < rewind_ts
+            ]
+            kept_ts = [
+                ts for ts in payload.target_timestamps if ensure_utc(ts) < rewind_ts
+            ]
+            kept_ext = None
+            if payload.global_extremes and all(
+                v[1] < dt_to_us(rewind_ts) for v in payload.global_extremes.values()
+            ):
+                kept_ext = payload.global_extremes
+            new_blob = encode_cached_rows_payload(
+                kept_rows,
+                dense_mode=payload.dense_mode,
+                bucket_sec=payload.bucket_sec,
+                target_timestamps=kept_ts,
+                global_extremes=kept_ext,
+                omit_over_sum_cap=payload.omit_over_sum_cap,
+            )
+            row.rows_zlib = new_blob
+            row.row_count = len(kept_rows)
+            row.carry_state_zlib = None
+            row.watermark_captured_at = rewind_ts
+            row.tail_from = rewind_ts
         updated_count += 1
 
     return updated_count
@@ -1524,7 +1655,11 @@ async def read_cached_single_outcome_history(
         return SingleOutcomeCacheReadResult(hit=False, reason=reason, field_rows=[], target_ts=set())
 
     assert row is not None and row.tail_from is not None
-    payload = decode_cached_rows_payload(row.rows_zlib)
+    payload, decode_ms = _decode_cache_blob_for_read(
+        row, market_id=market.id, scope_key=scope_key, enqueue_on_miss=enqueue_on_miss
+    )
+    if payload is None:
+        return SingleOutcomeCacheReadResult(hit=False, reason="decode_error", field_rows=[], target_ts=set())
     me = getattr(market, "mutually_exclusive", True)
     if (
         payload.dense_mode
@@ -1840,6 +1975,15 @@ async def read_cached_single_outcome_history(
             and ensure_utc(p.captured_at) not in non_target_raw_ts
         )
 
+    logger.info(
+        "futures_chart_cache hit market=%s scope=%s decode_ms=%.2f cached_rows=%d payload_bytes=%d merged_rows=%d",
+        market.id,
+        scope_key,
+        decode_ms,
+        len(payload.rows),
+        len(row.rows_zlib or b""),
+        len(merged_rows),
+    )
     await _touch_last_read(db, row, now_utc)
     return SingleOutcomeCacheReadResult(
         hit=True,
@@ -1905,7 +2049,11 @@ async def read_cached_market_rows(
         return MarketRowsCacheReadResult(hit=False, reason=reason, rows=[])
 
     assert row is not None and row.tail_from is not None
-    payload = decode_cached_rows_payload(row.rows_zlib)
+    payload, decode_ms = _decode_cache_blob_for_read(
+        row, market_id=market.id, scope_key=scope_key, enqueue_on_miss=enqueue_on_miss
+    )
+    if payload is None:
+        return MarketRowsCacheReadResult(hit=False, reason="decode_error", rows=[])
     tail_from_utc = ensure_utc(row.tail_from)
     effective_tail = max(cutoff_utc, tail_from_utc) if cutoff_utc is not None else tail_from_utc
 
@@ -1944,6 +2092,15 @@ async def read_cached_market_rows(
             )
 
     merged = _merge_prefix_and_tail_rows(prefix_rows, live_tail, straddling)
+    logger.info(
+        "futures_chart_cache hit market=%s scope=%s decode_ms=%.2f cached_rows=%d payload_bytes=%d merged_rows=%d",
+        market.id,
+        scope_key,
+        decode_ms,
+        len(payload.rows),
+        len(row.rows_zlib or b""),
+        len(merged),
+    )
     await _touch_last_read(db, row, now_utc)
     return MarketRowsCacheReadResult(hit=True, reason="hit", rows=merged)
 
@@ -1967,35 +2124,242 @@ async def _upsert_cache_row(
     market_id: int,
     scope_key: str,
     values: dict[str, Any],
-) -> None:
-    if session_is_postgres(db):
-        from sqlalchemy.dialects.postgresql import insert as pg_insert
+) -> bool:
+    """Insert or conditionally checkpoint a cache row with optimistic ``row_version`` CAS.
 
-        stmt = pg_insert(FuturesChartCache).values(
-            market_id=market_id,
-            scope_key=scope_key,
-            **values,
-        )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["market_id", "scope_key"],
-            set_=values,
-        )
-        await db.execute(stmt)
-        return
+    Preserves the ``(db, *, market_id, scope_key, values)`` signature so tests
+    wrapping ``_upsert_cache_row`` keep working verbatim. Passing
+    ``_expected_row_version=-1`` inserts only when absent; ``>= 0`` updates only
+    while ``row_version`` still matches the fill's last committed checkpoint.
+    """
+    write_values = dict(values)
+    expected_ver = write_values.pop("_expected_row_version", None)
+    is_pg = session_is_postgres(db)
 
-    existing = (
-        await db.execute(
-            select(FuturesChartCache).where(
-                FuturesChartCache.market_id == market_id,
-                FuturesChartCache.scope_key == scope_key,
+    if expected_ver is None:
+        if is_pg:
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            stmt = pg_insert(FuturesChartCache).values(
+                market_id=market_id,
+                scope_key=scope_key,
+                row_version=1,
+                **write_values,
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["market_id", "scope_key"],
+                set_={**write_values, "row_version": FuturesChartCache.row_version + 1},
+            )
+            await db.execute(stmt)
+            return True
+
+        existing = (
+            await db.execute(
+                select(FuturesChartCache).where(
+                    FuturesChartCache.market_id == market_id,
+                    FuturesChartCache.scope_key == scope_key,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            db.add(FuturesChartCache(market_id=market_id, scope_key=scope_key, row_version=1, **write_values))
+            await db.flush()
+        else:
+            for key, val in write_values.items():
+                setattr(existing, key, val)
+            existing.row_version = int(getattr(existing, "row_version", 0) or 0) + 1
+        return True
+
+    expected_int = int(expected_ver)
+    if expected_int < 0:
+        if is_pg:
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            stmt = (
+                pg_insert(FuturesChartCache)
+                .values(
+                    market_id=market_id,
+                    scope_key=scope_key,
+                    row_version=1,
+                    **write_values,
+                )
+                .on_conflict_do_nothing(index_elements=["market_id", "scope_key"])
+            )
+            res = await db.execute(stmt)
+            return int(res.rowcount or 0) == 1
+
+        existing_id = (
+            await db.execute(
+                select(FuturesChartCache.market_id).where(
+                    FuturesChartCache.market_id == market_id,
+                    FuturesChartCache.scope_key == scope_key,
+                )
+            )
+        ).first()
+        if existing_id is not None:
+            return False
+        db.add(FuturesChartCache(market_id=market_id, scope_key=scope_key, row_version=1, **write_values))
+        await db.flush()
+        return True
+
+    write_values["row_version"] = expected_int + 1
+    res = await db.execute(
+        update(FuturesChartCache)
+        .where(
+            FuturesChartCache.market_id == market_id,
+            FuturesChartCache.scope_key == scope_key,
+            FuturesChartCache.row_version == expected_int,
         )
-    ).scalar_one_or_none()
-    if existing is None:
-        db.add(FuturesChartCache(market_id=market_id, scope_key=scope_key, **values))
+        .values(**write_values)
+    )
+    return int(res.rowcount or 0) == 1
+
+
+def _restore_fill_state_from_row(
+    existing: FuturesChartCache | None,
+    *,
+    parsed: ParsedScope,
+    fingerprint: str,
+    desired_window_cutoff: datetime,
+    dense_mode: bool,
+    track_global_ext: bool,
+    effective_omit_over_sum_cap: bool,
+    force_full_rebuild: bool,
+    now_utc: datetime,
+) -> tuple[
+    datetime,
+    list[Any],
+    set[datetime],
+    dict[str, tuple[float, int]],
+    dict[tuple[int, str], dict[str, Any]],
+    datetime,
+    bool,
+]:
+    """Restore cursor and prefix state from an existing or reloaded cache row."""
+    accumulated_rows: list[Any] = []
+    accumulated_ts: set[datetime] = set()
+    accumulated_global_ext: dict[str, tuple[float, int]] = {}
+    carry_map: dict[tuple[int, str], dict[str, Any]] = {}
+    preserved_last_read = (
+        ensure_utc(existing.last_read_at)
+        if existing and existing.last_read_at is not None
+        else now_utc
+    )
+    can_resume = (
+        not force_full_rebuild
+        and existing is not None
+        and existing.market_fingerprint == fingerprint
+        and existing.schema_version == CHART_CACHE_SCHEMA_VERSION
+        and existing.fill_cursor_at is not None
+    )
+    if not (can_resume and existing is not None):
+        return (
+            desired_window_cutoff,
+            accumulated_rows,
+            accumulated_ts,
+            accumulated_global_ext,
+            carry_map,
+            preserved_last_read,
+            force_full_rebuild,
+        )
+
+    assert existing.fill_cursor_at is not None
+    cursor = ensure_utc(existing.fill_cursor_at)
+    if not parsed.full_range and cursor < desired_window_cutoff:
+        cursor = desired_window_cutoff
+    if not existing.rows_zlib:
+        return (
+            desired_window_cutoff,
+            accumulated_rows,
+            accumulated_ts,
+            accumulated_global_ext,
+            carry_map,
+            preserved_last_read,
+            force_full_rebuild,
+        )
+
+    try:
+        decoded = decode_cached_rows_payload(existing.rows_zlib)
+        raw_carry = decode_carry_state(existing.carry_state_zlib)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "futures_chart_cache: unreadable stored state on resume market=%s scope=%s (%s); restarting full build",
+            existing.market_id,
+            existing.scope_key,
+            exc,
+        )
+        return (
+            desired_window_cutoff,
+            [],
+            set(),
+            {},
+            {},
+            preserved_last_read,
+            True,
+        )
+
+    cursor_us = dt_to_us(cursor)
+    dirty_rewound_past_ext = (
+        bool(existing.dirty)
+        and track_global_ext
+        and (
+            decoded.global_extremes is None
+            or any(v[1] >= cursor_us for v in decoded.global_extremes.values())
+        )
+    )
+    scale_mode_changed = (
+        parsed.scope_type == "outcome"
+        and dense_mode
+        and decoded.dense_mode
+        and bool(decoded.omit_over_sum_cap) != effective_omit_over_sum_cap
+    )
+    if scale_mode_changed:
+        force_full_rebuild = True
+    if (
+        decoded.dense_mode == dense_mode
+        and not dirty_rewound_past_ext
+        and not scale_mode_changed
+    ):
+        accumulated_rows = [
+            r
+            for r in decoded.rows
+            if (desired_window_cutoff <= ensure_utc(r.captured_at) < cursor)
+            or (
+                ensure_utc(r.captured_at) < cursor
+                and is_folded_confirmed_row(r)
+                and ensure_utc(r.valid_until) >= desired_window_cutoff
+            )
+        ]
+        accumulated_ts = {
+            ensure_utc(ts)
+            for ts in decoded.target_timestamps
+            if desired_window_cutoff <= ensure_utc(ts) < cursor
+        }
+        if track_global_ext and decoded.global_extremes:
+            cutoff_us = dt_to_us(desired_window_cutoff)
+            accumulated_global_ext = {
+                k: v
+                for k, v in decoded.global_extremes.items()
+                if cutoff_us <= v[1] < cursor_us
+            }
+        carry_map = raw_carry
+        if not carry_map and accumulated_rows:
+            for _r in sorted(accumulated_rows, key=lambda pt: (ensure_utc(pt.captured_at), int(pt.id))):
+                carry_map[(int(_r.outcome_id), str(getattr(_r, "bookmaker", "") or ""))] = (
+                    _point_to_carry_dict(_r)
+                )
     else:
-        for key, val in values.items():
-            setattr(existing, key, val)
+        cursor = desired_window_cutoff
+
+    return (
+        cursor,
+        accumulated_rows,
+        accumulated_ts,
+        accumulated_global_ext,
+        carry_map,
+        preserved_last_read,
+        force_full_rebuild,
+    )
 
 
 async def _execute_market_slice_query(
@@ -2229,22 +2593,26 @@ async def fill_futures_chart_cache_scope_async(
             "db_statement_seconds": 0.0,
         }
 
+    target_market_id = int(market.id)
+    market_me = getattr(market, "mutually_exclusive", True)
+    market_source = getattr(market, "source", None)
+
     outcome_rows = (
         await db.execute(
-            select(FuturesOutcome.id).where(FuturesOutcome.market_id == market.id)
+            select(FuturesOutcome.id).where(FuturesOutcome.market_id == target_market_id)
         )
     ).all()
     all_oids = sorted(int(r[0]) for r in outcome_rows if r and r[0] is not None)
     fingerprint = compute_market_fingerprint(
         all_oids,
-        mutually_exclusive=getattr(market, "mutually_exclusive", True),
-        source=getattr(market, "source", None),
+        mutually_exclusive=market_me,
+        source=market_source,
     )
 
     existing = (
         await db.execute(
             select(FuturesChartCache).where(
-                FuturesChartCache.market_id == market.id,
+                FuturesChartCache.market_id == target_market_id,
                 FuturesChartCache.scope_key == scope_key,
             )
         )
@@ -2252,8 +2620,9 @@ async def fill_futures_chart_cache_scope_async(
 
     if not all_oids:
         tail_from = bin_start_utc(now_utc, 3600)
+        empty_sig = (0, 0, 0, 0, 0)
         blob = encode_cached_rows_payload(
-            [], dense_mode=False, bucket_sec=3600, fold_sig=(0, 0, 0, 0, 0)
+            [], dense_mode=False, bucket_sec=3600, fold_sig=empty_sig
         )
         await _upsert_cache_row(
             db,
@@ -2279,6 +2648,7 @@ async def fill_futures_chart_cache_scope_async(
                     else now_utc
                 ),
                 "dirty": False,
+                "fold_sig_text": _format_fold_sig(empty_sig),
             },
         )
         await db.commit()
@@ -2346,8 +2716,9 @@ async def fill_futures_chart_cache_scope_async(
             ).scalar_one_or_none()
             if min_ts is None:
                 tail_from = bin_start_utc(now_utc, 3600)
+                empty_sig = (0, 0, 0, 0, 0)
                 blob = encode_cached_rows_payload(
-                    [], dense_mode=False, bucket_sec=3600, fold_sig=(0, 0, 0, 0, 0)
+                    [], dense_mode=False, bucket_sec=3600, fold_sig=empty_sig
                 )
                 await _upsert_cache_row(
                     db,
@@ -2373,6 +2744,7 @@ async def fill_futures_chart_cache_scope_async(
                             else now_utc
                         ),
                         "dirty": False,
+                        "fold_sig_text": _format_fold_sig(empty_sig),
                     },
                 )
                 await db.commit()
@@ -2405,94 +2777,118 @@ async def fill_futures_chart_cache_scope_async(
             if (
                 parsed.scope_type == "outcome"
                 and dense_mode
-                and getattr(market, "mutually_exclusive", True) is not False
+                and market_me is not False
             )
             else False
         )
     )
 
-    # Restore or reset slice accumulator depending on fingerprint & checkpoint validity.
-    accumulated_rows: list[Any] = []
-    accumulated_ts: set[datetime] = set()
-    accumulated_global_ext: dict[str, tuple[float, int]] = {}
-    carry_map: dict[tuple[int, str], dict[str, Any]] = {}
     track_global_ext = parsed.scope_type == "outcome" and dense_mode and session_is_postgres(db)
-    preserved_last_read = (
-        ensure_utc(existing.last_read_at)
-        if existing and existing.last_read_at is not None
-        else now_utc
-    )
-    can_resume = (
-        not force_full_rebuild
-        and existing is not None
-        and existing.market_fingerprint == fingerprint
-        and existing.schema_version == CHART_CACHE_SCHEMA_VERSION
-        and existing.fill_cursor_at is not None
-    )
-    if can_resume and existing is not None:
-        assert existing.fill_cursor_at is not None
-        cursor = ensure_utc(existing.fill_cursor_at)
-        if not parsed.full_range and cursor < desired_window_cutoff:
-            cursor = desired_window_cutoff
-        if existing.rows_zlib:
-            decoded = decode_cached_rows_payload(existing.rows_zlib)
-            cursor_us = dt_to_us(cursor)
-            dirty_rewound_past_ext = (
-                bool(existing.dirty)
-                and track_global_ext
-                and decoded.global_extremes is not None
-                and any(v[1] >= cursor_us for v in decoded.global_extremes.values())
-            )
-            scale_mode_changed = (
-                parsed.scope_type == "outcome"
-                and dense_mode
-                and decoded.dense_mode
-                and bool(decoded.omit_over_sum_cap) != effective_omit_over_sum_cap
-            )
-            if scale_mode_changed:
-                force_full_rebuild = True
-            if (
-                decoded.dense_mode == dense_mode
-                and not dirty_rewound_past_ext
-                and not scale_mode_changed
-            ):
-                accumulated_rows = [
-                    r
-                    for r in decoded.rows
-                    if (desired_window_cutoff <= ensure_utc(r.captured_at) < cursor)
-                    or (
-                        ensure_utc(r.captured_at) < cursor
-                        and is_folded_confirmed_row(r)
-                        and ensure_utc(r.valid_until) >= desired_window_cutoff
-                    )
-                ]
-                accumulated_ts = {
-                    ensure_utc(ts)
-                    for ts in decoded.target_timestamps
-                    if desired_window_cutoff <= ensure_utc(ts) < cursor
-                }
-                if track_global_ext and decoded.global_extremes:
-                    cutoff_us = dt_to_us(desired_window_cutoff)
-                    accumulated_global_ext = {
-                        k: v
-                        for k, v in decoded.global_extremes.items()
-                        if cutoff_us <= v[1] < cursor_us
-                    }
-                carry_map = decode_carry_state(existing.carry_state_zlib)
-                if not carry_map and accumulated_rows:
-                    for _r in accumulated_rows:
-                        carry_map[(int(_r.outcome_id), str(getattr(_r, "bookmaker", "") or ""))] = (
-                            _point_to_carry_dict(_r)
-                        )
-            else:
-                cursor = desired_window_cutoff
-        else:
-            cursor = desired_window_cutoff
-    else:
-        cursor = desired_window_cutoff
+    cas_conflicts = 0
+    final_blob = b""
 
-    # Ensure initial status='filling' if brand new or starting cleanly.
-    if force_full_rebuild or existing is None or existing.fill_status != "ready":
+    async def _load_existing_row() -> FuturesChartCache | None:
+        return (
+            await db.execute(
+                select(FuturesChartCache).where(
+                    FuturesChartCache.market_id == target_market_id,
+                    FuturesChartCache.scope_key == scope_key,
+                )
+            )
+        ).scalar_one_or_none()
+
+    async def _recover_after_cas_conflict() -> tuple[
+        int,
+        datetime,
+        list[Any],
+        set[datetime],
+        dict[str, tuple[float, int]],
+        dict[tuple[int, str], dict[str, Any]],
+        datetime,
+    ]:
+        await db.rollback()
+        reloaded = await _load_existing_row()
+        if reloaded is None:
+            fresh_blob = encode_cached_rows_payload(
+                [],
+                dense_mode=dense_mode,
+                bucket_sec=bucket_sec,
+                omit_over_sum_cap=effective_omit_over_sum_cap,
+            )
+            inserted = await _upsert_cache_row(
+                db,
+                market_id=target_market_id,
+                scope_key=scope_key,
+                values={
+                    "schema_version": CHART_CACHE_SCHEMA_VERSION,
+                    "market_fingerprint": fingerprint,
+                    "window_cutoff": None if parsed.full_range else desired_window_cutoff,
+                    "fill_status": "filling",
+                    "fill_cursor_at": desired_window_cutoff,
+                    "fill_fail_streak": 0,
+                    "last_fill_error": None,
+                    "watermark_captured_at": None,
+                    "tail_from": None,
+                    "row_count": 0,
+                    "rows_zlib": fresh_blob,
+                    "carry_state_zlib": None,
+                    "built_at": None,
+                    "last_read_at": now_utc,
+                    "dirty": False,
+                    "fold_sig_text": None,
+                    "_expected_row_version": -1,
+                },
+            )
+            if inserted:
+                await db.commit()
+                return 1, desired_window_cutoff, [], set(), {}, {}, now_utc
+            await db.rollback()
+            reloaded = await _load_existing_row()
+        assert reloaded is not None
+        ver = int(getattr(reloaded, "row_version", 0) or 0)
+        (
+            next_cursor,
+            acc_rows,
+            acc_ts,
+            acc_ext,
+            c_map,
+            last_read,
+            _rebuilt,
+        ) = _restore_fill_state_from_row(
+            reloaded,
+            parsed=parsed,
+            fingerprint=fingerprint,
+            desired_window_cutoff=desired_window_cutoff,
+            dense_mode=dense_mode,
+            track_global_ext=track_global_ext,
+            effective_omit_over_sum_cap=effective_omit_over_sum_cap,
+            force_full_rebuild=False,
+            now_utc=now_utc,
+        )
+        return ver, next_cursor, acc_rows, acc_ts, acc_ext, c_map, last_read
+
+    (
+        cursor,
+        accumulated_rows,
+        accumulated_ts,
+        accumulated_global_ext,
+        carry_map,
+        preserved_last_read,
+        effective_force_full,
+    ) = _restore_fill_state_from_row(
+        existing,
+        parsed=parsed,
+        fingerprint=fingerprint,
+        desired_window_cutoff=desired_window_cutoff,
+        dense_mode=dense_mode,
+        track_global_ext=track_global_ext,
+        effective_omit_over_sum_cap=effective_omit_over_sum_cap,
+        force_full_rebuild=force_full_rebuild,
+        now_utc=now_utc,
+    )
+
+    # Ensure initial status='filling' with optimistic CAS protection.
+    if effective_force_full or existing is None or existing.fill_status != "ready":
         init_blob = encode_cached_rows_payload(
             accumulated_rows,
             dense_mode=dense_mode,
@@ -2501,9 +2897,10 @@ async def fill_futures_chart_cache_scope_async(
             global_extremes=accumulated_global_ext if track_global_ext else None,
             omit_over_sum_cap=effective_omit_over_sum_cap,
         )
-        await _upsert_cache_row(
+        init_expected = -1 if existing is None else int(getattr(existing, "row_version", 0) or 0)
+        wrote_init = await _upsert_cache_row(
             db,
-            market_id=market.id,
+            market_id=target_market_id,
             scope_key=scope_key,
             values={
                 "schema_version": CHART_CACHE_SCHEMA_VERSION,
@@ -2511,344 +2908,451 @@ async def fill_futures_chart_cache_scope_async(
                 "window_cutoff": None if parsed.full_range else desired_window_cutoff,
                 "fill_status": "filling",
                 "fill_cursor_at": cursor,
-                "fill_fail_streak": 0 if force_full_rebuild else (int(existing.fill_fail_streak or 0) if existing else 0),
-                "last_fill_error": None if force_full_rebuild else (existing.last_fill_error if existing else None),
-                "watermark_captured_at": None if force_full_rebuild else (existing.watermark_captured_at if existing else None),
-                "tail_from": None if force_full_rebuild else (existing.tail_from if existing else None),
+                "fill_fail_streak": 0 if effective_force_full else (int(existing.fill_fail_streak or 0) if existing else 0),
+                "last_fill_error": None if effective_force_full else (existing.last_fill_error if existing else None),
+                "watermark_captured_at": None if effective_force_full else (existing.watermark_captured_at if existing else None),
+                "tail_from": None if effective_force_full else (existing.tail_from if existing else None),
                 "row_count": len(accumulated_rows),
                 "rows_zlib": init_blob,
                 "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
-                "built_at": None if force_full_rebuild else (existing.built_at if existing else None),
+                "built_at": None if effective_force_full else (existing.built_at if existing else None),
                 "last_read_at": preserved_last_read,
-                "dirty": False if force_full_rebuild else (bool(existing.dirty) if existing else False),
+                "dirty": False if effective_force_full else (bool(existing.dirty) if existing else False),
+                "fold_sig_text": None,
+                "_expected_row_version": init_expected,
             },
         )
-        await db.commit()
+        if wrote_init:
+            await db.commit()
+            expected_row_version = 1 if init_expected < 0 else (init_expected + 1)
+            final_blob = init_blob
+        else:
+            cas_conflicts += 1
+            (
+                expected_row_version,
+                cursor,
+                accumulated_rows,
+                accumulated_ts,
+                accumulated_global_ext,
+                carry_map,
+                preserved_last_read,
+            ) = await _recover_after_cas_conflict()
+    else:
+        expected_row_version = int(getattr(existing, "row_version", 0) or 0)
 
     # Edge case: cursor already caught up to or past tail_from.
     slice_day_idx = 0
     is_first_slice = cursor <= desired_window_cutoff
 
-    while cursor < tail_from:
-        slice_days = SLICE_DAYS_SEQUENCE[slice_day_idx]
-        delta = _slice_delta_for_days(
-            slice_days,
-            bucket_sec,
-            align_to_bucket=(parsed.scope_type == "outcome" and dense_mode),
-        )
-        slice_end = min(cursor + delta, tail_from)
+    while True:
+        while cursor < tail_from:
+            slice_days = SLICE_DAYS_SEQUENCE[slice_day_idx]
+            delta = _slice_delta_for_days(
+                slice_days,
+                bucket_sec,
+                align_to_bucket=(parsed.scope_type == "outcome" and dense_mode),
+            )
+            slice_end = min(cursor + delta, tail_from)
 
-        t_q0 = time.monotonic()
-        try:
-            if session_is_postgres(db):
-                await db.execute(
-                    text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}")
-                )
-
-            slice_global_ext: dict[str, tuple[float, int]] = {}
-            if parsed.scope_type == "outcome":
-                assert parsed.outcome_id is not None
-                slice_rows, slice_ts, next_carry = await _execute_single_outcome_slice(
-                    db,
-                    target_oid=parsed.outcome_id,
-                    all_oids=all_oids,
-                    mutually_exclusive=getattr(market, "mutually_exclusive", True),
-                    dense_mode=dense_mode,
-                    bucket_sec=bucket_sec,
-                    slice_start=cursor,
-                    slice_end=slice_end,
-                    carry_map=carry_map,
-                    sparse_hours=parsed.hours,
-                    global_ext_out=slice_global_ext,
-                    omit_over_sum_cap=effective_omit_over_sum_cap,
-                )
-            else:
-                slice_rows = await _execute_market_slice_query(
-                    db,
-                    all_oids=all_oids,
-                    slice_start=cursor,
-                    slice_end=slice_end,
-                    row_limit=MAX_MARKET_SCOPE_ROWS + 1,
-                )
-                slice_ts = set()
-                next_carry = carry_map
-
-            # Also pick up folded keepers straddling window left boundary on slice 0.
-            if is_first_slice and session_is_postgres(db):
-                strad_oids = (
-                    [parsed.outcome_id]
-                    if (
-                        parsed.scope_type == "outcome"
-                        and getattr(market, "mutually_exclusive", True) is False
-                        and parsed.outcome_id is not None
+            t_q0 = time.monotonic()
+            try:
+                if session_is_postgres(db):
+                    await db.execute(
+                        text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}")
                     )
-                    else all_oids
-                )
-                straddling_left = await fetch_straddling_folded_rows(
-                    db, strad_oids, desired_window_cutoff, slice_rows
-                )
-                if straddling_left:
-                    slice_rows = list(straddling_left) + list(slice_rows)
 
-            db_statement_seconds += time.monotonic() - t_q0
-        except Exception as exc:  # noqa: BLE001
-            db_statement_seconds += time.monotonic() - t_q0
-            await db.rollback()
-            if is_statement_timeout(exc):
-                timed_out_count += 1
-                if slice_day_idx + 1 < len(SLICE_DAYS_SEQUENCE):
-                    slice_day_idx += 1
-                    logger.warning(
-                        "futures_chart_cache slice timeout market=%s scope=%s [%s..%s), halving to %dd",
-                        market.id,
-                        scope_key,
-                        cursor.isoformat(),
-                        slice_end.isoformat(),
-                        SLICE_DAYS_SEQUENCE[slice_day_idx],
+                slice_global_ext: dict[str, tuple[float, int]] = {}
+                if parsed.scope_type == "outcome":
+                    assert parsed.outcome_id is not None
+                    slice_rows, slice_ts, next_carry = await _execute_single_outcome_slice(
+                        db,
+                        target_oid=parsed.outcome_id,
+                        all_oids=all_oids,
+                        mutually_exclusive=market_me,
+                        dense_mode=dense_mode,
+                        bucket_sec=bucket_sec,
+                        slice_start=cursor,
+                        slice_end=slice_end,
+                        carry_map=carry_map,
+                        sparse_hours=parsed.hours,
+                        global_ext_out=slice_global_ext,
+                        omit_over_sum_cap=effective_omit_over_sum_cap,
                     )
-                    continue
+                else:
+                    slice_rows = await _execute_market_slice_query(
+                        db,
+                        all_oids=all_oids,
+                        slice_start=cursor,
+                        slice_end=slice_end,
+                        row_limit=MAX_MARKET_SCOPE_ROWS + 1,
+                    )
+                    slice_ts = set()
+                    next_carry = carry_map
 
-            # Exhausted smallest slice (1d) or hit unexpected error without advancing.
-            cur_row = (
-                await db.execute(
-                    select(FuturesChartCache).where(
-                        FuturesChartCache.market_id == market.id,
-                        FuturesChartCache.scope_key == scope_key,
-                    )
-                )
-            ).scalar_one_or_none()
-            prev_streak = int(cur_row.fill_fail_streak or 0) if cur_row else 0
-            new_streak = prev_streak + 1
-            new_status = "failed" if new_streak >= MAX_FAIL_STREAK else "partial"
-            failed_permanently = int(new_status == "failed")
-            err_msg = f"{type(exc).__name__}: {str(exc)[:400]}"
-            await _upsert_cache_row(
-                db,
-                market_id=market.id,
-                scope_key=scope_key,
-                values={
-                    "schema_version": CHART_CACHE_SCHEMA_VERSION,
-                    "market_fingerprint": fingerprint,
-                    "window_cutoff": None if parsed.full_range else desired_window_cutoff,
-                    "fill_status": new_status,
-                    "fill_cursor_at": cursor,
-                    "fill_fail_streak": new_streak,
-                    "last_fill_error": err_msg,
-                    "watermark_captured_at": cur_row.watermark_captured_at if cur_row else None,
-                    "tail_from": cur_row.tail_from if cur_row else None,
-                    "row_count": len(accumulated_rows),
-                    "rows_zlib": (
-                        cur_row.rows_zlib
-                        if cur_row is not None and cur_row.rows_zlib
-                        else encode_cached_rows_payload(
-                            [],
-                            dense_mode=dense_mode,
-                            bucket_sec=bucket_sec,
-                            omit_over_sum_cap=effective_omit_over_sum_cap,
+                # Also pick up folded keepers straddling window left boundary on slice 0.
+                if is_first_slice and session_is_postgres(db):
+                    strad_oids = (
+                        [parsed.outcome_id]
+                        if (
+                            parsed.scope_type == "outcome"
+                            and market_me is False
+                            and parsed.outcome_id is not None
                         )
-                    ),
-                    "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
-                    "built_at": cur_row.built_at if cur_row else None,
-                    "last_read_at": preserved_last_read,
-                    "dirty": True if failed_permanently == 0 else bool(cur_row.dirty if cur_row else False),
-                },
-            )
-            await db.commit()
-            return {
-                "terminal": "failed" if failed_permanently else "partial",
-                "status": "failed" if failed_permanently else "partial",
-                "reason": "slice_failed",
-                "error": err_msg,
-                "market_id": market.id,
-                "scope_key": scope_key,
-                "slices_completed": slices_completed,
-                "fills_timed_out": timed_out_count,
-                "scopes_failed_after_3_tries": failed_permanently,
-                "db_statement_seconds": round(db_statement_seconds, 3),
-            }
+                        else all_oids
+                    )
+                    straddling_left = await fetch_straddling_folded_rows(
+                        db, strad_oids, desired_window_cutoff, slice_rows
+                    )
+                    if straddling_left:
+                        slice_rows = list(straddling_left) + list(slice_rows)
 
-        # Check safety row cap before extending accumulated_rows.
-        if parsed.scope_type == "market" and (len(accumulated_rows) + len(slice_rows)) > MAX_MARKET_SCOPE_ROWS:
-            msg = f"exceeded MAX_MARKET_SCOPE_ROWS ({MAX_MARKET_SCOPE_ROWS})"
-            logger.warning("futures_chart_cache skipping huge market=%s scope=%s: %s", market.id, scope_key, msg)
-            await _upsert_cache_row(
+                db_statement_seconds += time.monotonic() - t_q0
+            except Exception as exc:  # noqa: BLE001
+                db_statement_seconds += time.monotonic() - t_q0
+                await db.rollback()
+                if is_statement_timeout(exc):
+                    timed_out_count += 1
+                    if slice_day_idx + 1 < len(SLICE_DAYS_SEQUENCE):
+                        slice_day_idx += 1
+                        logger.warning(
+                            "futures_chart_cache slice timeout market=%s scope=%s [%s..%s), halving to %dd",
+                            target_market_id,
+                            scope_key,
+                            cursor.isoformat(),
+                            slice_end.isoformat(),
+                            SLICE_DAYS_SEQUENCE[slice_day_idx],
+                        )
+                        continue
+
+                # Exhausted smallest slice (1d) or hit unexpected error without advancing.
+                cur_row = await _load_existing_row()
+                prev_streak = int(cur_row.fill_fail_streak or 0) if cur_row else 0
+                new_streak = prev_streak + 1
+                new_status = "failed" if new_streak >= MAX_FAIL_STREAK else "partial"
+                failed_permanently = int(new_status == "failed")
+                err_msg = f"{type(exc).__name__}: {str(exc)[:400]}"
+                err_expected = -1 if cur_row is None else int(getattr(cur_row, "row_version", 0) or 0)
+                await _upsert_cache_row(
+                    db,
+                    market_id=target_market_id,
+                    scope_key=scope_key,
+                    values={
+                        "schema_version": CHART_CACHE_SCHEMA_VERSION,
+                        "market_fingerprint": fingerprint,
+                        "window_cutoff": None if parsed.full_range else desired_window_cutoff,
+                        "fill_status": new_status,
+                        "fill_cursor_at": cursor,
+                        "fill_fail_streak": new_streak,
+                        "last_fill_error": err_msg,
+                        "watermark_captured_at": cur_row.watermark_captured_at if cur_row else None,
+                        "tail_from": cur_row.tail_from if cur_row else None,
+                        "row_count": len(accumulated_rows),
+                        "rows_zlib": (
+                            cur_row.rows_zlib
+                            if cur_row is not None and cur_row.rows_zlib
+                            else encode_cached_rows_payload(
+                                [],
+                                dense_mode=dense_mode,
+                                bucket_sec=bucket_sec,
+                                omit_over_sum_cap=effective_omit_over_sum_cap,
+                            )
+                        ),
+                        "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
+                        "built_at": cur_row.built_at if cur_row else None,
+                        "last_read_at": preserved_last_read,
+                        "dirty": True if failed_permanently == 0 else bool(cur_row.dirty if cur_row else False),
+                        "fold_sig_text": None,
+                        "_expected_row_version": err_expected,
+                    },
+                )
+                await db.commit()
+                return {
+                    "terminal": "failed" if failed_permanently else "partial",
+                    "status": "failed" if failed_permanently else "partial",
+                    "reason": "slice_failed",
+                    "error": err_msg,
+                    "market_id": target_market_id,
+                    "scope_key": scope_key,
+                    "slices_completed": slices_completed,
+                    "fills_timed_out": timed_out_count,
+                    "scopes_failed_after_3_tries": failed_permanently,
+                    "db_statement_seconds": round(db_statement_seconds, 3),
+                }
+
+            # Check safety row cap before extending accumulated_rows.
+            if parsed.scope_type == "market" and (len(accumulated_rows) + len(slice_rows)) > MAX_MARKET_SCOPE_ROWS:
+                msg = f"exceeded MAX_MARKET_SCOPE_ROWS ({MAX_MARKET_SCOPE_ROWS})"
+                logger.warning("futures_chart_cache skipping huge market=%s scope=%s: %s", target_market_id, scope_key, msg)
+                await _upsert_cache_row(
+                    db,
+                    market_id=target_market_id,
+                    scope_key=scope_key,
+                    values={
+                        "schema_version": CHART_CACHE_SCHEMA_VERSION,
+                        "market_fingerprint": fingerprint,
+                        "window_cutoff": None if parsed.full_range else desired_window_cutoff,
+                        "fill_status": "failed",
+                        "fill_cursor_at": cursor,
+                        "fill_fail_streak": MAX_FAIL_STREAK,
+                        "last_fill_error": msg,
+                        "watermark_captured_at": None,
+                        "tail_from": None,
+                        "row_count": 0,
+                        "rows_zlib": encode_cached_rows_payload([]),
+                        "carry_state_zlib": None,
+                        "built_at": None,
+                        "last_read_at": preserved_last_read,
+                        "dirty": False,
+                        "fold_sig_text": None,
+                        "_expected_row_version": expected_row_version,
+                    },
+                )
+                await db.commit()
+                return {
+                    "terminal": "failed",
+                    "status": "failed",
+                    "reason": "row_cap_exceeded",
+                    "market_id": market.id,
+                    "scope_key": scope_key,
+                    "slices_completed": slices_completed,
+                    "fills_timed_out": timed_out_count,
+                    "scopes_failed_after_3_tries": 1,
+                    "db_statement_seconds": round(db_statement_seconds, 3),
+                }
+
+            next_rows = list(accumulated_rows)
+            next_rows.extend(slice_rows)
+            next_ts = set(accumulated_ts)
+            next_ts.update(slice_ts)
+            next_ext = (
+                _merge_global_extremes(accumulated_global_ext, slice_global_ext)
+                if (track_global_ext and slice_global_ext)
+                else accumulated_global_ext
+            )
+
+            is_done = slice_end >= tail_from
+            fold_sig: tuple[int, ...] | None = None
+            if is_done:
+                fold_sig = await _compute_prefix_fold_signature(
+                    db,
+                    outcome_ids=all_oids,
+                    prefix_start=None if parsed.full_range else desired_window_cutoff,
+                    prefix_end=tail_from,
+                )
+
+            next_blob = encode_cached_rows_payload(
+                next_rows,
+                dense_mode=dense_mode,
+                bucket_sec=bucket_sec,
+                target_timestamps=next_ts,
+                fold_sig=fold_sig,
+                global_extremes=next_ext if track_global_ext else None,
+                omit_over_sum_cap=effective_omit_over_sum_cap,
+            )
+            if len(next_blob) > MAX_SINGLE_ROW_ZLIB_BYTES:
+                msg = f"exceeded MAX_SINGLE_ROW_ZLIB_BYTES ({len(next_blob)} > {MAX_SINGLE_ROW_ZLIB_BYTES})"
+                logger.warning("futures_chart_cache skipping oversized market=%s scope=%s: %s", target_market_id, scope_key, msg)
+                await _upsert_cache_row(
+                    db,
+                    market_id=target_market_id,
+                    scope_key=scope_key,
+                    values={
+                        "schema_version": CHART_CACHE_SCHEMA_VERSION,
+                        "market_fingerprint": fingerprint,
+                        "window_cutoff": None if parsed.full_range else desired_window_cutoff,
+                        "fill_status": "failed",
+                        "fill_cursor_at": cursor,
+                        "fill_fail_streak": MAX_FAIL_STREAK,
+                        "last_fill_error": msg,
+                        "watermark_captured_at": None,
+                        "tail_from": None,
+                        "row_count": 0,
+                        "rows_zlib": encode_cached_rows_payload([]),
+                        "carry_state_zlib": None,
+                        "built_at": None,
+                        "last_read_at": preserved_last_read,
+                        "dirty": False,
+                        "fold_sig_text": None,
+                        "_expected_row_version": expected_row_version,
+                    },
+                )
+                await db.commit()
+                return {
+                    "terminal": "failed",
+                    "status": "failed",
+                    "reason": "byte_cap_exceeded",
+                    "market_id": target_market_id,
+                    "scope_key": scope_key,
+                    "slices_completed": slices_completed,
+                    "fills_timed_out": timed_out_count,
+                    "scopes_failed_after_3_tries": 1,
+                    "db_statement_seconds": round(db_statement_seconds, 3),
+                }
+
+            # Checkpoint progress conditionally after EVERY committed slice so a
+            # concurrent historical writer's dirty/rewind mark is never overwritten.
+            wrote = await _upsert_cache_row(
                 db,
-                market_id=market.id,
+                market_id=target_market_id,
                 scope_key=scope_key,
                 values={
                     "schema_version": CHART_CACHE_SCHEMA_VERSION,
                     "market_fingerprint": fingerprint,
                     "window_cutoff": None if parsed.full_range else desired_window_cutoff,
-                    "fill_status": "failed",
-                    "fill_cursor_at": cursor,
-                    "fill_fail_streak": MAX_FAIL_STREAK,
-                    "last_fill_error": msg,
-                    "watermark_captured_at": None,
-                    "tail_from": None,
-                    "row_count": 0,
-                    "rows_zlib": encode_cached_rows_payload([]),
-                    "carry_state_zlib": None,
-                    "built_at": None,
+                    "fill_status": "ready" if is_done else "filling",
+                    "fill_cursor_at": slice_end,
+                    "fill_fail_streak": 0,
+                    "last_fill_error": None,
+                    "watermark_captured_at": now_utc if is_done else None,
+                    "tail_from": tail_from if is_done else None,
+                    "row_count": len(next_rows),
+                    "rows_zlib": next_blob,
+                    "carry_state_zlib": encode_carry_state(next_carry) if next_carry else None,
+                    "built_at": now_utc if is_done else None,
                     "last_read_at": preserved_last_read,
-                    "dirty": False,
+                    "dirty": False if is_done else True,
+                    "fold_sig_text": _format_fold_sig(fold_sig) if is_done else None,
+                    "_expected_row_version": expected_row_version,
                 },
             )
+            if not wrote:
+                cas_conflicts += 1
+                if cas_conflicts > MAX_CAS_RETRIES:
+                    await db.rollback()
+                    logger.warning(
+                        "futures_chart_cache CAS conflict limit reached market=%s scope=%s conflicts=%s",
+                        target_market_id,
+                        scope_key,
+                        cas_conflicts,
+                    )
+                    return {
+                        "terminal": "partial",
+                        "status": "partial",
+                        "reason": "concurrent_dirty_mark",
+                        "market_id": target_market_id,
+                        "scope_key": scope_key,
+                        "slices_completed": slices_completed,
+                        "fills_timed_out": timed_out_count,
+                        "scopes_failed_after_3_tries": 0,
+                        "cas_conflicts": cas_conflicts,
+                        "db_statement_seconds": round(db_statement_seconds, 3),
+                    }
+                (
+                    expected_row_version,
+                    cursor,
+                    accumulated_rows,
+                    accumulated_ts,
+                    accumulated_global_ext,
+                    carry_map,
+                    preserved_last_read,
+                ) = await _recover_after_cas_conflict()
+                is_first_slice = cursor <= desired_window_cutoff
+                slice_day_idx = 0
+                logger.info(
+                    "futures_chart_cache CAS reload market=%s scope=%s resumed_cursor=%s conflict=%s",
+                    target_market_id,
+                    scope_key,
+                    cursor.isoformat(),
+                    cas_conflicts,
+                )
+                continue
+
             await db.commit()
-            return {
-                "terminal": "failed",
-                "status": "failed",
-                "reason": "row_cap_exceeded",
-                "market_id": market.id,
-                "scope_key": scope_key,
-                "slices_completed": slices_completed,
-                "fills_timed_out": timed_out_count,
-                "scopes_failed_after_3_tries": 1,
-                "db_statement_seconds": round(db_statement_seconds, 3),
-            }
+            expected_row_version += 1
+            accumulated_rows = next_rows
+            accumulated_ts = next_ts
+            accumulated_global_ext = next_ext
+            carry_map = next_carry
+            cursor = slice_end
+            final_blob = next_blob
+            slices_completed += 1
+            is_first_slice = False
+            # Reset slice size back to 14d after an interior smaller slice succeeds.
+            slice_day_idx = 0
 
-        accumulated_rows.extend(slice_rows)
-        accumulated_ts.update(slice_ts)
-        if track_global_ext and slice_global_ext:
-            accumulated_global_ext = _merge_global_extremes(accumulated_global_ext, slice_global_ext)
-        carry_map = next_carry
-        cursor = slice_end
-        slices_completed += 1
-        is_first_slice = False
-        # Reset slice size back to 14d after an interior smaller slice succeeds.
-        slice_day_idx = 0
-
-        is_done = cursor >= tail_from
-        fold_sig: tuple[int, ...] | None = None
-        if is_done:
+        # Handle case where cursor was already >= tail_from (e.g., incremental refresh).
+        if slices_completed == 0 or (cursor >= tail_from and not final_blob):
             fold_sig = await _compute_prefix_fold_signature(
                 db,
                 outcome_ids=all_oids,
                 prefix_start=None if parsed.full_range else desired_window_cutoff,
                 prefix_end=tail_from,
             )
-
-        next_blob = encode_cached_rows_payload(
-            accumulated_rows,
-            dense_mode=dense_mode,
-            bucket_sec=bucket_sec,
-            target_timestamps=accumulated_ts,
-            fold_sig=fold_sig,
-            global_extremes=accumulated_global_ext if track_global_ext else None,
-            omit_over_sum_cap=effective_omit_over_sum_cap,
-        )
-        if len(next_blob) > MAX_SINGLE_ROW_ZLIB_BYTES:
-            msg = f"exceeded MAX_SINGLE_ROW_ZLIB_BYTES ({len(next_blob)} > {MAX_SINGLE_ROW_ZLIB_BYTES})"
-            logger.warning("futures_chart_cache skipping oversized market=%s scope=%s: %s", market.id, scope_key, msg)
-            await _upsert_cache_row(
+            final_blob = encode_cached_rows_payload(
+                accumulated_rows,
+                dense_mode=dense_mode,
+                bucket_sec=bucket_sec,
+                target_timestamps=accumulated_ts,
+                fold_sig=fold_sig,
+                global_extremes=accumulated_global_ext if track_global_ext else None,
+                omit_over_sum_cap=effective_omit_over_sum_cap,
+            )
+            wrote_final = await _upsert_cache_row(
                 db,
-                market_id=market.id,
+                market_id=target_market_id,
                 scope_key=scope_key,
                 values={
                     "schema_version": CHART_CACHE_SCHEMA_VERSION,
                     "market_fingerprint": fingerprint,
                     "window_cutoff": None if parsed.full_range else desired_window_cutoff,
-                    "fill_status": "failed",
-                    "fill_cursor_at": cursor,
-                    "fill_fail_streak": MAX_FAIL_STREAK,
-                    "last_fill_error": msg,
-                    "watermark_captured_at": None,
-                    "tail_from": None,
-                    "row_count": 0,
-                    "rows_zlib": encode_cached_rows_payload([]),
-                    "carry_state_zlib": None,
-                    "built_at": None,
+                    "fill_status": "ready",
+                    "fill_cursor_at": tail_from,
+                    "fill_fail_streak": 0,
+                    "last_fill_error": None,
+                    "watermark_captured_at": now_utc,
+                    "tail_from": tail_from,
+                    "row_count": len(accumulated_rows),
+                    "rows_zlib": final_blob,
+                    "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
+                    "built_at": now_utc,
                     "last_read_at": preserved_last_read,
                     "dirty": False,
+                    "fold_sig_text": _format_fold_sig(fold_sig),
+                    "_expected_row_version": expected_row_version,
                 },
             )
+            if not wrote_final:
+                cas_conflicts += 1
+                if cas_conflicts > MAX_CAS_RETRIES:
+                    await db.rollback()
+                    return {
+                        "terminal": "partial",
+                        "status": "partial",
+                        "reason": "concurrent_dirty_mark",
+                        "market_id": target_market_id,
+                        "scope_key": scope_key,
+                        "slices_completed": slices_completed,
+                        "fills_timed_out": timed_out_count,
+                        "scopes_failed_after_3_tries": 0,
+                        "cas_conflicts": cas_conflicts,
+                        "db_statement_seconds": round(db_statement_seconds, 3),
+                    }
+                (
+                    expected_row_version,
+                    cursor,
+                    accumulated_rows,
+                    accumulated_ts,
+                    accumulated_global_ext,
+                    carry_map,
+                    preserved_last_read,
+                ) = await _recover_after_cas_conflict()
+                is_first_slice = cursor <= desired_window_cutoff
+                slice_day_idx = 0
+                final_blob = b""
+                continue
             await db.commit()
-            return {
-                "terminal": "failed",
-                "status": "failed",
-                "reason": "byte_cap_exceeded",
-                "market_id": market.id,
-                "scope_key": scope_key,
-                "slices_completed": slices_completed,
-                "fills_timed_out": timed_out_count,
-                "scopes_failed_after_3_tries": 1,
-                "db_statement_seconds": round(db_statement_seconds, 3),
-            }
-
-        # Checkpoint progress after EVERY committed slice so work is never lost.
-        final_blob = next_blob
-        await _upsert_cache_row(
-            db,
-            market_id=market.id,
-            scope_key=scope_key,
-            values={
-                "schema_version": CHART_CACHE_SCHEMA_VERSION,
-                "market_fingerprint": fingerprint,
-                "window_cutoff": None if parsed.full_range else desired_window_cutoff,
-                "fill_status": "ready" if is_done else "filling",
-                "fill_cursor_at": cursor,
-                "fill_fail_streak": 0,
-                "last_fill_error": None,
-                "watermark_captured_at": now_utc if is_done else None,
-                "tail_from": tail_from if is_done else None,
-                "row_count": len(accumulated_rows),
-                "rows_zlib": next_blob,
-                "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
-                "built_at": now_utc if is_done else None,
-                "last_read_at": preserved_last_read,
-                "dirty": False if is_done else True,
-            },
-        )
-        await db.commit()
-
-    # Handle case where cursor was already == tail_from on incremental refresh.
-    if slices_completed == 0:
-        fold_sig = await _compute_prefix_fold_signature(
-            db,
-            outcome_ids=all_oids,
-            prefix_start=None if parsed.full_range else desired_window_cutoff,
-            prefix_end=tail_from,
-        )
-        final_blob = encode_cached_rows_payload(
-            accumulated_rows,
-            dense_mode=dense_mode,
-            bucket_sec=bucket_sec,
-            target_timestamps=accumulated_ts,
-            fold_sig=fold_sig,
-            global_extremes=accumulated_global_ext if track_global_ext else None,
-            omit_over_sum_cap=effective_omit_over_sum_cap,
-        )
-        await _upsert_cache_row(
-            db,
-            market_id=market.id,
-            scope_key=scope_key,
-            values={
-                "schema_version": CHART_CACHE_SCHEMA_VERSION,
-                "market_fingerprint": fingerprint,
-                "window_cutoff": None if parsed.full_range else desired_window_cutoff,
-                "fill_status": "ready",
-                "fill_cursor_at": tail_from,
-                "fill_fail_streak": 0,
-                "last_fill_error": None,
-                "watermark_captured_at": now_utc,
-                "tail_from": tail_from,
-                "row_count": len(accumulated_rows),
-                "rows_zlib": final_blob,
-                "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
-                "built_at": now_utc,
-                "last_read_at": preserved_last_read,
-                "dirty": False,
-            },
-        )
-        await db.commit()
+            expected_row_version += 1
+        break
 
     return {
         "terminal": "complete",
         "status": "ok",
-        "market_id": market.id,
+        "market_id": target_market_id,
         "scope_key": scope_key,
         "slices_completed": slices_completed,
         "fills_timed_out": timed_out_count,
         "scopes_failed_after_3_tries": 0,
+        "cas_conflicts": cas_conflicts,
         "db_statement_seconds": round(db_statement_seconds, 3),
         "elapsed_seconds": round(time.monotonic() - t_run0, 3),
         "row_count": len(accumulated_rows),
@@ -3181,10 +3685,19 @@ async def _select_out_of_step_cache_scopes(
     *,
     limit: int = 400,
 ) -> list[tuple[int, str]]:
-    """Find ready, non-dirty cached charts whose prefix ``fold_sig`` drifted from live DB."""
+    """Find ready, non-dirty cached charts whose prefix ``fold_sig`` drifted or blob is corrupt."""
+    byte_len_fn = func.octet_length if session_is_postgres(db) else func.length
     ready_rows = (
         await db.execute(
-            select(FuturesChartCache)
+            select(
+                FuturesChartCache.market_id,
+                FuturesChartCache.scope_key,
+                FuturesChartCache.window_cutoff,
+                FuturesChartCache.tail_from,
+                FuturesChartCache.fold_sig_text,
+                byte_len_fn(FuturesChartCache.rows_zlib),
+                func.substr(FuturesChartCache.rows_zlib, 1, 2),
+            )
             .where(
                 FuturesChartCache.fill_status == "ready",
                 FuturesChartCache.dirty.is_(False),
@@ -3193,11 +3706,11 @@ async def _select_out_of_step_cache_scopes(
             .order_by(FuturesChartCache.last_read_at.desc())
             .limit(limit)
         )
-    ).scalars().all()
+    ).all()
     if not ready_rows:
         return []
 
-    market_ids = sorted({int(r.market_id) for r in ready_rows})
+    market_ids = sorted({int(r[0]) for r in ready_rows})
     oid_rows = (
         await db.execute(
             select(FuturesOutcome.market_id, FuturesOutcome.id).where(
@@ -3213,37 +3726,67 @@ async def _select_out_of_step_cache_scopes(
 
     sig_cache: dict[tuple[int, datetime | None, datetime], tuple[int, ...]] = {}
     drifted: list[tuple[int, str]] = []
-    for cache_row in ready_rows:
-        try:
-            payload = decode_cached_rows_payload(cache_row.rows_zlib)
-        except Exception:  # noqa: BLE001
+    for mid_raw, skey_raw, win_cut, tail_from_val, fold_sig_raw, blob_len_raw, hdr_raw in ready_rows:
+        mid = int(mid_raw)
+        skey = str(skey_raw)
+        blob_len = int(blob_len_raw or 0)
+        if not _looks_like_zlib_header(hdr_raw, blob_len):
+            logger.error(
+                "futures_chart_cache: corrupt/unreadable rows_zlib detected in maintenance "
+                "market=%s scope=%s blob_len=%s; scheduling rebuild",
+                mid,
+                skey,
+                blob_len,
+            )
+            drifted.append((mid, skey))
             continue
-        if payload.fold_sig is None or cache_row.tail_from is None:
+
+        stored_sig = _parse_fold_sig(fold_sig_raw)
+        if stored_sig is None:
+            blob_val = (
+                await db.execute(
+                    select(FuturesChartCache.rows_zlib).where(
+                        FuturesChartCache.market_id == mid,
+                        FuturesChartCache.scope_key == skey,
+                    )
+                )
+            ).scalar_one_or_none()
+            try:
+                payload = decode_cached_rows_payload(blob_val)
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "futures_chart_cache: corrupt/unreadable rows_zlib detected in maintenance "
+                    "market=%s scope=%s (%s); scheduling rebuild",
+                    mid,
+                    skey,
+                    exc,
+                )
+                drifted.append((mid, skey))
+                continue
+            stored_sig = tuple(payload.fold_sig) if payload.fold_sig is not None else None
+
+        if stored_sig is None or tail_from_val is None:
             continue
         try:
-            parsed = parse_scope_key(cache_row.scope_key)
+            parsed = parse_scope_key(skey)
         except ValueError:
             continue
         prefix_start = (
             None
             if parsed.full_range
-            else (
-                ensure_utc(cache_row.window_cutoff)
-                if cache_row.window_cutoff is not None
-                else None
-            )
+            else (ensure_utc(win_cut) if win_cut is not None else None)
         )
-        prefix_end = ensure_utc(cache_row.tail_from)
-        sig_key = (int(cache_row.market_id), prefix_start, prefix_end)
+        prefix_end = ensure_utc(tail_from_val)
+        sig_key = (mid, prefix_start, prefix_end)
         if sig_key not in sig_cache:
             sig_cache[sig_key] = await _compute_prefix_fold_signature(
                 db,
-                outcome_ids=oids_by_market.get(int(cache_row.market_id), ()),
+                outcome_ids=oids_by_market.get(mid, ()),
                 prefix_start=prefix_start,
                 prefix_end=prefix_end,
             )
-        if tuple(sig_cache[sig_key]) != tuple(payload.fold_sig):
-            drifted.append((int(cache_row.market_id), str(cache_row.scope_key)))
+        if tuple(sig_cache[sig_key]) != tuple(stored_sig):
+            drifted.append((mid, skey))
     return drifted
 
 

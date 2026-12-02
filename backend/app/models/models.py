@@ -4091,6 +4091,10 @@ class FuturesChartCache(Base):
         DateTime(timezone=True), nullable=False, default=func.now()
     )
     dirty: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    row_version: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    fold_sig_text: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
     __table_args__ = (
         Index("ix_futures_chart_cache_last_read", "last_read_at"),

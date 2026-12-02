@@ -13,20 +13,23 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import create_engine, delete, select, text, update
+from sqlalchemy import create_engine, delete, event, insert, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session as _SASession
 
 from app.models.models import Base, FuturesChartCache, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+from app.services import futures_chart_cache as futures_cc_service
 from app.services.futures_chart_cache import (
     CHART_CACHE_DISABLED_REDIS_KEY,
     CHART_CACHE_ENABLED_ENV,
     CHART_CACHE_SCHEMA_VERSION,
+    _cache_row_is_usable,
     _merge_global_extremes,
     _merge_prefix_and_tail_rows,
     _quotes_match,
     _resolve_market_omit_over_sum_cap,
+    _select_out_of_step_cache_scopes,
     bin_start_utc,
     compute_market_fingerprint,
     decode_cached_rows_payload,
@@ -988,3 +991,487 @@ async def test_chart_cache_readers_propagate_chart_budget_exceeded(monkeypatch):
                 )
     finally:
         CURRENT_CHART_DEADLINE.reset(token)
+
+
+def test_enqueue_helper_respects_kill_switch_without_redis_or_delay(monkeypatch):
+    """Fable guard #1: enqueue_futures_chart_cache_fill must return False under kill switch."""
+    called = {"redis": 0, "delay": 0}
+
+    def _fail_redis(**kwargs):  # noqa: ANN003
+        called["redis"] += 1
+        raise AssertionError("redis must not be touched when chart cache kill switch is active")
+
+    def _fail_delay(*args, **kwargs):  # noqa: ANN002, ANN003
+        called["delay"] += 1
+        raise AssertionError("celery delay must not be called when chart cache kill switch is active")
+
+    monkeypatch.setenv(CHART_CACHE_ENABLED_ENV, "0")
+    with (
+        patch("app.tasks.redis_state.get_redis_client", _fail_redis),
+        patch("app.tasks.fill_futures_chart_cache_scope.delay", _fail_delay),
+    ):
+        assert enqueue_futures_chart_cache_fill(181, single_outcome_scope_key(10, 4320)) is False
+    assert called == {"redis": 0, "delay": 0}
+
+
+def test_cache_row_is_usable_enforces_48h_stale_bypass_for_open_markets():
+    """Fable guard #2: open rows >48h old miss as stale; settled past grace stay usable."""
+    now_utc = datetime(2024, 6, 15, 12, 0, tzinfo=UTC)
+    fp = compute_market_fingerprint([10, 11], mutually_exclusive=True, source="kalshi")
+    open_market = SimpleNamespace(
+        id=181,
+        mutually_exclusive=True,
+        source="kalshi",
+        status="open",
+        resolution_date=None,
+    )
+    stale_row = SimpleNamespace(
+        schema_version=CHART_CACHE_SCHEMA_VERSION,
+        market_fingerprint=fp,
+        dirty=False,
+        fill_status="ready",
+        tail_from=now_utc - timedelta(hours=50),
+        watermark_captured_at=now_utc - timedelta(hours=49),
+        window_cutoff=now_utc - timedelta(hours=4320),
+    )
+    assert _cache_row_is_usable(
+        stale_row,
+        fingerprint=fp,
+        market=open_market,
+        request_cutoff=now_utc - timedelta(hours=4320),
+        now_utc=now_utc,
+    ) == (False, "stale")
+
+    fresh_row = SimpleNamespace(
+        **{**stale_row.__dict__, "watermark_captured_at": now_utc - timedelta(hours=47)}
+    )
+    assert _cache_row_is_usable(
+        fresh_row,
+        fingerprint=fp,
+        market=open_market,
+        request_cutoff=now_utc - timedelta(hours=4320),
+        now_utc=now_utc,
+    ) == (True, "hit")
+
+    settled_market = SimpleNamespace(
+        id=181,
+        mutually_exclusive=True,
+        source="kalshi",
+        status="settled",
+        resolution_date=now_utc - timedelta(hours=72),
+    )
+    assert _cache_row_is_usable(
+        SimpleNamespace(
+            **{
+                **stale_row.__dict__,
+                "watermark_captured_at": now_utc - timedelta(hours=36),
+            }
+        ),
+        fingerprint=fp,
+        market=settled_market,
+        request_cutoff=now_utc - timedelta(hours=4320),
+        now_utc=now_utc,
+    ) == (True, "hit")
+
+
+@pytest.mark.asyncio
+async def test_narrower_stored_window_cutoff_never_serves_wider_request(monkeypatch):
+    """Fable guard #3: a stored row with window_cutoff later than requested misses cleanly."""
+    monkeypatch.delenv(CHART_CACHE_ENABLED_ENV, raising=False)
+    now_utc = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    request_cutoff = now_utc - timedelta(hours=4320)
+    market = SimpleNamespace(id=181, mutually_exclusive=True, source="kalshi", status="open")
+    fp = compute_market_fingerprint([10, 11], mutually_exclusive=True, source="kalshi")
+    scope_key = single_outcome_scope_key(10, 4320)
+    narrow_row = SimpleNamespace(
+        market_id=181,
+        scope_key=scope_key,
+        schema_version=CHART_CACHE_SCHEMA_VERSION,
+        market_fingerprint=fp,
+        dirty=False,
+        fill_status="ready",
+        tail_from=bin_start_utc(now_utc, 3600),
+        watermark_captured_at=now_utc,
+        window_cutoff=request_cutoff + timedelta(hours=24),
+        rows_zlib=encode_cached_rows_payload([], dense_mode=False, bucket_sec=3600),
+        carry_state_zlib=None,
+        last_read_at=now_utc,
+    )
+    assert _cache_row_is_usable(
+        narrow_row,
+        fingerprint=fp,
+        market=market,
+        request_cutoff=request_cutoff,
+        now_utc=now_utc,
+    ) == (False, "window_cutoff_narrower")
+
+    enqueued: list[tuple[int, str]] = []
+    with (
+        patch("app.tasks.redis_state.get_redis_client", lambda **kw: SimpleNamespace(get=lambda k: None)),
+        patch(
+            "app.services.futures_chart_cache.enqueue_futures_chart_cache_fill",
+            side_effect=lambda mid, skey: enqueued.append((mid, skey)) or True,
+        ),
+    ):
+        res = await read_cached_single_outcome_history(
+            _CachedRowStubDb(narrow_row),  # type: ignore[arg-type]
+            market=market,
+            target_outcome_id=10,
+            all_outcome_ids=[10, 11],
+            cutoff=request_cutoff,
+            hours=4320,
+            enqueue_on_miss=True,
+        )
+    assert res.hit is False
+    assert res.reason == "window_cutoff_narrower"
+    assert enqueued == [(181, scope_key)]
+
+
+@pytest.mark.asyncio
+async def test_fill_enforces_4mib_scope_cap_and_250k_row_cap(monkeypatch):
+    """Fable guards #4 & #5: byte cap and row cap fail safely without storing over-cap blobs."""
+    async with _sqlite_session_maker() as Session:
+        now = datetime(2024, 6, 15, 12, 0, tzinfo=UTC)
+        async with Session() as s:
+            m = FuturesMarket(
+                id=901,
+                source="kalshi",
+                external_id="m-901",
+                name="Cap Guard Market",
+                status="open",
+                mutually_exclusive=True,
+                volume=1000,
+            )
+            o = FuturesOutcome(
+                id=9011,
+                market_id=901,
+                external_id="o-9011",
+                name="Outcome A",
+                current_probability=0.5,
+                last_updated=now,
+            )
+            s.add_all([m, o])
+            s.add_all(
+                [
+                    FuturesOddsSnapshot(
+                        outcome_id=9011,
+                        bookmaker="kalshi",
+                        probability=0.45 + 0.01 * i,
+                        captured_at=now - timedelta(days=5 - i),
+                    )
+                    for i in range(4)
+                ]
+            )
+            await s.commit()
+
+        # Guard #4: 4 MiB byte cap fails cleanly when compressed payload exceeds ceiling.
+        monkeypatch.setattr(futures_cc_service, "MAX_SINGLE_ROW_ZLIB_BYTES", 32)
+        async with Session() as s:
+            r_bytes = await fill_futures_chart_cache_scope_async(
+                s, 901, market_scope_key(hours=720), now=now, force_full_rebuild=True
+            )
+            assert r_bytes["terminal"] == FAILED
+            assert r_bytes["reason"] == "byte_cap_exceeded"
+            row_b = (
+                await s.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == 901,
+                        FuturesChartCache.scope_key == "market:h720",
+                    )
+                )
+            ).scalar_one()
+            assert row_b.fill_status == "failed"
+            assert "MAX_SINGLE_ROW_ZLIB_BYTES" in (row_b.last_fill_error or "")
+
+        # Guard #5: 250k row cap fails cleanly before buffering oversized row count.
+        monkeypatch.setattr(futures_cc_service, "MAX_SINGLE_ROW_ZLIB_BYTES", 4 * 1024 * 1024)
+        monkeypatch.setattr(futures_cc_service, "MAX_MARKET_SCOPE_ROWS", 2)
+        async with Session() as s:
+            r_rows = await fill_futures_chart_cache_scope_async(
+                s, 901, market_scope_key(hours=720), now=now, force_full_rebuild=True
+            )
+            assert r_rows["terminal"] == FAILED
+            assert r_rows["reason"] == "row_cap_exceeded"
+            row_r = (
+                await s.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == 901,
+                        FuturesChartCache.scope_key == "market:h720",
+                    )
+                )
+            ).scalar_one()
+            assert row_r.fill_status == "failed"
+            assert "MAX_MARKET_SCOPE_ROWS" in (row_r.last_fill_error or "")
+
+
+@pytest.mark.asyncio
+async def test_sqlite_late_write_cas_race_recovers_and_includes_late_point(monkeypatch):
+    """Mid-fill dirty/rewind mark increments row_version, triggers CAS reload, and retains late row."""
+    async with _sqlite_session_maker() as Session:
+        base_now = datetime(2024, 6, 15, 12, 0, tzinfo=UTC)
+        async with Session() as s:
+            mkt = FuturesMarket(
+                id=902,
+                source="odds_api",
+                external_id="m-902",
+                name="Race Market",
+                status="open",
+                mutually_exclusive=True,
+                volume=5000,
+            )
+            o1 = FuturesOutcome(
+                id=9021,
+                market_id=902,
+                external_id="o-9021",
+                name="Team A",
+                current_probability=0.5,
+                last_updated=base_now,
+            )
+            o2 = FuturesOutcome(
+                id=9022,
+                market_id=902,
+                external_id="o-9022",
+                name="Team B",
+                current_probability=0.5,
+                last_updated=base_now,
+            )
+            s.add_all([mkt, o1, o2])
+            for day_off in range(175, 1, -5):
+                s.add(
+                    FuturesOddsSnapshot(
+                        outcome_id=9021,
+                        bookmaker="book_a",
+                        probability=0.5,
+                        captured_at=base_now - timedelta(days=day_off),
+                    )
+                )
+            await s.commit()
+
+        late_ts = base_now - timedelta(days=150)
+        scope = market_scope_key(hours=4320)
+        real_upsert = futures_cc_service._upsert_cache_row
+        seen = {"marked": 0}
+
+        async def racing_upsert(db, *, market_id, scope_key, values):
+            cur = values.get("fill_cursor_at")
+            if (
+                seen["marked"] == 0
+                and cur is not None
+                and futures_cc_service.ensure_utc(cur) > late_ts + timedelta(days=14)
+            ):
+                async with Session() as s2:
+                    await s2.execute(
+                        insert(FuturesOddsSnapshot),
+                        [
+                            {
+                                "outcome_id": 9021,
+                                "bookmaker": "book_a",
+                                "probability": 0.88,
+                                "captured_at": late_ts,
+                                "reading_count": 1,
+                            }
+                        ],
+                    )
+                    seen["marked"] = await mark_futures_chart_cache_dirty(
+                        s2, [9021], earliest_ts=late_ts
+                    )
+                    await s2.commit()
+            return await real_upsert(db, market_id=market_id, scope_key=scope_key, values=values)
+
+        monkeypatch.setattr(futures_cc_service, "_upsert_cache_row", racing_upsert)
+        async with Session() as s:
+            res = await fill_futures_chart_cache_scope_async(s, 902, scope, now=base_now)
+        assert seen["marked"] >= 1
+        assert res["terminal"] == COMPLETE
+        assert res["cas_conflicts"] >= 1
+
+        async with Session() as s:
+            row = (
+                await s.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == 902,
+                        FuturesChartCache.scope_key == scope,
+                    )
+                )
+            ).scalar_one()
+            assert row.fill_status == "ready"
+            assert row.dirty is False
+            payload = decode_cached_rows_payload(row.rows_zlib)
+            assert any(abs(r.probability - 0.88) < 1e-6 for r in payload.rows)
+            assert row.fold_sig_text is not None
+
+
+@pytest.mark.asyncio
+async def test_corrupt_blob_readers_fallback_enqueue_and_maintenance_rebuilds(monkeypatch, caplog):
+    """Corrupt rows_zlib never raises on read, logs error, flags in drift check, and rebuilds."""
+    monkeypatch.delenv(CHART_CACHE_ENABLED_ENV, raising=False)
+    async with _sqlite_session_maker() as Session:
+        base_now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        async with Session() as s:
+            mkt = FuturesMarket(
+                id=903,
+                source="kalshi",
+                external_id="m-903",
+                name="Corrupt Blob Market",
+                status="open",
+                mutually_exclusive=True,
+                volume=1000,
+            )
+            o1 = FuturesOutcome(
+                id=9031,
+                market_id=903,
+                external_id="o-9031",
+                name="Side A",
+                current_probability=0.6,
+                last_updated=base_now,
+            )
+            s.add_all([mkt, o1])
+            s.add(
+                FuturesOddsSnapshot(
+                    outcome_id=9031,
+                    bookmaker="kalshi",
+                    probability=0.6,
+                    captured_at=base_now - timedelta(days=10),
+                )
+            )
+            await s.commit()
+
+        so_scope = single_outcome_scope_key(9031, 4320)
+        mkt_scope = market_scope_key(hours=720)
+        async with Session() as s:
+            assert (await fill_futures_chart_cache_scope_async(s, 903, so_scope, now=base_now))["terminal"] == COMPLETE
+            assert (await fill_futures_chart_cache_scope_async(s, 903, mkt_scope, now=base_now))["terminal"] == COMPLETE
+            await s.execute(
+                update(FuturesChartCache)
+                .where(FuturesChartCache.market_id == 903)
+                .values(rows_zlib=b"corrupt-not-zlib")
+            )
+            await s.commit()
+
+        enqueued: list[tuple[int, str]] = []
+        monkeypatch.setattr(
+            futures_cc_service,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+        with (
+            patch("app.tasks.redis_state.get_redis_client", lambda **kw: SimpleNamespace(get=lambda k: None)),
+            caplog.at_level(logging.INFO),
+        ):
+            async with Session() as s:
+                res_so = await read_cached_single_outcome_history(
+                    s,
+                    market=mkt,
+                    target_outcome_id=9031,
+                    all_outcome_ids=[9031],
+                    cutoff=base_now - timedelta(hours=4320),
+                    hours=4320,
+                    enqueue_on_miss=True,
+                )
+                res_mkt = await read_cached_market_rows(
+                    s,
+                    market=mkt,
+                    all_outcome_ids=[9031],
+                    cutoff=base_now - timedelta(hours=720),
+                    hours=720,
+                    enqueue_on_miss=True,
+                )
+                assert res_so.hit is False and res_so.reason == "decode_error"
+                assert res_mkt.hit is False and res_mkt.reason == "decode_error"
+                assert set(enqueued) == {(903, so_scope), (903, mkt_scope)}
+
+                drifted = await _select_out_of_step_cache_scopes(s)
+                assert set(drifted) == {(903, so_scope), (903, mkt_scope)}
+
+                with patch.object(futures_cc_service, "flush_recorded_chart_cache_reads", AsyncMock(return_value=0)):
+                    maint = await maintain_futures_chart_cache_async(s, now=base_now)
+                assert maint["terminal"] == COMPLETE
+                assert maint["charts_brought_back_in_step"] == 2
+
+                # Now healthy hit logs decode latency and cached row count.
+                caplog.clear()
+                res_ok = await read_cached_single_outcome_history(
+                    s,
+                    market=mkt,
+                    target_outcome_id=9031,
+                    all_outcome_ids=[9031],
+                    cutoff=base_now - timedelta(hours=4320),
+                    hours=4320,
+                    enqueue_on_miss=False,
+                )
+                assert res_ok.hit is True
+                assert any(
+                    "futures_chart_cache hit " in rec.message
+                    and "decode_ms=" in rec.message
+                    and "cached_rows=" in rec.message
+                    for rec in caplog.records
+                )
+
+
+@pytest.mark.asyncio
+async def test_mark_dirty_and_drift_check_skip_blob_loads_on_healthy_rows():
+    """Fable notes #3 & #4: ingest dirty check & drift check read small columns without blobs."""
+    base_now = datetime(2024, 6, 15, 12, 0, tzinfo=UTC)
+    sql_log: list[str] = []
+    engine = create_engine("sqlite://")
+    tables = [
+        Base.metadata.tables[n]
+        for n in ("futures_markets", "futures_outcomes", "futures_odds_snapshots", "futures_chart_cache")
+    ]
+    Base.metadata.create_all(engine, tables=tables)
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _capture_sql(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        _ = (conn, cursor, parameters, context, executemany)
+        sql_log.append(statement)
+
+    try:
+        from tests.test_futures_chart_cache_14002 import _AsyncSqliteShim
+
+        maker = lambda: _SASession(engine, expire_on_commit=False)  # noqa: E731
+        async with _AsyncSqliteShim(maker) as s:
+            mkt = FuturesMarket(
+                id=904,
+                source="kalshi",
+                external_id="m-904",
+                name="Column Projection Market",
+                status="open",
+                mutually_exclusive=True,
+                volume=1000,
+            )
+            o1 = FuturesOutcome(
+                id=9041,
+                market_id=904,
+                external_id="o-9041",
+                name="Side A",
+                current_probability=0.55,
+                last_updated=base_now,
+            )
+            s.add_all([mkt, o1])
+            s.add(
+                FuturesOddsSnapshot(
+                    outcome_id=9041,
+                    bookmaker="kalshi",
+                    probability=0.55,
+                    captured_at=base_now - timedelta(days=5),
+                )
+            )
+            await s.commit()
+            assert (await fill_futures_chart_cache_scope_async(s, 904, market_scope_key(hours=720), now=base_now))["terminal"] == COMPLETE
+
+            sql_log.clear()
+            marked = await mark_futures_chart_cache_dirty(
+                s, [9041], earliest_ts=base_now + timedelta(minutes=5)
+            )
+            assert marked == 0
+            assert sql_log
+            assert not any("carry_state_zlib" in stmt or "rows_zlib" in stmt for stmt in sql_log)
+
+            sql_log.clear()
+            drifted = await _select_out_of_step_cache_scopes(s)
+            assert drifted == []
+            assert sql_log
+            assert not any("carry_state_zlib" in stmt for stmt in sql_log)
+            assert not any("SELECT futures_chart_cache.rows_zlib" in stmt for stmt in sql_log)
+    finally:
+        engine.dispose()

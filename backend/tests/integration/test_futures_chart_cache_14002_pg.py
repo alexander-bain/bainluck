@@ -1196,3 +1196,185 @@ async def test_condition2_measure_compressed_bytes_realistic_180d_scopes_pg():
             assert ev["table_bytes"] <= 500_000
             assert ev["evicted_cache_rows"] >= 1
             assert snap_after == snap_before
+
+
+@pytest.mark.parametrize("which", ["market", "single_outcome"])
+async def test_late_write_between_two_slices_of_one_fill(monkeypatch, which):
+    """Fable review race: a late historical write between fill slices is never lost."""
+    svc = futures_cc_service
+    async with _isolated_pg_schema() as Session:
+        base_now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=3)
+        mid = 8401 if which == "market" else 8402
+        async with Session() as s:
+            _, oids = await _seed_dense_market(
+                s,
+                market_id=mid,
+                n_outcomes=6,
+                n_instants=500,
+                step_hours=8.0,
+                end_ts=base_now - timedelta(hours=2),
+                mutually_exclusive=True,
+                source="odds_api",
+            )
+        target = oids[0]
+        scope = (
+            svc.market_scope_key(hours=4320)
+            if which == "market"
+            else svc.single_outcome_scope_key(target, 4320)
+        )
+        late_ts = base_now - timedelta(days=150)
+        real_upsert = svc._upsert_cache_row
+        seen = {"n": 0, "marked": None, "cursor_when_planted": None}
+
+        async def racing_upsert(db, *, market_id, scope_key, values):
+            seen["n"] += 1
+            cur = values.get("fill_cursor_at")
+            if (
+                seen["marked"] is None
+                and cur is not None
+                and svc.ensure_utc(cur) > late_ts + timedelta(days=14)
+            ):
+                # The fill has checkpointed well past late_ts. A historical writer commits now.
+                async with Session() as s2:
+                    await s2.execute(
+                        insert(FuturesOddsSnapshot),
+                        [
+                            {
+                                "outcome_id": target,
+                                "bookmaker": "book_a",
+                                "probability": 0.88,
+                                "yes_bid": 0.88,
+                                "yes_ask": 0.89,
+                                "last_price": 0.88,
+                                "captured_at": late_ts,
+                                "reading_count": 1,
+                            }
+                        ],
+                    )
+                    seen["marked"] = await svc.mark_futures_chart_cache_dirty(
+                        s2, [target], earliest_ts=late_ts
+                    )
+                    await s2.commit()
+                seen["cursor_when_planted"] = cur
+            return await real_upsert(db, market_id=market_id, scope_key=scope_key, values=values)
+
+        monkeypatch.setattr(svc, "_upsert_cache_row", racing_upsert)
+        async with Session() as s:
+            res = await svc.fill_futures_chart_cache_scope_async(s, mid, scope, now=base_now)
+        monkeypatch.setattr(svc, "_upsert_cache_row", real_upsert)
+
+        async with Session() as s:
+            row = (
+                await s.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == mid,
+                        FuturesChartCache.scope_key == scope,
+                    )
+                )
+            ).scalar_one()
+            state = (row.fill_status, bool(row.dirty), row.row_count)
+            out_of_step = await svc._select_out_of_step_cache_scopes(s)
+            oid_arg = None if which == "market" else target
+            live = _history_points_by_outcome(
+                await _run_history(s, mid, hours=4320, outcome_id=oid_arg, bypass_cache=True)
+            )
+            cached = _history_points_by_outcome(
+                await _run_history(s, mid, hours=4320, outcome_id=oid_arg, bypass_cache=False)
+            )
+        diff = {o: (len(live[o]), len(cached.get(o, []))) for o in live if live[o] != cached.get(o)}
+        has_088_live = any(abs(p - 0.88) < 1e-6 for _, p in live.get(target, []))
+        has_088_cached = any(abs(p - 0.88) < 1e-6 for _, p in cached.get(target, []))
+        logging.getLogger(__name__).info(
+            "FABLE %s: terminal=%s upserts=%s marked=%s cas=%s row=%s out_of_step=%s live088=%s cached088=%s diff=%s",
+            which,
+            res.get("terminal"),
+            seen["n"],
+            seen["marked"],
+            res.get("cas_conflicts"),
+            state,
+            (mid, scope) in [(int(a), str(b)) for a, b in out_of_step],
+            has_088_live,
+            has_088_cached,
+            diff,
+        )
+        assert seen["marked"], "the late write was never planted"
+        usable = state[0] == "ready" and not state[1]
+        assert usable, f"expected clean ready rebuild after CAS recovery, got {state}"
+        assert res.get("cas_conflicts", 0) >= 1
+        assert cached == live, "stored chart differs from live chart after late-write recovery"
+
+
+async def test_corrupt_cached_blob_falls_back_live_and_rebuilds_in_maintenance_pg(
+    monkeypatch, caplog
+):
+    """Unreadable rows_zlib never crashes chart reads and is detected & rebuilt by maintenance."""
+    async with _isolated_pg_schema() as Session:
+        base_now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+        async with Session() as s:
+            mkt, oids = await _seed_dense_market(
+                s,
+                market_id=8701,
+                n_outcomes=4,
+                n_instants=80,
+                step_hours=12.0,
+                end_ts=base_now - timedelta(hours=1),
+                mutually_exclusive=True,
+                source="odds_api",
+            )
+        target = oids[0]
+        scope = single_outcome_scope_key(target, 4320)
+        async with Session() as s:
+            r_fill = await fill_futures_chart_cache_scope_async(s, 8701, scope, now=base_now)
+            assert r_fill["terminal"] == "complete"
+            await s.execute(
+                update(FuturesChartCache)
+                .where(FuturesChartCache.market_id == 8701, FuturesChartCache.scope_key == scope)
+                .values(rows_zlib=b"corrupt-not-zlib")
+            )
+            await s.commit()
+
+        enqueued: list[tuple[int, str]] = []
+        monkeypatch.setattr(futures_cc_service, "is_chart_cache_enabled", lambda: True)
+        monkeypatch.setattr(
+            futures_cc_service,
+            "enqueue_futures_chart_cache_fill",
+            lambda mid, skey: enqueued.append((mid, skey)) or True,
+        )
+
+        with caplog.at_level(logging.ERROR):
+            async with Session() as s:
+                cache_res = await read_cached_single_outcome_history(
+                    s,
+                    market=mkt,
+                    target_outcome_id=target,
+                    all_outcome_ids=oids,
+                    cutoff=base_now - timedelta(hours=4320),
+                    hours=4320,
+                    enqueue_on_miss=True,
+                )
+                assert cache_res.hit is False
+                assert cache_res.reason == "decode_error"
+                live_res = await _run_history(s, 8701, hours=4320, outcome_id=target, bypass_cache=True)
+                fallback_res = await _run_history(s, 8701, hours=4320, outcome_id=target, bypass_cache=False)
+                assert _history_points_by_outcome(fallback_res) == _history_points_by_outcome(live_res)
+
+        assert enqueued
+        assert any("corrupt/unreadable rows_zlib" in rec.message for rec in caplog.records)
+
+        monkeypatch.setattr(
+            futures_cc_service, "flush_recorded_chart_cache_reads", AsyncMock(return_value=0)
+        )
+        async with Session() as s:
+            maint = await maintain_futures_chart_cache_async(s, now=base_now)
+            assert maint["terminal"] == "complete"
+            assert maint["charts_brought_back_in_step"] >= 1
+            rebuilt = await read_cached_single_outcome_history(
+                s,
+                market=mkt,
+                target_outcome_id=target,
+                all_outcome_ids=oids,
+                cutoff=base_now - timedelta(hours=4320),
+                hours=4320,
+                enqueue_on_miss=False,
+            )
+            assert rebuilt.hit is True

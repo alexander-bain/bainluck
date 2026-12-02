@@ -73,6 +73,13 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.false(),
         ),
+        sa.Column(
+            "row_version",
+            sa.BigInteger(),
+            nullable=False,
+            server_default=sa.text("0"),
+        ),
+        sa.Column("fold_sig_text", sa.String(length=128), nullable=True),
         sa.PrimaryKeyConstraint("market_id", "scope_key", name="pk_futures_chart_cache"),
     )
     op.create_index(
