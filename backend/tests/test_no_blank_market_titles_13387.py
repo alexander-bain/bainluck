@@ -34,6 +34,30 @@ from app.utils.market_display_name import (
 NOW = datetime(2026, 11, 21, 22, 0, tzinfo=timezone.utc)
 
 
+class _FrozenMeta(type(datetime)):
+    def __instancecheck__(cls, obj: object) -> bool:
+        return isinstance(obj, datetime)
+
+    def __subclasscheck__(cls, sub: type) -> bool:
+        return issubclass(sub, datetime)
+
+
+class _FrozenDateTime(datetime, metaclass=_FrozenMeta):
+    """Fixed clock for deterministic ladder-expiration behavior across Dec 1 rollover."""
+
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[override]
+        return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+    @classmethod
+    def utcnow(cls):  # type: ignore[override]
+        return NOW.replace(tzinfo=None)
+
+    @classmethod
+    def today(cls):  # type: ignore[override]
+        return NOW.replace(tzinfo=None)
+
+
 def _orm_market(
     mid: int,
     name: str,
@@ -423,11 +447,11 @@ async def test_bundle_member_single_row_puts_level_and_deadline_in_title_while_s
     )
     assert theme_bundle is not None
     theme_names = [it["data"]["name"] for it in theme_bundle["data"]["items"]]
-    assert "US x Iran Effective Ceasefire begins by December 31? (2 week pause)" in theme_names
+    assert "US x Iran Effective Ceasefire begins? (2 week pause)" in theme_names
     ceasefire_pub = next(
         it["data"] for it in theme_bundle["data"]["items"] if it["data"]["id"] == 69603905
     )
-    assert ceasefire_pub.get("title_states_single_answer") is True
+    assert "title_states_single_answer" not in ceasefire_pub
     other_pub = next(
         it["data"] for it in theme_bundle["data"]["items"] if it["data"]["id"] == 113232
     )
@@ -536,6 +560,7 @@ async def test_bundle_member_single_row_puts_level_and_deadline_in_title_while_s
     async def _no_withheld(_db, _markets):
         return {}
 
+    monkeypatch.setattr("app.routes.futures.datetime", _FrozenDateTime)
     monkeypatch.setattr("app.routes.futures.withheld_price_outcome_ids_for_markets", _no_withheld)
     ceasefire_orm = _orm_market(
         69603905,

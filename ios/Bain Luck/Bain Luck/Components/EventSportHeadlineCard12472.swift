@@ -20,6 +20,7 @@ struct EventSportHeadlineCard12472: View {
     let confirmedAt: Date?
     let revealForecast: LivePregameComparison11296.Headline?
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var measuredInnerWidth: CGFloat = 330
     @ScaledMetric(relativeTo: .title2) private var nowScaledSize: CGFloat = HeadlineStyleTable199.nowBaseSize(.page)
@@ -49,7 +50,8 @@ struct EventSportHeadlineCard12472: View {
             nowFontSize: nowScaledSize,
             secondProminentFontSize: secondProminentScaledSize,
             secondRegularFontSize: secondRegularScaledSize,
-            headerFontSize: headerScaledSize
+            headerFontSize: headerScaledSize,
+            quietFontSize: baseQuietSize
         )
     }
 
@@ -79,7 +81,8 @@ struct EventSportHeadlineCard12472: View {
     }
 
     private var effectiveHeaderSize: CGFloat {
-        min(headerScaledSize, 15) * cellLayout.fontScale
+        let base = dynamicTypeSize.isAccessibilitySize ? headerScaledSize : min(headerScaledSize, 15)
+        return base * cellLayout.fontScale
     }
 
     private func resolvedColumnWidth(for column: EventSportHeadlines12472.ColumnSpec, at index: Int) -> CGFloat {
@@ -109,6 +112,17 @@ struct EventSportHeadlineCard12472: View {
         }
     }
 
+    private func teamLinkAccessibilityIdentifier(for role: EventSportHeadlines12472.RowRole) -> String {
+        switch role {
+        case .away:
+            return "headline-12472-away-team-link"
+        case .home:
+            return "headline-12472-home-team-link"
+        case .draw:
+            return "headline-12472-draw-team-link"
+        }
+    }
+
     private var showsActiveEkgControl: Bool {
         guard model.showsEkg,
               model.kind.phase == .during,
@@ -131,7 +145,9 @@ struct EventSportHeadlineCard12472: View {
     }
 
     private var sharedTeamNameFontSize: CGFloat {
-        let cappedBase = min(baseNameSize, stacksRowsVertically ? 30 : 20)
+        let cappedBase = dynamicTypeSize.isAccessibilitySize
+            ? baseNameSize
+            : min(baseNameSize, stacksRowsVertically ? 30 : 20)
         let availableWidth: CGFloat = stacksRowsVertically
             ? max(measuredInnerWidth - crestSize - 8, 100)
             : max(measuredInnerWidth - crestSize - 16 - totalColumnsWidth, 64)
@@ -250,7 +266,20 @@ struct EventSportHeadlineCard12472: View {
                         cardStackBoundary12278 { livePregameSummaryRow(pregameSummary) }
                     }
                     if let scoreUnavailableNotice = model.scoreUnavailableNotice {
-                        cardStackBoundary12278 { scoreUnavailableNoticeRow(scoreUnavailableNotice) }
+                        cardStackBoundary12278 {
+                            headlineUnavailableNoticeRow(
+                                scoreUnavailableNotice,
+                                identifier: "headline-12472-no-live-score-notice"
+                            )
+                        }
+                    }
+                    if let probabilityUnavailableNotice = model.probabilityUnavailableNotice {
+                        cardStackBoundary12278 {
+                            headlineUnavailableNoticeRow(
+                                probabilityUnavailableNotice,
+                                identifier: "headline-12472-no-probability-notice"
+                            )
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -431,9 +460,13 @@ struct EventSportHeadlineCard12472: View {
 
     // MARK: - Unified Column-Header + Competitor-Rows Table
 
+    private var hasVisibleColumns: Bool {
+        model.columns.contains { !$0.header.isEmpty }
+    }
+
     private var unifiedTableSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !model.columns.isEmpty {
+            if hasVisibleColumns {
                 columnHeaderRow
             }
             ForEach(Array(model.rows.enumerated()), id: \.offset) { index, row in
@@ -455,7 +488,7 @@ struct EventSportHeadlineCard12472: View {
                 let colWidth = resolvedColumnWidth(for: col, at: idx)
                 if colWidth > 0 {
                     Text(col.header)
-                        .font(HeadlineStyleTable199.headers(.page, scaledSize: effectiveHeaderSize))
+                        .font(HeadlineStyleTable199.headers(.page, scaledSize: effectiveHeaderSize, uncapped: dynamicTypeSize.isAccessibilitySize))
                         .foregroundStyle(HeadlineStyleTable199.quietInk)
                         .lineLimit(1)
                         .minimumScaleFactor(0.45)
@@ -470,31 +503,58 @@ struct EventSportHeadlineCard12472: View {
     }
 
     @ViewBuilder
+    private func competitorIdentityControl(
+        _ row: EventSportHeadlines12472.CompetitorRow,
+        tint: Color,
+        spacing: CGFloat
+    ) -> some View {
+        let identity = HStack(alignment: .center, spacing: spacing) {
+            rowBadge(row, tint: tint)
+            competitorIdentityStack(row)
+        }
+        if row.role != .draw, let slug = row.teamRouteSlug, !slug.isEmpty {
+            NavigationLink(value: Route.teamDetail(slug: slug)) {
+                identity
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(teamLinkAccessibilityIdentifier(for: row.role))
+            .accessibilityLabel(row.fullName)
+            .accessibilityHint("Opens team page")
+        } else {
+            identity
+        }
+    }
+
+    @ViewBuilder
     private func competitorRowView(_ row: EventSportHeadlines12472.CompetitorRow) -> some View {
         let tint = rowTint(for: row.role)
+        let hasTeamLink = row.role != .draw && !(row.teamRouteSlug ?? "").isEmpty
         if stacksRowsVertically {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .center, spacing: 8) {
-                    rowBadge(row, tint: tint)
-                    competitorIdentityStack(row)
-                }
-                HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
-                    Spacer(minLength: 0)
-                    rowCellsStrip(row, tint: tint)
+                competitorIdentityControl(row, tint: tint, spacing: 8)
+                if hasVisibleColumns {
+                    HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
+                        Spacer(minLength: 0)
+                        rowCellsStrip(row, tint: tint)
+                    }
                 }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: hasTeamLink ? .contain : .combine)
             .accessibilityIdentifier(rowAccessibilityIdentifier(for: row.role))
         } else {
             HStack(alignment: .center, spacing: 6) {
-                rowBadge(row, tint: tint)
-                competitorIdentityStack(row)
-                Spacer(minLength: 4)
-                HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
-                    rowCellsStrip(row, tint: tint)
+                competitorIdentityControl(row, tint: tint, spacing: 6)
+                if hasVisibleColumns {
+                    Spacer(minLength: 4)
+                    HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
+                        rowCellsStrip(row, tint: tint)
+                    }
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: hasTeamLink ? .contain : .combine)
             .accessibilityIdentifier(rowAccessibilityIdentifier(for: row.role))
         }
     }
@@ -599,6 +659,17 @@ struct EventSportHeadlineCard12472: View {
         case .now, .chance:
             if text.isEmpty {
                 Color.clear.frame(height: 1)
+            } else if row.quietNoticeColumns.contains(columnIndex) {
+                let quietSize = min(baseQuietSize, stacksRowsVertically ? 18 : 13)
+                let noticeInk = colorScheme == .dark ? DS.textSecondaryReadable : HeadlineStyleTable199.quietInk
+                Text(text)
+                    .font(HeadlineStyleTable199.quietText(.page, monospacedDigits: false, scaledSize: quietSize))
+                    .foregroundStyle(noticeInk)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.90 : 0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("\(column.header.isEmpty ? "Chance" : column.header) \(spokenProbabilityText(text))")
             } else {
                 Text(text)
                     .font(HeadlineStyleTable199.now(.page, scaledSize: effectiveNowSize))
@@ -607,7 +678,7 @@ struct EventSportHeadlineCard12472: View {
                     .minimumScaleFactor(0.35)
                     .allowsTightening(true)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("\(column.header.isEmpty ? "Chance" : column.header) \(text)")
+                    .accessibilityLabel("\(column.header.isEmpty ? "Chance" : column.header) \(spokenProbabilityText(text))")
             }
 
         case .score, .projected:
@@ -635,7 +706,7 @@ struct EventSportHeadlineCard12472: View {
                     .minimumScaleFactor(0.35)
                     .allowsTightening(true)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Pregame \(text)")
+                    .accessibilityLabel("Pregame \(spokenProbabilityText(text))")
             }
 
         case .setScore:
@@ -732,6 +803,7 @@ struct EventSportHeadlineCard12472: View {
             colors: colors,
             scaledSize: cappedSummarySize,
             minScale: stacksRowsVertically ? 0.45 : 0.78,
+            allowsAccessibilityWrapping: false,
             accessibilityIdentifier: "headline-12472-pregame-summary"
         )
         .background(
@@ -741,14 +813,15 @@ struct EventSportHeadlineCard12472: View {
         )
     }
 
-    private func scoreUnavailableNoticeRow(_ text: String) -> some View {
+    private func headlineUnavailableNoticeRow(_ text: String, identifier: String) -> some View {
         let cappedNoticeSize = min(baseQuietSize, stacksRowsVertically ? 20 : 14)
+        let noticeInk = colorScheme == .dark ? DS.textSecondaryReadable : HeadlineStyleTable199.quietInk
         return Text(text)
             .font(HeadlineStyleTable199.quietText(.page, monospacedDigits: false, scaledSize: cappedNoticeSize))
-            .foregroundStyle(HeadlineStyleTable199.quietInk)
+            .foregroundStyle(noticeInk)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("headline-12472-no-live-score-notice")
+            .accessibilityIdentifier(identifier)
     }
 
     // MARK: - Segmented Bottom Bar

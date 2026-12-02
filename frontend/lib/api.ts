@@ -7,6 +7,7 @@ import type { DiscoverPriceCards } from "@/lib/discover/priceRefresh";
 import type { TournamentPayload } from "@/lib/tournament";
 import type { ClosedPeriodRow } from "@/lib/marketMapUtils";
 import type { HistoryRangeRequest } from "@/lib/historyRange";
+import type { GameNuggetItem, KindCountEntry } from "@/lib/ranking/gameNuggetsSession";
 import type {
   SourceMark,
   EventsResponse,
@@ -51,6 +52,7 @@ import type {
   EventConceptResponse,
   Event,
   EventStatus,
+  FeedEventData,
   GolfLeaderboardResponse,
   TeamData,
   RelatedGameListing,
@@ -1149,7 +1151,7 @@ export async function fetchFuturesHistory(
   outcomeId?: number,
   topN?: number,
   champion?: string,
-  options?: { fresh?: boolean; signal?: AbortSignal; range?: HistoryRangeRequest }
+  options?: { fresh?: boolean; signal?: AbortSignal; range?: HistoryRangeRequest; maxRetries?: number }
 ): Promise<FuturesHistoryResponse> {
   const params = new URLSearchParams();
   params.set("hours", hours.toString());
@@ -1163,9 +1165,24 @@ export async function fetchFuturesHistory(
   if (options?.range) params.set("range", options.range);
   if (options?.fresh) params.set("fresh", "true");
 
+  const hasFetchOpts = Boolean(
+    options?.fresh || options?.signal || options?.maxRetries !== undefined
+  );
+  const fetchOpts = hasFetchOpts
+    ? {
+        ...(options?.fresh ? { cache: "no-store" as const } : {}),
+        ...(options?.maxRetries !== undefined
+          ? { maxRetries: options.maxRetries }
+          : options?.fresh
+            ? { maxRetries: 0 }
+            : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      }
+    : undefined;
+
   const body = await apiFetch<FuturesHistoryResponse>(
     `/api/futures/${marketId}/history?${params.toString()}`,
-    options?.fresh ? { cache: "no-store", maxRetries: 0, signal: options.signal } : undefined
+    fetchOpts
   );
   // #11186: privately record the range THIS request asked for, so a page body
   // from a server that sends no `history_range` is still known to answer it
@@ -1285,6 +1302,33 @@ export async function fetchRelatedFutures(
 ): Promise<RelatedFuturesResponse> {
   return apiFetch<RelatedFuturesResponse>(
     `/api/events/${eventId}/related-futures`
+  );
+}
+
+export interface EventNuggetsResponse {
+  event_id: number;
+  home_team: string;
+  away_team: string;
+  sport: string | null;
+  sport_name?: string | null;
+  status: string | null;
+  commence_time: string | null;
+  nuggets: GameNuggetItem[];
+  first_eight_kinds: number;
+  everything_map: KindCountEntry[];
+  excluded_counts?: Record<string, number>;
+  generated_at?: string | null;
+}
+
+/**
+ * Fetch ranked below-the-charts highlights and category jump counts for a game.
+ */
+export async function fetchEventNuggets(
+  eventId: number,
+  limit = 12,
+): Promise<EventNuggetsResponse> {
+  return apiFetch<EventNuggetsResponse>(
+    `/api/events/${eventId}/nuggets?limit=${limit}`,
   );
 }
 
@@ -2036,12 +2080,14 @@ export async function fetchMarchMadness(type: 'mens' | 'womens'): Promise<MarchM
 export async function fetchFuturesBrowse(params: {
   category?: string;
   q?: string;
+  sort?: "biggest" | "soonest";
   limit?: number;
   offset?: number;
 }): Promise<FuturesBrowseResponse> {
   const searchParams = new URLSearchParams();
   if (params.category) searchParams.set("category", params.category);
   if (params.q) searchParams.set("q", params.q);
+  if (params.sort) searchParams.set("sort", params.sort);
   if (params.limit) searchParams.set("limit", params.limit.toString());
   if (params.offset) searchParams.set("offset", params.offset.toString());
 
@@ -2208,6 +2254,7 @@ export interface LeagueGameBrief {
     live_projection?: unknown;
   };
   opening_odds?: { home_probability: number; away_probability: number };
+  prematch_odds?: FeedEventData["prematch_odds"];
   home_team_data?: TeamData;
   away_team_data?: TeamData;
   espn?: { period?: string; game_clock?: string; broadcast?: string };

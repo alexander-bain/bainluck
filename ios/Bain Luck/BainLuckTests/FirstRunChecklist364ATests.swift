@@ -563,7 +563,11 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertFalse(viewSrc.contains("savedCount)) saved"))
         XCTAssertTrue(viewSrc.contains("savedCount)) followed"))
         XCTAssertTrue(viewSrc.contains("picked ? \"Following\" : \"Follow\""))
-        XCTAssertTrue(viewSrc.contains("dynamicTypeSize < .accessibility4"))
+        XCTAssertFalse(viewSrc.contains("butlerQuote"))
+        XCTAssertFalse(viewSrc.contains("dynamicTypeSize < .accessibility4"))
+        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine1"))
+        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine2"))
+        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine3"))
 
         // Fix c: zero lab words
         XCTAssertFalse(viewSrc.contains("Live served"))
@@ -1008,8 +1012,17 @@ final class FirstRunChecklist364ATests: XCTestCase {
                     height: 844,
                     colorScheme: scheme
                 )
-                XCTAssertFalse(ocr01.joined(separator: " ").contains("..."))
-                XCTAssertTrue(ocr01.joined(separator: " ").contains("Butler"))
+                let ocr01Text = ocr01.joined(separator: " ").replacingOccurrences(
+                    of: "\\s+",
+                    with: " ",
+                    options: .regularExpression
+                )
+                XCTAssertFalse(ocr01Text.contains("..."))
+                XCTAssertFalse(ocr01Text.contains("Butler"))
+                XCTAssertFalse(ocr01Text.contains("1736"))
+                XCTAssertTrue(ocr01Text.contains("What the world thinks will happen, as one clear percentage."))
+                XCTAssertTrue(ocr01Text.contains("Probability, NOT betting."))
+                XCTAssertTrue(ocr01Text.contains("prediction markets."))
 
                 guard !exportDir.isEmpty else { continue }
 
@@ -1192,11 +1205,9 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 )
 
                 // 09: Row 5 step (Get a heads-up)
-                let previewMover = content.startWithTonight.first(where: { $0.slotLabel == "Biggest mover" })
                 let previewUpcomingGame = content.startWithTonight.first(where: { $0.slotLabel == "Biggest game" })
                 let ocr09 = try await renderAndOCR(
                     view: FirstRunAlertsStepView364A(
-                        previewMover: previewMover,
                         previewUpcomingGame: previewUpcomingGame
                     ),
                     filename: "364a-09-row5-alerts-\(sTag)-\(wTag).png",
@@ -1208,14 +1219,12 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 )
                 let joined09 = ocr09.joined(separator: " ")
                 XCTAssertFalse(joined09.contains("LIVE EXAMPLE"))
-                XCTAssertFalse(joined09.contains("down 2 points") || joined09.contains("Down 2 points"))
-                XCTAssertTrue(
-                    joined09.contains("since pregame")
-                        || joined09.contains("since your last visit")
-                        || joined09.contains("Tipoff")
-                        || joined09.contains("Starting soon"),
-                    "Fable Point 2: Row 5 example must obey big-move >=15 or game-start rule (\(joined09))"
-                )
+                XCTAssertFalse(joined09.contains("Big moves") || joined09.contains("15 points"))
+                XCTAssertFalse(joined09.contains("teams you follow") || joined09.contains("follow a team"))
+                XCTAssertTrue(joined09.contains("Starting now"), "Row 5 must list Starting now: \(joined09)")
+                XCTAssertTrue(joined09.contains("Close late"), "Row 5 must list Close late: \(joined09)")
+                XCTAssertTrue(joined09.contains("Final score"), "Row 5 must list Final score: \(joined09)")
+                XCTAssertTrue(joined09.contains("games you pin"), "Row 5 must state games you pin: \(joined09)")
                 XCTAssertTrue(joined09.contains("ask before any alert"))
 
                 // 10: What a person sees if they tap nothing and leave
@@ -1726,21 +1735,18 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertEqual(chip.percent, 52)
     }
 
-    func testAlertsStepExampleHonors15PointRuleAndFallsBackToGameStart() async throws {
-        let smallMove = FirstRunTonightCard364A(
-            id: "tonight-mover-2",
-            slotLabel: "Biggest mover",
-            title: "Wright St at St. Bonaventure",
-            subtitle: "College Basketball",
-            subjectLabel: "St. Bonaventure",
-            percent: 47,
-            deltaText: "\u{25BC} down 2 points since pregame",
-            deltaPoints: -2,
-            startTimeText: "7:00 PM",
-            imageUrl: nil,
-            sfSymbol: "basketball.fill",
-            accentHex: "#D97706"
+    func testFirstRunAlertsStepPromisesOnlyPinnedGameAlerts14188() async throws {
+        XCTAssertEqual(
+            FirstRunAlertTrigger364A.allCases.map(\.rawValue),
+            ["start", "close_late", "final"]
         )
+        for trigger in FirstRunAlertTrigger364A.allCases {
+            XCTAssertTrue(
+                trigger.subtitle.localizedCaseInsensitiveContains("pin"),
+                "Alert row \(trigger.rawValue) must name a pinned game: \(trigger.subtitle)"
+            )
+        }
+
         let tonightGame = FirstRunTonightCard364A(
             id: "tonight-game-nba",
             slotLabel: "Biggest game",
@@ -1756,52 +1762,35 @@ final class FirstRunChecklist364ATests: XCTestCase {
             accentHex: "#047857"
         )
 
-        let fallbackOCR = try await renderAndOCR(
-            view: FirstRunAlertsStepView364A(
-                previewMover: smallMove,
-                previewUpcomingGame: tonightGame
-            ),
-            filename: "",
-            exportDir: "",
-            preloaded: [:],
-            width: 390,
-            height: 844,
-            colorScheme: .light
-        ).joined(separator: " ")
-        XCTAssertFalse(fallbackOCR.contains("down 2 points"), "Moves under 15 pts must never appear as Heads-up example: \(fallbackOCR)")
-        XCTAssertTrue(fallbackOCR.contains("Pistons at Magic"), "Game-start fallback should show tonight's game: \(fallbackOCR)")
-        XCTAssertTrue(fallbackOCR.contains("Tipoff 4:00 PM"), "Game-start example must match Game starts rule: \(fallbackOCR)")
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14188_RENDER_DIR"] ?? env["TEST_RUNNER_EXPORT_14188_RENDER_DIR"] ?? env["SIMCTL_CHILD_EXPORT_14188_RENDER_DIR"] ?? ""
+        for (scheme, tag) in [(ColorScheme.light, "light"), (.dark, "dark")] {
+            let ocr = try await renderAndOCR(
+                view: FirstRunAlertsStepView364A(
+                    previewUpcomingGame: tonightGame
+                ),
+                filename: exportDir.isEmpty ? "" : "14188-heads-up-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 844,
+                colorScheme: scheme
+            ).joined(separator: " ")
 
-        let bigMove = FirstRunTonightCard364A(
-            id: "tonight-mover-18",
-            slotLabel: "Biggest mover",
-            title: "Celtics at Wizards",
-            subtitle: "NBA",
-            subjectLabel: "Celtics",
-            percent: 79,
-            deltaText: "\u{25B2} up 18 points since pregame",
-            deltaPoints: 18,
-            startTimeText: nil,
-            imageUrl: nil,
-            sfSymbol: "basketball.fill",
-            accentHex: "#D97706"
-        )
-        let bigOCR = try await renderAndOCR(
-            view: FirstRunAlertsStepView364A(
-                previewMover: bigMove,
-                previewUpcomingGame: tonightGame
-            ),
-            filename: "",
-            exportDir: "",
-            preloaded: [:],
-            width: 390,
-            height: 844,
-            colorScheme: .light
-        ).joined(separator: " ")
-        XCTAssertTrue(
-            bigOCR.localizedCaseInsensitiveContains("up 18 points since pregame"),
-            "18-pt mover satisfies >=15 rule: \(bigOCR)"
-        )
+            XCTAssertTrue(ocr.contains("Get a heads-up"), "Must keep 'Get a heads-up' title: \(ocr)")
+            XCTAssertTrue(ocr.contains("Pistons at Magic"), "Game example should render: \(ocr)")
+            XCTAssertTrue(ocr.contains("Starting now") && ocr.contains("Magic 55%"), "Example must match server Starting now alert wording: \(ocr)")
+            XCTAssertTrue(ocr.contains("Close late"), "Must list Close late alert: \(ocr)")
+            XCTAssertTrue(ocr.contains("Final score"), "Must list Final score alert: \(ocr)")
+            XCTAssertTrue(ocr.contains("games you pin"), "Must state alerts are for games you pin: \(ocr)")
+            XCTAssertTrue(
+                ocr.contains("Offered once more") && ocr.localizedCaseInsensitiveContains("first time you follow or pin something"),
+                "Must accurately describe one-time follow/pin offer: \(ocr)"
+            )
+            for forbidden in ["Big moves", "15 points", "teams you follow", "follow a team", "Tipoff and kickoff", "Up 33 points", "offered again when you pin"] {
+                XCTAssertFalse(ocr.localizedCaseInsensitiveContains(forbidden), "Unbacked copy '\(forbidden)' leaked into Step 5: \(ocr)")
+            }
+        }
     }
 
     func testMajorLeagueGameLeadsAheadOfCollegeGameForBiggestGame() throws {
@@ -1908,7 +1897,6 @@ final class FirstRunChecklist364ATests: XCTestCase {
 
         let step5OCR = try await renderAndOCR(
             view: FirstRunAlertsStepView364A(
-                previewMover: content.startWithTonight.first(where: { $0.slotLabel == "Biggest mover" }),
                 previewUpcomingGame: content.startWithTonight.first(where: { $0.slotLabel == "Biggest game" })
             ),
             filename: "",
@@ -1919,8 +1907,8 @@ final class FirstRunChecklist364ATests: XCTestCase {
             colorScheme: .light
         ).joined(separator: " ")
         XCTAssertFalse(step5OCR.contains("Cardiff"), "Finished game must never print on Step 5: \(step5OCR)")
-        XCTAssertTrue(step5OCR.contains("Magic"), "Step 5 must fall back to upcoming unfinished game: \(step5OCR)")
-        XCTAssertTrue(step5OCR.contains("Tipoff"), "Step 5 fallback must show game-start timing: \(step5OCR)")
+        XCTAssertTrue(step5OCR.contains("Magic"), "Step 5 must show upcoming unfinished game: \(step5OCR)")
+        XCTAssertTrue(step5OCR.contains("Starting now"), "Step 5 example must use Starting now alert copy: \(step5OCR)")
     }
 
     func testMajorLeaguesLeadRow1AndRow2AheadOfWoffordCollegeGame() throws {
@@ -2004,6 +1992,231 @@ final class FirstRunChecklist364ATests: XCTestCase {
             XCTAssertFalse(ocr.contains("BIGGEST MOVER"), "398:A must remove Biggest mover card: \(ocr)")
             XCTAssertFalse(ocr.contains("ODD ONE"), "398:A must remove Odd one card: \(ocr)")
             XCTAssertFalse(ocr.contains("Search any team"), "398:A must move search box off first screen: \(ocr)")
+        }
+    }
+
+    func testFollowServedExamplesAreDynamicallyValidatedAndNeverHardCoded14195() async throws {
+        let suite = "Checklist364A.14195.Examples.\(UUID().uuidString)"
+        let def = UserDefaults(suiteName: suite)!
+        defer { def.removePersistentDomain(forName: suite) }
+
+        let decoder = makeDecoder()
+        let feedJSON = """
+        [
+          {
+            "type": "event",
+            "score": 98,
+            "data": {
+              "id": 9101,
+              "sport": "basketball_nba",
+              "home_team": "Boston Celtics",
+              "away_team": "Miami Heat",
+              "status": "scheduled",
+              "commence_time": "2026-11-24T00:00:00Z",
+              "current_odds": {"home_probability": 0.62, "away_probability": 0.38, "home_rendered_percent": 62, "away_rendered_percent": 38}
+            }
+          },
+          {
+            "type": "futures",
+            "score": 92,
+            "data": {
+              "id": 9102,
+              "name": "Rain in Seattle tomorrow?",
+              "llm_sport_category": "weather",
+              "status": "open",
+              "outcomes": [{"id": 1, "name": "Yes", "probability": 0.70, "rendered_percent": 70}]
+            }
+          },
+          {
+            "type": "futures",
+            "score": 91,
+            "data": {
+              "id": 9103,
+              "name": "OpenAI GPT-6 released in 2027?",
+              "llm_sport_category": "tech",
+              "status": "open",
+              "outcomes": [{"id": 2, "name": "Yes", "probability": 0.61, "rendered_percent": 61}]
+            }
+          },
+          {
+            "type": "futures",
+            "score": 90,
+            "data": {
+              "id": 9104,
+              "name": "Senate Control 2028",
+              "llm_sport_category": "politics",
+              "status": "open",
+              "outcomes": [{"id": 3, "name": "Democrats", "probability": 0.54, "rendered_percent": 54}]
+            }
+          }
+        ]
+        """
+        let feedItems = try decoder.decode([FeedItem].self, from: Data(feedJSON.utf8))
+        let bostonTeams = try decoder.decode([TeamSearchResult].self, from: Data("""
+        [{"id":100,"name":"Boston Celtics","location":"Boston","sport_key":"basketball_nba","logo_url":null,"abbreviation":"BOS","sports":[]}]
+        """.utf8))
+        let emptySearch = try decoder.decode(SearchResponse.self, from: Data(#"{"query":"","teams":[],"event_concepts":[],"results":[],"futures":[]}"#.utf8))
+        let electionsSearch = try decoder.decode(SearchResponse.self, from: Data("""
+        {
+          "query": "elections",
+          "teams": [],
+          "event_concepts": [],
+          "results": [],
+          "futures": [],
+          "futures_families": [
+            {
+              "family_key": "entity:elections",
+              "label": "Elections",
+              "count": 4,
+              "members": [],
+              "headline": {"id": 9104, "name": "Senate Control 2028", "llm_sport_category": "politics"}
+            }
+          ]
+        }
+        """.utf8))
+
+        // 1. Live feed generates Boston, Weather (empty follow result), AI (too slow), Elections (valid):
+        //    validation dynamically keeps only topics returning >= 1 item within timeout.
+        let vm = FirstRunViewModel212A(
+            initialStep: 3,
+            defaults: def,
+            debounceNs: 0,
+            exampleValidationTimeoutNs: 200_000_000,
+            validateServedExamplesOnLoad: true,
+            feedLoader: { feedItems },
+            sportsFeedLoader: { [] },
+            searchSuggestionsLoader: { [] },
+            searchLocationTeams: { q in q.lowercased() == "boston" ? bostonTeams : [] },
+            searchTeamsByName: { _ in [] },
+            searchGlobal: { q in
+                if q.lowercased() == "ai" {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                if q.lowercased() == "elections" {
+                    return electionsSearch
+                }
+                return emptySearch
+            }
+        )
+        await vm.loadLivePairsIfNeeded()
+        XCTAssertEqual(vm.servedExamples.map(\.displayText), ["Boston", "Elections"])
+
+        // 2. Same pipeline drops arbitrary unknown topic ("ZetaTopic") cleanly without hard-coded strings.
+        let synthetic = [
+            FirstRunExamplePrompt212A(id: "z", kind: .subject, query: "ZetaTopic", displayText: "ZetaTopic"),
+            FirstRunExamplePrompt212A(id: "e", kind: .subject, query: "elections", displayText: "Elections"),
+        ]
+        let filtered = await vm.validateServedExamples(synthetic, timeoutNs: 120_000_000)
+        XCTAssertEqual(filtered.map(\.displayText), ["Elections"])
+    }
+
+    func testFollowStepShowsSlowSearchAfterThreeSecondsEmptyStateAndTappedSuggestion14195() async throws {
+        let suite = "Checklist364A.14195.States.\(UUID().uuidString)"
+        let def = UserDefaults(suiteName: suite)!
+        defer { def.removePersistentDomain(forName: suite) }
+
+        let decoder = makeDecoder()
+        let emptySearch = try decoder.decode(SearchResponse.self, from: Data(#"{"query":"","teams":[],"event_concepts":[],"results":[],"futures":[]}"#.utf8))
+        let dallasTeams = try decoder.decode([TeamSearchResult].self, from: Data("""
+        [
+          {"id":201,"name":"Dallas Cowboys","location":"Dallas","sport_key":"americanfootball_nfl","logo_url":null,"abbreviation":"DAL","sports":[]},
+          {"id":202,"name":"Dallas Mavericks","location":"Dallas","sport_key":"basketball_nba","logo_url":null,"abbreviation":"DAL","sports":[]},
+          {"id":203,"name":"Dallas Stars","location":"Dallas","sport_key":"icehockey_nhl","logo_url":null,"abbreviation":"DAL","sports":[]}
+        ]
+        """.utf8))
+
+        let defaultThresholdCheck = FirstRunViewModel212A(initialStep: 3, defaults: def)
+        XCTAssertFalse(defaultThresholdCheck.isSlowSearch)
+
+        var pendingContinuation: CheckedContinuation<SearchResponse, Never>?
+        let vm = FirstRunViewModel212A(
+            initialExamples: [
+                FirstRunExamplePrompt212A(id: "city:dallas", kind: .city, query: "Dallas", displayText: "Dallas"),
+                FirstRunExamplePrompt212A(id: "subject:elections", kind: .subject, query: "elections", displayText: "Elections"),
+            ],
+            initialStep: 3,
+            defaults: def,
+            debounceNs: 0,
+            slowSearchThresholdNs: 40_000_000,
+            searchLocationTeams: { q in q.lowercased() == "dallas" ? dallasTeams : [] },
+            searchTeamsByName: { _ in [] },
+            searchGlobal: { q in
+                if q.lowercased() == "slowtopic" {
+                    return await withCheckedContinuation { cont in
+                        pendingContinuation = cont
+                    }
+                }
+                return emptySearch
+            }
+        )
+        let followMgr = FollowManager295A(defaults: def, initialSubjects: [])
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14195_RENDER_DIR"] ?? env["TEST_RUNNER_EXPORT_14195_RENDER_DIR"] ?? env["SIMCTL_CHILD_EXPORT_14195_RENDER_DIR"] ?? ""
+
+        // 1. Slow search past threshold flips isSlowSearch = true and shows "Still looking..." in UI.
+        vm.searchQuery = "SlowTopic"
+        let slowTask = Task { await vm.performTypeahead(query: "SlowTopic") }
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertTrue(vm.isSearching)
+        XCTAssertTrue(vm.isSlowSearch)
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocrSlow = try await renderAndOCR(
+                view: FirstRunFollowStepView364A(vm: vm, subjectArtByCategory: [:])
+                    .environment(\.followManager295A, followMgr),
+                filename: exportDir.isEmpty ? "" : "14195-follow-slow-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 560,
+                colorScheme: scheme
+            ).joined(separator: " ")
+            XCTAssertTrue(ocrSlow.contains("Still looking"), "Slow search (>3s) must say still looking: \(ocrSlow)")
+            XCTAssertFalse(ocrSlow.contains("Nothing found"), "Slow search still running must not show empty state: \(ocrSlow)")
+        }
+
+        // 2. Completing with zero items shows explicit empty message instead of a blank screen.
+        pendingContinuation?.resume(returning: emptySearch)
+        await slowTask.value
+        XCTAssertFalse(vm.isSearching)
+        XCTAssertFalse(vm.isSlowSearch)
+        XCTAssertTrue(vm.searchCompletedOnce)
+        XCTAssertTrue(vm.suggestions.isEmpty)
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocrEmpty = try await renderAndOCR(
+                view: FirstRunFollowStepView364A(vm: vm, subjectArtByCategory: [:])
+                    .environment(\.followManager295A, followMgr),
+                filename: exportDir.isEmpty ? "" : "14195-follow-empty-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 560,
+                colorScheme: scheme
+            ).joined(separator: " ")
+            XCTAssertTrue(ocrEmpty.contains("Nothing found"), "Empty search must explain no results in words: \(ocrEmpty)")
+            XCTAssertTrue(ocrEmpty.contains("Nothing to follow came back"), "Empty search must show helper guidance: \(ocrEmpty)")
+        }
+
+        // 3. Tapping a validated suggestion ("Dallas") populates followable rows cleanly (Done-when #5 sheet).
+        vm.applyExampleQuery("Dallas")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(vm.isSearching)
+        XCTAssertEqual(vm.suggestions.map(\.name), ["Dallas Cowboys", "Dallas Mavericks", "Dallas Stars"])
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocrTapped = try await renderAndOCR(
+                view: FirstRunFollowStepView364A(vm: vm, subjectArtByCategory: [:])
+                    .environment(\.followManager295A, followMgr),
+                filename: exportDir.isEmpty ? "" : "14195-follow-tapped-\(tag)-390.png",
+                exportDir: exportDir,
+                preloaded: [:],
+                width: 390,
+                height: 760,
+                colorScheme: scheme
+            ).joined(separator: " ")
+            XCTAssertTrue(ocrTapped.contains("Dallas Cowboys"), "Tapped suggestion must show Cowboys: \(ocrTapped)")
+            XCTAssertTrue(ocrTapped.contains("Dallas Mavericks"), "Tapped suggestion must show Mavericks: \(ocrTapped)")
+            XCTAssertTrue(ocrTapped.contains("Dallas Stars"), "Tapped suggestion must show Stars: \(ocrTapped)")
+            XCTAssertFalse(ocrTapped.contains("Nothing found"))
+            XCTAssertFalse(ocrTapped.contains("Still looking"))
         }
     }
     #endif

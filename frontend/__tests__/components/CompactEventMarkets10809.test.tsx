@@ -340,8 +340,8 @@ test("team totals print each line's own quote; Under borrows nothing; live drops
     expect(lines()).toEqual([
       "Eagles 1H Team Total: O/U 6.5 · Over56%",
       "Eagles Team Total: O/U 10.5 · Over73%",
-      "PHI Eagles vs JAC Jaguars: Team Total · PHI Eagles over 7.5 points87%",
-      "PHI Eagles vs JAC Jaguars: Team Total · JAC Jaguars over 7.5 points98%",
+      "Team Total · PHI Eagles over 7.5 points87%",
+      "Team Total · JAC Jaguars over 7.5 points98%",
       "Florida Team Total: O/U 26.5 · Over82%",
       "Jaguars Team Total: O/U 20.5 · Under",
     ]);

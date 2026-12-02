@@ -11,7 +11,7 @@ from typing import Optional
 import httpx
 import sentry_sdk
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import func, delete as sa_delete, select, text, update as sa_update
+from sqlalchemy import case, func, or_, delete as sa_delete, select, text, update as sa_update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.tasks.base import get_task_session, run_async
@@ -31,7 +31,7 @@ from app.utils.sport_keys import (  # noqa: E402
 from app.utils.editorial_patterns import (
     matches_editorial_recall as _matches_editorial_recall,
 )  # noqa: E402
-from app.utils.kalshi_empty_book import book_refutes_price  # noqa: E402  # #5121, moved #6532
+from app.utils.kalshi_empty_book import ask_with_zero_bid, book_refutes_price  # noqa: E402
 from app.utils.kalshi_market_status import (  # noqa: E402
     all_terminal,
     graded_columns,
@@ -524,8 +524,7 @@ def _kalshi_yes_probability(
       2. else a real trade the LIVE BOOK DOES NOT REFUTE -> last_price
          (trade evidence beats a wide book, but never a book that moved past it
          — see :func:`app.utils.kalshi_empty_book.book_refutes_price`, #5121)
-      3. else longshot ask-only cap (ask > 0 AND ask <= 0.50, no/one-sided bid)
-      4. else None -> caller skips (wide/one-sided book, no trade; don't fabricate)
+      3. else None. An ask alone supplies a ceiling.
 
     All inputs are decimal probabilities (0-1), matching kalshi_api parsing.
     """
@@ -543,14 +542,85 @@ def _kalshi_yes_probability(
         and not book_refutes_price(yes_bid, yes_ask, last_price)
     ):
         return last_price
-    if (
-        yes_bid is not None
-        and yes_ask is not None
-        and yes_ask > 0
-        and yes_ask <= 0.50
-    ):
-        return yes_ask
     return None
+
+
+async def record_kalshi_ask_ceilings(
+    session, market_id: int, asks_by_ticker: dict[str, float | None], *,
+    observed_at: datetime,
+    preserve_previous_price: bool = False,
+    poll_fetched_at: datetime | None = None,
+    changed_only: bool = False,
+) -> dict[int, datetime]:
+    """Record positive evidence of a zero bid without writing a price snapshot."""
+    if not asks_by_ticker:
+        return {}
+    from app.models import FuturesOutcome
+    from app.utils.price_change_stamp import price_changed_at_value
+
+    ask = case(asks_by_ticker, value=FuturesOutcome.external_id).cast(
+        FuturesOutcome.current_yes_ask.type
+    )
+    book_changed = or_(
+        FuturesOutcome.current_yes_bid.is_distinct_from(0),
+        FuturesOutcome.current_yes_ask.is_distinct_from(ask),
+    )
+    statement = (
+        sa_update(FuturesOutcome)
+        .where(
+            FuturesOutcome.market_id == market_id,
+            FuturesOutcome.external_id.in_(asks_by_ticker),
+            FuturesOutcome.is_winner.is_not(True),
+            FuturesOutcome.resolution_source.is_(None),
+            FuturesOutcome.calibration_probability.is_(None),
+            FuturesOutcome.last_updated <= observed_at,
+        )
+        .values(current_yes_bid=0, current_yes_ask=ask)
+    )
+    if poll_fetched_at is not None:
+        lockable = FuturesOutcome.__table__.alias("ask_ceiling_lockable")
+        statement = statement.where(
+            or_(
+                FuturesOutcome.last_updated.is_(None),
+                FuturesOutcome.last_updated < poll_fetched_at,
+            ),
+            or_(
+                FuturesOutcome.price_changed_at.is_(None),
+                FuturesOutcome.price_changed_at < poll_fetched_at,
+            ),
+            FuturesOutcome.id.in_(
+                select(lockable.c.id)
+                .where(
+                    lockable.c.market_id == market_id,
+                    lockable.c.external_id.in_(asks_by_ticker),
+                )
+                .order_by(lockable.c.id)
+                .with_for_update(skip_locked=True, key_share=True)
+            ),
+        )
+    if preserve_previous_price:
+        # The existing price keeps its own observation time until it expires.
+        statement = statement.where(book_changed)
+    else:
+        changes = [book_changed, FuturesOutcome.current_probability.is_not(None)]
+        if not changed_only:
+            changes.append(FuturesOutcome.last_updated < observed_at)
+        statement = statement.where(or_(*changes)).values(
+            current_probability=None,
+            current_american_odds=None,
+            probability_change_24h=None,
+            last_updated=observed_at,
+            price_changed_at=price_changed_at_value(
+                FuturesOutcome.current_probability, FuturesOutcome.price_changed_at, None
+            ),
+        )
+    if poll_fetched_at is None and not changed_only:
+        await session.execute(statement)
+        return {}
+    result = await session.execute(
+        statement.returning(FuturesOutcome.id, FuturesOutcome.last_updated)
+    )
+    return dict(result.all())
 
 
 #: The venue status of a leg Kalshi has WITHDRAWN. Not a lifecycle state the
@@ -2248,7 +2318,13 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                     # (calibration_probability) is past resolution — preserve its price.
                     priced_tickers = {od["market"].ticker for od in outcome_data}
                     all_tickers = {m.ticker for m in event.markets}
-                    unpriced_tickers = all_tickers - priced_tickers
+                    ask_ceilings = {
+                        row["market"].ticker: row["market"].yes_ask
+                        for row in unpriced_data
+                        if row["market"].yes_bid == 0
+                        and not all_terminal([row["market"].status])
+                    }
+                    unpriced_tickers = all_tickers - priced_tickers - ask_ceilings.keys()
                     if unpriced_tickers:
                         await session.execute(
                             sa_update(FuturesOutcome)
@@ -2547,8 +2623,8 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                                     name=_ud["outcome_name"],
                                     current_probability=None,
                                     current_american_odds=None,
-                                    current_yes_bid=None,
-                                    current_yes_ask=None,
+                                    current_yes_bid=0 if _ud["market"].ticker in ask_ceilings else None,
+                                    current_yes_ask=ask_ceilings.get(_ud["market"].ticker),
                                     rank=_rank_base + _offset,
                                     is_winner=None,
                                     resolution_source=None,
@@ -2558,6 +2634,9 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                                 )
                             )
                         stats["unpriced_outcomes_recorded"] += len(unpriced_data)
+                    await record_kalshi_ask_ceilings(
+                        session, futures_market_id, ask_ceilings, observed_at=now
+                    )
 
                     # #6598. The three passes above each numbered their OWN
                     # population: the priced upsert ranked `outcome_data` 1..N,
@@ -4686,6 +4765,14 @@ async def _refresh_linked_game_books(deadline_s: float | None = None) -> dict:
                         )
                         if prob is None and not withdrawn:
                             stats["books_unreadable"] += 1
+                            ask_ceiling = ask_with_zero_bid(venue_market.yes_bid, venue_market.yes_ask)
+                            if ask_ceiling is not None and venue_market.ticker in existing:
+                                observations = await record_kalshi_ask_ceilings(
+                                    session, row.id, {venue_market.ticker: ask_ceiling},
+                                    observed_at=now, changed_only=True,
+                                )
+                                stats["outcomes_repriced"] += len(observations)
+                                continue
                         american = (
                             probability_to_american(prob)
                             if prob is not None and 0 < prob < 1
@@ -5729,6 +5816,7 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
         "candidates": 0,
         "fetched": 0,
         "pregame_snaps": 0,
+        "snapshots_skipped_duplicate": 0,
         "no_pregame": 0,
         "api_empty": 0,
         "missing_commence": 0,
@@ -5989,14 +6077,21 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
 
                 if pregame:
                     pregame_ids.append(oid)
+                    inserted_pregame = 0
                     async with get_task_session() as session:
                         for snap_oid, price, ts in pregame:
-                            await session.execute(
+                            res = await session.execute(
                                 text("""
                                     INSERT INTO futures_odds_snapshots
                                         (outcome_id, bookmaker, probability, last_price, captured_at)
-                                    VALUES (:oid, 'kalshi', :prob, :price, :ts)
-                                    ON CONFLICT DO NOTHING
+                                    SELECT CAST(:oid AS bigint), 'kalshi', :prob, :price, :ts
+                                    WHERE NOT EXISTS (
+                                        SELECT 1
+                                        FROM futures_odds_snapshots fos
+                                        WHERE fos.outcome_id = :oid
+                                          AND fos.bookmaker = 'kalshi'
+                                          AND fos.captured_at = :ts
+                                    )
                                 """),
                                 {
                                     "oid": snap_oid,
@@ -6005,8 +6100,13 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
                                     "ts": ts,
                                 },
                             )
+                            rc = getattr(res, "rowcount", None)
+                            inserted_pregame += rc if isinstance(rc, int) and rc >= 0 else 1
                         await session.commit()
-                    stats["pregame_snaps"] += len(pregame)
+                    stats["pregame_snaps"] += inserted_pregame
+                    stats["snapshots_skipped_duplicate"] += max(
+                        0, len(pregame) - inserted_pregame
+                    )
 
                 elif has_any and has_commence:
                     no_pregame_ids.append(oid)
@@ -6069,12 +6169,13 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
 
     logger.info(
         "Trade backfill: %d candidates, %d fetched, %d pages, "
-        "%d pregame_snaps, %d no_pregame, %d missing_commence, "
+        "%d pregame_snaps, %d skipped_dup, %d no_pregame, %d missing_commence, "
         "%d api_empty, %d rate_limited (carried), %d errors",
         stats["candidates"],
         stats["fetched"],
         stats["trade_pages"],
         stats["pregame_snaps"],
+        stats["snapshots_skipped_duplicate"],
         stats["no_pregame"],
         stats["missing_commence"],
         stats["api_empty"],
@@ -6101,7 +6202,14 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
     """
     import asyncio
 
-    stats = {"series": 0, "events": 0, "snaps": 0, "winners": 0, "errors": []}
+    stats = {
+        "series": 0,
+        "events": 0,
+        "snaps": 0,
+        "snapshots_skipped_duplicate": 0,
+        "winners": 0,
+        "errors": [],
+    }
 
     try:
         from app.services.kalshi_api import KalshiAPIService
@@ -6296,14 +6404,20 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                                 snap_t, datetime.now(timezone.utc)
                             )
 
-                            await session.execute(
+                            res = await session.execute(
                                 text("""
                                     INSERT INTO futures_odds_snapshots
                                         (outcome_id, bookmaker, probability, last_price, captured_at)
                                     SELECT fo.id, 'kalshi', :prob, :price, :ts
                                     FROM futures_outcomes fo
                                     WHERE fo.external_id = :ticker
-                                    ON CONFLICT DO NOTHING
+                                      AND NOT EXISTS (
+                                          SELECT 1
+                                          FROM futures_odds_snapshots fos
+                                          WHERE fos.outcome_id = fo.id
+                                            AND fos.bookmaker = 'kalshi'
+                                            AND fos.captured_at = :ts
+                                      )
                                 """),
                                 {
                                     "prob": round(prev_p, 6),
@@ -6312,7 +6426,10 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                                     "ticker": ticker,
                                 },
                             )
-                            stats["snaps"] += 1
+                            rc = getattr(res, "rowcount", None)
+                            inserted = rc if isinstance(rc, int) and rc >= 0 else 1
+                            stats["snaps"] += inserted
+                            stats["snapshots_skipped_duplicate"] += max(0, 1 - inserted)
 
                     await session.commit()
 
@@ -6360,10 +6477,11 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
         logger.error("Previous-price backfill error: %s", e)
 
     logger.info(
-        "Previous-price backfill: %d series, %d events, %d snaps, %d winners, %d errors",
+        "Previous-price backfill: %d series, %d events, %d snaps, %d skipped_dup, %d winners, %d errors",
         stats["series"],
         stats["events"],
         stats["snaps"],
+        stats["snapshots_skipped_duplicate"],
         stats["winners"],
         len(stats["errors"]),
     )
@@ -6514,6 +6632,7 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
         "events_scanned": 0,
         "markets_matched": 0,
         "snapshots_created": 0,
+        "snapshots_skipped_duplicate": 0,
         "opening_set": 0,
         "markets_resolved": 0,
         "api_pages": 0,
@@ -7052,17 +7171,24 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                     if row.opening_probability is None:
                                         opening_rows.append((row.id, price, captured))
 
-                            # Chunked multi-row insert (~500 rows/stmt keeps well
+                            from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+
+                            # Filter out exact `(outcome_id, bookmaker, captured_at)` copies (#14164)
+                            # before chunked multi-row insert (~500 rows/stmt keeps well
                             # under the ~65k bind-param ceiling: 5 cols × 500).
-                            for _ci in range(0, len(snap_rows), 500):
-                                _chunk = snap_rows[_ci:_ci + 500]
+                            new_snap_rows = await filter_new_snapshot_rows(session, snap_rows)
+                            for _ci in range(0, len(new_snap_rows), 500):
+                                _chunk = new_snap_rows[_ci:_ci + 500]
                                 await session.execute(
                                     pg_insert(FuturesOddsSnapshot)
                                     .values(_chunk)
                                     .on_conflict_do_nothing()
                                 )
-                            _n_snaps = len(snap_rows)
+                            _n_snaps = len(new_snap_rows)
                             stats["snapshots_created"] += _n_snaps
+                            stats["snapshots_skipped_duplicate"] += (
+                                len(snap_rows) - _n_snaps
+                            )
                             series_snapshots += _n_snaps
                             total_snapshots += _n_snaps
 
@@ -7141,12 +7267,13 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                 _pv_prices.append(round(prev_p, 4))
                                 _pv_ts.append(snap_t)
                             if _pv_tickers:
-                                await session.execute(
+                                res_pv = await session.execute(
                                     text("""
                                         INSERT INTO futures_odds_snapshots
                                             (outcome_id, bookmaker, probability,
                                              last_price, captured_at)
-                                        SELECT fo.id, 'kalshi', v.prob, v.price, v.ts
+                                        SELECT DISTINCT ON (fo.id, v.ts)
+                                            fo.id, 'kalshi', v.prob, v.price, v.ts
                                         FROM unnest(
                                             CAST(:tickers AS text[]),
                                             CAST(:probs AS double precision[]),
@@ -7155,7 +7282,13 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                         ) AS v(tk, prob, price, ts)
                                         JOIN futures_outcomes fo
                                           ON fo.external_id = v.tk
-                                        ON CONFLICT DO NOTHING
+                                        WHERE NOT EXISTS (
+                                            SELECT 1
+                                            FROM futures_odds_snapshots fos
+                                            WHERE fos.outcome_id = fo.id
+                                              AND fos.bookmaker = 'kalshi'
+                                              AND fos.captured_at = v.ts
+                                        )
                                     """),
                                     {
                                         "tickers": _pv_tickers,
@@ -7164,9 +7297,22 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                         "ts": _pv_ts,
                                     },
                                 )
-                            stats["prev_price_snaps"] = stats.get(
-                                "prev_price_snaps", 0
-                            ) + len(prev_inserts)
+                                pv_rc = getattr(res_pv, "rowcount", None)
+                                pv_inserted = (
+                                    pv_rc
+                                    if isinstance(pv_rc, int) and pv_rc >= 0
+                                    else len(_pv_tickers)
+                                )
+                                stats["prev_price_snaps"] = (
+                                    stats.get("prev_price_snaps", 0) + pv_inserted
+                                )
+                                stats["snapshots_skipped_duplicate"] += max(
+                                    0, len(_pv_tickers) - pv_inserted
+                                )
+                            else:
+                                stats["prev_price_snaps"] = stats.get(
+                                    "prev_price_snaps", 0
+                                )
                             # Reset cal_prob so Part A recomputes with new data
                             prev_tickers = [t for t, _, _ in prev_inserts]
                             await session.execute(
@@ -7732,6 +7878,7 @@ async def _backfill_kalshi_price_history(
         "outcomes_processed": 0,
         "outcomes_skipped": 0,
         "snapshots_created": 0,
+        "snapshots_skipped_duplicate": 0,
         "api_empty": 0,
         "errors": [],
     }
@@ -7859,9 +8006,12 @@ async def _backfill_kalshi_price_history(
                         # trips. A failed write rolls back this outcome alone;
                         # its siblings stand (Hot List #42).
                         try:
-                            for i in range(0, len(batch_values), 100):
+                            from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+
+                            new_batch_values = await filter_new_snapshot_rows(session, batch_values)
+                            for i in range(0, len(new_batch_values), 100):
                                 stmt = pg_insert(FuturesOddsSnapshot).values(
-                                    batch_values[i : i + 100]
+                                    new_batch_values[i : i + 100]
                                 )
                                 await session.execute(stmt.on_conflict_do_nothing())
 
@@ -7886,15 +8036,19 @@ async def _backfill_kalshi_price_history(
                             stats["errors"].append(f"{row.ticker}: write: {str(e)[:80]}")
                             await asyncio.sleep(0.05)
                             continue
-                        stats["snapshots_created"] += len(batch_values)
+                        stats["snapshots_created"] += len(new_batch_values)
+                        stats["snapshots_skipped_duplicate"] += (
+                            len(batch_values) - len(new_batch_values)
+                        )
 
                     stats["outcomes_processed"] += 1
                     if stats["outcomes_processed"] % 50 == 0:
                         logger.info(
-                            "Kalshi history: %d/%d outcomes, %d snapshots, %d empty",
+                            "Kalshi history: %d/%d outcomes, %d snapshots, %d skipped_dup, %d empty",
                             stats["outcomes_processed"],
                             len(outcomes),
                             stats["snapshots_created"],
+                            stats["snapshots_skipped_duplicate"],
                             stats["api_empty"],
                         )
                     await asyncio.sleep(0.05)

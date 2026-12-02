@@ -17,6 +17,14 @@ struct WatchPinnedHomeView12640: View {
     @State private var showingMoreActions = false
     @State private var crestRevision = 0
 
+    private var currentTelemetrySurface: WatchTelemetrySurface {
+        switch store.selectedTarget {
+        case .event: return .matchupGame
+        case .future: return .pinnedMarket
+        case nil: return .pinsHome
+        }
+    }
+
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
@@ -33,6 +41,7 @@ struct WatchPinnedHomeView12640: View {
                             pinsPickerContent(inSheet: false)
                             footerActions
                         }
+                        Color.clear.frame(height: 0).id("watch.pins.bottom").accessibilityHidden(true)
                     }
                 }
                 .padding(.horizontal, 6)
@@ -59,13 +68,26 @@ struct WatchPinnedHomeView12640: View {
                     DispatchQueue.main.async {
                         scroll.scrollTo("watch.pins.partial-error", anchor: .bottom)
                     }
+                } else if ProcessInfo.processInfo.environment["BAINLUCK_WATCH_PINS_SCROLL_TO"] == "bottom" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        scroll.scrollTo("watch.pins.bottom", anchor: .bottom)
+                    }
+                } else if ProcessInfo.processInfo.environment["BAINLUCK_WATCH_PINS_SCROLL_TO"] == "market" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        scroll.scrollTo("watch.pins.future.9303", anchor: .top)
+                    }
                 }
                 #endif
+                WatchTelemetry.shared.screen(currentTelemetrySurface)
                 WatchTelemetry.shared.pullWatchPinsIfReachable()
                 store.triggerRefresh()
             }
+            .onChange(of: store.selectedTarget) { _, _ in
+                WatchTelemetry.shared.screen(currentTelemetrySurface)
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
+                    WatchTelemetry.shared.screen(currentTelemetrySurface)
                     WatchTelemetry.shared.pullWatchPinsIfReachable()
                     store.triggerRefresh()
                 }
@@ -89,6 +111,7 @@ struct WatchPinnedHomeView12640: View {
                         }
                     }
                 }
+                .environment(\.dynamicTypeSize, dynamicTypeSize)
             }
             .sheet(isPresented: $choosingOutcome) {
                 if case .future(let marketID, _) = store.selectedTarget,
@@ -108,6 +131,7 @@ struct WatchPinnedHomeView12640: View {
                                 }
                             }
                     }
+                    .environment(\.dynamicTypeSize, dynamicTypeSize)
                 }
             }
             .userActivity(GameContinuation.activityType, element: activeEventContinuationID) { id, activity in
@@ -217,14 +241,22 @@ struct WatchPinnedHomeView12640: View {
             }
 
             Button {
+                WatchTelemetry.shared.action(.refreshPins, surface: currentTelemetrySurface)
                 WatchTelemetry.shared.pullWatchPinsIfReachable()
                 store.triggerRefresh(userInitiated: true)
             } label: {
-                Label(store.isRefreshing ? "Refreshing…" : "Refresh pins", systemImage: "arrow.clockwise")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                Label {
+                    Text(store.isRefreshing ? "Refreshing…" : "Refresh pins")
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 8)
+                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
             .disabled(store.isRefreshing)
@@ -242,12 +274,15 @@ struct WatchPinnedHomeView12640: View {
                     return false
                 }()
                 Button {
+                    WatchTelemetry.shared.action(.openPinnedGame, surface: .pinsHome)
                     store.selectEvent(game.id)
                     if inSheet { choosingFromPins = false }
                 } label: {
                     eventPinCard(game: game, isSelected: isSelected, now: now)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityValue(isSelected ? "Shown on Watch face" : "")
                 .accessibilityIdentifier("watch.pins.event.\(game.id)")
             }
         case .future:
@@ -262,6 +297,7 @@ struct WatchPinnedHomeView12640: View {
                     return false
                 }()
                 Button {
+                    WatchTelemetry.shared.action(.openPinnedMarket, surface: .pinsHome)
                     store.selectFuture(market.id, outcomeID: outcome.id)
                     if inSheet { choosingFromPins = false }
                 } label: {
@@ -273,6 +309,8 @@ struct WatchPinnedHomeView12640: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityValue(isSelected ? "Shown on Watch face" : "")
                 .accessibilityIdentifier("watch.pins.future.\(market.id)")
             }
         }
@@ -288,6 +326,7 @@ struct WatchPinnedHomeView12640: View {
                 Image(systemName: "bookmark.fill")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -308,6 +347,7 @@ struct WatchPinnedHomeView12640: View {
                     Image(systemName: "bookmark.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                 }
             }
             Text(market.name)
@@ -318,6 +358,7 @@ struct WatchPinnedHomeView12640: View {
                 .monospacedDigit()
                 .foregroundStyle(.cyan)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("\(outcome.name), \(spokenProbabilityText(probabilityText))")
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -405,6 +446,7 @@ struct WatchPinnedHomeView12640: View {
                               : .system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.cyan)
+                        .accessibilityLabel(spokenProbabilityText(formatted.display))
                         .accessibilityIdentifier("watch.pins.selected.future.probability")
 
                     let obs = outcome.effectiveObservedAt ?? market.updatedAt
@@ -415,8 +457,16 @@ struct WatchPinnedHomeView12640: View {
                             }
                             return WatchRectangularReading.compactAge(observedAt: obs, now: now) ?? "As of \(WatchRectangularReading.asOfClock(obs))"
                         }()
+                        let spokenClock: String = {
+                            if now.timeIntervalSince(obs) > WatchRectangularReading.liveAgeThresholdSeconds {
+                                return "As of \(WatchRectangularReading.asOfClock(obs))"
+                            }
+                            return WatchRectangularReading.spokenAge(observedAt: obs, now: now).map { "Observed \($0)" } ?? ageLine
+                        }()
                         Text(ageLine)
                             .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel(spokenClock)
                             .accessibilityIdentifier("watch.pins.selected.future.clock")
                     }
                 }
@@ -455,24 +505,39 @@ struct WatchPinnedHomeView12640: View {
                 Button {
                     choosingOutcome = true
                 } label: {
-                    Label("Choose outcome (\(outcomeCount))", systemImage: "list.bullet")
-                        .font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                    Label {
+                        Text("Choose outcome (\(outcomeCount))")
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "list.bullet")
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 8)
+                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("watch.pins.choose-outcome")
             }
 
             Button {
+                WatchTelemetry.shared.action(.refreshPins, surface: currentTelemetrySurface)
                 store.triggerRefresh(userInitiated: true)
             } label: {
-                Label(store.isRefreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                Label {
+                    Text(store.isRefreshing ? "Refreshing…" : "Refresh")
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 8)
+                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
             .disabled(store.isRefreshing)
@@ -481,11 +546,22 @@ struct WatchPinnedHomeView12640: View {
             Button {
                 choosingFromPins = true
             } label: {
-                Text("Choose another pin")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                if dynamicTypeSize.isAccessibilitySize {
+                    Text("Choose another pin")
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                } else {
+                    Text("Choose another pin")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("watch.pins.choose-another")
@@ -508,6 +584,7 @@ struct WatchPinnedHomeView12640: View {
                 ForEach(market.pricedOutcomes) { outcome in
                     if let formatted = outcome.formattedProbability {
                         Button {
+                            WatchTelemetry.shared.action(.chooseOutcome, surface: .pinnedMarket)
                             store.chooseFutureOutcome(marketID: market.id, outcomeID: outcome.id)
                             choosingOutcome = false
                         } label: {
@@ -520,11 +597,13 @@ struct WatchPinnedHomeView12640: View {
                                         .font(.body.bold())
                                         .monospacedDigit()
                                         .foregroundStyle(.cyan)
+                                        .accessibilityLabel(spokenProbabilityText(formatted.display))
                                 }
                                 Spacer(minLength: 4)
                                 if outcome.id == currentOutcomeID {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(.cyan)
+                                        .accessibilityHidden(true)
                                 }
                             }
                             .padding(8)
@@ -532,6 +611,8 @@ struct WatchPinnedHomeView12640: View {
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(outcome.id == currentOutcomeID ? .isSelected : [])
+                        .accessibilityValue(outcome.id == currentOutcomeID ? "Selected" : "")
                         .accessibilityIdentifier("watch.pins.outcome.\(outcome.id)")
                     }
                 }
@@ -547,11 +628,18 @@ struct WatchPinnedHomeView12640: View {
             Button {
                 showingMoreActions.toggle()
             } label: {
-                Label("More actions", systemImage: showingMoreActions ? "chevron.up" : "chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                Label {
+                    Text("More actions")
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: showingMoreActions ? "chevron.up" : "chevron.down")
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 8)
+                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("watch.pins.more-actions")
@@ -561,15 +649,44 @@ struct WatchPinnedHomeView12640: View {
                     Button {
                         showingHandoffHelp = true
                     } label: {
-                        Text("Continue on iPhone")
-                            .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Text("Continue on iPhone")
+                                .font(.footnote.weight(.semibold))
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        } else {
+                            Text("Continue on iPhone")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("watch.pins.continue-on-phone")
                 }
+            }
+
+            if dynamicTypeSize.isAccessibilitySize {
+                NavigationLink {
+                    WatchDiagnosticsView().dynamicTypeSize(dynamicTypeSize)
+                } label: {
+                    Text("Diagnostics")
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("watch.diagnostics")
+            } else {
                 NavigationLink("Diagnostics") {
                     WatchDiagnosticsView().dynamicTypeSize(dynamicTypeSize)
                 }
@@ -579,17 +696,30 @@ struct WatchPinnedHomeView12640: View {
             if store.selectedTarget != nil {
                 Divider()
                 Button {
+                    WatchTelemetry.shared.action(.clearSelection, surface: currentTelemetrySurface)
                     choosingFromPins = false
                     choosingOutcome = false
                     showingHandoffHelp = false
                     store.clearSelection()
                 } label: {
-                    Text("Clear selection")
-                        .font(.footnote).foregroundStyle(.primary)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary, lineWidth: 1))
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text("Clear selection")
+                            .font(.footnote).foregroundStyle(.primary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary, lineWidth: 1))
+                    } else {
+                        Text("Clear selection")
+                            .font(.footnote).foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary, lineWidth: 1))
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("watch.pins.clear-selection")
@@ -605,16 +735,29 @@ struct WatchPinsFacePreviewFixture12640: View {
 
     var body: some View {
         let now = Date()
-        let snapshot = makeSnapshot(now: now)
         VStack(spacing: 8) {
-            WatchSavedComplicationContent(snapshot: snapshot, now: now)
-                .frame(width: 156, height: 76, alignment: .leading)
-                .padding(6)
-                .background(Color.black)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.gray.opacity(0.5), lineWidth: 1))
+            Group {
+                if scenario == "unavailable" {
+                    WatchUnavailableComplicationContent13339(
+                        status: WatchFaceStatusPayload13339(
+                            targetID: 15349272,
+                            title: "NYK at BOS",
+                            reason: .finalEnded,
+                            updatedAt: now
+                        )
+                    )
+                } else {
+                    WatchSavedComplicationContent(snapshot: makeSnapshot(now: now), now: now)
+                }
+            }
+            .frame(width: 156, height: 76, alignment: .leading)
+            .padding(6)
+            .background(Color.black)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.gray.opacity(0.5), lineWidth: 1))
             Text("Face slot · \(scenario)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .environment(\.widgetRenderingMode, .fullColor)
         .navigationTitle("Watch face")

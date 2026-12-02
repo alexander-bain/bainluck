@@ -2202,7 +2202,33 @@ def free_background_slots(
 #: existing-row `current_record` update, <0.5 s/fire, 12 fires/day). Census over
 #: assembled `beat_schedule` prints `explicit 113 implicit 38 total 151`.
 #: #13338 adds a daily onboarding membership refresh on background.
-BACKGROUND_BEAT_COUNT = 152
+#: #13606 Part 1: `materialize-finished-event-charts`
+#: (`crontab(minute="*/10")`) names `background` every 10 minutes (bounded 5-event
+#: batch via `FINISHED_EVENT_HISTORY_BATCH_SIZE`, fast materialization for
+#: finished-game durable charts). Explicit 114 -> 115, implicit 38, total 153.
+#: #12619 / 443: A: `guess-daily-maintenance` (`crontab(minute=5, hour=8)`) names
+#: `background` once daily to delete >30d `/guess` rows and pre-freeze the PT
+#: daily pack (two DELETEs + <=20 indexed DB rows/day). Explicit 115 -> 116,
+#: implicit 38, total 154.
+#: 🔴 RE-DERIVED at atlas/12221-kit-container-pages (2026-11-27, #12221 / #13696):
+#: 154 → 155, explicit 116 → 117, fall-through UNMOVED at 38.
+#: `propose-uncovered-containers-nightly` (`crontab(minute=35, hour=9)`, daily
+#: 09:35 UTC = 1:35 AM PT) names `options={"queue": "background"}` (1 fire/day,
+#: bounded 2,500-market read into Redis-only preview deck). Census RUN over
+#: assembled `beat_schedule` prints `explicit 117 implicit 38 total 155`.
+#: 🔴 RE-DERIVED at builder-e/13102-scout-lane-and-loud-watchdog (2026-11-28,
+#: #13102): 155 → 154, explicit 117 → 116, fall-through UNMOVED at 38.
+#: `discover-fun-scout-nightly` (`crontab(minute=0, hour=9)`, daily 09:00 UTC
+#: = 1:00 AM PT) moved off `background` FIFO onto its dedicated `scout_nightly`
+#: priority lane (`discover_base,scout_nightly,background`); the 09:25 UTC
+#: missing-report watchdog runs on `heavy`. Assembled census:
+#: `explicit 116 implicit 38 total 154`.
+#: 🔴 RE-DERIVED at speed/retention-collapse-watermark-14164 (2026-12-01,
+#: Decision 68 / #14185): 154 -> 153, explicit UNMOVED at 116, fall-through
+#: 38 -> 37 (`collapse-futures-snapshots-daily` removed until charts read
+#: `valid_until`). Census over assembled `beat_schedule`:
+#: `explicit 116 implicit 37 total 153`.
+BACKGROUND_BEAT_COUNT = 153
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

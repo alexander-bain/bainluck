@@ -129,6 +129,11 @@ private struct GameCardTeamFollowBarBody295A: View {
     @ObservedObject var alertsPrompt: GameAlertsPromptController295A
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.discoverNarrowTwoColumn13914) private var isNarrowTwoColumn
+
+    private var usesStackedFollowChips: Bool {
+        dynamicTypeSize.isAccessibilitySize || (isNarrowTwoColumn && dynamicTypeSize >= .xxLarge)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -136,7 +141,7 @@ private struct GameCardTeamFollowBarBody295A: View {
                 .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
                 .frame(height: 0.5)
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if usesStackedFollowChips {
                 VStack(alignment: .leading, spacing: 6) {
                     if let awayEntry {
                         teamChip(entry: awayEntry, fullWidth: true)
@@ -195,7 +200,7 @@ private struct GameCardTeamFollowBarBody295A: View {
             }
         } label: {
             Group {
-                if dynamicTypeSize.isAccessibilitySize {
+                if usesStackedFollowChips {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .center, spacing: 6) {
                             TeamLogoView(
@@ -273,5 +278,41 @@ private struct GameCardTeamFollowBarBody295A: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(following ? "Following \(subject.name)" : "Follow \(subject.name)")
         .accessibilityIdentifier("gameCardFollow.\(eventId).\(subject.id)")
+    }
+}
+
+/// #14244: Toolbar wrapper for `FollowButton295A` that suppresses iOS 26+ Liquid Glass's
+/// shared toolbar pill background so the Follow capsule draws as a single bubble instead
+/// of a dark/light pill inside an outer glass capsule.
+struct FollowToolbarItem295A: ToolbarContent {
+    let subject: FollowedSubject295A
+    var pageContextId: String? = nil
+
+    @ToolbarContentBuilder
+    var body: some ToolbarContent {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .primaryAction) {
+                buttonContent
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .primaryAction) {
+                buttonContent
+            }
+        }
+        #else
+        ToolbarItem(placement: .primaryAction) {
+            buttonContent
+        }
+        #endif
+    }
+
+    private var buttonContent: some View {
+        FollowButton295A(
+            subject: subject,
+            pageContextId: pageContextId,
+            compact: true
+        )
     }
 }

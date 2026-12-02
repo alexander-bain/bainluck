@@ -174,6 +174,8 @@ struct LivePregameSummaryRow214A1: View {
     var scaledSize: CGFloat? = nil
     var minScale: CGFloat = 0.78
     var spokenText: String? = nil
+    var allowsAccessibilityWrapping: Bool = true
+    var allowsStandardWrapping: Bool = false
     var accessibilityIdentifier: String = "live-pregame-summary-214a1"
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -205,13 +207,13 @@ struct LivePregameSummaryRow214A1: View {
     var body: some View {
         composedText
             .font(HeadlineStyleTable199.quietText(surface, monospacedDigits: true, scaledSize: scaledSize))
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .lineLimit((allowsStandardWrapping || (allowsAccessibilityWrapping && dynamicTypeSize.isAccessibilitySize)) ? nil : 1)
             .minimumScaleFactor(minScale)
             .allowsTightening(true)
             .truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel(spokenText ?? "\(summary.leadWord), \(summary.bodyText)")
+            .accessibilityLabel(spokenText ?? "\(summary.leadWord), \(spokenTextExpandingProbabilitySymbols(summary.bodyText))")
             .accessibilityIdentifier(accessibilityIdentifier)
     }
 
@@ -225,7 +227,10 @@ struct LivePregameSummaryRow214A1: View {
                     .fontWeight(.semibold)
                     .foregroundColor(HeadlineStyleTable199.quietInk)
             case .quiet:
-                return partial + Text(seg.text)
+                let displayText = (dynamicTypeSize.isAccessibilitySize && seg.text == "\u{2013}")
+                    ? "\u{2060}\u{2013}\u{2060}"
+                    : seg.text
+                return partial + Text(displayText)
                     .fontWeight(.regular)
                     .foregroundColor(Self.connectorInk)
             case .awayTeam:

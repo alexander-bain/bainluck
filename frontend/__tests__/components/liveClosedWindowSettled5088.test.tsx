@@ -87,7 +87,7 @@ const countOf = (html: string, needle: string) =>
 
 describe("#5088 a closed window shows its verdict while the game is live", () => {
   test("the closed window prints its RESULT", () => {
-    expect(live([FIRST_FIVE, SIXTH])).toContain("6–1 — hit");
+    expect(live([FIRST_FIVE, SIXTH])).toContain("6–1 — Happened");
   });
 
   // Scoped to the closed row ALONE, deliberately. The section-wide version of
@@ -97,7 +97,7 @@ describe("#5088 a closed window shows its verdict while the game is live", () =>
   // asserting it is PRESENT passes on a broken one. See the next test.
   test("the closed window alone prints no 'script pending' and no em dash", () => {
     const html = live([FIRST_FIVE]);
-    expect(html).toContain("6–1 — hit");
+    expect(html).toContain("6–1 — Happened");
     expect(html).not.toContain("script pending");
     expect(html).not.toContain("—</span>");
   });
@@ -117,7 +117,7 @@ describe("#5088 a closed window shows its verdict while the game is live", () =>
   // reason for counting still stands: the closed row must not grow one either.
   test("both states render together: a verdict beside a live price", () => {
     const html = live([FIRST_FIVE, SIXTH]);
-    expect(html).toContain("6–1 — hit");
+    expect(html).toContain("6–1 — Happened");
     expect(html).toContain("40%");
     expect(countOf(html, "script pending")).toBe(0);
   });
@@ -135,7 +135,7 @@ describe("#5088 a closed window shows its verdict while the game is live", () =>
   // HERE as well as in the #5216 file.
   test("CONTROL: without `settled` the closed window degrades to a blank row", () => {
     const html = live([{ ...FIRST_FIVE, settled: undefined }, SIXTH]);
-    expect(html).not.toContain("6–1 — hit");
+    expect(html).not.toContain("6–1 — Happened");
     expect(countOf(html, "script pending")).toBe(0);
     expect(html).toContain("—</span>");
   });

@@ -51,9 +51,7 @@ struct NativeEventDiscoverCard: View {
         chartHistory: EventHistoryResponse? = nil
     ) {
         var reading = event
-        reading.currentOdds = OpeningLineHero.currentOddsForCard(
-            event.currentOdds, heroSource: event.heroProbabilitySource
-        )
+        reading.currentOdds = CompactGameCard12616.currentOddsForCard(event)
         self.event = reading
         self.feedContext = feedContext
         self.expandedContext = expandedContext
@@ -71,6 +69,9 @@ struct NativeEventDiscoverCard: View {
     /// decision rather than decoration. See `GameCardStatusColumn`.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+    @ScaledMetric(relativeTo: .subheadline) private var shareIconSizeAX: CGFloat = 15
     @ObservedObject var clock = MinuteClock.shared
     @State private var heroContentWidth: Double = 0
 
@@ -131,8 +132,23 @@ struct NativeEventDiscoverCard: View {
         sportCategoryGradients[sportKey] ?? sportDefaultGradient
     }
 
+    private var silentWithinLive: Bool {
+        EventState.isSilentWithinLiveWindow(
+            event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            venueClosedNoWinner: event.venueClosedNoWinner,
+            authorityPeriod: event.espn?.period,
+            now: clock.now
+        )
+    }
+
+    private var sourceStoppage: String? {
+        EventState.authoritySourceStoppageLabel(event.espn?.period)
+    }
+
     private var isLive: Bool {
-        event.status == "live"
+        event.status == "live" || silentWithinLive
     }
 
     private var isDone: Bool {
@@ -156,7 +172,7 @@ struct NativeEventDiscoverCard: View {
     /// rule as the Sports card (`EventCardView`). Nil draws nothing. Internal so
     /// the suite reaches the wiring.
     var liveProjectedFinal2920: LiveProjectedFinalAdmission2920.Printed? {
-        guard isLive, !isSuspended else { return nil }
+        guard isLive, !isSuspended, !silentWithinLive else { return nil }
         return LiveProjectedFinal2920.card(event)
     }
 
@@ -204,18 +220,21 @@ struct NativeEventDiscoverCard: View {
     /// instead of the "vs" that is actually true. Found by the discovery scan in
     /// `eventStatusSingleSource.test.ts`, not by hand.
     private var isSuspended: Bool {
-        EventState.isSuspendedAndStarted(
-            event.status, commenceTime: event.commenceTime?.asDate)
+        !silentWithinLive && EventState.isSuspendedAndStarted(
+            event.status, commenceTime: event.commenceTime?.asDate, now: clock.now)
     }
 
-    /// #5811 — the venue closed this contest with no winner. Every such row is
-    /// also `isSuspended`, so this only changes the WORDS that arm prints
-    /// ("Paused", "No result reported"), never which arm draws: the bar and
-    /// the live number stay suppressed for exactly the reason they are now.
-    /// #9208 — the suspended corner chip's word: the authority's stoppage
-    /// word when it gave one, else PAUSED.
+    /// #14177 (520: A + call 67) — prints called-off word ("POSTPONED"/"CANCELED"),
+    /// source-reported stoppage ("PAUSED", "RAIN DELAY", "STUMPS"), or "ENDED" —
+    /// NEVER "PAUSED" on a silent game.
     private var suspendedCornerWord: String {
-        EventState.authorityStoppageLabel(event.espn?.period)?.uppercased() ?? "PAUSED"
+        if let calledOff = EventState.authorityStoppageLabel(event.espn?.period) {
+            return calledOff.uppercased()
+        }
+        if let sourceStoppage {
+            return sourceStoppage.uppercased()
+        }
+        return "ENDED"
     }
 
     private var closedNoWinner: Bool {
@@ -230,25 +249,19 @@ struct NativeEventDiscoverCard: View {
     }
 
     private var statusText: String {
-        if isLive { return event.espn?.period ?? "LIVE" }
+        if isLive {
+            return silentWithinLive ? "LIVE" : (sourceStoppage ?? event.espn?.period ?? "LIVE")
+        }
         if isDone {
             if let a = event.awayScore, let h = event.homeScore {
                 return "\(a) - \(h)"
             }
             return "Final"
         }
-        // live/048 — the crest strip gets the SHORT word and the full shared
-        // summary goes in the badge below the matchup, where the reader already
-        // looks for the outcome.
-        //
-        // #8144 — the reason live/048 gave for that split was "the strip is 50pt
-        // wide and sized for Q3". That is no longer true of the strip: it is
-        // sized to the ink of whatever string this returns (`GameCardStatusColumn`).
-        // The split survives its own stated reason anyway — "Paused" belongs
-        // between the crests and a sentence belongs in the badge, at any width —
-        // which is exactly the case for restating it rather than deleting it.
         if closedNoWinner { return "Ended" }
-        if isSuspended { return "Paused" }
+        if isSuspended {
+            return EventState.authorityStoppageLabel(event.espn?.period) ?? sourceStoppage ?? ""
+        }
         return "vs"
     }
 
@@ -413,9 +426,19 @@ struct NativeEventDiscoverCard: View {
                         footerMarks
                     }
                 } else {
-                    HStack(alignment: .center, spacing: 8) {
-                        contextCaption(contextText)
-                        footerMarks
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 8) {
+                            contextCaption(contextText)
+                            Spacer(minLength: 4)
+                            footerMarks
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            contextCaption(contextText)
+                            HStack {
+                                Spacer()
+                                footerMarks
+                            }
+                        }
                     }
                 }
             } else {
@@ -517,6 +540,7 @@ struct NativeEventDiscoverCard: View {
                                     .lineLimit(1)
                                     .fixedSize()
                                     .foregroundStyle(awayColor)
+                                    .accessibilityLabel(spokenProbabilityText(formatProbability(awayProbability, renderedPercent: awayPct)))
                                 Spacer()
                                 if !labelOnOwnLine {
                                     winProbabilityLabel
@@ -527,6 +551,7 @@ struct NativeEventDiscoverCard: View {
                                     .lineLimit(1)
                                     .fixedSize()
                                     .foregroundStyle(homeColor)
+                                    .accessibilityLabel(spokenProbabilityText(formatProbability(homeProbability, renderedPercent: homePct)))
                             } else {
                                 // #5363 — the strip has collapsed to ONE number,
                                 // and a lone number in a slot a reader learned to
@@ -554,6 +579,7 @@ struct NativeEventDiscoverCard: View {
                                     .lineLimit(1)
                                     .fixedSize()
                                     .foregroundStyle(homeColor)
+                                    .accessibilityLabel(spokenProbabilityText(formatProbability(homeProbability)))
                                 discoverInlinePregameLabel(discoverLiveSidePregame12616.home)
                             }
                         }
@@ -566,6 +592,7 @@ struct NativeEventDiscoverCard: View {
                                         .foregroundStyle(DS.textSecondaryReadable)
                                         .lineLimit(1)
                                         .fixedSize(horizontal: true, vertical: false)
+                                        .accessibilityLabel(spokenProbabilityText(awayPre))
                                 }
                                 Spacer()
                                 Text("Pregame")
@@ -579,6 +606,7 @@ struct NativeEventDiscoverCard: View {
                                         .foregroundStyle(DS.textSecondaryReadable)
                                         .lineLimit(1)
                                         .fixedSize(horizontal: true, vertical: false)
+                                        .accessibilityLabel(spokenProbabilityText(homePre))
                                 }
                             }
                         }
@@ -590,6 +618,7 @@ struct NativeEventDiscoverCard: View {
                                 : nil,
                             awayIsWithheld: printable.away == nil
                         )
+                        .accessibilityHidden(true)
                     }
                 }
 
@@ -610,6 +639,7 @@ struct NativeEventDiscoverCard: View {
                 .foregroundStyle(DS.textSecondaryReadable)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("\(spokenProbabilityText(text)) pregame")
         }
     }
 
@@ -624,10 +654,29 @@ struct NativeEventDiscoverCard: View {
     }
 
     /// Ruling 182-A — game cards remove signal bars; `footerMarks` holds the
-    /// bookmark pin and share buttons and still rides the caption's row (#10373).
+    /// Like heart (#13769), bookmark pin and share buttons and still rides the caption's row (#10373).
     private var footerMarks: some View {
-        HStack(spacing: 2) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                if let likeAction {
+                    DiscoverLikeButton420D(isLiked: likeAction.isLiked, action: likeAction.onToggle)
+                }
+                eventPinShareControls
+            }
+
+            VStack(alignment: .trailing, spacing: 6) {
+                if let likeAction {
+                    DiscoverLikeButton420D(isLiked: likeAction.isLiked, action: likeAction.onToggle)
+                }
+                eventPinShareControls
+            }
+        }
+    }
+
+    private var eventPinShareControls: some View {
+        HStack(spacing: 4) {
             PinButton(type: "event", id: event.id)
+                .fixedSize(horizontal: true, vertical: false)
 
             ShareLink(
                 item: shareURL,
@@ -635,14 +684,20 @@ struct NativeEventDiscoverCard: View {
                 message: Text(shareMessage)
             ) {
                 Image(systemName: "square.and.arrow.up")
-                    .font(.subheadline.weight(.medium))
+                    .font(
+                        dynamicTypeSize.isAccessibilitySize
+                            ? .system(size: min(shareIconSizeAX, 22), weight: .medium)
+                            : .subheadline.weight(.medium)
+                    )
                     .foregroundStyle(DS.textSecondaryReadable)
                     .padding(8)
                     .background(Color.secondary.opacity(0.10), in: Circle())
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Circle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Share")
             .recordsShareOpened { onShare?() }
             .contextMenu {
                 Button(action: copyShareImage) {
@@ -773,7 +828,7 @@ struct NativeEventDiscoverCard: View {
                         Circle()
                             .fill(.white)
                             .frame(width: 5, height: 5)
-                        Text("LIVE")
+                        Text(silentWithinLive ? "LIVE" : (sourceStoppage?.uppercased() ?? "LIVE"))
                             .font(.caption2.weight(.heavy))
                     }
                     .foregroundStyle(.white)
@@ -816,7 +871,7 @@ struct NativeEventDiscoverCard: View {
                         label: cardSides.away, badge: cardBadges.away,
                         slot: avatarSlot(home: false),
                         color: awayColor,
-                        score: event.awayScore,
+                        score: silentWithinLive ? nil : event.awayScore,
                         alignment: .leading
                     )
 
@@ -829,7 +884,7 @@ struct NativeEventDiscoverCard: View {
                         label: cardSides.home, badge: cardBadges.home,
                         slot: avatarSlot(home: true),
                         color: homeColor,
-                        score: event.homeScore,
+                        score: silentWithinLive ? nil : event.homeScore,
                         alignment: .trailing
                     )
                 }
@@ -883,7 +938,7 @@ struct NativeEventDiscoverCard: View {
         GameCardStatusColumn.layout(
             statusText: statusText,
             isLive: isLive,
-            scores: [event.awayScore, event.homeScore].compactMap { $0 }.map(String.init),
+            scores: silentWithinLive ? [] : [event.awayScore, event.homeScore].compactMap { $0 }.map(String.init),
             availableWidth: heroContentWidth,
             typeSize: dynamicTypeSize
         )
@@ -959,23 +1014,39 @@ struct NativeEventDiscoverCard: View {
                 drawProb: $0
             )
         }
+        let differentiateWithoutColor = DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
         return GeometryReader { geo in
             HStack(spacing: 0) {
                 if let shares = threeWayShares, shares.draw > 0 {
                     // #12616 (187-A) — Draw goes in the middle (`away · draw · home`).
-                    Rectangle()
-                        .fill(awayColor)
-                        .frame(width: max(3, geo.size.width * shares.away))
-                    Rectangle()
-                        .fill(Color.secondary.opacity(0.28))
-                        .frame(width: max(3, geo.size.width * shares.draw))
+                    ZStack(alignment: .trailing) {
+                        Rectangle().fill(awayColor)
+                        if differentiateWithoutColor {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                            Rectangle().fill(Color.white.opacity(0.75)).frame(width: 1.5)
+                        }
+                    }
+                    .frame(width: max(3, geo.size.width * shares.away))
+                    ZStack(alignment: .trailing) {
+                        Rectangle().fill(Color.secondary.opacity(0.28))
+                        if differentiateWithoutColor {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .draw)
+                            Rectangle().fill(Color.white.opacity(0.75)).frame(width: 1.5)
+                        }
+                    }
+                    .frame(width: max(3, geo.size.width * shares.draw))
                     Rectangle()
                         .fill(homeColor)
                         .frame(width: max(3, geo.size.width * shares.home))
                 } else {
-                    Rectangle()
-                        .fill(awayIsWithheld ? Color.secondary.opacity(0.25) : awayColor)
-                        .frame(width: max(3, geo.size.width * awayProbability))
+                    ZStack(alignment: .trailing) {
+                        Rectangle().fill(awayIsWithheld ? Color.secondary.opacity(0.25) : awayColor)
+                        if differentiateWithoutColor {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                            Rectangle().fill(Color.white.opacity(0.75)).frame(width: 1.5)
+                        }
+                    }
+                    .frame(width: max(3, geo.size.width * awayProbability))
                     Rectangle()
                         .fill(homeColor)
                         .frame(width: max(3, geo.size.width * homeProbability))

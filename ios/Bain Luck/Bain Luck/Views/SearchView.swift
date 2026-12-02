@@ -74,23 +74,67 @@ private struct QuickSearchItem: Identifiable {
 
 struct SearchView: View {
     @StateObject private var viewModel: SearchViewModel
+    @StateObject private var discoveryVM: ContainerDiscoveryViewModel
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @FocusState private var isSearchFocused: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var path: NavigationPath
     /// #10878 — the Mac window's kept place for this screen: the query and
     /// results (the view model), the open detail and the results' scroll
     /// offset. `nil` everywhere else, which is today's behaviour.
     private let macPlace: MacReadingPlace<SearchViewModel>?
+    private let previewSets: [BrowsePublicSet402A]
+    private let publicSetsService: (any BrowsePublicSetsLoading)?
+    private let maxSetPillsInEmptyState: Int?
+    private let hasPreloadedTrending: Bool
+    @State private var loadedPublicSets: [BrowsePublicSet402A] = []
     /// #10878 / #4940 — the result row the Mac arrow keys have picked, by its
     /// canonical route. Never set anywhere else, so iPhone and iPad draw and
     /// behave exactly as before.
     @State private var keyboardSelection = MacKeyboardSelection10878<Route>()
+    @State private var showAllRecentSearches = false
 
-    init(macPlace: MacReadingPlace<SearchViewModel>? = nil) {
+    /// Fable review call (#12538 decided-without-you #34) — Search empty state shows the first six sets and an "All sets" chip.
+    static let defaultMaxSetPillsInEmptyState = 6
+
+    /// 499: A — show the five newest recent searches with "See more" for the rest.
+    static let initialRecentSearchCount = 5
+
+    static func visibleRecentSearches(_ all: [String], expanded: Bool) -> [String] {
+        expanded ? all : Array(all.prefix(initialRecentSearchCount))
+    }
+
+    init(
+        macPlace: MacReadingPlace<SearchViewModel>? = nil,
+        discoveryService: any ContainerDiscoveryLoading = ContainerDiscoveryService(),
+        previewSets: [BrowsePublicSet402A] = [],
+        publicSetsService: (any BrowsePublicSetsLoading)? = nil,
+        maxSetPillsInEmptyState: Int? = SearchView.defaultMaxSetPillsInEmptyState,
+        preloadedTrendingSearches: [TrendingQuery] = [],
+        preloadedRecentSearches: [String] = []
+    ) {
         self.macPlace = macPlace
-        _viewModel = StateObject(wrappedValue: macPlace?.models(orMake: { SearchViewModel() }) ?? SearchViewModel())
+        self.previewSets = previewSets
+        self.maxSetPillsInEmptyState = maxSetPillsInEmptyState
+        self.hasPreloadedTrending = !preloadedTrendingSearches.isEmpty
+        if let publicSetsService {
+            self.publicSetsService = publicSetsService
+        } else if discoveryService is ContainerDiscoveryService && previewSets.isEmpty {
+            self.publicSetsService = FeedPublicSetsService402A()
+        } else {
+            self.publicSetsService = nil
+        }
+        let vm = macPlace?.models(orMake: { SearchViewModel() }) ?? SearchViewModel()
+        if !preloadedTrendingSearches.isEmpty {
+            vm.setTrendingSearchesForTesting(preloadedTrendingSearches)
+        }
+        if !preloadedRecentSearches.isEmpty {
+            vm.setRecentSearchesForTesting(preloadedRecentSearches)
+        }
+        _viewModel = StateObject(wrappedValue: vm)
+        _discoveryVM = StateObject(wrappedValue: ContainerDiscoveryViewModel(service: discoveryService))
         _path = State(initialValue: macPlace?.path ?? NavigationPath())
     }
 
@@ -115,19 +159,27 @@ struct SearchView: View {
         .init(icon: "trophy.fill", label: "MVP", query: "MVP"),
     ]
 
-    private struct CategoryLink: Identifiable {
-        let icon: String
-        let label: String
-        let route: Route
-        var id: String { label }
+    private var combinedSetPills: [BrowsePublicSet402A] {
+        var seen = Set<String>()
+        var result: [BrowsePublicSet402A] = []
+        for s in previewSets where seen.insert(s.slug).inserted {
+            result.append(s)
+        }
+        for s in loadedPublicSets where seen.insert(s.slug).inserted {
+            result.append(s)
+        }
+        for entry in discoveryVM.entries where seen.insert(entry.collection.slug).inserted {
+            result.append(
+                BrowsePublicSet402A(
+                    slug: entry.collection.slug,
+                    title: entry.collection.name,
+                    subtitle: entry.subtitle,
+                    imageURL: nil
+                )
+            )
+        }
+        return result
     }
-
-    private let categoryLinks: [CategoryLink] = [
-        .init(icon: "building.columns.fill", label: "Politics", route: .politics),
-        .init(icon: "cloud.sun.fill", label: "Weather", route: .weather),
-        .init(icon: "chart.line.uptrend.xyaxis", label: "Economics", route: .economics),
-        .init(icon: "star.fill", label: "Entertainment", route: .entertainment),
-    ]
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -217,7 +269,15 @@ struct SearchView: View {
         .task {
             consumePendingSearchQuery()
             consumeSearchFocusRequest()
-            await viewModel.loadTrending()
+            if !hasPreloadedTrending {
+                await viewModel.loadTrending()
+            }
+            await discoveryVM.load()
+            if let publicSetsService,
+               let sets = try? await publicSetsService.loadPublicSets(),
+               !sets.isEmpty {
+                loadedPublicSets = sets
+            }
         }
         .onChange(of: navCoordinator.pendingSearchQuery) { _, _ in
             consumePendingSearchQuery()
@@ -336,7 +396,10 @@ struct SearchView: View {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
                 .foregroundStyle(isSearchFocused ? .primary : .secondary)
-            TextField("Search teams, games, futures...", text: $viewModel.query)
+            TextField(
+                dynamicTypeSize.isAccessibilitySize ? "Search" : "Search teams, games, futures...",
+                text: $viewModel.query
+            )
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .focused($isSearchFocused)
@@ -469,7 +532,11 @@ struct SearchView: View {
                             }
                         }
 
-                        ForEach(viewModel.recentSearches, id: \.self) { recent in
+                        let visibleRecent = Self.visibleRecentSearches(
+                            viewModel.recentSearches,
+                            expanded: showAllRecentSearches
+                        )
+                        ForEach(visibleRecent, id: \.self) { recent in
                             HStack(spacing: 10) {
                                 Button {
                                     viewModel.query = recent
@@ -483,6 +550,8 @@ struct SearchView: View {
                                         Text(recent)
                                             .font(.subheadline)
                                             .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .multilineTextAlignment(.leading)
                                         Spacer()
                                         Image(systemName: "arrow.up.left")
                                             .font(.caption2)
@@ -501,6 +570,19 @@ struct SearchView: View {
                                 .buttonStyle(.plain)
                             }
                             .padding(.vertical, 4)
+                        }
+                        if viewModel.recentSearches.count > Self.initialRecentSearchCount {
+                            Button {
+                                showAllRecentSearches.toggle()
+                            } label: {
+                                Text(showAllRecentSearches ? "Show less" : "See more")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                                    .frame(minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("search-recent-see-more")
                         }
                     }
 
@@ -526,6 +608,47 @@ struct SearchView: View {
                     }
                 }
 
+                // Sets matching Browse (402: A, never finished/archive hubs)
+                if !combinedSetPills.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        emptySectionHeader13672("Sets")
+
+                        let visibleSets: [BrowsePublicSet402A] = {
+                            if let limit = maxSetPillsInEmptyState, limit > 0, combinedSetPills.count > limit {
+                                return Array(combinedSetPills.prefix(limit))
+                            }
+                            return combinedSetPills
+                        }()
+                        let showsAllSetsPill = maxSetPillsInEmptyState.map { $0 > 0 && combinedSetPills.count > $0 } ?? false
+
+                        FlowLayout(spacing: 8) {
+                            ForEach(visibleSets) { setItem in
+                                quickSearchChip(icon: "square.stack.3d.up.fill", label: setItem.title) {
+                                    path.append(setItem.route)
+                                }
+                            }
+                            if showsAllSetsPill {
+                                quickSearchChip(icon: "square.grid.2x2.fill", label: "All sets") {
+                                    navCoordinator.selectedTab = .leagues
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Categories (navigate to dedicated views, matching Browse 402: A order)
+                VStack(alignment: .leading, spacing: 10) {
+                    emptySectionHeader13672("Categories")
+
+                    FlowLayout(spacing: 8) {
+                        ForEach(BrowseCategoryLink402A.orderedAll) { item in
+                            quickSearchChip(icon: item.searchIcon, label: item.label) {
+                                path.append(item.route)
+                            }
+                        }
+                    }
+                }
+
                 // Quick Search by Sport
                 VStack(alignment: .leading, spacing: 10) {
                     emptySectionHeader13672("Browse by Sport")
@@ -535,19 +658,6 @@ struct SearchView: View {
                             quickSearchChip(icon: item.icon, label: item.label) {
                                 viewModel.query = item.query
                                 Task { await viewModel.search() }
-                            }
-                        }
-                    }
-                }
-
-                // Categories (navigate to dedicated views)
-                VStack(alignment: .leading, spacing: 10) {
-                    emptySectionHeader13672("Categories")
-
-                    FlowLayout(spacing: 8) {
-                        ForEach(categoryLinks) { item in
-                            quickSearchChip(icon: item.icon, label: item.label) {
-                                path.append(item.route)
                             }
                         }
                     }
@@ -567,7 +677,7 @@ struct SearchView: View {
                             }
                         } else {
                             ForEach(viewModel.trendingSearches) { trend in
-                                quickSearchChip(icon: "flame.fill", label: trend.query.capitalized) {
+                                quickSearchChip(icon: "flame.fill", label: Self.formatTrendingQueryLabel(trend.query)) {
                                     viewModel.query = trend.query
                                     Task { await viewModel.search() }
                                 }
@@ -608,7 +718,11 @@ struct SearchView: View {
     }
 
     private func quickSearchChip(icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let chipShape = RoundedRectangle(
+            cornerRadius: dynamicTypeSize.isAccessibilitySize ? 16 : 19,
+            style: .continuous
+        )
+        return Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
@@ -616,16 +730,17 @@ struct SearchView: View {
                 Text(label)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(colorScheme == .dark ? Color.primary : DS.textPrimary)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .frame(minHeight: 38)
             .background(
-                Capsule().fill(colorScheme == .dark ? Color.cardBackground : DS.cardBg)
+                chipShape.fill(colorScheme == .dark ? Color.cardBackground : DS.cardBg)
             )
             .overlay(
-                Capsule().stroke(
+                chipShape.stroke(
                     colorScheme == .dark ? Color.white.opacity(0.14) : DS.border,
                     lineWidth: 1
                 )
@@ -636,10 +751,43 @@ struct SearchView: View {
                 x: 0,
                 y: 1
             )
-            .contentShape(Capsule())
+            .contentShape(chipShape)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("search.quickChip.\(label)")
+    }
+
+    private nonisolated static let preservedTrendingUpperTokens: Set<String> = [
+        "NBA", "NFL", "NHL", "MLB", "MLS", "EPL", "UCL", "UFC", "PGA", "ATP", "WTA",
+        "F1", "NCAA", "NCAAB", "NCAAF", "WNBA", "WNCAAB", "MVP", "AI", "GDP", "CPI",
+        "US", "USA", "UK", "EU", "UN", "GOP", "CEO", "IPO", "SEC", "FOMC", "NASCAR",
+        "LIV", "LPGA", "FIFA"
+    ]
+
+    /// Preserves league & macro acronyms (`NBA`, `NFL`, `US`, `AI`, etc.) when formatting
+    /// trending search queries so `"nba"` -> `"NBA"` and `"nba finals"` -> `"NBA Finals"`.
+    nonisolated static func formatTrendingQueryLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return raw }
+        return trimmed
+            .split(whereSeparator: \.isWhitespace)
+            .map { token -> String in
+                let word = String(token)
+                let alnum = word.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+                let upperAlnum = alnum.uppercased()
+                if !alnum.isEmpty, preservedTrendingUpperTokens.contains(upperAlnum) {
+                    return word.replacingOccurrences(of: alnum, with: upperAlnum)
+                }
+                let lower = word.lowercased()
+                guard let firstLetterIdx = lower.firstIndex(where: \.isLetter) else {
+                    return word
+                }
+                let chars = Array(lower)
+                let pos = lower.distance(from: lower.startIndex, to: firstLetterIdx)
+                let upperFirst = String(chars[pos]).uppercased()
+                return String(chars[..<pos]) + upperFirst + String(chars[(pos + 1)...])
+            }
+            .joined(separator: " ")
     }
 
     // MARK: - Suggestions
@@ -680,6 +828,7 @@ struct SearchView: View {
                     switch suggestion.type {
                     case "team":
                         if let slug = suggestion.teamSlug {
+                            trackSearchTap(type: "team", position: 0)
                             path.append(Route.teamDetail(slug: slug))
                         } else {
                             viewModel.query = suggestion.text
@@ -687,6 +836,7 @@ struct SearchView: View {
                         }
                     case "event":
                         if let eventId = suggestion.eventId {
+                            trackSearchTap(type: "event", position: 0)
                             path.append(Route.eventDetail(id: eventId))
                         } else {
                             viewModel.query = suggestion.text
@@ -694,6 +844,7 @@ struct SearchView: View {
                         }
                     case "futures":
                         if let marketId = suggestion.marketId {
+                            trackSearchTap(type: "futures", position: 0)
                             path.append(Route.futuresDetail(id: marketId))
                         }
                     default:
@@ -873,6 +1024,14 @@ struct SearchView: View {
 
     // MARK: - Search Results
 
+    private func trackSearchTap(type: String, position: Int) {
+        AnalyticsService.trackSearchResultClick(
+            query: viewModel.query,
+            resultType: type,
+            position: position
+        )
+    }
+
     private func searchResults(_ results: SearchResponse) -> some View {
         List {
             // Tournament hubs the query names, above everything else.
@@ -885,10 +1044,13 @@ struct SearchView: View {
             let hubs = featuredTournaments(matching: results.query)
             if !hubs.isEmpty {
                 Section {
-                    ForEach(hubs) { hub in
+                    ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
                         NavigationLink(value: Route.tournamentHub(slug: hub.slug, name: hub.title)) {
                             searchTournamentRow(hub)
                         }
+                        .simultaneousGesture(TapGesture().onEnded {
+                            trackSearchTap(type: "tournament", position: idx)
+                        })
                         .macKeyboardRow(.tournamentHub(slug: hub.slug, name: hub.title), in: keyboardSelection)
                     }
                 } header: {
@@ -904,10 +1066,13 @@ struct SearchView: View {
             let collectionEntries = SearchCollectionRows.entries(in: results)
             if !collectionEntries.isEmpty {
                 Section {
-                    ForEach(collectionEntries) { entry in
+                    ForEach(Array(collectionEntries.enumerated()), id: \.element.id) { idx, entry in
                         NavigationLink(value: entry.route) {
                             SearchCollectionRow(entry: entry)
                         }
+                        .simultaneousGesture(TapGesture().onEnded {
+                            trackSearchTap(type: "collection", position: idx)
+                        })
                         .macKeyboardRow(entry.route, in: keyboardSelection)
                         .macResultMenu(entry.route)
                     }
@@ -936,11 +1101,14 @@ struct SearchView: View {
             // Teams
             if let teams = results.teams, !teams.isEmpty {
                 Section {
-                    ForEach(teams) { team in
+                    ForEach(Array(teams.enumerated()), id: \.element.id) { idx, team in
                         if let slug = team.slug {
                             NavigationLink(value: Route.teamDetail(slug: slug)) {
                                 searchTeamRow(team)
                             }
+                            .simultaneousGesture(TapGesture().onEnded {
+                                trackSearchTap(type: "team", position: idx)
+                            })
                             .macKeyboardRow(.teamDetail(slug: slug), in: keyboardSelection)
                         }
                     }
@@ -976,6 +1144,8 @@ struct SearchView: View {
                         // masonry deal is what keeps it packed.
                         iPadCardGrid(results.results) { event in
                             Button {
+                                let pos = results.results.firstIndex(where: { $0.id == event.id }) ?? 0
+                                trackSearchTap(type: "event", position: pos)
                                 path.append(Route.eventDetail(id: event.id))
                             } label: {
                                 searchEventCard183A(event)
@@ -985,10 +1155,13 @@ struct SearchView: View {
                         }
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     } else {
-                        ForEach(results.results) { event in
+                        ForEach(Array(results.results.enumerated()), id: \.element.id) { idx, event in
                             NavigationLink(value: Route.eventDetail(id: event.id)) {
                                 searchEventCard183A(event)
                             }
+                            .simultaneousGesture(TapGesture().onEnded {
+                                trackSearchTap(type: "event", position: idx)
+                            })
                             .macKeyboardRow(.eventDetail(id: event.id), in: keyboardSelection)
                             .macResultMenu(.eventDetail(id: event.id))
                         }
@@ -1021,17 +1194,23 @@ struct SearchView: View {
             let families = results.futuresFamilies ?? []
             let flatFutures = SearchGrouping.flatFutures(results.futures, families: families)
 
-            ForEach(families) { family in
+            ForEach(Array(families.enumerated()), id: \.element.id) { famIdx, family in
                 Section {
                     NavigationLink(value: Route.futuresDetail(id: family.headline.id)) {
                         searchFamilyRow(family.headline, prominent: true)
                     }
+                    .simultaneousGesture(TapGesture().onEnded {
+                        trackSearchTap(type: "futures", position: famIdx)
+                    })
                     .macKeyboardRow(.futuresDetail(id: family.headline.id), in: keyboardSelection)
                     .macResultMenu(.futuresDetail(id: family.headline.id))
-                    ForEach(family.members) { member in
+                    ForEach(Array(family.members.enumerated()), id: \.element.id) { memIdx, member in
                         NavigationLink(value: Route.futuresDetail(id: member.id)) {
                             searchFamilyRow(member, prominent: false)
                         }
+                        .simultaneousGesture(TapGesture().onEnded {
+                            trackSearchTap(type: "futures", position: memIdx + 1)
+                        })
                         .macKeyboardRow(.futuresDetail(id: member.id), in: keyboardSelection)
                         .macResultMenu(.futuresDetail(id: member.id))
                     }
@@ -1073,11 +1252,14 @@ struct SearchView: View {
             )
             if !concepts.isEmpty {
                 Section {
-                    ForEach(concepts) { concept in
+                    ForEach(Array(concepts.enumerated()), id: \.element.id) { idx, concept in
                         if let marketId = concept.marketId {
                             NavigationLink(value: Route.futuresDetail(id: marketId)) {
                                 searchConceptRow(concept)
                             }
+                            .simultaneousGesture(TapGesture().onEnded {
+                                trackSearchTap(type: "event_concept", position: idx)
+                            })
                             .macKeyboardRow(.futuresDetail(id: marketId), in: keyboardSelection)
                             .macResultMenu(.futuresDetail(id: marketId))
                         }
@@ -1099,6 +1281,8 @@ struct SearchView: View {
                         // below it.
                         iPadCardGrid(flatFutures) { market in
                             Button {
+                                let pos = flatFutures.firstIndex(where: { $0.id == market.id }) ?? 0
+                                trackSearchTap(type: "futures", position: pos)
                                 path.append(Route.futuresDetail(id: market.id))
                             } label: {
                                 searchFuturesRow(market)
@@ -1108,10 +1292,13 @@ struct SearchView: View {
                         }
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     } else {
-                        ForEach(flatFutures) { market in
+                        ForEach(Array(flatFutures.enumerated()), id: \.element.id) { idx, market in
                             NavigationLink(value: Route.futuresDetail(id: market.id)) {
                                 searchFuturesRow(market)
                             }
+                            .simultaneousGesture(TapGesture().onEnded {
+                                trackSearchTap(type: "futures", position: idx)
+                            })
                             .macKeyboardRow(.futuresDetail(id: market.id), in: keyboardSelection)
                             .macResultMenu(.futuresDetail(id: market.id))
                         }

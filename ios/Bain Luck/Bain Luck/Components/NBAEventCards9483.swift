@@ -33,44 +33,51 @@ struct NBALadderCardView9483: View {
             Text(card.title.uppercased())
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)
-            if card.phase == .during && (card.actual != nil || card.forecast != nil) {
-                // Large, keyed actual-vs-pregame comparison; the key replaces
-                // the caption line below the controls.
-                NBAScoringFigures9483(card: card, awayColor: awayColor, homeColor: homeColor)
-            } else if card.actual != nil || card.forecast != nil {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 24) { figures }
-                    VStack(alignment: .leading, spacing: 6) { figures }
+            if let summary = card.finishedResultSummary {
+                Text(summary.text)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(summary.accessibilityLabel)
+            } else {
+                if card.phase == .during && (card.actual != nil || card.forecast != nil) {
+                    // Large, keyed actual-vs-pregame comparison; the key replaces
+                    // the caption line below the controls.
+                    NBAScoringFigures9483(card: card, awayColor: awayColor, homeColor: homeColor)
+                } else if card.actual != nil || card.forecast != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 24) { figures }
+                        VStack(alignment: .leading, spacing: 6) { figures }
+                    }
                 }
-            }
-            if card.phase == .during {
-                NBAScoringChanceComparison9483(point: point,
-                                               tint: point.map { color($0) } ?? .secondary)
-            }
-            Text(card.phase == .during
-                 ? (isMargin ? "Chance to win by more than each margin" : "Chance to finish above each line")
-                 : card.caption)
-                .font(card.phase == .during ? .subheadline : .caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if card.phase != .during && ReleaseSurfaces.isEventPageAtlasEnabled() {
-                EventAtlasStoryCardMarkKeyView11666(items: EventAtlasStoryCards11666.ladderMarkKey(for: card))
-            }
-            chart(selected: point)
-            // The comparison above keys hollow/filled whenever it has a line;
-            // with the selection unavailable it carries no key, so this does.
-            if card.phase == .during && point == nil {
-                chanceKey
-            }
-            if isMargin {
-                sideKey
-            }
-            lineControls(selected: selected, point: point)
-            if card.phase != .during, card.forecast != nil {
-                Text(card.actual != nil ? "Solid line = actual · dashed = pregame projection"
-                     : "Dashed line = pregame projection")
-                    .font(.caption2)
+                if card.phase == .during {
+                    NBAScoringChanceComparison9483(point: point,
+                                                   tint: point.map { color($0) } ?? .secondary)
+                }
+                Text(card.phase == .during
+                     ? (isMargin ? "Chance to win by more than each margin" : "Chance to finish above each line")
+                     : card.caption)
+                    .font(card.phase == .during ? .subheadline : .caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if card.phase != .during && ReleaseSurfaces.isEventPageAtlasEnabled() {
+                    EventAtlasStoryCardMarkKeyView11666(items: EventAtlasStoryCards11666.ladderMarkKey(for: card))
+                }
+                chart(selected: point)
+                // The comparison above keys hollow/filled whenever it has a line;
+                // with the selection unavailable it carries no key, so this does.
+                if card.phase == .during && point == nil {
+                    chanceKey
+                }
+                if isMargin {
+                    sideKey
+                }
+                lineControls(selected: selected, point: point)
+                if card.phase != .during, card.forecast != nil {
+                    Text(card.actual != nil ? "Solid line = actual · dashed = pregame projection"
+                         : "Dashed line = pregame projection")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -242,9 +249,15 @@ struct NBALadderCardView9483: View {
                     .foregroundStyle(point.chance == nil ? Color.secondary : color(point))
                 let more = expanded ? (text.sub.isEmpty ? "Details" : " · details") : ""
                 if !text.sub.isEmpty || !more.isEmpty {
-                    Text(text.sub + more)
+                    let displaySub = text.sub + more
+                    let spokenSub = displaySub
+                        .replacingOccurrences(of: "✓ Happened", with: "happened")
+                        .replacingOccurrences(of: "✗ Did not happen", with: "did not happen")
+                    Text(displaySub)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(spokenSub)
                 }
             }
         }
@@ -266,7 +279,7 @@ struct NBALadderCardView9483: View {
         }
         var parts: [String] = []
         if let result = point.result {
-            parts.append(result ? "Hit" : "Miss")
+            parts.append(result ? "Happened" : "Did not happen")
         } else if point.chance != nil {
             parts.append(card.phase == .before ? "Pregame chance" : "Before \(card.startWord)")
         }
@@ -456,7 +469,7 @@ struct NBAOptionDetails9483: View {
                 }
                 if let result = detail.result {
                     Section("Result") {
-                        LabeledContent("Graded", value: result ? "Hit" : "Miss")
+                        LabeledContent("Graded", value: result ? "Happened" : "Did not happen")
                     }
                 }
             }

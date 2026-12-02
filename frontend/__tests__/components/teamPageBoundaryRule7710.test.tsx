@@ -168,7 +168,7 @@ describe("#7710 a season-futures row never rounds a live price into an absolute"
       market_name: "MLB: Team to make postseason",
       outcome_name: "Milwaukee Brewers",
     });
-    expect(text).toContain("What hit");
+    expect(text).toContain("What happened");
     expect(text).toContain("✓ Won");
     expect(text).toContain("100%");
     expect(text).not.toContain(">99%");

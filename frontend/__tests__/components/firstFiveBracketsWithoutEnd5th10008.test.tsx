@@ -188,7 +188,11 @@ describe("#10008 the first-five card on a finished game with no `End 5th` sample
     );
 
     expect(text).toContain("Each line vs the final");
-    expect(verdictsOf(text, THRESHOLDS)).toEqual(["2.5:cleared", "5.5:not cleared", "6.5:not cleared"]);
+    expect(verdictsOf(text, THRESHOLDS)).toEqual([
+      "2.5:✓ Happened",
+      "5.5:✗ Did not happen",
+      "6.5:✗ Did not happen",
+    ]);
   });
 
   it("control: a run between the two samples leaves the card on its quotes, not a guess", () => {

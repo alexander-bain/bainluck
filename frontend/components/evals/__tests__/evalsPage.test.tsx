@@ -55,12 +55,15 @@ import Figure from "@/components/evals/Figure";
 import TestLibrary from "@/components/evals/TestLibrary";
 import TestsForTheTests from "@/components/evals/TestsForTheTests";
 import { BreakagesPicture } from "@/components/evals/Topics";
+import { PROGRAM_PLANNED_KEYS, PROGRAM_TOP_PLANNED_KEYS } from "@/components/evals/TopScreen";
 import Watchers from "@/components/evals/Watchers";
 import { fetchCalibration } from "@/lib/api";
 import { compactOutcomeCount, proofCohortFigures } from "@/lib/calibrationProofFigures";
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy } from "@/lib/copyBans";
+import { PROGRAM_TOP_COPY } from "@/lib/evals/copy";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { calibrationFixture, calibrationFixtureBuckets } from "@/lib/evals/fixtures/calibration";
+import { forwardRecordView } from "@/lib/evals/forwardRecord";
 import { GAPS, GAP_TARGETS, GAPS_REVIEWED_AT } from "@/lib/evals/gaps";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { loadRuns } from "@/lib/evals/runs";
@@ -175,6 +178,7 @@ describe("/evals S1 renders the shell", () => {
       "forward-record",
       "exam",
       "confusion",
+      "market-understanding",
       "timeline",
       "tests-for-tests",
       "test-library",
@@ -188,7 +192,14 @@ describe("/evals S1 renders the shell", () => {
     const page = await mountPage();
     const rows = Array.from(page.querySelectorAll("[data-gap-id]"));
     expect(rows.map((r) => r.getAttribute("data-gap-id"))).toEqual(GAPS.map((g) => g.id));
-    expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(GAPS.map((g) => g.id).sort());
+    expect(rows).toHaveLength(11);
+    const allProgramPlanned = [...PROGRAM_TOP_PLANNED_KEYS, ...PROGRAM_PLANNED_KEYS] as const;
+    expect(allProgramPlanned).toHaveLength(8);
+    const expectedIds = Array.from(
+      new Set([...GAPS.map((g) => g.id), ...allProgramPlanned])
+    ).sort();
+    expect(Object.keys(GAP_TARGETS.gaps).sort()).toEqual(expectedIds);
+    expect(page.querySelector('[data-gap-id="cu-entity-linking"]')?.textContent).toContain("#13897");
     for (const row of rows) {
       const id = row.getAttribute("data-gap-id")!;
       const entry = GAP_TARGETS.gaps[id];
@@ -200,13 +211,89 @@ describe("/evals S1 renders the shell", () => {
       const targetEl = row.querySelector("[data-gap-target]");
       if (entry.target) {
         expect(targetEl?.getAttribute("data-gap-target")).toBe(entry.target);
-        expect(targetEl?.textContent).toMatch(/Expected (November|December) 2026/);
+        expect(targetEl?.textContent).toMatch(/Expected ((November|December) 2026|(January|February) 2027)/);
         expect(targetEl?.querySelector("time")?.getAttribute("dateTime")).toBe(entry.target.slice(0, 7));
       } else {
         expect(targetEl?.getAttribute("data-gap-target")).toBe("unscheduled");
         expect(targetEl?.textContent).toContain("Not scheduled yet");
       }
     }
+    const expectedPlans: Record<(typeof allProgramPlanned)[number], string> = {
+      "at-least-once": PROGRAM_TOP_COPY.coveragePlan,
+      "pages-open-fast": PROGRAM_TOP_COPY.speedPlan,
+      "search-finds-it": PROGRAM_TOP_COPY.searchPlan,
+      "matching-audit": PROGRAM_TOP_COPY.plannedRows["matching-audit"].plan,
+      "biggest-first": PROGRAM_TOP_COPY.plannedRows["biggest-first"].plan,
+      "discover-mix": PROGRAM_TOP_COPY.plannedRows["discover-mix"].plan,
+      "numbers-fresh": PROGRAM_TOP_COPY.plannedRows["numbers-fresh"].plan,
+      "combined-probability": PROGRAM_TOP_COPY.plannedRows["combined-probability"].plan,
+    };
+    for (const id of allProgramPlanned) {
+      const entry = GAP_TARGETS.gaps[id];
+      expect(entry).toBeDefined();
+      const row = page.querySelector(`[data-evals-program-row="${id}"]`);
+      expect(row).not.toBeNull();
+      const planText = expectedPlans[id];
+      expect(planText.length).toBeGreaterThan(10);
+      expect(planText.endsWith(".")).toBe(false);
+      expect(row?.textContent).toContain(planText);
+      const link = row?.querySelector("a[data-evals-ref]");
+      expect(link?.getAttribute("href")).toBe(
+        `https://github.com/alexander-bain/bainluck/issues/${entry.issue}`
+      );
+      if (entry.target) {
+        const timeEl = row?.querySelector("time");
+        expect(timeEl?.getAttribute("dateTime")).toBe(entry.target);
+        expect(timeEl?.textContent).toBe(pacificDayLabel(`${entry.target}T12:00:00Z`));
+        expect(row?.textContent).toContain(`${planText} · Expected ${timeEl?.textContent} · #${entry.issue}`);
+      } else {
+        expect(row?.textContent).toContain("Not scheduled yet");
+        expect(row?.textContent).toContain(`${planText} · Not scheduled yet · #${entry.issue}`);
+      }
+    }
+  });
+
+  it("program top calibration & code rows render chips, dynamic error, and dated watchers reporting (#14082)", async () => {
+    const firstPayload = calibrationFixture();
+    const firstExpected = forwardRecordView(firstPayload).proof!;
+    freezeClockAt(firstPayload.generated_at as string);
+    fetchCalibrationMock.mockResolvedValue(firstPayload);
+    const page1 = await mountPage();
+
+    const calRow1 = page1.querySelector('[data-evals-program-row="comes-true"]');
+    const liveChip = calRow1?.querySelector('[data-truth-chip][data-truth="live"]');
+    expect(liveChip).not.toBeNull();
+    expect(liveChip?.getAttribute("data-as-of")).toBe(firstPayload.generated_at);
+    expect(liveChip?.textContent).toMatch(/as of/i);
+    expect(calRow1?.textContent).toContain(firstExpected.errorText);
+
+    const coverageRow = page1.querySelector('[data-evals-program-row="at-least-once"]');
+    const coverageTarget = GAP_TARGETS.gaps["at-least-once"].target!;
+    expect(coverageRow?.querySelector("time")?.getAttribute("dateTime")).toBe(coverageTarget);
+    expect(coverageRow?.querySelector("time")?.textContent).toBe(pacificDayLabel(`${coverageTarget}T12:00:00Z`));
+
+    const codeRow = page1.querySelector('[data-evals-program-row="code-checks"]');
+    expect(codeRow?.querySelector('[data-truth-chip][data-truth="last_run"]')?.getAttribute("data-as-of")).toBeTruthy();
+    expect(codeRow?.querySelector('[data-truth-chip][data-truth="reviewed"]')?.getAttribute("data-as-of")).toBeTruthy();
+    expect(codeRow?.textContent).toContain("site watchers reporting");
+    expect(codeRow?.textContent).not.toContain("site watchers reporting.");
+
+    await act(async () => root?.unmount());
+    host?.remove();
+
+    const shiftedBuckets = calibrationFixtureBuckets().map((b) => ({
+      ...b,
+      winners: Math.min(b.n, Math.max(0, Math.round((b.avg_prob + 0.09) * b.n))),
+    }));
+    const secondPayload = calibrationFixture({ buckets: shiftedBuckets });
+    const secondExpected = forwardRecordView(secondPayload).proof!;
+    expect(secondExpected.errorText).not.toBe(firstExpected.errorText);
+
+    fetchCalibrationMock.mockResolvedValue(secondPayload);
+    const page2 = await mountPage();
+    const calRow2 = page2.querySelector('[data-evals-program-row="comes-true"]');
+    expect(calRow2?.textContent).toContain(secondExpected.errorText);
+    expect(calRow2?.textContent).not.toContain(firstExpected.errorText);
   });
 
   it("the gaps carry LAST REVIEWED with its date, and a planned row names what it waits on", async () => {
@@ -241,7 +328,7 @@ describe("/evals S1 renders the shell", () => {
     const listed = Array.from(page.querySelectorAll("[data-source-id]")).map((s) =>
       s.getAttribute("data-source-id")
     );
-    const onPage = ["exam", "confusion", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
+    const onPage = ["exam", "confusion", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
     expect(listed).toEqual(
       EVALS_SOURCES.filter((s) => s.usedBy.some((id) => onPage.includes(id))).map((s) => s.id)
     );
@@ -253,6 +340,26 @@ describe("/evals S1 renders the shell", () => {
     const text = (page.textContent ?? "").replace(/\s+/g, " ");
     const hits = findBannedCopy(text, [...ALL_COPY_BANS, ...SUPPLIER_PROSE_BANS, ...EVALS_COPY_RULES]);
     expect(hits.map((h) => `${h.ban.id}: ${h.context}`)).toEqual([]);
+  });
+
+  it("renders the Content Understanding block inside the full record with repeatability numbers and Not measured yet (#13901, #13899)", async () => {
+    const page = await mountPage();
+    const cuSection = page.querySelector('[data-evals-section="market-understanding"]');
+    expect(cuSection).not.toBeNull();
+    expect(cuSection?.closest('details[data-evals-fold="record"]')).not.toBeNull();
+
+    const rep = cuSection?.querySelector('[data-testid="evals-cu-repeatability"]');
+    expect(rep?.textContent).toContain(
+      "Asked the same thing twice, the AI changed at least one answer on 70 of 200 markets. Measured Nov 27; the two runs cost 19 cents."
+    );
+    expect(
+      Array.from(rep?.querySelectorAll("[data-evals-figure]") ?? []).map((f) => f.textContent)
+    ).toEqual(["70", "200", "19"]);
+    expect(rep?.querySelector("a[href*='/issues/13899#issuecomment-7229828764']")).not.toBeNull();
+
+    const unmeasured = cuSection?.querySelector('[data-testid="evals-cu-unmeasured"]');
+    expect(unmeasured?.textContent).toContain("Not measured yet as of Nov 27");
+    expect(unmeasured?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
   });
 });
 

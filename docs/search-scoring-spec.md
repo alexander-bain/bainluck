@@ -186,7 +186,7 @@ is implied.
 |---|---|---|
 | `event_concepts` | **yes** | unpaginated, caps at 5, and the surface where ruling 041's owned-evidence rule has teeth |
 | `teams` | **yes** | unpaginated, caps at 5, and where the fragment-win family lives (`brito` for `british open`) |
-| `results` | no | game events, ordered live → upcoming → completed. That order is a ruled product decision, not an unranked accident — and it is paginated |
+| `results` | no | game events, ordered live → upcoming → completed, except on a bare city search resolving major-league lead clubs where ruling `483: A` (#13992) orders live major-league or live college football / men's basketball → major-league within 48 hours → other live → everything else in today's order. Why: a live small-college game otherwise outranks the same night's Celtics or Bruins game on `"boston"`, while explicit school queries, two-school towns without major clubs, and single-club searches keep the status-first rule — and `results` remains paginated. |
 | `futures`, `futures_families` | no | paginated. Reordering page *N* by relevance is coherent within the page and incoherent across pages, which is worse than the honest FTS order it replaces. Ranking a paginated bucket means ranking it in the SQL: different change, different risk |
 
 A cross-bucket order was considered and rejected on the contract, not on taste:

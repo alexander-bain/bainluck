@@ -12,6 +12,8 @@ struct EventCardView: View {
     /// True when `/api/teams/{slug}` already resolved a draw-priced sport's
     /// away probability via `_away_three_way_price` (#11541).
     var awayReadingIsServerVerified: Bool = false
+    /// #13013: Sports list hides the in-row team follow buttons for shorter, denser rows.
+    var showsTeamFollowBar: Bool = true
 
     init(
         event: FeedEventData,
@@ -19,7 +21,8 @@ struct EventCardView: View {
         personalizationReasons: [String]? = nil,
         headline: String? = nil,
         compactScheduleStyle: Bool = false,
-        awayReadingIsServerVerified: Bool = false
+        awayReadingIsServerVerified: Bool = false,
+        showsTeamFollowBar: Bool = true
     ) {
         var cardEvent = event
         cardEvent.currentOdds = CompactGameCard12616.currentOddsForCard(event)
@@ -29,6 +32,7 @@ struct EventCardView: View {
         self.headline = headline
         self.compactScheduleStyle = compactScheduleStyle
         self.awayReadingIsServerVerified = awayReadingIsServerVerified
+        self.showsTeamFollowBar = showsTeamFollowBar
     }
 
     /// #11325 — selects the finished card's accessibility arm; see
@@ -55,55 +59,21 @@ struct EventCardView: View {
     private let scoreToPregameGutter: CGFloat = 18
     private let pregameToNowGap: CGFloat = 10
 
-    private var isLive: Bool { event.status == "live" }
+    private var silentWithinLive: Bool {
+        EventState.isSilentWithinLiveWindow(of: event)
+    }
+
+    private var isLive: Bool { event.status == "live" || silentWithinLive }
     private var isFinished: Bool { EventState.isFinished(event.status) }
-    /// live/048 + CERT-786 — the branch this card did not have.
-    ///
-    /// #4021 — and the CLOCK is part of the test. `suspended` is a status, not a
-    /// phase: event 416569 (Ohio State @ Texas) carried it four days BEFORE
-    /// kick-off, which handed a game nobody had played the settled treatment —
-    /// "No result reported" where its countdown belongs. `isScheduled` below
-    /// excludes `isSuspended`, so narrowing this one predicate is what hands a
-    /// future-dated row back to the pregame arm it belongs in. Changed here as
-    /// well as on the event page deliberately: #4002 exists because this card and
-    /// that page held separate opinions about `suspended`, and fixing one of them
-    /// would be the same mistake with the roles swapped.
     private var isSuspended: Bool {
-        EventState.isSuspendedAndStarted(
+        !silentWithinLive && EventState.isSuspendedAndStarted(
             event.status, commenceTime: event.commenceTime?.asDate)
     }
-    /// `isScheduled` was the card's default arm, and it was the only one of the
-    /// three that did not actually test the status it names: anything not live
-    /// and not finished was "scheduled", so a suspended match took the whole
-    /// pregame treatment — a START TIME for a match already played. Narrowed to
-    /// exclude the state it was mislabelling; the trailing clause is kept for
-    /// nil/unknown statuses, which have no better home.
     private var isScheduled: Bool {
         !isSuspended && (event.status == "scheduled" || (!isLive && !isFinished))
     }
-    /// #6010 — whether the per-side slot may print a LIVE reading at all.
-    ///
-    /// The slot used to ask `isFinished`, and a suspended row is not finished, so
-    /// it took the live arm and printed `current_odds` — the stale blend CERT-792
-    /// ruled off this card. The bar (`probabilityBar`), the start time and the
-    /// score dim had each been given the suspended branch one at a time; the
-    /// NUMBER never got it, which is the loudest element on the card still saying
-    /// it. Production specimen (live/210, 2026-09-13 22:21Z), Torino v AS Roma
-    /// `15297959`, suspended and scoreless: `current_odds` home **0.1525**
-    /// captured **2026-09-05**, `opening_odds` home **0.2514**. Web prints 25/75
-    /// in grey after ux's `18eaceac8`; this card printed **15%/85%** semibold in
-    /// team colour, an eight-day-old in-play blend wearing the styling of a price.
-    ///
-    /// It is `canStillBeGraded` and not a fourth inline copy of the status test,
-    /// because "may we print a forecast?" is the question that helper was lifted
-    /// out to answer (#4018) and a blend IS a forecast. The four states fall out
-    /// of it rather than being enumerated: scheduled and live can still be graded
-    /// and keep the live arm untouched; finished and suspended-and-started cannot
-    /// and take the pre-match one. Note the CLOCK travels with it — a suspended
-    /// row dated in the future is still pregame (#4021) and still prints its
-    /// current line.
     private var canStillBeGraded: Bool {
-        EventState.canStillBeGraded(
+        silentWithinLive || EventState.canStillBeGraded(
             event.status, commenceTime: event.commenceTime?.asDate)
     }
 
@@ -231,7 +201,9 @@ struct EventCardView: View {
             teamsAndOdds
             if !compactScheduleStyle {
                 footer
-                GameCardTeamFollowBar295A(event: event)
+                if showsTeamFollowBar {
+                    GameCardTeamFollowBar295A(event: event)
+                }
             }
         }
         .padding(.vertical, 6)
@@ -319,7 +291,8 @@ struct EventCardView: View {
             // #5811 — served on `/api/feed`, so the card can say it.
             venueClosedNoWinner: event.venueClosedNoWinner == true,
             gameCardPlain182: true,
-            gameCardLeadingDot: leadingDot
+            gameCardLeadingDot: leadingDot,
+            sportKey: event.sport
         )
     }
 
@@ -708,7 +681,7 @@ struct EventCardView: View {
     }
 
     private var hasDrawableScore250A: Bool {
-        event.scoreSourceUnavailable != true && (event.awayScore != nil || event.homeScore != nil)
+        !silentWithinLive && event.scoreSourceUnavailable != true && (event.awayScore != nil || event.homeScore != nil)
     }
 
     var compactHeadersForTest250A: CompactGameCard12616.ColumnHeaders {
@@ -752,13 +725,13 @@ struct EventCardView: View {
                 compactHeaderRow
             }
 
-            if usesFinishedAccessibilityLayout || usesLiveAccessibilityRowStack204C {
+            if usesFinishedAccessibilityLayout || (usesLiveAccessibilityRowStack204C && !isThreeWayCard13121) {
                 teamRow(
                     name: event.awayTeam,
                     avatar: event.avatar(home: false),
                     color: awayColor,
                     record: event.awayTeamData?.record,
-                    score: (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil,
+                    score: !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil,
                     won: awayWon,
                     side: .away
                 )
@@ -772,7 +745,7 @@ struct EventCardView: View {
                     avatar: event.avatar(home: true),
                     color: homeColor,
                     record: event.homeTeamData?.record,
-                    score: (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil,
+                    score: !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil,
                     won: homeWon,
                     side: .home
                 )
@@ -820,6 +793,7 @@ struct EventCardView: View {
                         colors: (away: awayColor, home: homeColor),
                         spokenText: FinalForecastComparison11296.spokenText(
                             finalForecast, awayName: event.awayTeam, homeName: event.homeTeam),
+                        allowsStandardWrapping: true,
                         accessibilityIdentifier: FinalForecastLine11296.accessibilityIdentifier
                     )
                 }
@@ -831,32 +805,74 @@ struct EventCardView: View {
         drawChance: String?
     ) -> some View {
         let fontSize = uniformCompactTeamNameFontSize
-        return VStack(spacing: 6) {
-            singleRowTeamRow(
-                name: event.awayTeam,
-                avatar: event.avatar(home: false),
-                color: awayColor,
-                record: event.awayTeamData?.record,
-                score: (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil,
-                won: awayWon,
-                side: .away,
-                nameFontSize: fontSize,
-                preventSingleWordTruncation: false
-            )
-            if let drawChance {
-                compactDrawRow(drawChance: drawChance, nameFontSize: fontSize)
+        let effectiveWidth = measuredCardWidth > 0 ? measuredCardWidth : 326
+        let stacked: Bool = {
+            if usesAccessibilityGrowth466A {
+                return axLayout466A.usesStackedRow
             }
-            singleRowTeamRow(
-                name: event.homeTeam,
-                avatar: event.avatar(home: true),
-                color: homeColor,
-                record: event.homeTeamData?.record,
-                score: (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil,
-                won: homeWon,
-                side: .home,
-                nameFontSize: fontSize,
-                preventSingleWordTruncation: false
-            )
+            if dynamicTypeSize > .large {
+                return needsStackedRow14200(
+                    cardWidth: effectiveWidth,
+                    fontSize: fontSize,
+                    reservedChrome: isFinished ? 58 : 42,
+                    includeDraw: drawChance != nil
+                )
+            }
+            return false
+        }()
+        let awayScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
+        let homeScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
+
+        return VStack(spacing: 6) {
+            if stacked {
+                threeWayStackedTeamRow13121(
+                    name: event.awayTeam,
+                    avatar: event.avatar(home: false),
+                    color: awayColor,
+                    score: awayScore,
+                    won: awayWon,
+                    side: .away,
+                    nameFontSize: fontSize
+                )
+            } else {
+                singleRowTeamRow(
+                    name: event.awayTeam,
+                    avatar: event.avatar(home: false),
+                    color: awayColor,
+                    record: event.awayTeamData?.record,
+                    score: awayScore,
+                    won: awayWon,
+                    side: .away,
+                    nameFontSize: fontSize,
+                    preventSingleWordTruncation: dynamicTypeSize > .large
+                )
+            }
+            if let drawChance {
+                compactDrawRow(drawChance: drawChance, stacked: stacked, nameFontSize: fontSize)
+            }
+            if stacked {
+                threeWayStackedTeamRow13121(
+                    name: event.homeTeam,
+                    avatar: event.avatar(home: true),
+                    color: homeColor,
+                    score: homeScore,
+                    won: homeWon,
+                    side: .home,
+                    nameFontSize: fontSize
+                )
+            } else {
+                singleRowTeamRow(
+                    name: event.homeTeam,
+                    avatar: event.avatar(home: true),
+                    color: homeColor,
+                    record: event.homeTeamData?.record,
+                    score: homeScore,
+                    won: homeWon,
+                    side: .home,
+                    nameFontSize: fontSize,
+                    preventSingleWordTruncation: dynamicTypeSize > .large
+                )
+            }
         }
     }
 
@@ -899,33 +915,186 @@ struct EventCardView: View {
         return compactHeaders12616.large != nil
     }
 
+    private var isNarrowFinishedCard: Bool {
+        isFinished && measuredCardWidth > 0 && measuredCardWidth < 310
+    }
+
+    private var usesAccessibilityGrowth466A: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var columnSamples14200: (
+        headers: CompactGameCard12616.ColumnHeaders,
+        med: [String],
+        proj: [String],
+        lrg: [String],
+        drawChance: String?
+    ) {
+        let headers = compactHeaders12616
+        let medSamples: [String] = {
+            if isScheduled, let pair = scheduledProjection12616 {
+                return ["\(pair.away)", "\(pair.home)"]
+            }
+            if isFinished {
+                return [
+                    prematch.flatMap { prematchAwayIsWithheld ? nil : $0.awayProbability }.map { formatProbability($0, renderedPercent: prematch?.percents[0]) } ?? "",
+                    prematch.map { formatProbability($0.homeProbability, renderedPercent: $0.percents[1]) } ?? "",
+                ]
+            }
+            return [
+                event.awayScore.map { "\($0)" } ?? "",
+                event.homeScore.map { "\($0)" } ?? "",
+            ]
+        }()
+        let projSamples: [String] = [
+            liveProjectedLabels204C?.away ?? "",
+            liveProjectedLabels204C?.home ?? "",
+        ]
+        let drawChance = CompactGameCard12616.drawChanceText(
+            event: event,
+            isScheduled: isScheduled,
+            isLive: isLive,
+            isFinished: isFinished,
+            isSuspended: isSuspended,
+            showsLiveTenths: liveOddsRefreshActive
+        )
+        let lrgSamples: [String] = {
+            if isFinished {
+                return [
+                    event.awayScore.map { "\($0)" } ?? "",
+                    event.homeScore.map { "\($0)" } ?? "",
+                ]
+            }
+            if canStillBeGraded {
+                let awayText: String = {
+                    guard !currentAwayIsWithheld, let p = event.currentOdds?.awayProbability else { return "" }
+                    if isLive && liveOddsRefreshActive, let tenths = liveTenthsPair12616.away { return tenths }
+                    return formatProbability(p, renderedPercent: livePercents[0])
+                }()
+                let homeText: String = {
+                    guard let p = event.currentOdds?.homeProbability else { return "" }
+                    if isLive && liveOddsRefreshActive, let tenths = liveTenthsPair12616.home { return tenths }
+                    return formatProbability(p, renderedPercent: livePercents[1])
+                }()
+                return [awayText, homeText, drawChance ?? ""]
+            }
+            return [
+                prematch.flatMap { prematchAwayIsWithheld ? nil : $0.awayProbability }.map { formatProbability($0, renderedPercent: prematch?.percents[0]) } ?? "",
+                prematch.map { formatProbability($0.homeProbability, renderedPercent: $0.percents[1]) } ?? "",
+                drawChance ?? "",
+            ]
+        }()
+        return (headers, medSamples, projSamples, lrgSamples, drawChance)
+    }
+
+    private var axLayout466A: GameCardAXLayout466A {
+        let s = columnSamples14200
+        return GameCardAXLayout466A.resolve(
+            cardWidth: measuredCardWidth,
+            awayName: shortTeamNames.away,
+            homeName: shortTeamNames.home,
+            scaledNameSize: compactNameSize,
+            scaledScoreSize: compactScoreSize,
+            scaledNowSize: compactLargeSize,
+            scaledHeaderSize: compactHeaderSize,
+            scaledPregameSize: compactPregameSize,
+            hasMedium: showsMediumColumn12616,
+            hasLiveProjected: showsInlineLiveProjected204C,
+            hasLarge: showsLargeColumn12616,
+            isFinished: isFinished,
+            hasDrawRow: s.drawChance != nil,
+            mediumHeaderText: s.headers.medium ?? "",
+            projectedHeaderText: s.headers.pregame ?? "",
+            largeHeaderText: s.headers.large ?? "",
+            mediumSamples: s.med,
+            projectedSamples: s.proj,
+            largeSamples: s.lrg
+        )
+    }
+
     private var effectiveMediumColWidth: CGFloat {
-        if isScheduled {
+        if usesAccessibilityGrowth466A {
+            return axLayout466A.mediumColWidth
+        }
+        let baseW: CGFloat = {
+            if isScheduled { return min(compactLiveScoreWidth, 44) }
+            if isFinished { return isNarrowFinishedCard ? 52 : min(max(compactPregameWidth, 56), 62) }
             return min(compactLiveScoreWidth, 44)
-        }
-        if isFinished {
-            return min(max(compactPregameWidth, 56), 62)
-        }
-        return min(compactLiveScoreWidth, 44)
+        }()
+        guard dynamicTypeSize > .large else { return baseW }
+        let s = columnSamples14200
+        let valFont = isFinished ? min(compactPregameSize, 18) : min(compactScoreSize, 20)
+        let measured = GameCardAXLayout466A.columnWidth(
+            header: s.headers.medium ?? "",
+            headerFontSize: min(compactHeaderSize, 13),
+            samples: s.med,
+            valueFontSize: valFont,
+            valueWeight: .semibold
+        )
+        return max(baseW, measured)
     }
 
     private var effectiveLiveProjectedColWidth204C: CGFloat {
-        min(compactLiveScoreWidth, 44)
+        if usesAccessibilityGrowth466A {
+            return axLayout466A.projectedColWidth
+        }
+        let baseW = min(compactLiveScoreWidth, 44)
+        guard dynamicTypeSize > .large else { return baseW }
+        let s = columnSamples14200
+        let measured = GameCardAXLayout466A.columnWidth(
+            header: s.headers.pregame ?? "",
+            headerFontSize: min(compactHeaderSize, 13),
+            samples: s.proj,
+            valueFontSize: min(compactScoreSize, 20),
+            valueWeight: .semibold
+        )
+        return max(baseW, measured)
     }
 
     private var effectiveLargeColWidth: CGFloat {
-        if isFinished { return min(compactLiveScoreWidth, 48) }
-        if isSuspended { return min(compactPregameWidth, 66) }
-        return min(compactLargeChanceWidth, 86)
+        if usesAccessibilityGrowth466A {
+            return axLayout466A.largeColWidth
+        }
+        let baseW: CGFloat = {
+            if isFinished { return isNarrowFinishedCard ? 38 : min(compactLiveScoreWidth, 48) }
+            if isSuspended { return min(compactPregameWidth, 66) }
+            return min(compactLargeChanceWidth, 86)
+        }()
+        guard dynamicTypeSize > .large else { return baseW }
+        let s = columnSamples14200
+        let valFont: CGFloat = isFinished
+            ? max(min(compactLargeSize, 24), min(compactScoreSize, 20))
+            : (canStillBeGraded ? min(compactLargeSize, 24) : min(compactPregameSize, 18))
+        let valWeight: Font.Weight = (isFinished || canStillBeGraded) ? .heavy : .semibold
+        let measured = GameCardAXLayout466A.columnWidth(
+            header: s.headers.large ?? "",
+            headerFontSize: min(compactHeaderSize, 13),
+            samples: s.lrg,
+            valueFontSize: valFont,
+            valueWeight: valWeight
+        )
+        return max(baseW, measured)
     }
 
     private var pregameColumnLeadingGap12616: CGFloat {
-        showsMediumColumn12616 ? scoreToPregameGutter : 0
+        if usesAccessibilityGrowth466A {
+            return showsMediumColumn12616 ? axLayout466A.mediumToProjectedGap : 0
+        }
+        return showsMediumColumn12616 ? scoreToPregameGutter : 0
     }
 
     private var largeColumnLeadingGap12616: CGFloat {
+        if usesAccessibilityGrowth466A {
+            return axLayout466A.largeLeadingGap
+        }
         if showsInlineLiveProjected204C {
             return pregameToNowGap + 4
+        }
+        if dynamicTypeSize > .large && showsMediumColumn12616 {
+            return max(scoreToPregameGutter, 14)
+        }
+        if isNarrowFinishedCard && showsMediumColumn12616 {
+            return 10
         }
         return showsMediumColumn12616 ? scoreToPregameGutter : 0
     }
@@ -958,25 +1127,81 @@ struct EventCardView: View {
         isThreeWayCard13121 ? twoWayStandardNameFontSize13121 : sharedCompactTeamNameFontSize
     }
 
-    private func threeWayNeedsStackedRow13121(cardWidth: CGFloat) -> Bool {
-        let reservedChrome: CGFloat = isFinished ? 59 : 42
+    private func competitorNeedsStackedRow(
+        cardWidth: CGFloat,
+        fontSize: CGFloat,
+        reservedChrome: CGFloat
+    ) -> Bool {
         let availableInlineNameWidth = cardWidth - reservedChrome - trailingColumnsClusterWidth12616
         guard availableInlineNameWidth > 0 else { return true }
         let maxWord = CardTeamNameSizing.maxSingleWordWidth(
             names: [shortTeamNames.away, shortTeamNames.home],
-            fontSize: twoWayStandardNameFontSize13121,
+            fontSize: fontSize,
             weight: .bold
         )
         return maxWord > availableInlineNameWidth
     }
 
+    private func needsStackedRow14200(
+        cardWidth: CGFloat,
+        fontSize: CGFloat,
+        reservedChrome: CGFloat,
+        includeDraw: Bool
+    ) -> Bool {
+        let availableInlineNameWidth = cardWidth - reservedChrome - trailingColumnsClusterWidth12616
+        guard availableInlineNameWidth > 40 else { return true }
+        var candidates = [shortTeamNames.away, shortTeamNames.home]
+        if includeDraw {
+            candidates.append("Draw")
+        }
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if !trimmed.contains(" ") {
+                let wordW = GameCardAXLayout466A.measureSingleLine(
+                    trimmed, fontSize: fontSize, weight: .bold, rounded: false
+                )
+                if wordW + 2 > availableInlineNameWidth { return true }
+            } else {
+                let maxWord = CardTeamNameSizing.maxSingleWordWidth(
+                    names: [trimmed], fontSize: fontSize, weight: .bold
+                )
+                let fullW = GameCardAXLayout466A.measureSingleLine(
+                    trimmed, fontSize: fontSize, weight: .bold, rounded: false
+                )
+                if maxWord + 2 > availableInlineNameWidth || fullW > availableInlineNameWidth * 1.85 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func threeWayNeedsStackedRow13121(cardWidth: CGFloat) -> Bool {
+        if dynamicTypeSize > .large {
+            return needsStackedRow14200(
+                cardWidth: cardWidth,
+                fontSize: twoWayStandardNameFontSize13121,
+                reservedChrome: isFinished ? 59 : 42,
+                includeDraw: true
+            )
+        }
+        return competitorNeedsStackedRow(
+            cardWidth: cardWidth,
+            fontSize: twoWayStandardNameFontSize13121,
+            reservedChrome: isFinished ? 59 : 42
+        )
+    }
+
     @ViewBuilder
     private func threeWayCompetitorStack13121(drawChance: String?) -> some View {
         let fontSize = twoWayStandardNameFontSize13121
-        let effectiveWidth = measuredCardWidth > 0 ? measuredCardWidth : 334
-        let stacked = threeWayNeedsStackedRow13121(cardWidth: effectiveWidth)
-        let awayScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
-        let homeScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
+        let effectiveWidth = measuredCardWidth > 0 ? measuredCardWidth : 326
+        let stacked = usesAccessibilityGrowth466A
+            ? axLayout466A.usesStackedRow
+            : threeWayNeedsStackedRow13121(cardWidth: effectiveWidth)
+        let awayScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
+        let homeScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
 
         VStack(spacing: 6) {
             if stacked {
@@ -1004,7 +1229,7 @@ struct EventCardView: View {
             }
 
             if let drawChance {
-                compactDrawRow(drawChance: drawChance, nameFontSize: fontSize)
+                compactDrawRow(drawChance: drawChance, stacked: stacked, nameFontSize: fontSize)
             }
 
             if stacked {
@@ -1068,7 +1293,8 @@ struct EventCardView: View {
                             .font(HeadlineStyleTable199.secondNumbers(
                                 .card,
                                 prominent: true,
-                                scaledSize: min(nameFontSize, 18) * 0.85
+                                scaledSize: (usesAccessibilityGrowth466A ? nameFontSize : min(nameFontSize, 18)) * 0.85,
+                                uncapped: usesAccessibilityGrowth466A
                             ))
                             .foregroundStyle(HeadlineStyleTable199.winnerTickInk)
                             .lineLimit(1)
@@ -1103,7 +1329,9 @@ struct EventCardView: View {
     }
 
     private var uniformCompactTeamNameFontSize: CGFloat {
-        CompactGameCard12616.uniformCardNameFontSize(scaledBaseSize: compactNameSize)
+        usesAccessibilityGrowth466A
+            ? axLayout466A.nameFontSize
+            : CompactGameCard12616.uniformCardNameFontSize(scaledBaseSize: compactNameSize)
     }
 
     private var sharedCompactTeamNameFontSize: CGFloat {
@@ -1111,7 +1339,7 @@ struct EventCardView: View {
     }
 
     private var compactHeaderFont12616: Font {
-        HeadlineStyleTable199.headers(.card, scaledSize: min(compactHeaderSize, 13)).monospacedDigit()
+        HeadlineStyleTable199.headers(.card, scaledSize: usesAccessibilityGrowth466A ? axLayout466A.headerFontSize : min(compactHeaderSize, 13), uncapped: usesAccessibilityGrowth466A).monospacedDigit()
     }
 
     private var compactHeaderRow: some View {
@@ -1223,49 +1451,45 @@ struct EventCardView: View {
         side: TeamSide
     ) -> some View {
         let displayLabel = side == .away ? accessibilityDisplayLabels.away : accessibilityDisplayLabels.home
-        let nameSize = sharedAccessibilityNameFontSize(
-            baseSize: compactNameSize,
-            weight: .semibold,
-            reservedHorizontal: 0
-        )
+        let nameSize = axLayout466A.nameFontSize
         return VStack(alignment: .leading, spacing: 4) {
-            Text(displayLabel)
-                .font(.system(size: nameSize, weight: .semibold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
                 TeamLogoView(
                     url: avatar.url,
                     teamName: name,
                     color: color,
-                    size: 24,
+                    size: 28,
                     sportKey: event.sport,
                     isPhotograph: avatar.isPhotograph,
                     opponentName: side == .away ? event.homeTeam : event.awayTeam,
                     abbreviation: side == .away ? event.awayTeamData?.abbreviation : event.homeTeamData?.abbreviation,
                     opponentAbbreviation: side == .away ? event.homeTeamData?.abbreviation : event.awayTeamData?.abbreviation
                 )
+                Text(displayLabel)
+                    .font(HeadlineStyleTable199.names(.card, scaledSize: nameSize))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Spacer(minLength: 0)
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    if showsMediumColumn12616 {
-                        reservedTrailingColumn13121(width: effectiveMediumColWidth) {
-                            mediumSlotView(score: score, won: won, side: side)
-                        }
+                if showsMediumColumn12616 {
+                    reservedTrailingColumn13121(width: effectiveMediumColWidth) {
+                        mediumSlotView(score: score, won: won, side: side)
                     }
-                    if showsInlineLiveProjected204C {
-                        reservedTrailingColumn13121(width: effectiveLiveProjectedColWidth204C) {
-                            liveInlineProjectedSlotView(for: side)
-                        }
-                        .padding(.leading, pregameColumnLeadingGap12616)
+                }
+                if showsInlineLiveProjected204C {
+                    reservedTrailingColumn13121(width: effectiveLiveProjectedColWidth204C) {
+                        liveInlineProjectedSlotView(for: side)
                     }
-                    if showsLargeColumn12616 {
-                        reservedTrailingColumn13121(width: effectiveLargeColWidth) {
-                            largeSlotView(score: score, won: won, side: side)
-                        }
-                        .padding(.leading, largeColumnLeadingGap12616)
+                    .padding(.leading, pregameColumnLeadingGap12616)
+                }
+                if showsLargeColumn12616 {
+                    reservedTrailingColumn13121(width: effectiveLargeColWidth) {
+                        largeSlotView(score: score, won: won, side: side)
                     }
+                    .padding(.leading, largeColumnLeadingGap12616)
                 }
             }
         }
@@ -1278,7 +1502,12 @@ struct EventCardView: View {
     ) -> some View {
         ZStack(alignment: .trailing) {
             Text("0")
-                .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactScoreSize, 20)))
+                .font(HeadlineStyleTable199.secondNumbers(
+                    .card,
+                    prominent: false,
+                    scaledSize: usesAccessibilityGrowth466A ? axLayout466A.scoreFontSize : min(compactScoreSize, 20),
+                    uncapped: usesAccessibilityGrowth466A
+                ))
                 .opacity(0)
                 .accessibilityHidden(true)
             content()
@@ -1326,12 +1555,13 @@ struct EventCardView: View {
                     .lineLimit(unboundedWrap13121 ? nil : (singleWord ? 1 : 2))
                     .allowsTightening(!unboundedWrap13121)
                     .fixedSize(horizontal: !unboundedWrap13121 && singleWord && preventSingleWordTruncation, vertical: true)
-                if isFinished {
+                if isFinished && won {
                     Text("\u{2713}")
                         .font(HeadlineStyleTable199.secondNumbers(
                             .card,
                             prominent: true,
-                            scaledSize: min(resolvedNameFontSize, 18) * 0.85
+                            scaledSize: (usesAccessibilityGrowth466A ? resolvedNameFontSize : min(resolvedNameFontSize, 18)) * 0.85,
+                            uncapped: usesAccessibilityGrowth466A
                         ))
                         .foregroundStyle(HeadlineStyleTable199.winnerTickInk)
                         .lineLimit(1)
@@ -1368,7 +1598,12 @@ struct EventCardView: View {
         let label = side == .home ? liveProjectedLabels204C?.home : liveProjectedLabels204C?.away
         if let label {
             Text(label)
-                .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactScoreSize, 20)))
+                .font(HeadlineStyleTable199.secondNumbers(
+                    .card,
+                    prominent: false,
+                    scaledSize: usesAccessibilityGrowth466A ? axLayout466A.scoreFontSize : min(compactScoreSize, 20),
+                    uncapped: usesAccessibilityGrowth466A
+                ))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1381,7 +1616,12 @@ struct EventCardView: View {
             if let pair = scheduledProjection12616 {
                 let value = side == .home ? pair.home : pair.away
                 Text("\(value)")
-                    .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactScoreSize, 20)))
+                    .font(HeadlineStyleTable199.secondNumbers(
+                        .card,
+                        prominent: false,
+                        scaledSize: usesAccessibilityGrowth466A ? axLayout466A.scoreFontSize : min(compactScoreSize, 20),
+                        uncapped: usesAccessibilityGrowth466A
+                    ))
                     .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1390,7 +1630,12 @@ struct EventCardView: View {
             settledMediumOddsLabel(for: side)
         } else if let score {
             Text("\(score)")
-                .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactScoreSize, 20)))
+                .font(HeadlineStyleTable199.secondNumbers(
+                    .card,
+                    prominent: false,
+                    scaledSize: usesAccessibilityGrowth466A ? axLayout466A.scoreFontSize : min(compactScoreSize, 20),
+                    uncapped: usesAccessibilityGrowth466A
+                ))
                 // #4915 — a SUSPENDED row's scores keep their dim; the draw is
                 // the one settled arm that moves.
                 .foregroundStyle(isLive ? .primary : (won || outcome == .draw ? .primary : .secondary))
@@ -1408,11 +1653,15 @@ struct EventCardView: View {
         if isFinished {
             if let score {
                 let prominent = won || outcome == .draw
+                let scaled = usesAccessibilityGrowth466A
+                    ? (prominent ? axLayout466A.nowFontSize : axLayout466A.scoreFontSize)
+                    : (prominent ? min(compactLargeSize, 24) : min(compactScoreSize, 20))
                 Text("\(score)")
                     .font(HeadlineStyleTable199.secondNumbers(
                         .card,
                         prominent: prominent,
-                        scaledSize: prominent ? min(compactLargeSize, 24) : min(compactScoreSize, 20)
+                        scaledSize: scaled,
+                        uncapped: usesAccessibilityGrowth466A
                     ))
                     .foregroundStyle(prominent ? .primary : .secondary)
                     .lineLimit(1)
@@ -1432,10 +1681,11 @@ struct EventCardView: View {
         }
     }
 
-    private func compactDrawRow(drawChance: String, nameFontSize: CGFloat? = nil) -> some View {
+    @ViewBuilder
+    private func compactDrawRow(drawChance: String, stacked: Bool = false, nameFontSize: CGFloat? = nil) -> some View {
         let resolvedNameFontSize = nameFontSize ?? sharedCompactTeamNameFontSize
         let drawWon = isFinished && outcome == .draw
-        return HStack(spacing: 6) {
+        let titleCluster = HStack(spacing: 6) {
             ZStack {
                 Circle()
                     .fill(Color.secondary.opacity(0.16))
@@ -1450,13 +1700,15 @@ struct EventCardView: View {
                 Text("Draw")
                     .font(HeadlineStyleTable199.names(.card, isLoser: isFinished && !drawWon, scaledSize: resolvedNameFontSize))
                     .foregroundStyle(isFinished ? (drawWon ? .primary : .secondary) : .primary)
-                    .lineLimit(1)
+                    .lineLimit(stacked ? nil : 1)
+                    .fixedSize(horizontal: !stacked, vertical: true)
                 if isFinished {
                     Text("\u{2713}")
                         .font(HeadlineStyleTable199.secondNumbers(
                             .card,
                             prominent: true,
-                            scaledSize: min(resolvedNameFontSize, 18) * 0.85
+                            scaledSize: (usesAccessibilityGrowth466A ? resolvedNameFontSize : min(resolvedNameFontSize, 18)) * 0.85,
+                            uncapped: usesAccessibilityGrowth466A
                         ))
                         .foregroundStyle(HeadlineStyleTable199.winnerTickInk)
                         .lineLimit(1)
@@ -1465,46 +1717,75 @@ struct EventCardView: View {
                         .accessibilityHidden(true)
                 }
             }
+        }
 
-            Spacer(minLength: 8)
-
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                if showsMediumColumn12616 {
-                    reservedTrailingColumn13121(width: effectiveMediumColWidth) {
-                        if isFinished {
-                            Text(drawChance)
-                                .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactPregameSize, 18)))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
+        let columnsCluster = HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if showsMediumColumn12616 {
+                reservedTrailingColumn13121(width: effectiveMediumColWidth) {
+                    if isFinished {
+                        Text(drawChance)
+                            .font(HeadlineStyleTable199.secondNumbers(
+                                .card,
+                                prominent: false,
+                                scaledSize: usesAccessibilityGrowth466A ? axLayout466A.pregameFontSize : min(compactPregameSize, 18),
+                                uncapped: usesAccessibilityGrowth466A
+                            ))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
+            }
 
-                if showsInlineLiveProjected204C {
-                    Color.clear
-                        .frame(width: effectiveLiveProjectedColWidth204C, height: 1)
-                        .padding(.leading, pregameColumnLeadingGap12616)
-                }
+            if showsInlineLiveProjected204C {
+                Color.clear
+                    .frame(width: effectiveLiveProjectedColWidth204C, height: 1)
+                    .padding(.leading, pregameColumnLeadingGap12616)
+            }
 
-                if showsLargeColumn12616 {
-                    Group {
-                        if isFinished {
-                            Text("0")
-                                .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactScoreSize, 20)))
-                                .opacity(0)
-                                .accessibilityHidden(true)
-                        } else {
-                            Text(drawChance)
-                                .font(HeadlineStyleTable199.now(.card, scaledSize: min(compactLargeSize, 24)))
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
+            if showsLargeColumn12616 {
+                Group {
+                    if isFinished {
+                        Text("0")
+                            .font(HeadlineStyleTable199.secondNumbers(.card,
+                                prominent: false,
+                                scaledSize: usesAccessibilityGrowth466A ? axLayout466A.scoreFontSize : min(compactScoreSize, 20),
+                                uncapped: usesAccessibilityGrowth466A
+                            ))
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    } else {
+                        Text(drawChance)
+                            .font(HeadlineStyleTable199.now(.card,
+                                scaledSize: usesAccessibilityGrowth466A ? axLayout466A.nowFontSize : min(compactLargeSize, 24),
+                                uncapped: usesAccessibilityGrowth466A
+                            ))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .frame(width: effectiveLargeColWidth, alignment: .trailing)
-                    .padding(.leading, largeColumnLeadingGap12616)
                 }
+                .frame(width: effectiveLargeColWidth, alignment: .trailing)
+                .padding(.leading, largeColumnLeadingGap12616)
+            }
+        }
+
+        if stacked {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 6) {
+                    titleCluster
+                    Spacer(minLength: 0)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Spacer(minLength: 0)
+                    columnsCluster
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                titleCluster
+                Spacer(minLength: 8)
+                columnsCluster
             }
         }
     }
@@ -1778,7 +2059,7 @@ struct EventCardView: View {
             let homeText = formatProbability(reading.homeProbability, renderedPercent: reading.percents[1])
             return (
                 visible: "Pregame \(awayText)\u{2013}\(homeText)",
-                spoken: "Pregame \(event.awayTeam) \(awayText), \(event.homeTeam) \(homeText)"
+                spoken: "Pregame \(event.awayTeam) \(spokenProbabilityText(awayText)), \(event.homeTeam) \(spokenProbabilityText(homeText))"
             )
         }
         guard let opened = DrawPricedWinner.printablePair(
@@ -1791,7 +2072,7 @@ struct EventCardView: View {
             let homeText = formatProbability(opened.home, renderedPercent: reading.percents[1])
             return (
                 visible: "Pregame \(awayText)\u{2013}\(homeText)",
-                spoken: "Pregame \(event.awayTeam) \(awayText), \(event.homeTeam) \(homeText)"
+                spoken: "Pregame \(event.awayTeam) \(spokenProbabilityText(awayText)), \(event.homeTeam) \(spokenProbabilityText(homeText))"
             )
         }
         let named = TeamShortName.shortPair(
@@ -1801,7 +2082,7 @@ struct EventCardView: View {
         let homeText = formatProbability(opened.home)
         return (
             visible: "Pregame \(named.home) \(homeText)",
-            spoken: "Pregame \(event.homeTeam) \(homeText)"
+            spoken: "Pregame \(event.homeTeam) \(spokenProbabilityText(homeText))"
         )
     }
 
@@ -1853,16 +2134,19 @@ struct EventCardView: View {
         if let prob {
             if isLive && liveOddsRefreshActive, let tenths = (side == .home ? liveTenthsPair12616.home : liveTenthsPair12616.away) {
                 Text(tenths)
-                    .font(HeadlineStyleTable199.now(.card, scaledSize: min(compactLargeSize, 24)))
+                    .font(HeadlineStyleTable199.now(.card, scaledSize: usesAccessibilityGrowth466A ? axLayout466A.nowFontSize : min(compactLargeSize, 24), uncapped: usesAccessibilityGrowth466A))
                     .foregroundStyle(color)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel(spokenProbabilityText(tenths))
             } else {
-                Text(formatProbability(prob, renderedPercent: side == .home ? livePercents[1] : livePercents[0]))
-                    .font(HeadlineStyleTable199.now(.card, scaledSize: min(compactLargeSize, 24)))
+                let label = formatProbability(prob, renderedPercent: side == .home ? livePercents[1] : livePercents[0])
+                Text(label)
+                    .font(HeadlineStyleTable199.now(.card, scaledSize: usesAccessibilityGrowth466A ? axLayout466A.nowFontSize : min(compactLargeSize, 24), uncapped: usesAccessibilityGrowth466A))
                     .foregroundStyle(color)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel(spokenProbabilityText(label))
             }
         }
     }
@@ -1907,6 +2191,7 @@ struct EventCardView: View {
                         .font(.caption)
                         .fontWeight(.semibold)
                         .monospacedDigit()
+                        .accessibilityLabel(spokenProbabilityText(text))
                 }
                 .foregroundStyle(DS.textSecondaryReadable)
                 VStack(alignment: .leading, spacing: 0) {
@@ -1919,15 +2204,28 @@ struct EventCardView: View {
                 }
             } else if isFinished {
                 Text(text)
-                    .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactPregameSize, 18)))
+                    .font(HeadlineStyleTable199.secondNumbers(
+                        .card,
+                        prominent: false,
+                        scaledSize: usesAccessibilityGrowth466A ? axLayout466A.pregameFontSize : min(compactPregameSize, 18),
+                        uncapped: usesAccessibilityGrowth466A
+                    ))
                     .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
                     .fixedSize()
+                    .accessibilityLabel(spokenProbabilityText(text))
             } else {
                 Text(text)
-                    .font(HeadlineStyleTable199.secondNumbers(.card, prominent: false, scaledSize: min(compactPregameSize, 18)))
+                    .font(HeadlineStyleTable199.secondNumbers(
+                        .card,
+                        prominent: false,
+                        scaledSize: usesAccessibilityGrowth466A ? axLayout466A.pregameFontSize : min(compactPregameSize, 18),
+                        uncapped: usesAccessibilityGrowth466A
+                    ))
                     .foregroundStyle(.secondary.opacity(0.7))
                     .lineLimit(1)
+                    .fixedSize(horizontal: usesAccessibilityGrowth466A, vertical: false)
+                    .accessibilityLabel(spokenProbabilityText(text))
             }
         }
     }
@@ -1979,6 +2277,7 @@ struct EventCardView: View {
                 glowing: isLive,
                 notchProb: currentAwayIsWithheld ? nil : notch
             )
+            .accessibilityHidden(true)
         }
     }
 }

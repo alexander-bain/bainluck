@@ -75,9 +75,12 @@ ESPN_STANDINGS_BASE = "https://site.api.espn.com/apis/v2/sports"
 # (pre-game) pass has no event day to widen by, because it walks every
 # scheduled row, so it asks for the full group instead.
 #
-# Keyed by our sport key; the value is ESPN's `groups` id. Only the pre-game
-# pass reads this — see `espn_sync` — so the live pass's board, and therefore
-# what `create_events_from_unmatched_espn` creates from, is unchanged.
+# Keyed by our sport key; the value is ESPN's `groups` id. Read by the
+# pre-game pass, dated live-widening (`_fetch_dated_board`),
+# `_fetch_scheduled_dated`, both straggler passes (`_ask_boards_by_espn_id` and
+# `_settle_deep_authority_stragglers`), and `_backfill_espn_ids`. The live pass's
+# undated creation board (`espn_data` handed to
+# `create_events_from_unmatched_espn`) stays unchanged (#8682, #14108).
 #
 # #13241 / #13229: college basketball has the exact same featured-slice trap.
 # Measured 2026-11-20 against ESPN's live scoreboard: the undated board returns

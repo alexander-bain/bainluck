@@ -29,6 +29,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
 
     @State private var isOpen = LaunchRig.expandsCollapsedSections()
     @State private var expanded: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.gameMarkets == b.gameMarkets && a.eventStatus == b.eventStatus
@@ -41,7 +42,9 @@ struct AllMarketsCatalogView9483: View, Equatable {
             // a plain button, so the title does not read as a tinted link.
             VStack(alignment: .leading, spacing: 10) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { isOpen.toggle() }
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
+                        isOpen.toggle()
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right")
@@ -53,7 +56,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
                         Text(Self.countText(groups.count))
                             .font(.caption)
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -131,7 +134,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if let venue = group.venue {
-                    Text(venue).font(.caption).foregroundStyle(.secondary)
+                    Text(venue).font(.caption).foregroundStyle(DS.textSecondaryReadable)
                 }
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { _, outcome in
@@ -168,7 +171,7 @@ struct AllMarketsCatalogView9483: View, Equatable {
                 .padding(.top, 2)
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DS.textSecondaryReadable)
         }
         .padding(.vertical, 8)
     }

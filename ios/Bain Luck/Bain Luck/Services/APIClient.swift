@@ -863,6 +863,7 @@ actor APIClient {
     /// to the server's default handling.
     func fetchFeed(
         sport: String? = nil,
+        category: String? = nil,
         limit: Int = 50,
         offset: Int = 0,
         myTeamsOnly: Bool = false,
@@ -881,6 +882,7 @@ actor APIClient {
         ]
         Self.addEdition(edition, to: &q)
         if let sport { q["sport"] = sport }
+        if let category { q["category"] = category }
         if myTeamsOnly { q["my_teams_only"] = "true" }
         if !includeFutures { q["include_futures"] = "false" }
         if !includeEvents { q["include_events"] = "false" }
@@ -894,6 +896,7 @@ actor APIClient {
         Self.addDiscoverMachinery252A(
             mode: mode,
             sport: sport,
+            category: category,
             myTeamsOnly: myTeamsOnly,
             includeFutures: includeFutures,
             tags: tags,
@@ -908,6 +911,7 @@ actor APIClient {
     static func addDiscoverMachinery252A(
         mode: String? = nil,
         sport: String? = nil,
+        category: String? = nil,
         myTeamsOnly: Bool = false,
         includeFutures: Bool = true,
         tags: [String]? = nil,
@@ -916,6 +920,7 @@ actor APIClient {
         let normalizedMode = mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard normalizedMode == nil || normalizedMode?.isEmpty == true || normalizedMode == "discover",
               sport == nil,
+              category == nil,
               !myTeamsOnly,
               includeFutures,
               tags == nil || tags?.isEmpty == true
@@ -1096,13 +1101,29 @@ actor APIClient {
 
     /// Fetches win-probability history for an event over the requested trailing window.
     func fetchEventHistory(id: Int, hours: Int = 24) async throws -> EventHistoryResponse {
-        return try await fetch("/api/events/\(id)/history", query: ["hours": "\(hours)"], cacheTTL: 60,
+        try await fetchEventHistory(id: id, hours: hours, range: nil)
+    }
+
+    func fetchEventHistory(id: Int, hours: Int, range: String?) async throws -> EventHistoryResponse {
+        var query: [String: String] = ["hours": "\(hours)"]
+        if let range, !range.isEmpty {
+            query["range"] = range
+        }
+        return try await fetch("/api/events/\(id)/history", query: query, cacheTTL: 60,
                                sharesPendingRead: true)
     }
 
     func fetchFreshEventHistory(id: Int, hours: Int) async throws -> EventHistoryResponse {
-        try await fetch("/api/events/\(id)/history", query: ["hours": "\(hours)"],
-                        cacheTTL: 60, requiresNetwork: true, revalidationQuery: ["fresh": "true"])
+        try await fetchFreshEventHistory(id: id, hours: hours, range: nil)
+    }
+
+    func fetchFreshEventHistory(id: Int, hours: Int, range: String?) async throws -> EventHistoryResponse {
+        var query: [String: String] = ["hours": "\(hours)"]
+        if let range, !range.isEmpty {
+            query["range"] = range
+        }
+        return try await fetch("/api/events/\(id)/history", query: query,
+                               cacheTTL: 60, requiresNetwork: true, revalidationQuery: ["fresh": "true"])
     }
 
     /// #4974 — a finished game's recorded probability checkpoints. Transport only:
@@ -1478,6 +1499,12 @@ actor APIClient {
     /// No local TTL or last-good fallback may restore a revoked entry.
     func fetchContainerDiscovery(_ request: ContainerDiscoveryRequest) async throws -> ContainerDiscoveryResponse {
         try await fetch(ContainerDiscoveryRequest.path, query: request.query, requiresNetwork: true)
+    }
+
+    /// 496: A — lightweight public curated sets list (`GET /api/containers/sets`)
+    /// so Browse and Search empty-state do not fetch an 80-item Discover feed.
+    func fetchPublicSets(limit: Int = 50) async throws -> ContainerPublicSetsResponse {
+        try await fetch("/api/containers/sets", query: ["limit": "\(limit)"], requiresNetwork: true)
     }
 
     // MARK: - Paired-Metric Award & Stage Cards (#12577 / #12849)

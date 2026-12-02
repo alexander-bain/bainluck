@@ -189,9 +189,9 @@ def _build_pg_session(
             if "WHERE futures_markets.id IN (" in sql:
                 in_part = sql.split("WHERE futures_markets.id IN (", 1)[1].split(")", 1)[0]
                 wave_ids = [int(x.strip()) for x in in_part.split(",") if x.strip()]
-            screen_wave_calls.append(wave_ids)
             if "futures_markets.group_id" in sql:
                 # Full ORM select(FuturesMarket) used by origin/master or non-PG fallback
+                screen_wave_calls.append(wave_ids)
                 return _result([m for mid in wave_ids if (m := markets_by_id.get(mid)) is not None])
             return _result(
                 [
@@ -213,6 +213,7 @@ def _build_pg_session(
         if "FROM futures_outcomes" in sql and "WHERE futures_outcomes.market_id IN" in sql:
             in_part = sql.split("WHERE futures_outcomes.market_id IN (", 1)[1].split(")", 1)[0]
             wave_ids = [int(x.strip()) for x in in_part.split(",") if x.strip()]
+            screen_wave_calls.append(wave_ids)
             out_rows = []
             for mid in wave_ids:
                 m = markets_by_id.get(mid)

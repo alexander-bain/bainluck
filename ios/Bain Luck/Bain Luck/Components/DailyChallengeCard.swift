@@ -5,6 +5,7 @@ let DAILY_GOAL = 5
 struct NativeDailyChallengeCard: View {
     let guessesToday: Int
     var onStart: (() -> Void)? = nil
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     private var completed: Bool { guessesToday >= DAILY_GOAL }
     private var progress: Double { min(Double(guessesToday) / Double(DAILY_GOAL), 1.0) }
 
@@ -37,7 +38,7 @@ struct NativeDailyChallengeCard: View {
                         .trim(from: 0, to: progress)
                         .stroke(Color.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                        .animation(.easeInOut(duration: 0.5), value: progress)
+                        .motionAnimation(.easeInOut(duration: 0.5), value: progress, reduceMotion: accessibilityReduceMotion)
                     Text("\(guessesToday)")
                         .font(.caption.weight(.bold).monospacedDigit())
                 }

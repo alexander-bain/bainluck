@@ -199,13 +199,13 @@ struct MacMainWindowView: View {
         case .futures:
             NavigationStack { FuturesListView().navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
         case .weather:
-            NavigationStack { WeatherView().navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
+            NavigationStack { SportCategoryView(categoryKey: "weather", categoryName: "Weather").navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
         case .economics:
-            NavigationStack { EconomicsView().navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
+            NavigationStack { SportCategoryView(categoryKey: "economics", categoryName: "Economics").navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
         case .politics:
-            NavigationStack { PoliticsView().navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
+            NavigationStack { SportCategoryView(categoryKey: "politics", categoryName: "Politics").navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
         case .entertainment:
-            NavigationStack { EntertainmentView().navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
+            NavigationStack { SportCategoryView(categoryKey: "entertainment", categoryName: "Entertainment").navigationDestination(for: Route.self) { RouteDestination(route: $0) } }
         case .preferences:
             NavigationStack { PreferencesView() }
         case .calibration:

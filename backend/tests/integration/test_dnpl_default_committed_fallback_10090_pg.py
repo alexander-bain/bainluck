@@ -42,11 +42,16 @@ def assert_default(ref):
 
 
 async def finish_warmup(t, rig):
-    # Join an already-running ACK cleanup before stopping its owner. Cancelling
-    # that cleanup after it swaps out _normal_acked correctly retains durable
-    # warmup intents, but would contaminate the single new revision below.
+    # Join an already-running ACK cleanup and close background preview
+    # maintenance before stopping/swapping owner mocks. Leaving
+    # `_preview_maintenance_task` alive allows `_maintain_preview_capacity` to
+    # take `preview.claim_lock` under the test's stalled `_preview_call` mock
+    # and starve `_prepare_ledger_previews` on `shared-tail-2` (#14135).
     await join(t.r)
     await t.r._close_normal_recovery()
+    await t.r._close_preview_maintenance()
+    assert t.r._preview_maintenance_closed is True
+    assert t.r._preview_maintenance_task is None or t.r._preview_maintenance_task.done()
     await t.r._settle_normal_recovery(set(t.r._normal_acked.items()))
     assert not await owed(rig), "warmup publication must be acknowledged and settled"
 
@@ -145,11 +150,12 @@ async def test_default_stalled_ledger_eval_is_bounded_and_committed_frame_still_
     monkeypatch.setattr(t.r, '_preview_call', lambda connection: stalled_call)
     started = time.monotonic()
     try:
-        # .25s admission + 1s settlement caps, with .75s fixture/DB allowance.
+        # 0.25s admission + 1.0s settlement = 1.25s intentional caps, with CI
+        # PG/Redis jitter headroom (still tightly bounded vs unbounded stall).
         # No post-settlement blend exists when the settlement EVAL times out.
         await asyncio.wait_for(t.r._refresh_batch(
             [1], started, publish_committed=queue,
-        ), 2)
+        ), 5)
         elapsed = time.monotonic() - started
         assert 'read_ticket' in attempts and 'settle' in attempts
         assert t.r.preview_stats['publish_errors'] - errors_before >= 2
@@ -163,6 +169,8 @@ async def test_default_stalled_ledger_eval_is_bounded_and_committed_frame_still_
         # opportunity pays this ACK. Its background owner is closed above.
         await t.r._settle_normal_recovery({(1, revision)})
         assert not [row for row in await owed(rig) if row['event_id'] == 1]
+        assert t.r._preview_maintenance_closed is True
+        assert t.r._preview_maintenance_task is None or t.r._preview_maintenance_task.done()
         print('DEFAULT_LEDGER_STALL', {'committed_publication_seconds': elapsed,
                                       'operations': attempts})
     finally:

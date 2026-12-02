@@ -128,6 +128,24 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     /// Max concurrent team/league/set page requests per refresh so opening My Stuff
     /// never fires eight heavy `/api/teams/{slug}` reads onto the server at once (#13573).
     nonisolated static let maxConcurrentSubjectHydrations = 2
+    /// Default settle budget from first cold-open content so the landing screen settles
+    /// within one second of first content and stops inserting sections above cards (#14107).
+    nonisolated static let defaultColdOpenSettleWindow: TimeInterval = 0.75
+    /// Tier 1+2 sport keys served directly by `GET /api/feed?my_teams_only=true`
+    /// (`MY_STUFF_ALLOWED_SPORT_KEYS` in `backend/app/routes/feed.py`).
+    nonisolated static let serverCoveredMyStuffSportKeys: Set<String> = [
+        "basketball_nba",
+        "basketball_ncaab",
+        "icehockey_nhl",
+        "baseball_mlb",
+        "americanfootball_nfl",
+        "basketball_wnba",
+        "americanfootball_ncaaf",
+        "soccer_epl",
+        "soccer_usa_mls",
+        "soccer_uefa_champs_league",
+        "mma_mixed_martial_arts",
+    ]
 
     struct PreloadedSnapshot: Sendable {
         var liveEvents: [(event: FeedEventData, awayVerified: Bool)] = []
@@ -161,6 +179,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     @Published private(set) var hydratingRemainingCount: Int = 0
     @Published private(set) var teamFuturesFailed: Bool = false
     @Published private(set) var teamFuturesRetrying: Bool = false
+    @Published private(set) var hasSettledInitialLoad: Bool = false
 
     private let defaults: UserDefaults
     private let isPreloaded: Bool
@@ -168,7 +187,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     private let singleSubjectHydrator: SingleSubjectHydrator
     private let discoverFetcher: DiscoverFetcher
     private let nowProvider: @Sendable () -> Date
+    private let coldOpenSettleWindow: TimeInterval
     private var hasRotatedSession = false
+    private var refreshGeneration: Int = 0
 
     init(
         defaults: UserDefaults = .standard,
@@ -176,7 +197,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         subjectHydrator: SubjectHydrator? = nil,
         singleSubjectHydrator: SingleSubjectHydrator? = nil,
         discoverFetcher: DiscoverFetcher? = nil,
-        nowProvider: @escaping @Sendable () -> Date = Date.init
+        nowProvider: @escaping @Sendable () -> Date = Date.init,
+        coldOpenSettleWindow: TimeInterval = MyStuffLandingViewModel295A.defaultColdOpenSettleWindow
     ) {
         self.defaults = defaults
         self.customBatchHydrator = subjectHydrator
@@ -187,6 +209,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             try await APIClient.shared.fetchFeed(limit: 12, mode: "discover")
         }
         self.nowProvider = nowProvider
+        self.coldOpenSettleWindow = max(0, coldOpenSettleWindow)
         if let preloaded {
             self.isPreloaded = true
             applyPreloadedSnapshot(preloaded)
@@ -195,8 +218,27 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             self.hydratingRemainingCount = preloaded.hydratingRemainingCount
             self.teamFuturesFailed = preloaded.teamFuturesFailed
             self.teamFuturesRetrying = preloaded.teamFuturesRetrying
+            self.hasSettledInitialLoad = true
         } else {
             self.isPreloaded = false
+        }
+    }
+
+    /// Updates optional `/api/me/team-futures` error/retry flags without tearing down or
+    /// re-running cold-open subject hydrations (#14107, #13552).
+    func applyTeamFuturesUpdate(
+        teamFutures: TeamFuturesResponse?,
+        failed: Bool,
+        loading: Bool
+    ) {
+        guard !isPreloaded else { return }
+        teamFuturesRetrying = loading && teamFutures == nil
+        if teamFutures != nil {
+            teamFuturesFailed = false
+        } else if failed {
+            teamFuturesFailed = true
+        } else if !loading {
+            teamFuturesFailed = false
         }
     }
 
@@ -206,16 +248,26 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     }
 
     /// Applies preloaded snapshots while enforcing the section contract: finished games
-    /// belong in `"Moved since your last visit"`, never `"Next for you"`.
+    /// belong in `"Moved since your last visit"`, never `"Next for you"`, and aged-out
+    /// result-less `suspended` rows (>6h past start) stay off My Stuff's landing sections.
     private func applyPreloadedSnapshot(_ snapshot: PreloadedSnapshot) {
-        var live = snapshot.liveEvents
-        var liveIds = Set(live.map(\.event.id))
+        let now = nowProvider()
+        var live: [(event: FeedEventData, awayVerified: Bool)] = []
+        var liveIds = Set<Int>()
+        for pair in snapshot.liveEvents where !EventState.isAgedOutSuspendedWithoutResult(of: pair.event, now: now) {
+            if liveIds.insert(pair.event.id).inserted {
+                live.append(pair)
+            }
+        }
         var upcoming: [(event: FeedEventData, awayVerified: Bool)] = []
-        var moved = snapshot.movedEntries
+        var moved = snapshot.movedEntries.filter { entry in
+            guard case .event(let ev, _) = entry.payload else { return true }
+            return !EventState.isAgedOutSuspendedWithoutResult(of: ev, now: now)
+        }
         var seenMovedIds = Set(moved.map(\.id))
 
-        for pair in snapshot.nextEvents {
-            switch EventState.section(of: pair.event) {
+        for pair in snapshot.nextEvents where !EventState.isAgedOutSuspendedWithoutResult(of: pair.event, now: now) {
+            switch EventState.section(of: pair.event, now: now) {
             case .live:
                 if liveIds.insert(pair.event.id).inserted {
                     live.append(pair)
@@ -238,7 +290,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             }
         }
 
-        self.liveEvents = live
+        self.liveEvents = Self.sortLiveEvents(live)
         self.nextEvents = upcoming
         self.nextMarkets = snapshot.nextMarkets
         self.movedEntries = moved
@@ -357,7 +409,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                     sourceMark: event!.sourceMark,
                     awaySourceMark: event!.awaySourceMark,
                     pregameSourceMark: event!.pregameSourceMark,
-                    awayPregameSourceMark: event!.awayPregameSourceMark
+                    awayPregameSourceMark: event!.awayPregameSourceMark,
+                    heroProbability: event!.heroProbability,
+                    heroProbabilityAway: event!.heroProbabilityAway
                 )
             }
             guard event != nil || futures != nil else { continue }
@@ -556,18 +610,97 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         }
     }
 
+    nonisolated static func isSubjectCoveredBySignedInTeamFeed(_ subject: FollowedSubject295A) -> Bool {
+        guard subject.kind == .team,
+              let teamId = subject.teamId, teamId > 0,
+              let sportKey = subject.sportKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !sportKey.isEmpty else {
+            return false
+        }
+        return serverCoveredMyStuffSportKeys.contains(sportKey)
+    }
+
+    nonisolated static func prioritizeSubjectsForHydration(_ subjects: [FollowedSubject295A]) -> [FollowedSubject295A] {
+        var teams: [FollowedSubject295A] = []
+        var others: [FollowedSubject295A] = []
+        for subject in subjects {
+            if subject.kind == .team {
+                teams.append(subject)
+            } else {
+                others.append(subject)
+            }
+        }
+        return teams + others
+    }
+
+    nonisolated static func eventMatchesFollowedTeam(_ ev: FeedEventData, subject: FollowedSubject295A) -> Bool {
+        guard subject.kind == .team else { return false }
+        if let homeSide = FollowedSubject295A.teamFromEventSide(event: ev, isHome: true), subject.matches(homeSide) {
+            return true
+        }
+        if let awaySide = FollowedSubject295A.teamFromEventSide(event: ev, isHome: false), subject.matches(awaySide) {
+            return true
+        }
+        return false
+    }
+
+    nonisolated static func sortLiveEvents(
+        _ events: [(event: FeedEventData, awayVerified: Bool)]
+    ) -> [(event: FeedEventData, awayVerified: Bool)] {
+        events.sorted { lhs, rhs in
+            let lhsLive = lhs.event.status == "live"
+            let rhsLive = rhs.event.status == "live"
+            if lhsLive != rhsLive {
+                return lhsLive
+            }
+            let lhsDate = lhs.event.commenceTime?.asDate ?? .distantPast
+            let rhsDate = rhs.event.commenceTime?.asDate ?? .distantPast
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return lhs.event.id < rhs.event.id
+        }
+    }
+
     private static func buildPartitionedSections(
         from acc: RefreshAccumulator295A,
         discoverFeed: FeedResponse?,
+        followedSubjects: [FollowedSubject295A] = [],
         now: Date = Date()
     ) -> PartitionedSections295A {
-        // 1. Live now
-        let live = acc.collectedEvents.filter { pair in EventState.section(of: pair.event, now: now) == .live }
+        // Merge any followed-team events returned on Discover if they missed team hydration / my-teams
+        // feed so a followed live game can never sink into "From Discover" (#14107).
+        var workingEvents = acc.collectedEvents
+        var seenEventIds = Set(workingEvents.map(\.event.id))
+        let supportedSubjects = followedSubjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+        let followedTeams = supportedSubjects.filter { $0.kind == .team }
+        if !followedTeams.isEmpty {
+            for item in discoverFeed?.items ?? [] {
+                guard let ev = item.event,
+                      !seenEventIds.contains(ev.id),
+                      followedTeams.contains(where: { Self.eventMatchesFollowedTeam(ev, subject: $0) }) else {
+                    continue
+                }
+                seenEventIds.insert(ev.id)
+                workingEvents.append((Self.stripEventNarrative(ev), false))
+            }
+        }
+
+        // Exclude aged-out result-less `suspended` rows (>6h past start without authority stoppage
+        // or venue closure) across all My Stuff landing sections (Alex ruling A on #14107).
+        let activeEvents = workingEvents.filter { pair in
+            !EventState.isAgedOutSuspendedWithoutResult(of: pair.event, now: now)
+        }
+
+        // 1. Live now — genuinely live games strictly ahead of paused (<6h suspended) rows.
+        let live = sortLiveEvents(
+            activeEvents.filter { pair in EventState.section(of: pair.event, now: now) == .live }
+        )
 
         // 2. Next for you (upcoming games chronologically ascending + top active followed markets;
         // exclude overdue `scheduled` games beyond the app's #10094 grace window while keeping
         // games that just started and have not yet flipped to `live`).
-        let upcomingSorted = acc.collectedEvents
+        let upcomingSorted = activeEvents
             .filter { pair in
                 EventState.section(of: pair.event, now: now) == .upcoming
                     && !FeedLifecycle.scheduledKickoffHasLapsed(pair.event, now: now)
@@ -603,8 +736,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             }
         }
 
-        let recentFinals = acc.collectedEvents
-            .filter { pair in EventState.section(of: pair.event) == .finished }
+        let recentFinals = activeEvents
+            .filter { pair in EventState.section(of: pair.event, now: now) == .finished }
             .sorted { lhs, rhs in
                 (lhs.event.commenceTime?.asDate ?? .distantPast) > (rhs.event.commenceTime?.asDate ?? .distantPast)
             }
@@ -682,27 +815,6 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         )
     }
 
-    private func applyStreamingPartition(
-        _ partition: PartitionedSections295A,
-        discoverFailed: Bool,
-        discoverSettled: Bool,
-        preserveExistingFollowedIfEmpty: Bool
-    ) {
-        if partition.hasFollowedContent || !partition.discover.isEmpty {
-            loadFailed = false
-            loading = false
-        }
-        if !preserveExistingFollowedIfEmpty || partition.hasFollowedContent {
-            liveEvents = partition.live
-            nextEvents = partition.nextEvents
-            nextMarkets = partition.nextMarkets
-            movedEntries = partition.moved
-        }
-        if discoverSettled && (!discoverFailed || discoverItems.isEmpty) {
-            discoverItems = partition.discover
-        }
-    }
-
     func refresh(
         followedSubjects: [FollowedSubject295A],
         savedPins: [SavedPin],
@@ -711,9 +823,17 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         signedInTeamFutures: TeamFuturesResponse?,
         signedInTeamFeedFailed: Bool = false,
         signedInTeamFuturesFailed: Bool = false,
-        signedInTeamFuturesLoading: Bool = false
+        signedInTeamFuturesLoading: Bool = false,
+        authLoading: Bool = false,
+        signedInTeamFeedLoading: Bool = false,
+        signedInFeedLoaded: Bool = false,
+        userInitiated: Bool = false
     ) async {
-        guard !isPreloaded else { return }
+        guard !isPreloaded, !Task.isCancelled else { return }
+        let followedSubjects = followedSubjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
 
         teamFuturesRetrying = signedInTeamFuturesLoading && signedInTeamFutures == nil
         if signedInTeamFutures != nil {
@@ -738,11 +858,19 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             || !discoverItems.isEmpty
 
         let priorSnapshot = MyStuffVisitLedger295A.loadPreviousSnapshot(defaults: defaults)
-        let subjectsToHydrate = Array(followedSubjects.prefix(8))
-        hydratingRemainingCount = subjectsToHydrate.count
+        let subjectsToHydrate: [FollowedSubject295A]
+        if signedInFeedLoaded {
+            // `GET /api/feed?my_teams_only=true` already loads -72h..+7d + live events
+            // for Tier 1+2 followed teams with a server teamId; hydrate remaining subjects
+            // without a brittle 8-item cutoff (#14107).
+            subjectsToHydrate = Self.prioritizeSubjectsForHydration(
+                followedSubjects.filter { !Self.isSubjectCoveredBySignedInTeamFeed($0) }
+            )
+        } else {
+            subjectsToHydrate = Self.prioritizeSubjectsForHydration(followedSubjects)
+        }
+        hydratingRemainingCount = hadExistingSections ? subjectsToHydrate.count : 0
 
-        // Publish locally available pins and already-loaded signed-in items immediately
-        // so slow `/api/teams/{slug}` responses never hold up what is already on hand.
         var baselineAcc = RefreshAccumulator295A(priorSnapshot: priorSnapshot)
         baselineAcc.mergeBaseline(
             savedPins: savedPins,
@@ -751,15 +879,12 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             signedInTeamFutures: signedInTeamFutures
         )
         let now = nowProvider
-        let baselinePartition = Self.buildPartitionedSections(from: baselineAcc, discoverFeed: nil, now: now())
-        if baselinePartition.hasFollowedContent {
-            applyStreamingPartition(
-                baselinePartition,
-                discoverFailed: false,
-                discoverSettled: false,
-                preserveExistingFollowedIfEmpty: hadExistingSections
-            )
-        }
+        let baselinePartition = Self.buildPartitionedSections(
+            from: baselineAcc,
+            discoverFeed: nil,
+            followedSubjects: followedSubjects,
+            now: now()
+        )
 
         let feedFetcher = self.discoverFetcher
         var discoverFeed: FeedResponse?
@@ -772,6 +897,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                 do {
                     return (try await feedFetcher(), false)
                 } catch {
+                    if DiscoverViewModel.isCancellation(error) || Task.isCancelled {
+                        return (nil, false)
+                    }
                     return (nil, true)
                 }
             }()
@@ -784,17 +912,42 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             enum StreamEvent: Sendable {
                 case subject(Int, HydratedSubjectPack)
                 case discover(FeedResponse?, Bool)
+                case settleTimeout
             }
             let singleHydrator = self.singleSubjectHydrator
-            var remainingSubjects = subjectsToHydrate.count
             var nextSubjectIndex = 0
             let maxInFlight = Self.maxConcurrentSubjectHydrations
+            var completedSubjectCount = 0
+            var discoverDone = false
+            var settleTaskAdded = false
+            let shouldEnforceSettleBudget = !hadExistingSections && !userInitiated && coldOpenSettleWindow > 0
+            let settleWindow = coldOpenSettleWindow
 
             await withTaskGroup(of: StreamEvent.self) { group in
+                func armSettleTimerIfNeeded() {
+                    guard shouldEnforceSettleBudget, !settleTaskAdded else { return }
+                    settleTaskAdded = true
+                    group.addTask {
+                        try? await Task.sleep(for: .seconds(settleWindow))
+                        return .settleTimeout
+                    }
+                }
+
+                if baselinePartition.hasAnyContent && shouldEnforceSettleBudget && !subjectsToHydrate.isEmpty {
+                    let baselineBackstop = settleWindow >= 0.5 ? max(2.5, settleWindow) : settleWindow * 4
+                    group.addTask {
+                        try? await Task.sleep(for: .seconds(baselineBackstop))
+                        return .settleTimeout
+                    }
+                }
+
                 group.addTask {
                     do {
                         return .discover(try await feedFetcher(), false)
                     } catch {
+                        if DiscoverViewModel.isCancellation(error) || Task.isCancelled {
+                            return .discover(nil, false)
+                        }
                         return .discover(nil, true)
                     }
                 }
@@ -814,10 +967,16 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                     case .discover(let feed, let didFail):
                         discoverFeed = feed
                         discoverFailed = didFail
+                        discoverDone = true
+                        if let feed, !feed.items.isEmpty {
+                            armSettleTimerIfNeeded()
+                        }
                     case .subject(let idx, let pack):
                         completedPacks[idx] = pack
-                        remainingSubjects = max(0, remainingSubjects - 1)
-                        hydratingRemainingCount = remainingSubjects
+                        completedSubjectCount += 1
+                        if !pack.events.isEmpty || !pack.markets.isEmpty {
+                            armSettleTimerIfNeeded()
+                        }
                         if nextSubjectIndex < subjectsToHydrate.count {
                             let nextIdx = nextSubjectIndex
                             let nextSubject = subjectsToHydrate[nextIdx]
@@ -826,26 +985,24 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                                 .subject(nextIdx, await singleHydrator(nextSubject))
                             }
                         }
+                    case .settleTimeout:
+                        group.cancelAll()
                     }
 
-                    var stepAcc = baselineAcc
-                    for idx in completedPacks.keys.sorted() {
-                        if let pack = completedPacks[idx] {
-                            stepAcc.mergePack(pack)
-                        }
+                    if case .settleTimeout = event {
+                        break
                     }
-                    let stepPartition = Self.buildPartitionedSections(from: stepAcc, discoverFeed: discoverFeed, now: now())
-                    if stepPartition.hasAnyContent {
-                        applyStreamingPartition(
-                            stepPartition,
-                            discoverFailed: discoverFailed,
-                            discoverSettled: discoverFeed != nil || discoverFailed,
-                            preserveExistingFollowedIfEmpty: hadExistingSections
-                        )
+                    if discoverDone && completedSubjectCount >= subjectsToHydrate.count {
+                        if settleTaskAdded {
+                            group.cancelAll()
+                        }
+                        break
                     }
                 }
             }
         }
+
+        guard !Task.isCancelled, generation == refreshGeneration else { return }
 
         hydratingRemainingCount = 0
 
@@ -859,21 +1016,31 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         }
 
         MyStuffVisitLedger295A.recordObservedReadings(finalAcc.newReadings, defaults: defaults)
-        let finalPartition = Self.buildPartitionedSections(from: finalAcc, discoverFeed: discoverFeed, now: now())
+        let finalPartition = Self.buildPartitionedSections(
+            from: finalAcc,
+            discoverFeed: discoverFeed,
+            followedSubjects: followedSubjects,
+            now: now()
+        )
         let newFollowedSectionsEmpty = !finalPartition.hasFollowedContent
         let teamFuturesDidFail = signedInTeamFuturesFailed && signedInTeamFutures == nil
         teamFuturesFailed = teamFuturesDidFail
         teamFuturesRetrying = signedInTeamFuturesLoading && signedInTeamFutures == nil
 
-        if (anyHydrationFailed || discoverFailed || signedInTeamFeedFailed)
+        let canSurfaceLoadError = !authLoading && !signedInTeamFeedLoading
+
+        if canSurfaceLoadError
+            && (anyHydrationFailed || discoverFailed || signedInTeamFeedFailed)
             && newFollowedSectionsEmpty
             && finalPartition.discover.isEmpty {
             loadFailed = true
             loading = false
+            hasSettledInitialLoad = true
             return
         }
 
-        if (anyHydrationFailed || signedInTeamFeedFailed)
+        if canSurfaceLoadError
+            && (anyHydrationFailed || signedInTeamFeedFailed)
             && newFollowedSectionsEmpty
             && (!subjectsToHydrate.isEmpty || signedInTeamFeedFailed) {
             loadFailed = true
@@ -881,6 +1048,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                 discoverItems = finalPartition.discover
             }
             loading = false
+            hasSettledInitialLoad = true
             return
         }
 
@@ -893,6 +1061,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             discoverItems = finalPartition.discover
         }
         loading = false
+        hasSettledInitialLoad = true
     }
 
     private static func stripEventNarrative(_ ev: FeedEventData) -> FeedEventData {
@@ -937,7 +1106,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             sourceMark: ev.sourceMark,
             awaySourceMark: ev.awaySourceMark,
             pregameSourceMark: ev.pregameSourceMark,
-            awayPregameSourceMark: ev.awayPregameSourceMark
+            awayPregameSourceMark: ev.awayPregameSourceMark,
+            heroProbability: ev.heroProbability,
+            heroProbabilityAway: ev.heroProbabilityAway
         )
     }
 
@@ -971,8 +1142,13 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         }
     }
 
+    nonisolated private static func isCancellationError(_ error: Error) -> Bool {
+        Task.isCancelled || DiscoverViewModel.isCancellation(error)
+    }
+
     nonisolated private static func fetchOneSubject(_ subject: FollowedSubject295A) async -> HydratedSubjectPack {
         var pack = HydratedSubjectPack()
+        guard !Task.isCancelled else { return pack }
         switch subject.kind {
         case .team:
             let identifier: String
@@ -987,7 +1163,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             do {
                 page = try await APIClient.shared.fetchTeamPage(slug: identifier)
             } catch {
-                pack.didFail = true
+                if !isCancellationError(error) {
+                    pack.didFail = true
+                }
                 return pack
             }
             for ev in page.upcomingEvents {
@@ -1075,7 +1253,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                     }
                 }
             }
-            if !leagueCallSucceeded {
+            if !leagueCallSucceeded, !Task.isCancelled {
                 pack.didFail = true
             }
 
@@ -1086,7 +1264,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                 do {
                     hub = try await APIClient.shared.fetchContainerHub(slug: subject.slug)
                 } catch {
-                    pack.didFail = true
+                    if !isCancellationError(error) {
+                        pack.didFail = true
+                    }
                     return pack
                 }
                 guard hub.state == .published else {
@@ -1127,7 +1307,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                 do {
                     detail = try await APIClient.shared.fetchGolfTournament(slug: subject.slug)
                 } catch {
-                    pack.didFail = true
+                    if !isCancellationError(error) {
+                        pack.didFail = true
+                    }
                     return pack
                 }
                 guard let marketId = detail.evolutionMarketId,
@@ -1188,6 +1370,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                     }
                     return pack
                 } catch {
+                    if isCancellationError(error) { return pack }
                     pack.didFail = true
                 }
             }
@@ -1217,7 +1400,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                     )
                 }
             } catch {
-                pack.didFail = true
+                if !isCancellationError(error) {
+                    pack.didFail = true
+                }
             }
         }
         return pack

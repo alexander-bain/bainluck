@@ -63,8 +63,11 @@ private actor ComplicationRaceTransport: WatchSelectedGameTransport {
     precondition(WatchComplicationProjection.snapshot(game: homeOnly, savedAt: clock)?.detail == "46% · Scheduled",
                  "Missing away stays missing and uses scalar home rounding")
     let zero = try detail("\"status\":\"live\",\"hero_probability\":0,\"hero_probability_away\":1,\"hero_probability_observed_at\":\"2026-10-04T17:58:00Z\"")
-    precondition(WatchComplicationProjection.snapshot(game: zero, savedAt: clock)?.detail == "0% · Live",
-                 "A valid zero forecast is not missing data")
+    precondition(WatchComplicationProjection.snapshot(game: zero, savedAt: clock)?.detail == "<1% · Live",
+                 "An extreme zero forecast on an open market renders <1% rather than 0%")
+    let hundred = try detail("\"status\":\"live\",\"hero_probability\":1,\"hero_probability_away\":0,\"hero_probability_observed_at\":\"2026-10-04T17:58:00Z\"")
+    precondition(WatchComplicationProjection.snapshot(game: hundred, savedAt: clock)?.detail == ">99% · Live",
+                 "An extreme 100% forecast on an open market renders >99% rather than 100%")
     for status in ["closed", "unknown", "delayed"] {
         let unsupported = try detail("\"status\":\"\(status)\",\"hero_probability\":0.6,\"hero_probability_observed_at\":\"2026-10-04T17:58:00Z\",\"home_score\":4,\"away_score\":2,\"score_observed_at\":\"2026-10-04T17:58:00Z\"")
         precondition(WatchComplicationProjection.snapshot(game: unsupported, savedAt: clock) == nil,
@@ -384,7 +387,7 @@ private actor ComplicationRaceTransport: WatchSelectedGameTransport {
     precondition(rectLiveScore.metadataLine(at: oneMinuteAfter, timeZone: pacific) == "Live · 1m ago")
     precondition(rectLiveScore.metadataLine(at: now, timeZone: pacific) == "Live · 2m ago" && !rectLiveScore.isAgedLive(at: now))
     let liveSpoken = rectLiveScore.accessibilityDescription(at: oneMinuteAfter, timeZone: pacific)
-    precondition(liveSpoken == "Los Angeles Dodgers at San Francisco Giants. Score Los Angeles Dodgers 2, San Francisco Giants 3. San Francisco Giants 64%. Live, 1 minute ago. Open your game in Bain Luck.",
+    precondition(liveSpoken == "Los Angeles Dodgers at San Francisco Giants. Score Los Angeles Dodgers 2, San Francisco Giants 3. San Francisco Giants 64 percent. Live, 1 minute ago. Open your game in Bain Luck.",
                  "Unexpected live spoken copy: \(liveSpoken)")
     let liveDates = WatchRectangularReading.timelineDates(for: snapLiveScore, now: now)
     let ageSwitch = rectLiveScore.observedAt.addingTimeInterval(121)
@@ -582,6 +585,8 @@ private actor ComplicationRaceTransport: WatchSelectedGameTransport {
     let rectSubOne = snapSubOne.validatedRectangularReading(now: now)!
     precondition(rectSubOne.subOnePercent == true && rectSubOne.aboveNinetyNinePercent == nil && rectSubOne.homePercent == 1)
     precondition(rectSubOne.primaryLine(at: now) == "Longshot <1%")
+    let subOneSpoken = rectSubOne.accessibilityDescription(at: now, timeZone: pacific)
+    precondition(subOneSpoken.contains("less than 1 percent") && !subOneSpoken.contains("<1%"))
 
     let snapAbove99 = WatchComplicationProjection.futureSnapshot(
         marketID: 90212,
@@ -594,6 +599,8 @@ private actor ComplicationRaceTransport: WatchSelectedGameTransport {
     let rectAbove99 = snapAbove99.validatedRectangularReading(now: now)!
     precondition(rectAbove99.aboveNinetyNinePercent == true && rectAbove99.subOnePercent == nil && rectAbove99.homePercent == 99)
     precondition(rectAbove99.primaryLine(at: now) == "Frontrunner >99%")
+    let above99Spoken = rectAbove99.accessibilityDescription(at: now, timeZone: pacific)
+    precondition(above99Spoken.contains("more than 99 percent") && !above99Spoken.contains(">99%"))
 
     for invalidProb in [0.0, 1.0, -0.1, 1.1, Double.nan, Double.infinity] {
         precondition(
@@ -700,5 +707,58 @@ private actor ComplicationRaceTransport: WatchSelectedGameTransport {
     precondition(WatchComplicationPublisher.writeUnavailableStatus(nil, to: directory))
     precondition(WatchFaceStatusPayload13339.read(from: directory) == nil,
                  "Tombstone clears selected-face-status.json cleanly")
+
+    // 7. Pre-start game with no number yet reads "No probability yet"; started or prior-number reads "No recent probability".
+    let preStartNoOdds = try decodeGame(
+        "\"status\":\"scheduled\",\"commence_time\":\"2026-10-04T23:00:00Z\",\(home),\(away)"
+    )
+    let preStartFace = WatchComplicationProjection.evaluateEventFaceState(
+        game: preStartNoOdds,
+        eventID: 101,
+        isAdmitted: true,
+        savedAt: now,
+        clockSkewTolerance: 15,
+        containerAvailable: true
+    )
+    guard case .unavailable(let preStartStatus, _) = preStartFace else {
+        preconditionFailure("Pre-start scheduled game with no odds must report unavailable status")
+    }
+    precondition(preStartStatus.reason == .noProbabilityYet)
+    precondition(preStartStatus.reason.complicationHeadline == "No probability yet")
+    precondition(preStartStatus.reason.complicationHeadline == ExternalSurfaceProbabilityFormat.noProbabilityYetText)
+
+    let startedNoOdds = try decodeGame(
+        "\"status\":\"scheduled\",\"commence_time\":\"2026-10-04T17:00:00Z\",\(home),\(away)"
+    )
+    let startedFace = WatchComplicationProjection.evaluateEventFaceState(
+        game: startedNoOdds,
+        eventID: 101,
+        isAdmitted: true,
+        savedAt: now,
+        clockSkewTolerance: 15,
+        containerAvailable: true
+    )
+    guard case .unavailable(let startedStatus, _) = startedFace else {
+        preconditionFailure("Started scheduled game with no odds must report unavailable status")
+    }
+    precondition(startedStatus.reason == .noLiveOdds)
+    precondition(startedStatus.reason.complicationHeadline == "No recent probability")
+
+    let priorObsNoOdds = try decodeGame(
+        "\"status\":\"scheduled\",\"commence_time\":\"2026-10-04T23:00:00Z\",\"hero_probability_observed_at\":\"2026-10-04T16:00:00Z\",\(home),\(away)"
+    )
+    let priorObsFace = WatchComplicationProjection.evaluateEventFaceState(
+        game: priorObsNoOdds,
+        eventID: 101,
+        isAdmitted: true,
+        savedAt: now,
+        clockSkewTolerance: 15,
+        containerAvailable: true
+    )
+    guard case .unavailable(let priorObsStatus, _) = priorObsFace else {
+        preconditionFailure("Prior-observed scheduled game with missing odds must report noLiveOdds")
+    }
+    precondition(priorObsStatus.reason == .noLiveOdds)
+    precondition(priorObsStatus.reason.complicationHeadline == "No recent probability")
     print("PASS: #13339 bounded clock-skew tolerance and explicit unavailable status publication/tombstone")
 }

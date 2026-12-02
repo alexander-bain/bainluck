@@ -1272,9 +1272,18 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # (outside the :31-:44 settlement sweep window); census over assembled
     # `beat_schedule` printed explicit 113 implicit 38 total 151.
     # #13338 schedules a daily onboarding membership refresh on background.
-    assert explicit == 114, f"explicitly-routed background beats moved: {explicit}"
-    assert implicit == 38, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 152
+    # #13606 Part 1 schedules `materialize-finished-event-charts` on background (*/10, bounded 5 events/run).
+    # #12619 / 443: A schedules daily `guess-daily-maintenance` on background (08:05 UTC).
+    # #12221 / #13696: `propose-uncovered-containers-nightly` names background
+    # (`crontab(minute=35, hour=9)`, 1 fire/day).
+    # #13102: `discover-fun-scout-nightly` moved off `background` to the
+    # `scout_nightly` priority lane. Census on assembled `beat_schedule`:
+    # explicit 116, implicit 38, total 154.
+    # Decision 68 (#14185): `collapse-futures-snapshots-daily` removed from beat
+    # schedule until futures charts read `valid_until`: explicit 116, implicit 37, total 153.
+    assert explicit == 116, f"explicitly-routed background beats moved: {explicit}"
+    assert implicit == 37, f"default-queue fall-through moved: {implicit}"
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 153
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

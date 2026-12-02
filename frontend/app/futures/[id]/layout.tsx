@@ -23,6 +23,7 @@ import {
 import { withSettledResultCertainty } from "@/lib/settledResultDisplay";
 import { VERIFIED_TITLE } from "@/lib/verifiedTitleDetail";
 import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
+import { withMetadataTimeout } from "@/lib/metadataFetch";
 
 type FuturesMarketMetadata = FuturesMarketDetailResponse & {
   image_url?: string | null;
@@ -52,12 +53,18 @@ async function fetchMarket(id: string): Promise<MarketLookup> {
   }
 
   try {
-    const response = await fetch(`${API_URL}/api/futures/${marketId}?representation=${VERIFIED_TITLE}`, {
-      next: { revalidate: 60 },
+    // #14065: never serve a stale previous-visit Data Cache entry on a quiet
+    // market; `cache: "no-store"` reads live on first visit within a 2s budget
+    // while still deduplicating `generateMetadata` + `FuturesDetailLayout`.
+    return await withMetadataTimeout(async (signal) => {
+      const response = await fetch(`${API_URL}/api/futures/${marketId}?representation=${VERIFIED_TITLE}`, {
+        cache: "no-store",
+        signal,
+      });
+      if (response.status === 404) return { ok: false, failure: "not-found" };
+      if (!response.ok) return { ok: false, failure: "unavailable" };
+      return { ok: true, market: await response.json() };
     });
-    if (response.status === 404) return { ok: false, failure: "not-found" };
-    if (!response.ok) return { ok: false, failure: "unavailable" };
-    return { ok: true, market: await response.json() };
   } catch {
     return { ok: false, failure: "unavailable" };
   }

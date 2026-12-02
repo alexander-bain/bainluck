@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { useGameMarketsStream } from "@/hooks/useGameMarketsStream";
-import { fetchEvent, fetchEventHistory, fetchEventPublications, fetchRelatedFutures, fetchTeamProgression, fetchEventTournament, formatProbability } from "@/lib/api";
+import { fetchEvent, fetchEventHistory, fetchEventNuggets, fetchEventPublications, fetchRelatedFutures, fetchTeamProgression, fetchEventTournament, formatProbability, type EventNuggetsResponse } from "@/lib/api";
 import type { EventDetailResponse, EventTournamentResponse, RelatedFuturesResponse, TeamProgressionResponse } from "@/lib/types";
 import { EVENT_BOOT_HISTORY_HOURS } from "@/lib/event/detailBoot";
 import {
@@ -198,15 +198,21 @@ import {
   SharedMoreFromDiscoverSection,
 } from "@/components/event/SharedEventLanding1D";
 const EventCardReader = dynamic(() => import("@/components/event/EventCardReader"), { ssr: false });
-import { authorityStoppageLabel, formatLiveClockLabel } from "@/lib/gameTimeLabel";
+import {
+  authoritySourceStoppageLabel,
+  authorityStoppageLabel,
+  formatLiveClockLabel,
+} from "@/lib/gameTimeLabel";
 import { restingGameClock } from "@/lib/restingGameClock";
 import {
   blendCaptionIsStale,
   hasNoReportedResult,
+  isSilentGameWithinLiveWindow,
   serverHeldPastKickoff,
   isFinishedStatus,
   playedBeforeItsClock,
   startBadgeLabel,
+  isWithinScheduledTipoffGrace,
   venueSettledSummary,
   isVenueVoided,
   scoresShowPlay,
@@ -248,6 +254,13 @@ import {
   resolveAtlasHeadlineObservedAt,
   resolveEventHeadlineBaseline,
 } from "@/lib/event/eventHeadlinePhase";
+import { useOwnerNuggetsPreview } from "@/hooks/useOwnerNuggetsPreview";
+import {
+  NUGGET_SECTION_IDS,
+  resolveOwnerNuggetsViewState,
+} from "@/lib/event/ownerNuggetsSwitch";
+
+const GameNuggetsStrip13511 = dynamic(() => import("@/components/event/GameNuggetsStrip13511"), { ssr: false });
 
 interface EventPageProps {
   params: { id: string };
@@ -283,6 +296,10 @@ export default function EventPage({ params }: EventPageProps) {
   useEffect(() => {
     setAtlasHeadlineSheetOpen(false);
   }, [eventId]);
+  // #13511 (Ruling 355: A step 2 / 474: A): owner-only preview switch for the
+  // ranked strip of 8 and "Everything on this game" map. Default OFF; probes
+  // `/api/admin/whoami` only when `?nuggets=1/0` or the stored slot is present.
+  const ownerNuggets = useOwnerNuggetsPreview({ eventId, searchParams });
   const [countdown, setCountdown] = useState<number>(0);
   const [gameCountdown, setGameCountdown] = useState<string>("");
   const [lastRefresh, setLastRefresh] = useState<number>(Date.now());
@@ -474,6 +491,12 @@ export default function EventPage({ params }: EventPageProps) {
   const hasStarted = event?.commence_time
     ? new Date(event.commence_time).getTime() <= Date.now()
     : false;
+  // #14116 / Ruling 504: A — inside the 25m tipoff grace while still scheduled,
+  // the game page says "Starting soon" like the card and holds off "Since Start".
+  const withinTipoffGrace = isWithinScheduledTipoffGrace(
+    event?.status,
+    event?.commence_time,
+  );
 
   // Only consider "live" if the status is "live" AND the game has actually started
   // This guards against cases where the backend status might be incorrect
@@ -754,25 +777,43 @@ export default function EventPage({ params }: EventPageProps) {
   // payload field has no business in it. Widened rather than forked because
   // #4015 exists precisely so the hero badge, the games map (`noResultReported`)
   // and the projected-final suppression cannot answer this question three ways.
-  const isSuspended =
+  const calledOffStoppage = authorityStoppageLabel(event?.espn?.period);
+  const sourceStoppage = authoritySourceStoppageLabel(event?.espn?.period);
+  const rawNoResult =
     hasNoReportedResult(
       event?.status,
       event?.commence_time,
       undefined,
       event?.started_without_result,
     ) || liveClaimUnbacked;
+  const venueSettledRaw = rawNoResult
+    ? venueSettledSummary(
+        event?.venue_settled,
+        event?.venue_settled_result,
+        event?.venue_closed_no_winner,
+      )
+    : null;
+  const silentWithinLive =
+    !liveClaimUnbacked &&
+    !venueSettledRaw &&
+    isSilentGameWithinLiveWindow(
+      event?.status,
+      event?.commence_time,
+      event?.sport ?? event?.sport_key,
+      undefined,
+      {
+        servedStartedWithoutResult: event?.started_without_result,
+        stoppage: calledOffStoppage,
+        sourceStoppage,
+        venueSettled: event?.venue_settled,
+        venueSettledResult: event?.venue_settled_result,
+        venueClosedNoWinner: event?.venue_closed_no_winner,
+        awayScore: event?.away_score,
+        homeScore: event?.home_score,
+      },
+    );
+  const isSuspended = !silentWithinLive && rawNoResult;
 
-  // #6381 — WHAT THAT STATE SAYS, when a source that carried this match's
-  // markets has already graded it. Null on every other row, so the badge keeps the sentence
-  // it had.
-  //
-  // Computed BESIDE `isSuspended` and not inside it: the flag's other four
-  // consumers (the suppressed countdown, the suppressed projected final, the
-  // map's past-tense marks, the withdrawn age stamp) are all still right about
-  // a venue-settled match — it has no forecast left and no update to promise —
-  // and flipping the flag to move one sentence would quietly un-suppress them.
-  // Only the words were wrong. The page keeps its ONE `hasNoReportedResult`
-  // answer (#4015) and gains one string derived from it.
   const venueSettledSentence = isSuspended
     ? venueSettledSummary(
         event?.venue_settled,
@@ -781,23 +822,10 @@ export default function EventPage({ params }: EventPageProps) {
       )
     : null;
 
-  // #9798 — and whether that close was a VOID. Not `venueSettledSentence !==
-  // null`: the sentence is the same honest pill for both, but the market rows
-  // under it mean opposite things. A void pays every leg at the void price
-  // (`is_winner=false` on both sides, 0.5), so the settled reading printed
-  // "Lost" beside both players and the 0.5 read as a coin-flip price. The
-  // Additional Markets section says "Void" instead, and the maps stand down.
   const venueVoided = isVenueVoided(event?.venue_settled, event?.venue_closed_no_winner);
 
-  // #8810 — and the AUTHORITY'S word, when it reported the match stopped before
-  // it could be played ("Postponed"). Same shape as #6381: beside `isSuspended`,
-  // never inside it, so the flag's suppressions (countdown, projected final,
-  // age stamp) stay exactly as they are — a postponed match has nothing to
-  // forecast either. The venue's grade still outranks it.
   const stoppageLabel =
-    isSuspended && !venueSettledSentence
-      ? authorityStoppageLabel(event?.espn?.period)
-      : null;
+    isSuspended && !venueSettledSentence ? authorityStoppageLabel(event?.espn?.period) : null;
 
   // When the stream stops delivering, refetch ONCE. This does two jobs: it
   // settles the page on a number that came from the database rather than the
@@ -1453,6 +1481,23 @@ export default function EventPage({ params }: EventPageProps) {
     { revalidateOnFocus: false, dedupingInterval: 300000 }
   );
 
+  // Ranked nuggets strip + map (owner-only preview behind /api/admin/whoami switch)
+  const {
+    data: eventNuggets,
+    isLoading: eventNuggetsLoading,
+    error: eventNuggetsError,
+  } = useSWR<EventNuggetsResponse>(
+    ownerNuggets.shouldFetch && event ? ["event-nuggets", event.id] : null,
+    () => fetchEventNuggets(event!.id, 12),
+    { revalidateOnFocus: false, dedupingInterval: 60000 }
+  );
+  const nuggetsView = resolveOwnerNuggetsViewState({
+    isOwner: ownerNuggets.isOwner,
+    switchOn: ownerNuggets.switchOn,
+    listsOpen: ownerNuggets.listsOpen,
+    hasHighlights: (eventNuggets?.nuggets?.length ?? 0) > 0,
+  });
+
   // Most recent chart point for GamePlayCard (see eventKeyStats.ts)
   const lastChartPoint = useMemo<ActiveChartPoint | null>(
     () =>
@@ -1520,9 +1565,10 @@ export default function EventPage({ params }: EventPageProps) {
   // served only while the row is scheduled, so first play restores the cut.
   const authorityHasNotStarted =
     event?.status === "scheduled" && event?.authority_not_started === true;
-  const commenceTimeIsKickoff = heroScoreIsStoppageFiller || authorityHasNotStarted
-    ? false
-    : historyData?.commence_time_is_kickoff;
+  const commenceTimeIsKickoff =
+    heroScoreIsStoppageFiller || authorityHasNotStarted || withinTipoffGrace
+      ? false
+      : historyData?.commence_time_is_kickoff;
 
 
   // The shared range both charts run on. `history` arrives async, so this is a
@@ -2532,6 +2578,12 @@ export default function EventPage({ params }: EventPageProps) {
   // badge instead of choosing between them.
   const ringVisible = showRefreshCountdown && !feedStalled;
 
+  // #13511 — before kickoff, GET /api/events/{id} caches scheduled rows up to
+  // 5 minutes (`_EVENT_DETAIL_DEFAULT_TTL = 300`) and pregame odds poll slowly.
+  // Never apply the live 120s beat to a healthy pregame page; keep the strict
+  // 120s beat once play starts, is live, is suspended, or if polls stall.
+  const isHealthyPregame = !isLive && !hasStarted && !isSuspended && !feedStalled;
+
   // #8336 — the page's one freshness answer, built ONCE and placed in the header
   // and (when the chart goes fullscreen and covers the header) the modal. One
   // element rather than two call sites, so the two can never disagree (#4469).
@@ -2545,6 +2597,7 @@ export default function EventPage({ params }: EventPageProps) {
       // Without this the badge would pulse a green `live · 20s ago` beside it,
       // whose stamp really is that fresh.
       claimWithdrawn={liveClaimUnbacked}
+      pregame={isHealthyPregame}
     />
   ) : null;
 
@@ -2602,7 +2655,8 @@ export default function EventPage({ params }: EventPageProps) {
   const ageAdmissionIsStale =
     showsAge &&
     heroStamp.stamp !== null &&
-    (liveClaimUnbacked || heroStampIsStale(heroStamp.stamp, heroStamp.fact));
+    (liveClaimUnbacked ||
+      heroStampIsStale(heroStamp.stamp, heroStamp.fact, { pregame: isHealthyPregame }));
   // A withdrawn claim is about the price, whichever fact is older (#5459).
   const priceMayBeOld = ageAdmissionIsStale && (liveClaimUnbacked || heroStamp.fact !== "score");
   const scoreMayBeOld = ageAdmissionIsStale && !liveClaimUnbacked && heroStamp.fact === "score";
@@ -2861,7 +2915,18 @@ export default function EventPage({ params }: EventPageProps) {
     homeShort: heroShortNames.home,
     awayScore: nflScored ? bestAwayScore : null,
     homeScore: nflScored ? bestHomeScore : null,
-    stateLabel: stoppageLabel ?? (isFinished ? "Final" : effectivelyLive ? liveClockLabel || "Live" : isLive ? "Live" : "Pregame"),
+    stateLabel:
+      stoppageLabel ??
+      sourceStoppage ??
+      (isFinished
+        ? "Final"
+        : effectivelyLive || silentWithinLive
+          ? silentWithinLive
+            ? "Live"
+            : liveClockLabel || "Live"
+          : isLive
+            ? "Live"
+            : "Pregame"),
     awayChance: readerShowsChance && awayProb != null ? formatProbability(awayProb, { rendered: awayPct }) : null,
     homeChance: readerShowsChance && homeProb != null ? formatProbability(homeProb, { rendered: homePct }) : null,
     finished: isFinished,
@@ -3075,6 +3140,8 @@ export default function EventPage({ params }: EventPageProps) {
           venueVoided,
           venueSettledSentence,
           stoppageLabel,
+          sourceStoppageLabel: sourceStoppage,
+          silentWithinLive,
           startClock,
           pregameStateLabel: startBadgeLabel(
             hasStarted,
@@ -3087,6 +3154,7 @@ export default function EventPage({ params }: EventPageProps) {
               event?.authority_not_started,
             ),
             playedBeforeClock,
+            withinTipoffGrace,
           ),
           liveClockLabel,
           bestHomeScore,
@@ -3409,7 +3477,7 @@ export default function EventPage({ params }: EventPageProps) {
       )}
       </div>
 
-      <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-featured-projection">
+      <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving
@@ -3420,7 +3488,7 @@ export default function EventPage({ params }: EventPageProps) {
             {projectedFinalPointsModule}
           </ErrorBoundary>
         ) : (
-          <SectionErrorBoundary label="The projected final points" resetKey={projectedFinalPoints}>
+          <SectionErrorBoundary label="The projected final score" resetKey={projectedFinalPoints}>
             {projectedFinalPointsModule}
           </SectionErrorBoundary>
         )
@@ -3434,7 +3502,7 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-side-column">
-      <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-side-lead">
+      <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-side-lead">
       {showSharedPinBanner && showConsentBanner && (
         <SharedLinkPinBanner
           inline
@@ -3493,6 +3561,47 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="empty:hidden max-lg:order-4 space-y-3 min-w-0" data-testid="event-side-markets">
+      {nuggetsView.showSwitch && (
+        <div
+          data-testid="owner-nuggets-switch-bar"
+          className="flex items-center justify-between gap-3 rounded-xl border border-surface-border bg-surface-card px-3.5 py-2.5"
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-text-primary">Ranked strip of 8</div>
+            <div className="text-[11px] text-text-secondary">Owner preview · replaces right column lists when on</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ownerNuggets.switchOn}
+            data-testid="owner-nuggets-switch"
+            onClick={ownerNuggets.toggleSwitch}
+            className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold border transition-colors ${
+              ownerNuggets.switchOn
+                ? "bg-kit-accent text-kit-inverse border-kit-accent"
+                : "bg-surface-elevated text-text-secondary border-surface-border"
+            }`}
+          >
+            {ownerNuggets.switchOn ? "On" : "Off"}
+          </button>
+        </div>
+      )}
+
+      {nuggetsView.showStrip && (
+        <SectionErrorBoundary label="Ranked highlights" resetKey={event.id}>
+          <GameNuggetsStrip13511
+            data={eventNuggets}
+            isLoading={eventNuggetsLoading}
+            error={eventNuggetsError}
+            onOpenSection={ownerNuggets.openSection}
+            fullListsOpen={ownerNuggets.listsOpen}
+            onToggleFullLists={ownerNuggets.toggleLists}
+          />
+        </SectionErrorBoundary>
+      )}
+
+      {nuggetsView.showLists && (
+      <div className="space-y-3 min-w-0">
       {/* Market Map cards — Margin Map + Total Map */}
       {/* #3240: the mount condition is shared with `totalsMapRenders` above, so
           the note's idea of what is on the page and the page cannot diverge. */}
@@ -3500,6 +3609,7 @@ export default function EventPage({ params }: EventPageProps) {
           (`Over 21.5 · 50%` on a match nobody played), and notice 34's remedy
           for a number we cannot show honestly is the empty space. */}
       {gameMarkets && !venueVoided && marketMapSectionMounts(gameMarkets) && (
+        <div id={NUGGET_SECTION_IDS["totals-spreads"]} className="scroll-mt-20 empty:hidden">
         <SectionErrorBoundary label="The market maps" resetKey={gameMarkets}>
         <MarketMapSection
           compact
@@ -3546,11 +3656,16 @@ export default function EventPage({ params }: EventPageProps) {
           noResultReported={isSuspended}
         />
         </SectionErrorBoundary>
+        </div>
       )}
 
-      {gameMarkets && !venueVoided && <SectionErrorBoundary label="Team scoring and period lines" resetKey={gameMarkets}>
-        <GameLineBrowser data={gameMarkets} status={event.status} atlasMode={atlasOptIn} />
-      </SectionErrorBoundary>}
+      {gameMarkets && !venueVoided && (
+        <div id={NUGGET_SECTION_IDS["team-totals"]} className="scroll-mt-20 empty:hidden">
+        <SectionErrorBoundary label="Team scoring and period lines" resetKey={gameMarkets}>
+        <GameLineBrowser data={gameMarkets} status={event.status} sport={event.sport} atlasMode={atlasOptIn} />
+      </SectionErrorBoundary>
+        </div>
+      )}
 
       {/* Game Markets — Player Props + Matchups + Special Markets */}
       {gameMarkets && (duringPlayerProps || gameMarkets.player_props.length > 0 || (gameMarkets.matchups?.length ?? 0) > 0 || (gameMarkets.other?.length ?? 0) >= SPECIAL_MARKETS_MIN_WIRE_ROWS) && (
@@ -3561,7 +3676,7 @@ export default function EventPage({ params }: EventPageProps) {
               route down on 2026-08-10, and 7 of 8 sampled settled MLB events
               carry 55-73 rows of that shape. */}
           {(duringPlayerProps || gameMarkets.player_props.length > 0) && (
-            <>
+            <div id={NUGGET_SECTION_IDS["player-props"]} className="scroll-mt-20 space-y-3 empty:hidden">
             {/* UX-P098 (UX-AMBITION-1 slice 1) — THE DIVERGENCE leads.
                 Alex's V1: the pregame page opens with the five questions that
                 are actually live, not the whole prop set. On a real MLB payload
@@ -3604,7 +3719,7 @@ export default function EventPage({ params }: EventPageProps) {
               />
             </details>
             </SectionErrorBoundary>}
-            </>
+            </div>
           )}
 
           {/* Matchups — H2H and 3-ball markets (golf) */}
@@ -3628,6 +3743,7 @@ export default function EventPage({ params }: EventPageProps) {
           {/* Special Event Markets (auto-categorized other markets) */}
           {(gameMarkets.other?.length ?? 0) >= SPECIAL_MARKETS_MIN_WIRE_ROWS && (
             <SectionErrorBoundary label="Special markets" resetKey={gameMarkets}>
+              <div id={NUGGET_SECTION_IDS["other-markets"]} className="scroll-mt-20 empty:hidden">
               <SpecialEventMarkets
                 compact
                 data={gameMarkets}
@@ -3642,6 +3758,7 @@ export default function EventPage({ params }: EventPageProps) {
                 decidedSetsWinner={decidedSetsWinnerFor(event.sport, gameMarkets)}
                 setsWon={tennisSetsWonFor(event.sport, gameMarkets)}
               />
+              </div>
             </SectionErrorBoundary>
           )}
         </div>
@@ -3816,6 +3933,7 @@ export default function EventPage({ params }: EventPageProps) {
       </SectionErrorBoundary>
 
       {/* Related Futures — bigger picture context (below charts) */}
+      <div id={NUGGET_SECTION_IDS["related-futures"]} className="scroll-mt-20 empty:hidden">
       <SectionErrorBoundary label="Related futures" resetKey={eventId}>
       <RelatedFutures
         compact
@@ -3843,6 +3961,7 @@ export default function EventPage({ params }: EventPageProps) {
         teamProgression={teamProgression || undefined}
       />
       </SectionErrorBoundary>
+      </div>
 
       {/* League page link */}
       {event.sport && (() => {
@@ -3906,6 +4025,8 @@ export default function EventPage({ params }: EventPageProps) {
           </SectionErrorBoundary>
         ) : null;
       })()}
+      </div>
+      )}
       </div>
       </div>
       </div>

@@ -42,7 +42,19 @@ struct MyStuffView: View {
     init(macPlace: MacReadingPlace<MacReadingState10878.MyStuffModels>? = nil) {
         self.macPlace = macPlace
         self.forceTeamFeedForTest = false
+        #if DEBUG
+        if LaunchRig.isMyStuffColdOpenDemo14107Active {
+            _vm = StateObject(wrappedValue: MyStuffViewModel(
+                client: LaunchRig.DemoMyStuffFeedProvider14107(),
+                telemetry: nil,
+                autoRefreshEnabled: false
+            ))
+        } else {
+            _vm = StateObject(wrappedValue: macPlace?.models(orMake: { MacReadingState10878.MyStuffModels() }).feed ?? MyStuffViewModel())
+        }
+        #else
         _vm = StateObject(wrappedValue: macPlace?.models(orMake: { MacReadingState10878.MyStuffModels() }).feed ?? MyStuffViewModel())
+        #endif
         _pinContent = StateObject(wrappedValue: macPlace?.models(orMake: { MacReadingState10878.MyStuffModels() }).pins ?? SavedPinContentViewModel())
         _landingVM = StateObject(wrappedValue: MyStuffLandingViewModel295A())
         _path = State(initialValue: macPlace?.path ?? NavigationPath())
@@ -93,6 +105,14 @@ struct MyStuffView: View {
     }
     #endif
 
+    static func showsEarnedSignInCard(isLoading: Bool, isAuthenticated: Bool) -> Bool {
+        !isLoading && !isAuthenticated
+    }
+
+    static func signedInLoadTaskKey(isAuthenticated: Bool, activeFeedUserId: String?) -> String {
+        "\(isAuthenticated)|\(activeFeedUserId ?? "anon")"
+    }
+
     private var usesLandingView295A: Bool {
         guard !forceTeamFeedForTest else { return false }
         return !followManager.subjects.isEmpty
@@ -100,10 +120,23 @@ struct MyStuffView: View {
             || (authManager.isAuthenticated && authManager.user?.onboardingCompleted == true)
     }
 
+    private var isWaitingForInitialSessionOrFeed295A: Bool {
+        if authManager.isLoading { return true }
+        if authManager.isAuthenticated && vm.loading && vm.items.isEmpty && vm.error == nil {
+            return true
+        }
+        return false
+    }
+
     private var landingRefreshKey295A: String {
-        let subj = followManager.subjects.map(\.id).joined(separator: ",")
         let pins = pinManager.savedPins.map(\.id).joined(separator: ",")
-        return "\(subj)|\(pins)|\(pinContent.content.count)|\(vm.items.count)|\(vm.teamFutures?.items.count ?? 0)|\(vm.error != nil)|\(vm.teamFuturesFailed)|\(vm.teamFuturesLoading)"
+        let pinLoadedCount = landingVM.hasSettledInitialLoad ? pinManager.savedPins.count : pinContent.content.count
+        let authKey = "\(authManager.isLoading)|\(authManager.isAuthenticated)|\(authManager.activeFeedUserId ?? "anon")"
+        let feedReadyKey = authManager.isAuthenticated
+            ? "\(vm.loading)|\(vm.items.count)|\(vm.error != nil)"
+            : "anon"
+        let followKey = "\(followManager.userActionRevision)|\(followManager.subjects.isEmpty)"
+        return "\(followKey)|\(pins)|\(pinLoadedCount)|\(authKey)|\(feedReadyKey)"
     }
 
     @ViewBuilder
@@ -111,18 +144,8 @@ struct MyStuffView: View {
         Button {
             showPinManagement = true
         } label: {
-            HStack {
-                Label("Manage pins", systemImage: "bookmark.fill")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text("\(pinManager.savedPins.count)")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 16)
+            ManagePinsHeaderRowLabel13941(savedPinCount: pinManager.savedPins.count)
+                .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(Color.cardBackgroundDark)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -131,6 +154,7 @@ struct MyStuffView: View {
                     .stroke(Color.primary.opacity(0.06), lineWidth: 1)
             )
         }
+        .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 4)
@@ -176,7 +200,11 @@ struct MyStuffView: View {
                                 signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
                                 signedInTeamFeedFailed: authManager.isAuthenticated && vm.error != nil,
                                 signedInTeamFuturesFailed: authManager.isAuthenticated && vm.teamFuturesFailed,
-                                signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading
+                                signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading,
+                                authLoading: authManager.isLoading,
+                                signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
+                                signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
+                                userInitiated: true
                             )
                         },
                         onRetryTeamFutures: {
@@ -192,22 +220,31 @@ struct MyStuffView: View {
                                     savedPins: pinManager.savedPins,
                                     pinContent: pinContent.content,
                                     signedInItems: [],
-                                    signedInTeamFutures: nil
+                                    signedInTeamFutures: nil,
+                                    userInitiated: true
                                 )
                             }
                         },
-                        showsEarnedSignIn212A: !authManager.isAuthenticated,
+                        showsEarnedSignIn212A: Self.showsEarnedSignInCard(
+                            isLoading: authManager.isLoading,
+                            isAuthenticated: authManager.isAuthenticated
+                        ),
+                        isWaitingForSessionOrFeed14107: isWaitingForInitialSessionOrFeed295A,
                         onAppleSignIn212A: { authManager.signInWithApple() },
                         onGoogleSignIn212A: { authManager.signInWithGoogle() },
                         showsChecklistBanner364A: true,
                         onOpenChecklistRow364A: { checklistStepToOpen364A = $0 }
                     )
-                    .task(id: authManager.activeFeedUserId) {
+                    .task(id: Self.signedInLoadTaskKey(
+                        isAuthenticated: authManager.isAuthenticated,
+                        activeFeedUserId: authManager.activeFeedUserId
+                    )) {
                         guard authManager.isAuthenticated else { return }
                         vm.viewDidStart()
                         await vm.startLoad()
                     }
                     .task(id: landingRefreshKey295A) {
+                        guard !isWaitingForInitialSessionOrFeed295A else { return }
                         await landingVM.refresh(
                             followedSubjects: followManager.subjects,
                             savedPins: pinManager.savedPins,
@@ -216,7 +253,35 @@ struct MyStuffView: View {
                             signedInTeamFutures: authManager.isAuthenticated ? vm.teamFutures : nil,
                             signedInTeamFeedFailed: authManager.isAuthenticated && vm.error != nil,
                             signedInTeamFuturesFailed: authManager.isAuthenticated && vm.teamFuturesFailed,
-                            signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading
+                            signedInTeamFuturesLoading: authManager.isAuthenticated && vm.teamFuturesLoading,
+                            authLoading: authManager.isLoading,
+                            signedInTeamFeedLoading: authManager.isAuthenticated && vm.loading,
+                            signedInFeedLoaded: authManager.isAuthenticated && !vm.loading && vm.error == nil,
+                            userInitiated: landingVM.hasSettledInitialLoad
+                        )
+                    }
+                    .onChange(of: vm.teamFuturesFailed) { _, _ in
+                        guard authManager.isAuthenticated else { return }
+                        landingVM.applyTeamFuturesUpdate(
+                            teamFutures: vm.teamFutures,
+                            failed: vm.teamFuturesFailed,
+                            loading: vm.teamFuturesLoading
+                        )
+                    }
+                    .onChange(of: vm.teamFuturesLoading) { _, _ in
+                        guard authManager.isAuthenticated else { return }
+                        landingVM.applyTeamFuturesUpdate(
+                            teamFutures: vm.teamFutures,
+                            failed: vm.teamFuturesFailed,
+                            loading: vm.teamFuturesLoading
+                        )
+                    }
+                    .onChange(of: vm.teamFutures?.items.count ?? -1) { _, _ in
+                        guard authManager.isAuthenticated else { return }
+                        landingVM.applyTeamFuturesUpdate(
+                            teamFutures: vm.teamFutures,
+                            failed: vm.teamFuturesFailed,
+                            loading: vm.teamFuturesLoading
                         )
                     }
                 } else if authManager.isLoading {
@@ -268,7 +333,7 @@ struct MyStuffView: View {
             PinManagementView().environmentObject(pinManager)
         }
         .sheet(item: $checklistStepToOpen364A) { row in
-            FirstRunChecklistRootView364A(initialStep: row)
+            FirstRunChecklistRootView364A(initialStep: row, entryPoint: "my_stuff_banner")
                 .environmentObject(authManager)
                 .environmentObject(pinManager)
                 .environment(\.followManager295A, followManager)
@@ -276,7 +341,10 @@ struct MyStuffView: View {
         }
         // #10011 — pinned content is read from the saved IDs themselves, so it
         // never depends on the team feed, onboarding or sign-in state.
-        .task(id: pinManager.savedPins) { await pinContent.load(pinManager.savedPins) }
+        .task(id: pinManager.savedPins) {
+            vm.setHasPins(hasPins)
+            await pinContent.load(pinManager.savedPins)
+        }
         // #10874 — saved pins it described (or found gone) reach Spotlight.
         .spotlightSavedContent10874(pinContent, pins: pinManager)
         .onChange(of: pinManager.identityGeneration) { _, _ in
@@ -284,6 +352,7 @@ struct MyStuffView: View {
             Task { await pinContent.load(pinManager.savedPins) }
         }
         .onAppear {
+            vm.setHasPins(hasPins)
             AnalyticsService.trackScreen(name: "my_stuff", type: "my_stuff")
             checklistStore.syncFollowCount(followManager.subjects.count)
             checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
@@ -368,7 +437,7 @@ struct MyStuffView: View {
                         .multilineTextAlignment(.center)
                     Text("Sign in to unlock everything")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
                 .padding(.top, 40)
 
@@ -414,7 +483,7 @@ struct MyStuffView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
                         .foregroundStyle(.white)
-                        .background(Color(red: 0.26, green: 0.52, blue: 0.96))
+                        .background(Color(red: 0.102, green: 0.392, blue: 0.839))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                     .disabled(authManager.isSigningIn)
@@ -431,7 +500,7 @@ struct MyStuffView: View {
 
                 Text("You can browse everything without signing in.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .padding(.bottom, 40)
             }
             .frame(maxWidth: Self.signInMaxWidth)
@@ -450,7 +519,7 @@ struct MyStuffView: View {
                     .font(.subheadline.weight(.semibold))
                 Text(desc)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
             }
             Spacer()
         }
@@ -478,12 +547,12 @@ struct MyStuffView: View {
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showOnboarding) {
-            OnboardingView()
+            OnboardingView(entryPoint: "my_stuff")
                 .environmentObject(authManager)
         }
         #else
         .sheet(isPresented: $showOnboarding) {
-            OnboardingView()
+            OnboardingView(entryPoint: "my_stuff")
                 .environmentObject(authManager)
                 .frame(minWidth: 500, minHeight: 400)
         }
@@ -691,6 +760,8 @@ struct MyStuffView: View {
                 }
             }
             .padding(.horizontal, 16)
+            .frame(maxWidth: sizeClass == .regular ? MyStuffLandingLayout13770.singleColumnMaxWidth : .infinity)
+            .frame(maxWidth: .infinity)
             .accessibilityIdentifier("myStuffPinnedContent")
         }
     }
@@ -1036,21 +1107,12 @@ struct MyStuffView: View {
                 }
             }
         } header: {
-            HStack(spacing: 6) {
-                Label(title, systemImage: systemImage)
-                    .foregroundStyle(imageColor)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .textCase(nil)
-                Text("\(count ?? items.count)")
-                    .font(.caption2)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12))
-                    .clipShape(Capsule())
-            }
+            SectionBandHeaderView(
+                title: title,
+                systemImage: systemImage,
+                imageColor: imageColor,
+                count: count ?? items.count
+            )
         }
     }
 
@@ -1107,7 +1169,7 @@ struct MyStuffView: View {
               let probability = CompactGameCard12616.currentOddsForCard(event)?.homeProbability else {
             return nil
         }
-        return "\(event.homeTeam): \(Int(probability * 100))%"
+        return "\(event.homeTeam): \(formatProbability(probability))"
     }
 
     @ViewBuilder
@@ -1147,7 +1209,7 @@ struct MyStuffView: View {
         } else if let futures = item.futures {
             if let leader = futures.topOutcomes?.first, let prob = leader.probability {
                 Button {
-                    let text = "\(leader.name): \(Int(prob * 100))%"
+                    let text = "\(leader.name): \(formatProbability(prob))"
                     copyToClipboard(text)
                 } label: {
                     Label("Copy Probability", systemImage: "doc.on.doc")
@@ -1524,13 +1586,15 @@ private struct PlayoffJourneyCard: View {
     private let onStageTap: (Int) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     init(journey: PlayoffJourney, onStageTap: @escaping (Int) -> Void) {
         self.journey = journey
         self.onStageTap = onStageTap
     }
 
-    private var isAX: Bool { dynamicTypeSize.isAccessibilitySize }
+    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 10
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1549,7 +1613,7 @@ private struct PlayoffJourneyCard: View {
                             .fontWeight(.medium)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("PLAYOFFS")
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: labelSize12312, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1568,7 +1632,7 @@ private struct PlayoffJourneyCard: View {
                         .lineLimit(1)
                     Spacer()
                     Text("PLAYOFFS")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: labelSize12312, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1700,6 +1764,8 @@ private struct TeamFuturesSection: View {
     @State private var expanded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @ScaledMetric(relativeTo: .caption2) private var groupLabelSize12312: CGFloat = 10
 
     private static let initialShow = 8
 
@@ -1779,7 +1845,7 @@ private struct TeamFuturesSection: View {
 
             if allFlat.count + data.journeys.count > Self.initialShow {
                 Button {
-                    withAnimation { expanded.toggle() }
+                    ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { expanded.toggle() }
                 } label: {
                     Text(expanded ? "Show less" : "See all \(uniqueCount) markets →")
                         .font(.caption)
@@ -1816,9 +1882,10 @@ private struct TeamFuturesSection: View {
     private func mergedGroup(label: String, items: [MergedTeamFuture], borderTop: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label.uppercased())
-                .font(.system(size: 10, weight: .medium))
-                .tracking(1.5)
+                .font(.system(size: groupLabelSize12312, weight: .medium))
+                .tracking(dynamicTypeSize >= .xLarge ? 0.5 : 1.5)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
                 .padding(.top, 8)
                 .padding(.bottom, 4)
@@ -1838,7 +1905,7 @@ private struct TeamFuturesSection: View {
         let isMultiSource = merged.sources.count > 1
         let displayProb = isMultiSource ? merged.avgProbability : merged.primary.probability
         let item = merged.primary
-        let isAX = dynamicTypeSize.isAccessibilitySize
+        let isAX = dynamicTypeSize >= .xLarge
         let probHex = MyStuffTeamTextColour.probabilityHex(item.matchedTeam?.primaryColor, colorScheme: colorScheme)
         let logoHex = MyStuffTeamTextColour.logoTintHex(item.matchedTeam?.primaryColor, colorScheme: colorScheme)
 
@@ -1999,6 +2066,7 @@ struct MyTeamFuturesCard: View {
     private let futures: FeedFuturesData
     private let matchedOutcomes: [MatchedOutcome]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var movementArrowSize12312: CGFloat = 8
 
     init(futures: FeedFuturesData, matchedOutcomes: [MatchedOutcome]) {
         self.futures = futures
@@ -2006,7 +2074,7 @@ struct MyTeamFuturesCard: View {
     }
 
     var body: some View {
-        let isAX = dynamicTypeSize.isAccessibilitySize
+        let isAX = dynamicTypeSize >= .xLarge
         let hasAnySourceMark = futures.hasDrawableSourceMark || matchedOutcomes.contains(where: { $0.sourceMark?.draws == true })
         return VStack(alignment: .leading, spacing: 8) {
             // Header
@@ -2065,7 +2133,7 @@ struct MyTeamFuturesCard: View {
                         if let m = outcome.movement, abs(m) >= 0.005 {
                             HStack(spacing: 1) {
                                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
-                                    .font(.system(size: 8))
+                                    .font(.system(size: movementArrowSize12312))
                                 Text(formatProbability(abs(m)))
                                     .font(isAX ? .caption2 : .system(size: 9))
                             }

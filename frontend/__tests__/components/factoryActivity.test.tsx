@@ -4,6 +4,7 @@ import FactoryFloor from "@/app/factory/FactoryFloor";
 import { beltFlowing, readerBehind, stopText } from "@/app/factory/activity";
 import type { FactoryData, Stop } from "@/app/factory/types";
 import morning from "../../../scripts/factory/tests/fixtures/morning-nov18.json";
+import releaseIncident from "../lib/fixtures/factory-release-14010.json";
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: jest.fn() }),
@@ -24,6 +25,27 @@ const data = {
   signals: morning.master,
   coverage: [],
 } as FactoryData;
+
+it("keeps a whole-floor truck count out of the Server truck bay", () => {
+  const caption = "106 crates on the truck.";
+  const reading: FactoryData = {
+    ...data,
+    notes: {
+      snapshot_at: data.generated_at,
+      source: "counts",
+      floor: "",
+      stations: { Truck: caption },
+    },
+  };
+  const html = renderToStaticMarkup(
+    <FactoryFloor data={reading} lastGoodAt={reading.generated_at} renderedAt={reading.generated_at} />,
+  );
+  const mobileNotes = html.split("Station notes for all three lines</summary>")[1]?.split("</details>")[0];
+  const serverTruck = html.split('data-line="Server" data-bay="Ship"')[1]?.split('data-line="Server" data-bay="Live"')[0];
+  expect(mobileNotes).toContain("<dt>Truck</dt><dd>" + caption + "</dd>");
+  expect(serverTruck).toBeDefined();
+  expect(serverTruck).not.toContain(caption);
+});
 
 it("shows real bay states while keeping a quiet floor motionless", () => {
   const renderedAt = "2026-11-18T17:50:00Z";
@@ -96,6 +118,44 @@ it("says the next reading is waiting for a machine and reserves Paused for a sto
   const lastKnown = renderToStaticMarkup(<FactoryFloor {...props} />);
   expect(lastKnown).toContain("Showing the last published floor.");
   expect(lastKnown).toContain('title="Paused"');
+});
+
+it("shows an overdue release only on a current reading", () => {
+  const published = releaseIncident.provenance.app_rows_read_at;
+  const [server] = releaseIncident.readings[1].server;
+  const reading: FactoryData = {
+    ...data,
+    generated_at: published,
+    changes: [{
+      ...data.changes[0],
+      ...server,
+      line: "Server",
+      station: "Ship",
+      live_at: null,
+      last_activity: server.merged_at,
+    }],
+    signals: { tests: "passing", testflight: "success" },
+    stops: [],
+  };
+  const props = { data: reading, lastGoodAt: published };
+  const current = renderToStaticMarkup(<FactoryFloor {...props} renderedAt={published} />);
+  expect(current).toContain('data-reading-state="current"');
+  expect(current).toContain("Releases are stuck with 1 merged change waiting to go live.");
+
+  const renderedAt = "2026-11-30T16:00:00Z";
+  const lastKnown = renderToStaticMarkup(<FactoryFloor {...props} renderedAt={renderedAt} />);
+  expect(lastKnown).toContain('data-reading-state="last-known"');
+  expect(lastKnown).not.toContain("data-release-stall");
+
+  const failed = renderToStaticMarkup(
+    <FactoryFloor
+      {...props}
+      renderedAt={renderedAt}
+      activity={{ checkedAt: renderedAt, collector: { at: renderedAt, failed: true } }}
+    />,
+  );
+  expect(failed).toContain('data-reading-state="failed"');
+  expect(failed).not.toContain("data-release-stall");
 });
 
 it("prints both observed November 18 stoppages at 10 AM Pacific", () => {

@@ -21,6 +21,37 @@ extension EventState {
             commenceTime: event.commenceTime?.asDate, now: now) {
             return .finished
         }
+        if let event, isSuspendedWithAuthorityStoppage(event.status, authorityPeriod: event.espn?.period) {
+            return .finished
+        }
+        if let event, isAgedOutSuspendedWithoutResult(of: event, now: now) {
+            return .finished
+        }
         return section(event?.status)
+    }
+
+    static func isSilentWithinLiveWindow(of event: FeedEventData?, now: Date = Date()) -> Bool {
+        guard let event else { return false }
+        return isSilentWithinLiveWindow(
+            event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            venueSettled: nil,
+            venueClosedNoWinner: event.venueClosedNoWinner,
+            authorityPeriod: event.espn?.period,
+            now: now
+        )
+    }
+
+    static func isAgedOutSuspendedWithoutResult(of event: FeedEventData?, now: Date = Date()) -> Bool {
+        guard let event else { return false }
+        return isAgedOutSuspendedWithoutResult(
+            event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            venueClosedNoWinner: event.venueClosedNoWinner,
+            authorityPeriod: event.espn?.period,
+            now: now
+        )
     }
 }

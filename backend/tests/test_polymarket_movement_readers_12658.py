@@ -42,13 +42,20 @@ def test_raw_minus_56_points_needs_a_dated_quote_basis(basis, hours, expected):
     assert value == (None if expected is None else pytest.approx(expected))
 
 
-def test_public_movers_omit_unknown_and_flat_moves_but_keep_dated_and_other_sources():
+def test_public_movers_omit_unknown_and_flat_moves_but_keep_dated_moves():
     from app.routes.futures import _movers_payload
 
-    rows = [_outcome(), _outcome(0.15), _outcome(0.12), _outcome(source="kalshi")]
+    rows = [
+        _outcome(),
+        _outcome(0.15),
+        _outcome(0.12),
+        _outcome(source="kalshi"),
+        _outcome(0.10, source="kalshi"),
+    ]
     payload = _movers_payload(rows, 24)
     assert payload["timeframe_hours"] == 24
-    assert [r["probability_change_24h"] for r in payload["movers"]] == pytest.approx([0.03, -0.56])
+    # #14183 Call 77: ordered by descending magnitude of the printed dated delta (+0.05 before +0.03).
+    assert [r["probability_change_24h"] for r in payload["movers"]] == pytest.approx([0.05, 0.03])
 
 
 @pytest.mark.parametrize("source", ["kalshi", "polymarket", "odds_api"])
@@ -69,10 +76,10 @@ def test_a_withdrawn_current_price_cannot_keep_advertising_its_old_move(source):
 def test_a_real_zero_and_an_adjacent_priced_mover_are_not_withdrawals():
     from app.routes.futures import _movers_payload
 
-    zero = _outcome(source="kalshi", stored=-0.60)
+    zero = _outcome(0.60, source="kalshi", stored=-0.60)
     zero.current_probability = 0.0
     healthy = _outcome(0.12)
-    missing = _outcome(source="kalshi")
+    missing = _outcome(0.60, source="kalshi")
     missing.current_probability = None
     payload = _movers_payload([zero, missing, healthy], 24)
     assert [row["current_probability"] for row in payload["movers"]] == [0.0, 0.15]

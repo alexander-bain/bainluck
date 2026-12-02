@@ -88,7 +88,7 @@ final class TotalPointsSpectrumSettledTests: XCTestCase {
         let words = picks.map {
             MarketMapRail.totalLadderResultLabel(grade(specimenLines[$0], specimenFinal))
         }
-        XCTAssertEqual(words, ["HIT", "HIT", "HIT", "MISS", "MISS"])
+        XCTAssertEqual(words, ["✓", "✓", "✓", "✗", "✗"])
         for word in words {
             XCTAssertFalse(word.contains("%"), "a settled rung must not restate a settlement price")
             XCTAssertLessThanOrEqual(
@@ -105,7 +105,7 @@ final class TotalPointsSpectrumSettledTests: XCTestCase {
     /// which is precisely why it survived — so it is asserted directly.
     func testAnIntegerLineTheGameLandsOnIsAPushNotAHit() {
         XCTAssertEqual(grade(11.0, 11), .push)
-        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(11.0, 11)), "PUSH")
+        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(11.0, 11)), "TIE")
 
         // The old rule, stated so the difference is on the record.
         let oldRuleWouldSay = Double(11) >= 11.0
@@ -122,8 +122,8 @@ final class TotalPointsSpectrumSettledTests: XCTestCase {
     func testHalfLinesEitherSideOfTheFinalGradeNormally() {
         XCTAssertEqual(grade(10.5, 11), .over)
         XCTAssertEqual(grade(11.5, 11), .under)
-        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(10.5, 11)), "HIT")
-        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(11.5, 11)), "MISS")
+        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(10.5, 11)), "✓")
+        XCTAssertEqual(MarketMapRail.totalLadderResultLabel(grade(11.5, 11)), "✗")
     }
 
     // MARK: - The unsettled card is the control and must not move

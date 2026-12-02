@@ -346,7 +346,23 @@ def _install(monkeypatch, *, usage, rows=1, contents=None):
         return None
 
     monkeypatch.setattr("app.services.entity_registry.resolve_aliases", no_aliases)
+    from datetime import datetime, timezone
+    from app.services import llm_request
+
     monkeypatch.setattr("app.tasks.enrich_markets.asyncio.sleep", no_sleep)
+    monkeypatch.setattr(llm_models, "_today_utc", lambda: BEFORE_SHUTDOWN)
+    monkeypatch.setattr(
+        llm_request,
+        "_utc_now",
+        lambda: datetime(
+            BEFORE_SHUTDOWN.year,
+            BEFORE_SHUTDOWN.month,
+            BEFORE_SHUTDOWN.day,
+            12,
+            0,
+            tzinfo=timezone.utc,
+        ),
+    )
     return client, write_session
 
 

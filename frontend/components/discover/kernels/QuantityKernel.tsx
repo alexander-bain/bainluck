@@ -19,6 +19,7 @@
 import { KernelCard, type KernelState, type KernelGrade } from "./KernelCard";
 import type { AngleValue } from "./AngleBadge";
 import type { QuantityRung } from "../../QuantityGroup";
+import { propVerdictLabel, propVerdictMark } from "@/lib/propGrade";
 
 /** A settled rung: the threshold and whether it was Hit or Missed. */
 export interface QuantitySettledRung {
@@ -143,7 +144,8 @@ export function QuantityKernel(props: QuantityKernelProps) {
               <span
                 className={`flex-1 text-[12px] font-semibold ${rung.hit ? "text-accent-brand" : "text-text-muted"}`}
               >
-                {rung.hit ? "Hit" : "Miss"}
+                <span aria-hidden="true">{propVerdictMark(rung.hit)} </span>
+                {propVerdictLabel(rung.hit)}
                 {rung.detail && <span className="text-text-secondary"> · {rung.detail}</span>}
               </span>
             </div>

@@ -48,6 +48,16 @@ from app.utils.name_normalization import (
 logger = logging.getLogger(__name__)
 
 
+async def _get_dated_scoreboard_for_sport(espn, sport_key: str, board_day: str):
+    """Fetch a sport's dated ESPN scoreboard, asking for its full college group when mapped."""
+    from app.services.espn_api import ESPN_FULL_SLATE_GROUPS
+
+    groups = ESPN_FULL_SLATE_GROUPS.get(sport_key)
+    if groups:
+        return await espn.get_scoreboard(sport_key, date=board_day, groups=groups)
+    return await espn.get_scoreboard(sport_key, date=board_day)
+
+
 def espn_names_match(our_names: list[str], espn_team) -> bool:
     """Check if any of our name variations match any ESPN name variant.
 
@@ -970,7 +980,9 @@ async def _sync_espn_live_events():
             widen_espn = ESPNAPIService()
 
             async def _fetch_dated_board(sport_key: str, board_day: str):
-                return await widen_espn.get_scoreboard(sport_key, date=board_day)
+                return await _get_dated_scoreboard_for_sport(
+                    widen_espn, sport_key, board_day
+                )
 
             try:
                 for sport_key in live_sport_keys:
@@ -1062,14 +1074,9 @@ async def _sync_espn_live_events():
             dated_espn = ESPNAPIService()
 
             async def _fetch_scheduled_dated(sport_key: str, board_day: str):
-                from app.services.espn_api import ESPN_FULL_SLATE_GROUPS
-
-                groups = ESPN_FULL_SLATE_GROUPS.get(sport_key)
-                if groups:
-                    return await dated_espn.get_scoreboard(
-                        sport_key, date=board_day, groups=groups
-                    )
-                return await dated_espn.get_scoreboard(sport_key, date=board_day)
+                return await _get_dated_scoreboard_for_sport(
+                    dated_espn, sport_key, board_day
+                )
 
             scheduled_dated_boards: dict = {}
             try:
@@ -2337,7 +2344,7 @@ async def _ask_boards_by_espn_id(
     asked = []
     for (sport_key, board_date), events in ordered_groups:
         try:
-            board = await espn.get_scoreboard(sport_key, date=board_date)
+            board = await _get_dated_scoreboard_for_sport(espn, sport_key, board_date)
             # The observation clock for every score THIS board writes (#4571).
             # One value per payload, taken at the read, for the same reason the
             # ordinary pass takes one: every row settled below came off this
@@ -4829,7 +4836,9 @@ async def _backfill_espn_ids(limit: int = 1000):
                     stats["dates_checked"] += 1
 
                     try:
-                        espn_events = await espn.get_scoreboard(sport_key, date=date_str)
+                        espn_events = await _get_dated_scoreboard_for_sport(
+                            espn, sport_key, date_str
+                        )
                     except Exception as e:
                         stats["errors"] += 1
                         logger.warning(f"ESPN scoreboard error for {sport_key}/{date_str}: {e}")
@@ -7497,6 +7506,11 @@ async def _backfill_espn_win_probability(limit: int = 200, oldest_first: bool = 
                         event_snapshots += 1
 
                     if event_snapshots > 0:
+                        from app.services.finished_event_history import (
+                            invalidate_finished_event_history,
+                        )
+
+                        await invalidate_finished_event_history(session, [event_row.id])
                         stats["events_backfilled"] += 1
                         stats["snapshots_created"] += event_snapshots
 

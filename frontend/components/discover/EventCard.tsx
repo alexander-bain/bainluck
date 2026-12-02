@@ -12,13 +12,19 @@ import { DismissBtn, TrendBadge, ActionBar, ExpandableContextText, SignalBars, F
 import { forYouCue } from "@/lib/discover/forYouCue";
 import type { CardActionCallbacks } from "./types";
 import { isStoredOpeningChance, shouldWithholdProbability } from "@/lib/probabilityEvidence";
-import { authorityStoppageLabel, formatFinishedGameLabel, formatLiveClockLabel } from "@/lib/gameTimeLabel";
+import {
+  authoritySourceStoppageLabel,
+  authorityStoppageLabel,
+  formatFinishedGameLabel,
+  formatLiveClockLabel,
+} from "@/lib/gameTimeLabel";
 import { probabilityAuthorityClass } from "@/lib/confidence";
 import { getSportLabel } from "@/lib/sportCategories";
 import { servedDuelPercents } from "@/lib/servedDuelPercents";
 import {
   SUSPENDED_LABEL,
   isFinishedStatus,
+  isSilentGameWithinLiveWindow,
   isSuspendedStatus,
   scoresShowPlay,
   suspendedSummary,
@@ -125,14 +131,28 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
   const collegeMatchup = isCollegeSport(data.sport);
   const homeLabel = collegeMatchup ? shortPair.home : data.home_team;
   const awayLabel = collegeMatchup ? shortPair.away : data.away_team;
-  const isLive = data.status === "live";
+  const calledOffStoppage = authorityStoppageLabel(data.espn?.period);
+  const sourceStoppage = authoritySourceStoppageLabel(data.espn?.period);
+  const silentWithinLive = isSilentGameWithinLiveWindow(
+    data.status,
+    data.commence_time,
+    data.sport,
+    undefined,
+    {
+      stoppage: calledOffStoppage,
+      sourceStoppage,
+      venueSettled: data.venue_settled,
+      venueSettledResult: data.venue_settled_result,
+      venueClosedNoWinner: data.venue_closed_no_winner,
+      awayScore: data.away_score,
+      homeScore: data.home_score,
+    },
+  );
+  const isLive = data.status === "live" || silentWithinLive;
   const isDone = isFinishedStatus(data.status);
-  // live/048 + CERT-786. This card had the worst fall-through of the three,
-  // because its "upcoming" arm is a COUNTDOWN computed from `commence_time`:
-  // a suspended row's commence time is in the past by construction, so the
-  // crest strip printed a NEGATIVE number of minutes to a start that already
-  // happened. Not a wrong label — an impossible one.
-  const isSuspended = isSuspendedStatus(data.status);
+  // #14177 (520: A): silent games inside sport length draw like live games with
+  // no score; only called-off, source-stopped, or past-length rows enter suspended.
+  const isSuspended = !silentWithinLive && isSuspendedStatus(data.status);
   // UX-P042 (#1640) — withhold a probability manufactured from an untraded
   // Polymarket midpoint; `current_odds` presents it as a confident 0.5/0.5.
   const probWithheld = isStoredOpeningChance(data) || shouldWithholdProbability(data);
@@ -260,44 +280,35 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
   // served copy on populations #5245 did not photograph or measure, and the
   // suspended string is protected by CERT-786's guards. Their own ship, their
   // own before/after.
-  const headline = item.headline || (isLive ? "Live now" : isDone ? "" : isSuspended ? SUSPENDED_LABEL : data.highlight?.label || "");
-  // UX-P045 — a settled card used to collapse to the bare word "Final", so a game
-  // that ended 20 minutes ago and one that ended 19 hours ago read identically.
-  // Measured 2026-08-10 07:04 PT: 15 of 15 event cards were finished games and 14
-  // were over 12 hours old. Empty string means "render no date" (an unparseable
-  // time, or the impossible future-dated final the shared guard rejects).
+  const headline =
+    item.headline ||
+    (isLive
+      ? "Live now"
+      : isDone
+        ? ""
+        : isSuspended
+          ? sourceStoppage
+            ? ""
+            : SUSPENDED_LABEL
+          : data.highlight?.label || "");
   const finishedLabel = isDone ? formatFinishedGameLabel(data.commence_time) : "";
-  // #6361 — the same label for the sibling state, because the argument in the
-  // `isDone` block's own comment ("the finished-at date has to be readable on a
-  // draw and on a card whose scores never arrived") is the argument for this
-  // one: a card with no result is the card that most needs to say WHEN.
-  // DATE-ONLY ("compact"), not the relative style above, which renders
-  // `Today 7:00 PM` for a same-day fixture — a time of day beside "No result
-  // reported" is the future-tense start time live/048 refused on this branch.
-  // "" means "render no date" and covers the gotcha #14 impossible future final.
   const unreportedLabel = isSuspended
     ? formatFinishedGameLabel(data.commence_time, Date.now(), "compact")
     : "";
   const contextSnippet = feedContextSnippet(item) || headline;
   const expandedContext = feedExpandedContext(item);
-  // UX-P051 (#1710) — this slot is sized for "Q3", and it was painting ESPN's
-  // PRE-GAME sentence: "Mon, August 10th at 8:00 PM EDT", 30 characters of prose
-  // between two 64px crests, on the default landing page, at kickoff. The clock
-  // is deliberately still not shown here — this card only ever read `period`, and
-  // adding the clock would be a restyle rather than the fix.
-  // "Paused" and not the full badge: this slot sits between two 64px crests and
-  // is sized for "Q3". The full sentence lives in the row below the crests,
-  // where the settled card puts its winner line — same place, same weight, so a
-  // reader's eye finds the state in the position it already looks for it.
-  // #9208 — a rained-out ALCS game (15330795) read POSTPONED in the row below
-  // and "Paused" between the crests over 0 · 0: two claims the row had already
-  // refused — that play stopped mid-game, and that it stood at 0-0. The slot
-  // takes the authority's word where #8810 gave the row one, and ESPN's 0-0
-  // filler under a stoppage word is not drawn (#8960's rule, `suspendedSummary`).
-  // A match stopped WITH a score keeps it; with no stoppage word, unchanged.
-  const stoppageLabel = isSuspended ? authorityStoppageLabel(data.espn?.period) : null;
-  const heroScores = (isLive || isDone || isSuspended) && !(stoppageLabel && !scoresShowPlay(data.away_score, data.home_score));
-  const timeLabel = isLive ? (formatLiveClockLabel(data.espn?.period, null) || "Live") : isDone ? "Final" : isSuspended ? (stoppageLabel ?? "Paused") : pregameSlotLabel(data.commence_time);
+  const stoppageLabel = isSuspended ? (calledOffStoppage ?? sourceStoppage) : null;
+  const heroScores =
+    !silentWithinLive &&
+    (isLive || isDone || isSuspended) &&
+    !(stoppageLabel && !scoresShowPlay(data.away_score, data.home_score));
+  const timeLabel = isLive
+    ? (silentWithinLive ? null : sourceStoppage ?? formatLiveClockLabel(data.espn?.period, null)) || "Live"
+    : isDone
+      ? "Final"
+      : isSuspended
+        ? (stoppageLabel ?? "")
+        : pregameSlotLabel(data.commence_time);
 
   // Build context blurb from tags
   const contextLines: string[] = [];

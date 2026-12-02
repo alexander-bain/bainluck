@@ -298,15 +298,31 @@ _DRAW_BOARDS = [
 ]
 
 
+def _without_lafc_venue_spelling(monkeypatch) -> None:
+    """Temporarily hide #14142's Los Angeles FC <-> LAFC spelling so `_el_trafico`
+    still exercises an unmatched home leg on a priced 3-way draw board (#10090)."""
+    monkeypatch.setattr(
+        pmm,
+        "_VENUE_SPELLING_PAIRS",
+        frozenset(
+            pair
+            for pair in pmm._VENUE_SPELLING_PAIRS
+            if set(pair) != {"lafc", "los angeles fc"}
+        ),
+    )
+
+
 @pytest.mark.parametrize("order", ["listed", "reversed"])
 @pytest.mark.parametrize("board, home, away, _inflated", _DRAW_BOARDS)
 def test_a_named_away_leg_of_a_draw_board_is_never_complemented(
-    board, home, away, _inflated, order
+    monkeypatch, board, home, away, _inflated, order
 ):
     """Both the live reader and the chart's orientation refuse, as the parent
     did. The selector still names ``Los Angeles G`` as the away leg."""
     from app.tasks.event_chart_backfill import _orient_one_market
 
+    if board is _el_trafico:
+        _without_lafc_venue_spelling(monkeypatch)
     entry = board(order)
     outcome, yes_is_home = find_moneyline_outcome(
         sorted(entry.outcomes, key=lambda o: o.rank), lb._matchup_for_entry(entry),
@@ -325,6 +341,8 @@ def test_strawman_guards_on_the_linker_rule_publish_home_plus_tie(
     is not vacuous: the reader prints P(home) + P(Tie) and the chart orients."""
     from app.tasks.event_chart_backfill import _orient_one_market
 
+    if board is _el_trafico:
+        _without_lafc_venue_spelling(monkeypatch)
     _guards_on_the_linker_rule(monkeypatch)
     entry = board("listed")
     reading = lb.compute_source_home_probability([entry], home, away)

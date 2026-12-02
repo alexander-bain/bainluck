@@ -28,6 +28,7 @@ struct ProjectedFinalPointsChartView: View {
     /// `114`), printed above the chart before and during the game so the card
     /// never disagrees with the headline while the lines show one book's movement.
     var pageProjectedPair: (away: Int, home: Int)? = nil
+    var renderExpandedBodyOnly: Bool = false
 
     @State private var expanded = false
     // The card and the full-screen sheet open their details apart, so Done
@@ -36,7 +37,21 @@ struct ProjectedFinalPointsChartView: View {
     @State private var expandedDetailsShown = false
     @State private var plotWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
 
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
+
+    static func teamRole(isHome: Bool) -> DifferentiateWithoutColorSupport.TeamRole {
+        isHome ? .home : .away
+    }
+
+    static func pointSymbolSize(isLatest: Bool, differentiateWithoutColor: Bool) -> CGFloat {
+        (isLatest && differentiateWithoutColor) ? 80 : 22
+    }
+
+    static let title = "Projected final score"
     static let inlinePlotHeight: CGFloat = 300
     static let expandedPlotHeight: CGFloat = 400
     static let defaultInlinePlotWidth: CGFloat = 295
@@ -54,53 +69,101 @@ struct ProjectedFinalPointsChartView: View {
         if let full {
             let markers = Self.gameStateMarkers(periodMarkers, sportKey: sportKey, series: full,
                                                 floor: input.kickoffAt ?? input.scoreObservationStartAt)
-            content(full: full, markers: markers, height: Self.inlinePlotHeight, details: $detailsShown)
-                .sheet(isPresented: $expanded) {
-                    NavigationStack {
-                        ScrollView { content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown).padding() }
-                            .navigationTitle("Projected final points")
-                            #if os(iOS)
-                            .navigationBarTitleDisplayMode(.inline)
-                            #endif
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { expanded = false }
-                                }
-                            }
+            if renderExpandedBodyOnly {
+                fullscreenChart(full: full, markers: markers)
+            } else {
+                content(full: full, markers: markers, height: Self.inlinePlotHeight, details: $detailsShown)
+                    #if os(iOS)
+                    .fullScreenCover(isPresented: $expanded) {
+                        fullscreenChart(full: full, markers: markers)
                     }
-                }
+                    #else
+                    .sheet(isPresented: $expanded) {
+                        fullscreenChart(full: full, markers: markers)
+                            .frame(minWidth: 800, minHeight: 500)
+                    }
+                    #endif
+            }
         }
     }
 
-    private func content(full: ProjectedFinalPointsSeries, markers: [GameStateMarker], height: CGFloat,
-                         details: Binding<Bool>) -> some View {
+    func fullscreenViewForTesting() -> some View {
+        var copy = self
+        copy.renderExpandedBodyOnly = true
+        return copy
+    }
+
+    @ViewBuilder
+    private func fullscreenChart(full: ProjectedFinalPointsSeries, markers: [GameStateMarker]) -> some View {
+        NavigationStack {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    ScrollView {
+                        content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown, isExpandedSurface: true)
+                            .padding()
+                    }
+                } else {
+                    content(full: full, markers: markers, height: Self.expandedPlotHeight, details: $expandedDetailsShown, isExpandedSurface: true, fillsHeight: true)
+                        .padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+            .navigationTitle(Self.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { expanded = false }
+                        .accessibilityHint("Closes the fullscreen chart")
+                }
+            }
+        }
+    }
+
+    private func content(
+        full: ProjectedFinalPointsSeries,
+        markers: [GameStateMarker],
+        height: CGFloat,
+        details: Binding<Bool>,
+        isExpandedSurface: Bool = false,
+        fillsHeight: Bool = false
+    ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                Text("Projected final points").font(.headline).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if !expanded {
-                    // #10549 — the glyph keeps its place in the header while the
-                    // button around it is at least 44×44 pt, so the tap target is
-                    // not the 20×19 pt icon and the header does not grow.
-                    Image(systemName: Self.expandSymbol)
-                        .hidden()
-                        .overlay {
-                            Button { expanded = true } label: {
-                                Image(systemName: Self.expandSymbol)
-                                    .frame(minWidth: Self.minimumTapTarget, minHeight: Self.minimumTapTarget)
-                                    .contentShape(Rectangle())
+            if !isExpandedSurface {
+                HStack(alignment: .top) {
+                    Text(Self.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if !expanded {
+                        // #10549 — the glyph keeps its place in the header while the
+                        // button around it is at least 44×44 pt, so the tap target is
+                        // not the 20×19 pt icon and the header does not grow.
+                        Image(systemName: Self.expandSymbol)
+                            .hidden()
+                            .overlay {
+                                Button { expanded = true } label: {
+                                    Image(systemName: Self.expandSymbol)
+                                        .foregroundStyle(DS.blueReadable)
+                                        .frame(minWidth: Self.minimumTapTarget, minHeight: Self.minimumTapTarget)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Expand projected final score")
                             }
-                            .accessibilityLabel("Expand projected final points")
-                        }
+                    }
                 }
             }
             readout(full)
             // The chip strip is added on top, so it never eats the plot's height.
-            plot(full, markers: markers)
-                .frame(height: height + (markers.isEmpty ? 0 : Self.markerStripHeight))
+            if fillsHeight {
+                plot(full, markers: markers)
+                    .frame(minHeight: height + (markers.isEmpty ? 0 : Self.markerStripHeight), maxHeight: .infinity)
+            } else {
+                plot(full, markers: markers)
+                    .frame(height: height + (markers.isEmpty ? 0 : Self.markerStripHeight))
+            }
             // #12578 — the method notes and the recorded times live behind
             // "How to read this"; the card itself carries no grey sentence.
-            DisclosureGroup("How to read this", isExpanded: details) {
+            DisclosureGroup(isExpanded: details) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(Self.recordedLine(for: full))
                     Text(Self.legend(for: full))
@@ -121,11 +184,15 @@ struct ProjectedFinalPointsChartView: View {
                         Text(Self.markerExplanation(sportKey: input.sportKey))
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 4)
+            } label: {
+                Text("How to read this")
+                    .foregroundStyle(DS.blueReadable)
             }
+            .tint(DS.blueReadable)
             .font(.caption)
         }
         // No implicit movement or animation, so there is nothing for Reduce Motion to stop.
@@ -136,14 +203,14 @@ struct ProjectedFinalPointsChartView: View {
     /// names a dashed line the chart does not draw.
     static func legend(for full: ProjectedFinalPointsSeries) -> String {
         full.actualSteps.isEmpty
-            ? "Solid: projected final points. Forecasts are not results."
-            : "Solid: projected final points. Dashed: points actually scored. Forecasts are not results."
+            ? "Solid: projected final score. Forecasts are not results."
+            : "Solid: projected final score. Dashed: actual score. Forecasts are not results."
     }
 
     /// #10549 — the one sportsbook, named where it is explained. True
     /// one-book semantics: never a blend, an average or our own forecast.
     static func sourceExplanation(for full: ProjectedFinalPointsSeries) -> String {
-        "Projection source: \(full.sourceName). Each team's projected final points come from that one sportsbook's "
+        "Projection source: \(full.sourceName). Each team's projected final score comes from that one sportsbook's "
             + "expected winning margin and total points for the full game, recorded together. It is not the Bain Luck "
             + "probability above and not an average of sources. The last projection is never joined to the score."
     }
@@ -162,8 +229,8 @@ struct ProjectedFinalPointsChartView: View {
             let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
             layout {
                 // #12578 — away first, matching the page title.
-                teamReadout(awayTeam, pagePoints: pair?.away, forecast: series.latest.away, actual: series.latestActual?.away, color: awayColor, phase: series.phase)
-                teamReadout(homeTeam, pagePoints: pair?.home, forecast: series.latest.home, actual: series.latestActual?.home, color: homeColor, phase: series.phase)
+                teamReadout(awayTeam, isHome: false, pagePoints: pair?.away, forecast: series.latest.away, actual: series.latestActual?.away, color: awayColor, phase: series.phase)
+                teamReadout(homeTeam, isHome: true, pagePoints: pair?.home, forecast: series.latest.home, actual: series.latestActual?.home, color: homeColor, phase: series.phase)
                 // #12578 — show an age mark only when the book's own projection is stale.
                 if pair == nil, let mark = Self.ageMark(for: series, now: input.asOf) {
                     mark.padding(.top, 3)
@@ -251,6 +318,7 @@ struct ProjectedFinalPointsChartView: View {
 
     private func teamReadout(
         _ team: String,
+        isHome: Bool,
         pagePoints: Int?,
         forecast: Double,
         actual: Double?,
@@ -258,12 +326,21 @@ struct ProjectedFinalPointsChartView: View {
         phase: ProjectedFinalPointsSeries.Phase
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(team).font(.subheadline.bold()).foregroundStyle(color)
+            HStack(spacing: 5) {
+                if differentiateWithoutColor {
+                    DifferentiateWithoutColorSupport.RoleShapeMark(
+                        role: Self.teamRole(isHome: isHome),
+                        color: color,
+                        size: 10
+                    )
+                }
+                Text(team).font(.subheadline.bold()).foregroundStyle(color)
+            }
             Text(Self.projectedReadoutText(pagePoints: pagePoints, forecast: forecast, phase: phase))
                 .font(.subheadline.monospacedDigit())
             if let actual {
                 Text("\(Self.wholePoints(actual)) scored")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(.caption.monospacedDigit()).foregroundStyle(DS.textSecondaryReadable)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -379,19 +456,25 @@ struct ProjectedFinalPointsChartView: View {
             ForEach(Array(Self.drawnSegments(series).enumerated()), id: \.offset) { segment in
                 let segmentPoints = segment.element
                 ForEach([0, 1], id: \.self) { side in
+                    let role = Self.teamRole(isHome: side == 0)
+                    let lineDash = DifferentiateWithoutColorSupport.dashPattern(
+                        for: role,
+                        enabled: differentiateWithoutColor
+                    )
                     ForEach(Array(segmentPoints.enumerated()), id: \.offset) { entry in
                         let point = entry.element
                         let value = side == 0 ? point.home : point.away
+                        let isLatest = (entry.offset == segmentPoints.count - 1)
                         LineMark(x: .value("Recorded", point.at), y: .value("Projected points", value),
                                  series: .value("Line", "forecast-\(segment.offset)-\(side)"))
                             .interpolationMethod(.linear)
                             .foregroundStyle(side == 0 ? homeColor : awayColor)
-                            .lineStyle(StrokeStyle(lineWidth: 2.5))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, dash: lineDash))
                         if Self.showsReadingMark(at: entry.offset, count: segmentPoints.count) {
                             PointMark(x: .value("Recorded", point.at), y: .value("Projected points", value))
                                 .foregroundStyle(side == 0 ? homeColor : awayColor)
-                                .symbol(side == 0 ? .circle : .diamond)
-                                .symbolSize(22)
+                                .symbol(DifferentiateWithoutColorSupport.symbol(for: role))
+                                .symbolSize(Self.pointSymbolSize(isLatest: isLatest, differentiateWithoutColor: differentiateWithoutColor))
                         }
                     }
                 }
@@ -403,28 +486,37 @@ struct ProjectedFinalPointsChartView: View {
                     PointMark(x: .value("Kickoff", kickoff.at),
                               y: .value("Projected points", side == 0 ? kickoff.home : kickoff.away))
                         .symbol {
-                            Circle()
-                                .strokeBorder(side == 0 ? homeColor : awayColor, lineWidth: 2)
-                                .background(Circle().fill(Color.cardBackground))
-                                .frame(width: 10, height: 10)
+                            if differentiateWithoutColor && side == 1 {
+                                Rectangle()
+                                    .fill(Color.cardBackground)
+                                    .overlay(Rectangle().strokeBorder(awayColor, lineWidth: 2))
+                                    .frame(width: 9, height: 9)
+                                    .rotationEffect(.degrees(45))
+                            } else {
+                                Circle()
+                                    .strokeBorder(side == 0 ? homeColor : awayColor, lineWidth: 2)
+                                    .background(Circle().fill(Color.cardBackground))
+                                    .frame(width: 10, height: 10)
+                            }
                         }
                         .accessibilityLabel("Projection at kickoff")
                 }
             }
             ForEach([0, 1], id: \.self) { side in
+                let actualDash: [CGFloat] = (differentiateWithoutColor && side == 1) ? [2, 2] : [4, 3]
                 ForEach(Array(drawnActuals(series).enumerated()), id: \.offset) { entry in
                     LineMark(x: .value("Score recorded", entry.element.at),
                              y: .value("Points scored", side == 0 ? entry.element.home : entry.element.away),
                              series: .value("Line", "actual-\(side)"))
                         .interpolationMethod(.stepEnd)
                         .foregroundStyle((side == 0 ? homeColor : awayColor).opacity(0.8))
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: actualDash))
                     if drawnActuals(series).count == 1 {
                         PointMark(x: .value("Score recorded", entry.element.at),
                                   y: .value("Points scored", side == 0 ? entry.element.home : entry.element.away))
                             .foregroundStyle((side == 0 ? homeColor : awayColor).opacity(0.8))
-                            .symbol(.square)
-                            .symbolSize(18)
+                            .symbol(differentiateWithoutColor ? DifferentiateWithoutColorSupport.symbol(for: Self.teamRole(isHome: side == 0)) : .square)
+                            .symbolSize(differentiateWithoutColor ? 36 : 18)
                     }
                 }
             }
@@ -481,7 +573,7 @@ struct ProjectedFinalPointsChartView: View {
                 ForEach(placements, id: \.key) { placement in
                     Text(markers[placement.key].label)
                         .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 3)
                         .padding(.vertical, 1)
                         .position(x: plotFrame.minX + placement.centerX,
@@ -499,7 +591,7 @@ struct ProjectedFinalPointsChartView: View {
         // element speaks the span and the game-state markers it draws.
         .accessibilityElement(children: .ignore)
         // #12578 (Builder C's review): the span spoken is the span drawn, from kickoff once started.
-        .accessibilityLabel("Projected final points chart, \(Self.windowStart(series).formatted(date: .omitted, time: .shortened)) to \(series.end.formatted(date: .omitted, time: .shortened))")
+        .accessibilityLabel("Projected final score chart, \(Self.windowStart(series).formatted(date: .omitted, time: .shortened)) to \(series.end.formatted(date: .omitted, time: .shortened))")
         .accessibilityValue(Self.markersSpoken(markers))
     }
 

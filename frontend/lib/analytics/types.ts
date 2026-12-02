@@ -74,6 +74,9 @@ export interface PageViewParams {
     | 'calibration'
     | 'evals'
     | 'competition_hub'
+    // /guess, the unlisted guessing game (425: C). Its own value, so its
+    // visits are never counted with another page's.
+    | 'guess'
     | 'sports'
     | 'scorecard'
     | 'bug_reports'
@@ -273,6 +276,9 @@ export interface ScrollDepthParams {
     | 'calibration'
     | 'evals'
     | 'competition_hub'
+    // /guess, the unlisted guessing game (425: C). Its own value, so its
+    // visits are never counted with another page's.
+    | 'guess'
     | 'sports'
     | 'scorecard'
     | 'bug_reports'
@@ -310,6 +316,9 @@ export interface TimeOnPageParams {
     | 'calibration'
     | 'evals'
     | 'competition_hub'
+    // /guess, the unlisted guessing game (425: C). Its own value, so its
+    // visits are never counted with another page's.
+    | 'guess'
     | 'sports'
     | 'scorecard'
     | 'bug_reports'
@@ -637,7 +646,7 @@ export interface PredictionSubmitParams extends FunnelDimensions {
 }
 
 export interface FeedCardImpressionParams extends FunnelDimensions {
-  content_type: 'event' | 'futures' | 'grid';
+  content_type: 'event' | 'futures' | 'grid' | 'bundle';
   item_id: number | string;
   category: string;
   position: number;
@@ -651,8 +660,8 @@ export interface FeedCardImpressionParams extends FunnelDimensions {
 }
 
 export interface FeedCardActionParams {
-  action: 'detail_click' | 'dismiss' | 'like' | 'unlike' | 'share' | 'group_expand' | 'context_expand' | 'context_collapse' | 'challenge_start' | 'challenge_complete';
-  content_type: 'event' | 'futures' | 'grid';
+  action: 'detail_click' | 'dismiss' | 'like' | 'like_undo' | 'unlike' | 'share' | 'group_expand' | 'context_expand' | 'context_collapse' | 'challenge_start' | 'challenge_complete';
+  content_type: 'event' | 'futures' | 'grid' | 'bundle';
   item_id: number | string;
   category: string;
   position?: number;
@@ -712,7 +721,7 @@ export interface FeedCardSuppressedParams {
  * story grouping + position. Registered so the sanitation boundary keeps it.
  */
 export interface ThemeBundleExpandParams {
-  content_type?: 'event' | 'futures' | 'grid';
+  content_type?: 'event' | 'futures' | 'grid' | 'bundle';
   item_id?: number | string;
   category?: string;
   item_name?: string;
@@ -1080,6 +1089,82 @@ export interface AnalyticsEventMap {
   session_open: SessionOpenParams;
   feed_exit: FeedExitParams;
   search_no_results: SearchNoResultsParams;
+
+  // Follow & Pin (#13261 row 5)
+  follow_team: FollowTeamParams;
+  pin_item: PinItemParams;
+
+  // Daily game /guess funnel steps (#12619 Item 1)
+  guess_game_start: GuessGameStartParams;
+  guess_card_answer: GuessStepCardAnswerParams;
+  guess_game_finish: GuessGameFinishParams;
+  guess_board_open: GuessBoardOpenParams;
+  guess_link_share: GuessLinkShareParams;
+  // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A)
+  guess_daily_prompt: GuessDailyPromptParams;
+}
+
+export interface GuessDailyPromptParams {
+  guess_day: string;
+  prompt_topic: 'length' | 'difficulty' | 'reminder';
+  prompt_answer: string;
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessGameStartParams {
+  guess_day: string;
+  player_count: number;
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessStepCardAnswerParams {
+  guess_day: string;
+  card_index: number;
+  step_index: number;
+  card_kind: string;
+  seconds_spent: number;
+  player_count: number;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessGameFinishParams {
+  guess_day: string;
+  total_cards: number;
+  total_seconds: number;
+  score_points: number;
+  player_count: number;
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessBoardOpenParams {
+  guess_day: string;
+  board_surface: 'start' | 'results';
+  board_trigger: 'toggle' | 'after_finish' | 'revisit';
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessLinkShareParams {
+  guess_day: string;
+  share_method: 'native_share' | 'copy';
+  share_surface: 'step_end' | 'results';
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface FollowTeamParams {
+  action: 'follow' | 'unfollow';
+  sport?: string;
+  relation_type?: 'follow' | 'local' | 'alma_mater' | 'rival';
+  surface?: 'onboarding' | 'preferences';
+}
+
+export interface PinItemParams {
+  item_type: 'event' | 'future';
+  action: 'pin' | 'unpin';
 }
 
 export type AnalyticsEventName = keyof AnalyticsEventMap;

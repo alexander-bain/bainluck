@@ -6,12 +6,11 @@ struct TeamLogoView: View {
     let teamName: String
     /// **This is drawn as TEXT, not only as a tint — #7036, fourth arm.**
     ///
-    /// Of this view's three states only one uses `color` as a background: the
-    /// `Circle().fill(color.opacity(0.15))` shown *while* a crest is loading.
-    /// The other two go to `initialsFallback`, which paints the badge's letters
-    /// with `Text(...).foregroundStyle(color)` over a 20%-opacity disc — and
-    /// those are the states a club reaches whenever the crest url is absent, the
-    /// fetch fails, or the ESPN fallback fails.
+    /// Whenever no cached crest or photograph is ready yet (`initialsFallback`),
+    /// including while an async fetch is still in flight, when a URL is absent,
+    /// or when the fetch + ESPN fallback fail, this view paints the badge's
+    /// letters with `Text(...).foregroundStyle(color)` over a 20%-opacity disc
+    /// — never an empty blank circle (#13823).
     ///
     /// **Which of those is reachable, measured 2026-09-20 rather than read off
     /// the `if`:** not the first. `teams` holds **0** rows carrying a stored
@@ -156,14 +155,8 @@ struct TeamLogoView: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(width: size, height: size)
                 }
-            } else if loadFailed && triedEspnFallback {
-                initialsFallback
-            } else if resolvedURL == nil {
-                initialsFallback
             } else {
-                Circle()
-                    .fill(color.opacity(0.15))
-                    .frame(width: size, height: size)
+                initialsFallback
             }
         }
         .task(id: resolvedURL) {
@@ -265,10 +258,47 @@ struct TeamLogoView: View {
         return TeamShortName.refusingResultWord(badge, name: teamName, sportKey: sportKey)
     }
 
+    /// Resolves a crisp high-contrast circular backdrop (`#FFFFFF` vs `#000000`)
+    /// so `color` initials letters always achieve >= 4.5:1 WCAG contrast in Light and Dark.
+    static func initialsBackdropFill(for color: Color, isDarkAppearance: Bool) -> Color {
+        var r: CGFloat = 0.5
+        var g: CGFloat = 0.5
+        var b: CGFloat = 0.5
+        var a: CGFloat = 1.0
+        #if os(watchOS)
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        #elseif canImport(UIKit)
+        let traits = UITraitCollection(userInterfaceStyle: isDarkAppearance ? .dark : .light)
+        UIColor(color).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+        #elseif canImport(AppKit)
+        let appearance = NSAppearance(named: isDarkAppearance ? .darkAqua : .aqua)
+        var resolved: NSColor?
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = NSColor(color).usingColorSpace(.sRGB)
+            }
+        }
+        let srgb = resolved ?? NSColor(color).usingColorSpace(.sRGB)
+        srgb?.getRed(&r, green: &g, blue: &b, alpha: &a)
+        #endif
+        func linear(_ c: CGFloat) -> Double {
+            let v = max(0, min(1, Double(c)))
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let lum = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        let lightContrast = 1.05 / (lum + 0.05)
+        let darkContrast = (lum + 0.05) / 0.05
+        return lightContrast >= darkContrast
+            ? Color(red: 1.0, green: 1.0, blue: 1.0)
+            : Color(red: 0.0, green: 0.0, blue: 0.0)
+    }
+
     private var initialsFallback: some View {
         ZStack {
             Circle()
-                .fill(colorScheme == .dark ? Color.white.opacity(0.90) : color.opacity(0.2))
+                .fill(Self.initialsBackdropFill(for: color, isDarkAppearance: colorScheme == .dark))
+            Circle()
+                .strokeBorder(color.opacity(0.28), lineWidth: 1)
             // Three glyphs where one used to sit, at every size this view is drawn
             // (18 on a leaderboard row, 80 on the iPad hero), plus four-letter
             // served college codes (`DUKE`, `GONZ`, `MISS`) under Ruling 194-A.

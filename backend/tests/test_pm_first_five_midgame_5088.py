@@ -156,7 +156,7 @@ async def test_the_first_five_ladder_is_graded_at_top_of_the_sixth():
         )
         # The venue's own settlement of these markets (production): Under won.
         assert under["graded_result"] == "hit"
-        assert under["graded_label"] == "2 runs — hit"
+        assert under["graded_label"] == "2 runs — Happened"
         assert over["graded_result"] == "miss"
         assert under["settled"] is True and over["settled"] is True
 
@@ -175,7 +175,7 @@ async def test_the_first_five_spreads_are_graded_with_the_line_on_the_right_club
     assert rows["Boston Red Sox +1.5"]["graded_result"] == "miss"
     assert rows["Boston Red Sox -1.5"]["graded_result"] == "miss"
     assert rows["New York Yankees +1.5"]["graded_result"] == "hit"
-    assert rows["New York Yankees -1.5"]["graded_label"] == "0–2 — hit"  # away–home
+    assert rows["New York Yankees -1.5"]["graded_label"] == "0–2 — Happened"  # away–home
 
 
 @pytest.mark.asyncio

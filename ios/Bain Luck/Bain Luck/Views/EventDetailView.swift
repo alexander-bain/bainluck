@@ -16,6 +16,8 @@ private struct SourceRowWidthKey: PreferenceKey {
 
 struct EventDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var marketPageVisible = false
     // Only presentation/event identity is retained, never a withdrawn quote.
     @State private var duringDetailEventID: Int?
@@ -46,6 +48,10 @@ struct EventDetailView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var eventHeadlineChanceSize9483: CGFloat = 44
     /// v476 — actual score and projected final share one scaled figure style.
     @ScaledMetric(relativeTo: .title2) private var eventHeadlineScoreSize9483: CGFloat = 24
+    /// #12312 — Game Info icons and Sources controls scale with reader text size.
+    @ScaledMetric(relativeTo: .caption2) private var glyph8Size12312: CGFloat = 8
+    @ScaledMetric(relativeTo: .caption2) private var text10Size12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var text12Size12312: CGFloat = 12
     /// #9483 — the NFL cards' open card and selections, owned by the page so
     /// they survive the deck → full size → deck round trip.
     @StateObject private var nflCards = NFLCardDeckState9483()
@@ -269,26 +275,49 @@ struct EventDetailView: View {
         // names the matchup instead of repeating it.
         if let rungs = titleRungs,
            navShowsScore {
-            ViewThatFits(in: .horizontal) {
-                if let full = rungs.withState {
-                    Text(full.text).font(.headline).lineLimit(1)
+            if dynamicTypeSize.isAccessibilitySize {
+                // #12312 Ruling 493: A — sticky scrolled title at accessibility sizes stays
+                // on one line with short team codes ("SF 24 - WAS 21"), capped at .xxxLarge.
+                ViewThatFits(in: .horizontal) {
+                    Text(rungs.compact.text).font(.headline).lineLimit(1)
+                    scoreProtectedTitle(rungs.compact)
                 }
-                Text(rungs.labelled.text).font(.headline).lineLimit(1)
-                scoreProtectedTitle(rungs.compact)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    if let full = rungs.withState {
+                        Text(full.text).font(.headline).lineLimit(1)
+                    }
+                    Text(rungs.labelled.text).font(.headline).lineLimit(1)
+                    Text(rungs.compact.text).font(.headline).lineLimit(1)
+                    scoreProtectedTitle(rungs.compact)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(dynamicTitle)
         } else {
             // VoiceOver still hears the whole sentence, score included: it is
             // not reading the hero's numbers off the screen alongside.
             // #5634 — the names first, the crest codes when the names do not
             // fit, never a name cut in half ("RMA vs Dubai Bas…").
-            ViewThatFits(in: .horizontal) {
-                Text(scorelessTitle).font(.headline).lineLimit(1)
-                Text(scorelessCompactTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+            if !dynamicTypeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    Text(scorelessTitle).font(.headline).lineLimit(1)
+                    Text(scorelessCompactTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(scorelessCompactTitle).font(.headline).lineLimit(1)
+                    Text(scorelessCompactTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(dynamicTitle)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(dynamicTitle)
         }
     }
 
@@ -347,6 +376,8 @@ struct EventDetailView: View {
                 .navigationTitle(dynamicTitle)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Color.systemBackground, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
                 #endif
                 .toolbar {
                     #if os(iOS)
@@ -449,6 +480,16 @@ struct EventDetailView: View {
                     nflCards.resetNBAStream()
                     showProbabilityDetails = false
                     showUpdateStream = false
+                }
+                .task(id: "\(vm.historyGeneration)-\(vm.event?.status ?? "")-\(chartRange.rawValue)") {
+                    guard let ev = vm.event,
+                          OddsChartView.needsFullHistoryUpgrade(
+                              status: ev.status,
+                              commenceTime: ev.commenceTime?.asDate,
+                              history: vm.history,
+                              selectedRange: chartRange
+                          ) else { return }
+                    await vm.loadFullHistoryIfNeeded()
                 }
                 #if os(iOS)
                 .background(
@@ -637,19 +678,37 @@ struct EventDetailView: View {
                     // thing left in the card and read as stranded.
                     if Self.hasAnyProbabilityEvidence(event: event, history: vm.history) {
                         NavigationLink(value: Route.eventModels(id: event.id)) {
-                            HStack {
-                                Spacer()
-                                HStack(spacing: 4) {
-                                    Image(systemName: "function")
-                                        .font(.caption2.weight(.bold))
-                                    Text("View Probability Models")
-                                        .font(.caption2.weight(.medium))
+                            Group {
+                                if dynamicTypeSize >= .xxxLarge {
+                                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                        Image(systemName: "function")
+                                            .font(.caption2.weight(.bold))
+                                        Text("View Probability Models")
+                                            .font(.caption2.weight(.medium))
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .foregroundStyle(DS.blueReadable)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    HStack {
+                                        Spacer()
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "function")
+                                                .font(.caption2.weight(.bold))
+                                            Text("View Probability Models")
+                                                .font(.caption2.weight(.medium))
+                                        }
+                                        .foregroundStyle(DS.blueReadable)
+                                    }
                                 }
-                                .foregroundStyle(DS.blueReadable)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
                         }
+                        .simultaneousGesture(TapGesture().onEnded {
+                            AnalyticsService.trackGamePageAction(actionKind: "open", section: "models", sport: event.sport)
+                        })
                     }
                 }
                 .background(usesApprovedHeadlinePresentation9483(event) ? Color.clear : Color.cardBackground)
@@ -670,78 +729,19 @@ struct EventDetailView: View {
             let projectedInput = projectedPointsInput(event)
             let projectionReplacesDifferential = ProjectedFinalPointsMount.replacesScoreDifferential(projectedInput)
             let postChartBlock = stackBoundary12278 {
-                // #10830 — Alex, build 46: Start Live Activity sat between the
-                // hero and the chart and took "too much prime real estate".
-                // It follows the chart now, a small leading control.
-                #if os(iOS)
-                if let reading = GameActivitySnapshot.liveActivityReading(for: event) {
-                    GameActivityControl(snapshot: reading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
-                        // The Live Activity's crests, fetched while the page is open.
-                        .task(id: event.id) { await Self.prefetchActivityCrests(event) }
-                }
-                #endif
-                // #9483 — the NFL cards sit directly under the paired chart:
-                // the forecast against what happened, and the top player
-                // milestones. Each opens full size. Every section below,
-                // including the full projected-points chart and all props,
-                // stays where it is.
-                let nflDeck = nflCardDeck(event, projectedInput: projectedInput)
-                if !nflDeck.isEmpty {
-                    // #9483 v445 — compact NBA: the story stream replaces
-                    // the deck's scroller; elsewhere the deck as before.
-                    NFLEventCardDeckView9483(
-                        cards: nflDeck, awayName: nflNames(event).away, homeName: nflNames(event).home,
-                        awayColor: teamColors(event).away, homeColor: teamColors(event).home,
-                        state: nflCards, stream: nbaStreamPage(event, cards: nflDeck))
-                }
-                // #9483 C3 — the venue's winner price is read under the
-                // chart, never between the hero's result and the chart.
-                if let gameMarkets = vm.gameMarkets,
-                   let quote = gameMarkets.openWinnerQuote {
-                    FinalGameWinnerQuoteView(
-                        quote: quote, eventId: event.id, eventStatus: event.status,
-                        closedMarketIds: Set(gameMarkets.closedWinnerMarketIds ?? [])
-                    )
-                }
-                // #8320 — the score by inning sat between the hero and the
-                // chart, pushing the chart off the first screen. It is detail
-                // for the score the hero already states, so it follows the
-                // chart instead of standing in front of it.
-                // #9067 — the stored line score needs no history, so a
-                // failed history fetch no longer hides the card with it.
-                if (isLive || isFinished),
-                   event.scoreSourceUnavailable != true,
-                   vm.history != nil || event.boxScoreData != nil {
-                    GameSegmentsView(
-                        history: vm.history,
-                        lineScore: event.boxScoreData,
-                        isFinished: isFinished,
-                        sportKey: event.sport,
-                        homeTeam: event.homeTeam,
-                        awayTeam: event.awayTeam,
-                        homeTeamColor: teamColors(event).home,
-                        awayTeamColor: teamColors(event).away,
-                        homeTeamAbbrev: event.homeTeamData?.abbreviation,
-                        awayTeamAbbrev: event.awayTeamData?.abbreviation,
-                        // #1831: the scoreboard's own totals, so the card can
-                        // never disagree with the hero above it.
-                        finalHomeScore: event.homeScore,
-                        finalAwayScore: event.awayScore
-                    )
-                }
                 // "Why the Line Moved" removed — content was low quality
                 // (obvious statements, minor injuries). See #745 for revamp plan.
-                // #10239 / #10478 / #10549 — the ONE projected-points
-                // decision. Football and basketball leagues the series
+                // #10239 / #10478 / #10549 / #14113 — the ONE projected-points
+                // decision sits directly below the win probability chart with
+                // nothing between them. Football and basketball leagues the series
                 // names (#10549 follow-through), before, during and after
                 // the game, secondary to the win probability above, on the
                 // page's own sport key; before and during read the
                 // clock the history arrived on. When it admits a drawable
                 // chart, that chart takes the Score Differential card's place
-                // (never two answers to one question); every refusal keeps
-                // the differential.
+                // (never two answers to one question) and omits the redundant
+                // quarter-by-quarter score strip below; every refusal keeps
+                // the differential and segment strip.
                 // Score Differential Chart
                 if let history = vm.history, (isLive || isFinished), event.scoreSourceUnavailable != true, !projectionReplacesDifferential {
                     ScoreDifferentialChartView(
@@ -777,6 +777,65 @@ struct EventDetailView: View {
                     .padding(16)
                     .background(Color.cardBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                // #10830 — Alex, build 46: Start Live Activity sat between the
+                // hero and the chart and took "too much prime real estate".
+                // It follows the chart now, a small leading control.
+                #if os(iOS)
+                if let reading = GameActivitySnapshot.liveActivityReading(for: event) {
+                    GameActivityControl(snapshot: reading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
+                        // The Live Activity's crests, fetched while the page is open.
+                        .task(id: event.id) { await Self.prefetchActivityCrests(event) }
+                }
+                #endif
+                // #9483 — the game story cards follow the paired charts:
+                // the forecast against what happened, and the top player
+                // milestones. Each opens full size.
+                let nflDeck = nflCardDeck(event, projectedInput: projectedInput)
+                if !nflDeck.isEmpty {
+                    // #9483 v445 — compact NBA: the story stream replaces
+                    // the deck's scroller; elsewhere the deck as before.
+                    NFLEventCardDeckView9483(
+                        cards: nflDeck, awayName: nflNames(event).away, homeName: nflNames(event).home,
+                        awayColor: teamColors(event).away, homeColor: teamColors(event).home,
+                        state: nflCards, stream: nbaStreamPage(event, cards: nflDeck))
+                }
+                // #9483 C3 — the venue's winner price is read under the
+                // charts, never between the hero's result and the chart.
+                if let gameMarkets = vm.gameMarkets,
+                   let quote = gameMarkets.openWinnerQuote {
+                    FinalGameWinnerQuoteView(
+                        quote: quote, eventId: event.id, eventStatus: event.status,
+                        closedMarketIds: Set(gameMarkets.closedWinnerMarketIds ?? [])
+                    )
+                }
+                // #8320 — the score by inning/period follows the charts.
+                // #9067 — the stored line score needs no history, so a
+                // failed history fetch no longer hides the card with it.
+                // #14113 — omitted when ProjectedFinalPointsChartView is shown,
+                // because it already draws the observed period scores.
+                if (isLive || isFinished),
+                   event.scoreSourceUnavailable != true,
+                   !projectionReplacesDifferential,
+                   vm.history != nil || event.boxScoreData != nil {
+                    GameSegmentsView(
+                        history: vm.history,
+                        lineScore: event.boxScoreData,
+                        isFinished: isFinished,
+                        sportKey: event.sport,
+                        homeTeam: event.homeTeam,
+                        awayTeam: event.awayTeam,
+                        homeTeamColor: teamColors(event).home,
+                        awayTeamColor: teamColors(event).away,
+                        homeTeamAbbrev: event.homeTeamData?.abbreviation,
+                        awayTeamAbbrev: event.awayTeamData?.abbreviation,
+                        // #1831: the scoreboard's own totals, so the card can
+                        // never disagree with the hero above it.
+                        finalHomeScore: event.homeScore,
+                        finalAwayScore: event.awayScore
+                    )
                 }
             }
             let propsAndMapsBlock = stackBoundary12278 {
@@ -1128,8 +1187,29 @@ struct EventDetailView: View {
     /// its own default-and-ladder path and re-derives the #2902 pair contract on
     /// the substituted value, so flooring one side cannot collapse the two onto
     /// one colour. See `TeamTextContrast`.
+    /// Resolved team hex pair for the active `ColorScheme`. Light mode uses
+    /// `cardColorHexes` (>= 3:1 against white cards); dark mode uses
+    /// `darkSurfaceColorHexes` with `darkTextMinimumRatio` (4.5:1 AA text
+    /// against `Color.cardBackground` / `#1C1C1E`), keeping navy, black, and
+    /// dark-green chart side labels, axis percentages, and team ink legible (#13759).
+    static func teamColorHexes(_ event: EventDetail, colorScheme: ColorScheme) -> (away: String, home: String) {
+        TeamTextContrast.surfaceColorHexes(
+            awayHex: event.awayTeamData?.primaryColor,
+            homeHex: event.homeTeamData?.primaryColor,
+            awaySecondaryHex: event.awayTeamData?.secondaryColor,
+            homeSecondaryHex: event.homeTeamData?.secondaryColor,
+            colorScheme: colorScheme,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio,
+            checkHueFamily: true
+        )
+    }
+
     private func teamColors(_ event: EventDetail) -> (away: Color, home: Color) {
-        TeamTextContrast.cardColors(
+        if colorScheme == .dark {
+            let darkHexes = Self.teamColorHexes(event, colorScheme: .dark)
+            return (Color(hex: darkHexes.away), Color(hex: darkHexes.home))
+        }
+        return TeamTextContrast.cardColors(
             awayHex: event.awayTeamData?.primaryColor,
             homeHex: event.homeTeamData?.primaryColor,
             awaySecondaryHex: event.awayTeamData?.secondaryColor,
@@ -2921,7 +3001,8 @@ struct EventDetailView: View {
                 venueSettled: event.venueSettled == true,
                 // #5811 — both arms again, for the same reason as the flag
                 // above: each one claims the contest is unplayed.
-                venueClosedNoWinner: event.venueClosedNoWinner == true)
+                venueClosedNoWinner: event.venueClosedNoWinner == true,
+                sportKey: event.sport)
         } else {
             StatusBadge(
                 status: "scheduled",
@@ -2979,42 +3060,50 @@ struct EventDetailView: View {
         let handedOver = heroHandedOver.isEmpty ? nflHandedOver : heroHandedOver
         let hasData = showsBroadcast || event.commenceTime != nil || !handedOver.isEmpty
         if hasData {
+            let isAX = dynamicTypeSize >= .xLarge
+            let metaPillShape = RoundedRectangle(cornerRadius: isAX ? 12 : 999)
+            let metaLayout = isAX
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
-                        .font(.system(size: 12))
+                        .font(.system(size: isAX ? text12Size12312 : 12))
                         .foregroundStyle(DS.textSecondaryReadable)
                     Text("Game Info")
                         .font(.subheadline)
                         .fontWeight(.semibold)
                 }
-                HStack(spacing: 12) {
+                metaLayout {
                     if let broadcast = event.espn?.broadcast, showsBroadcast {
                         HStack(spacing: 5) {
                             Image(systemName: "tv")
-                                .font(.system(size: 10))
+                                .font(.system(size: isAX ? text10Size12312 : 10))
                             Text(broadcast)
                                 .font(.caption)
                                 .fontWeight(.medium)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(Color.secondary.opacity(0.08))
-                        .clipShape(Capsule())
+                        .clipShape(metaPillShape)
                     }
                     if let commenceTime = event.commenceTime, let date = commenceTime.asDate {
                         HStack(spacing: 5) {
                             Image(systemName: "clock")
-                                .font(.system(size: 10))
+                                .font(.system(size: text10Size12312))
                             if isFinished {
                                 Text("Final · \(date, format: .dateTime.month(.abbreviated).day().hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else if isLive {
                                 Text("Started \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else if isSuspended {
                                 // #4002 — `isFinished` and `isLive` each had a
                                 // tensed arm and `suspended` fell to the one
@@ -3026,6 +3115,7 @@ struct EventDetailView: View {
                                 Text("Started \(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else if event.startIsTbd == true,
                                       let tbd = RelativeTimeText.tbdText(
                                         for: commenceTime, relativeDays: false) {
@@ -3033,17 +3123,19 @@ struct EventDetailView: View {
                                 Text(tbd)
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             } else {
                                 Text("\(date, format: .dateTime.month(.abbreviated).day()) at \(date, format: .dateTime.hour().minute())")
                                     .font(.caption)
                                     .fontWeight(.medium)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .foregroundStyle(DS.textSecondaryReadable)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(Color.secondary.opacity(0.08))
-                        .clipShape(Capsule())
+                        .clipShape(metaPillShape)
                     }
                 }
                 // One per line: each carries two team names, so two side by
@@ -3051,16 +3143,17 @@ struct EventDetailView: View {
                 ForEach(handedOver, id: \.text) { item in
                     HStack(spacing: 5) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 10))
+                            .font(.system(size: text10Size12312))
                         Text(item.text)
                             .font(.caption)
                             .fontWeight(.medium)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(DS.textSecondaryReadable)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Color.secondary.opacity(0.08))
-                    .clipShape(Capsule())
+                    .clipShape(metaPillShape)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3124,9 +3217,15 @@ struct EventDetailView: View {
             VStack(spacing: 0) {
                 Divider()
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showSources.toggle()
+                    let willExpand = !showSources
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
+                        showSources = willExpand
                     }
+                    AnalyticsService.trackGamePageAction(
+                        actionKind: willExpand ? "expand" : "collapse",
+                        section: "sources",
+                        sport: event.sport
+                    )
                 } label: {
                     HStack {
                         Spacer()
@@ -3136,7 +3235,7 @@ struct EventDetailView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(DS.textSecondaryReadable)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
+                                .font(.system(size: dynamicTypeSize >= .xxxLarge ? glyph8Size12312 : 8, weight: .bold))
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .rotationEffect(.degrees(showSources ? 180 : 0))
                         }
@@ -3160,9 +3259,10 @@ struct EventDetailView: View {
                         // ones included and marked with their age, so its count
                         // is not the "Based on N sportsbooks" count above it.
                         Text(Self.bookmakerTableHeading(rowCount: bookmakers.count))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: dynamicTypeSize >= .xxxLarge ? text10Size12312 : 10, weight: .semibold))
                             .foregroundStyle(DS.textSecondaryReadable)
                             .textCase(.uppercase)
+                            .fixedSize(horizontal: false, vertical: dynamicTypeSize >= .xxxLarge)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
                             .padding(.top, 8)
@@ -3665,7 +3765,7 @@ struct EventDetailView: View {
             }
             if allRows.count > Self.collapsedBookmakerRowLimit {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         showAllBookmakers.toggle()
                     }
                 } label: {

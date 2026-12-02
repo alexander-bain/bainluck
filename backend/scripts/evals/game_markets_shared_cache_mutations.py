@@ -87,8 +87,8 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         """        if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body""",
-        "        if True:\n            return body",
+            return _game_markets_http_or_dict(request, response, body)""",
+        "        if True:\n            return _game_markets_http_or_dict(request, response, body)",
     ),
     (
         "M5",
@@ -155,8 +155,12 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # #6975 re-target: same two lines, now inside the publish loop, so the
         # id is `cache_id` rather than `event_id`. The mutant is unchanged —
         # memoise `response` (un-enveloped) where `served` (enveloped) belongs.
-        "        _write_game_markets_memo(cache_id, source_status, served)\n    return served",
-        "        _write_game_markets_memo(cache_id, source_status, response)\n    return served",
+        "        _write_game_markets_memo(cache_id, source_status, served)\n"
+        "        _write_game_markets_encoded(cache_id, served, served_bytes)\n"
+        "    return served",
+        "        _write_game_markets_memo(cache_id, source_status, response)\n"
+        "        _write_game_markets_encoded(cache_id, served, served_bytes)\n"
+        "    return served",
     ),
     (
         "M12",
@@ -176,11 +180,12 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         "M15",
         "store the un-encoded dict — the first reader and the next get different shapes",
         ROUTE,
-        """    enveloped = jsonable_encoder(
+        """    raw_enveloped = encode_json_str(
         gmc.stamp(
             response, source_status=source_status, lifecycle_watermark=watermark
         )
-    )""",
+    )
+    enveloped = json.loads(raw_enveloped)""",
         """    enveloped = gmc.stamp(
         response, source_status=source_status, lifecycle_watermark=watermark
     )""",
@@ -198,14 +203,14 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         """        if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body
+            return _game_markets_http_or_dict(request, response, body)
         # No running loop to refresh behind us — fall through and build, rather
         # than serve stale with nothing coming to replace it.""",
         """        if _serve_stale_and_refresh(
             f"game_markets:{event_id}", lambda: _rebuild_game_markets(event_id)
         ):
-            return body
-        return body""",
+            return _game_markets_http_or_dict(request, response, body)
+        return _game_markets_http_or_dict(request, response, body)""",
     ),
     # ── #6355: a release must not be able to pin its own pre-ship payload ──
     # The tier's age bounds were all correct and none of them could express
@@ -235,25 +240,25 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         "M17",
         "L2 serves a fresh primary slot built by a DIFFERENT release",
         CACHE,
-        "        if payload_is_current_build(primary):\n            return with_availability(primary, AVAILABILITY_LIVE), \"live\"",
+        "        if payload_is_current_version(primary):\n            return with_availability(primary, AVAILABILITY_LIVE), \"live\"",
         "        if True:\n            return with_availability(primary, AVAILABILITY_LIVE), \"live\"",
     ),
     (
         "M18",
         "the mirror becomes a SECOND DOOR for the same dead build's bytes",
         CACHE,
-        "    if not payload_is_current_build(mirror):",
+        "    if not payload_is_current_version(mirror):",
         "    if False:",
     ),
     (
         "M19",
         "the fail-open goes — an unknown running build kills the cache everywhere",
         CACHE,
-        "    running = current_build_id()\n    if not running or running == UNKNOWN_BUILD:\n        return True",
+        "    running = current_cache_version()\n    if not running or running == UNKNOWN_BUILD:\n        return True",
         # 🔴 THE REPLACEMENT NEUTERS THE CONDITION RATHER THAN DELETING THE
         # BLOCK, AND IT HAS TO STAY MULTI-LINE. The obvious form of this mutant
         # is to drop the two guard lines, leaving the bare
-        # `running = current_build_id()` — and that reddens CI on the branch
+        # `running = current_cache_version()` — and that reddens CI on the branch
         # that adds it, in `scan_mutation_residue.py` Pass B, against THIS FILE.
         #
         # Pass B's test is `repl in text and needle not in text`. A registry
@@ -263,7 +268,7 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # found verbatim, and reads as a mutant copied outside its target.
         # M16 and M17 escape it by being multi-line, M18 by being under 24
         # chars, and this one is the shape that has neither defence.
-        "    running = current_build_id()\n    if False:\n        return True",
+        "    running = current_cache_version()\n    if False:\n        return True",
     ),
 ]
 

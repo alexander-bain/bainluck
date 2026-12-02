@@ -170,7 +170,7 @@ class _FakeESPN:
         self._dark = dark
         self.asked = []
 
-    async def get_scoreboard(self, sport_key, date=None):
+    async def get_scoreboard(self, sport_key, date=None, groups=None):
         self.asked.append((sport_key, date))
         if self._dark:
             return None

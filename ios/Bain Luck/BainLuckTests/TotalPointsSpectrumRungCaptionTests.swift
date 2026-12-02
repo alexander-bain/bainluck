@@ -102,7 +102,7 @@ final class TotalPointsSpectrumRungCaptionTests: XCTestCase {
     func testTheCaptionCarriesNoVerdict() {
         for isSettled in [true, false] {
             let caption = MarketMapRail.spectrumRungCaption(finalTotal: nil, isSettled: isSettled) ?? ""
-            for verdict in ["HIT", "MISS", "PUSH", "WON", "LOST"] {
+            for verdict in ["HIT", "MISS", "PUSH", "TIE", "WON", "LOST"] {
                 XCTAssertFalse(
                     caption.contains(verdict),
                     "an ungraded rung must not carry the verdict \(verdict) (isSettled=\(isSettled))")

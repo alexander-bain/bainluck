@@ -20,9 +20,10 @@ import time
 import unicodedata
 import weakref
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
+from math import isfinite
 from typing import Any, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -30,6 +31,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import (
     select,
     and_,
+    not_,
     or_,
     func,
     case,
@@ -95,6 +97,10 @@ from app.models.models import (
 from app.services import get_db, get_db_rw
 from app.utils.discover_final_seating import seat_marquee_finals
 from app.utils.live_first_page import hoist_live_events_into_first_page
+from app.utils.surface_rank import (
+    resolve_surface_profile,
+    score_candidate_for_surface,
+)
 from app.utils.sports_first_page_rails import (
     CLIENT_MARQUEE_FINAL_MAX_AGE_HOURS,
     FINISHED_STATUSES,
@@ -134,12 +140,14 @@ from app.utils.feed_event_candidates import (
     deduplicated_event_ids,
     event_candidate_ids,
 )
+from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
 from app.utils.series_card_labels import reader_outcome_name
 from app.utils.graded_card import (
     card_sum_reason,
     duel_percents_by_side,
     rendered_card_percents,
+    rendered_percent,
 )
 from app.utils.prematch_reading import (
     PREMATCH_PRIOR_SHARED_NAMESPACE,
@@ -255,6 +263,7 @@ from app.utils.feed_cache import (
     FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
     FEED_PREWARM_OPENING_SCOPE_KEY,
     FEED_PREWARM_SCOPE_KEY,
+    FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY,
     FEED_RESPONSE_STALE_TTL_LIVE_GROUPING_ONLY_SECONDS,
     FEED_RESPONSE_STALE_TTL_LIVE_SECONDS,
     FEED_RESPONSE_STALE_TTL_SECONDS,
@@ -262,6 +271,7 @@ from app.utils.feed_cache import (
     FEED_PAGE_BASE_BUILT_AT_FIELD,
     base_from_last_good,
     build_feed_cache_metadata,
+    build_feed_prewarm_request,
     dumps_feed_cache,
     encode_base_last_good,
     feed_edition_token,
@@ -269,6 +279,7 @@ from app.utils.feed_cache import (
     feed_page_base_built_at,
     feed_page_base_cache_key,
     feed_page_base_enabled,
+    feed_page_base_fallback_limits,
     feed_page_base_last_good_key,
     feed_page_base_last_good_max_age_s,
     feed_response_cache_key,
@@ -336,14 +347,30 @@ from app.utils.labeling_queue import (
     review_key_for_feed_item as _review_key_for_feed_item,
 )
 from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
+from app.utils.futures_field_coverage import (
+    field_leader_is_unsupported,
+    field_winner_places,
+    greatest_trusted_ask_ceiling,
+    has_limited_field_price_coverage,
+)
+from app.utils.futures_unsupported_price import row_carries_a_verdict
 from app.utils.event_twin_fold import fold_twin_events
 from app.utils.name_normalization import names_match as _team_name_matches
-from app.utils.sport_keys import SPORT_LEAGUE_MAP, sport_display_name
+from app.utils.sport_keys import (
+    SPORT_LEAGUE_MAP,
+    _WOMENS_COMPETITION_KEYS,
+    competition_gender,
+    same_sport_same_gender,
+    sport_display_name,
+    sport_family_key,
+)
 from app.utils.outcome_display import (
     display_rank_order,
     drop_dominant_field_outcomes,
     drop_incoherent_ladder_outcomes,
     ladder_treatment_collapsed,
+    mark_kalshi_ask_ceilings,
+    open_kalshi_yes_bid,
 )
 from app.utils.not_trading import market_not_trading
 from app.utils.discover_game_reason import (
@@ -360,6 +387,7 @@ from app.utils.personalization import (
     compute_sport_affinity_multiplier,
     followed_sport_categories,
     followed_team_ids_from_ctx,
+    is_new_discover_reader,
     is_returning_reader,
     my_stuff_admits_followed_sport,
 )
@@ -522,6 +550,7 @@ _DISCOVER_ACTIONS = {
     "open",
     "dismiss",
     "like",
+    "like_undo",
     "unlike",
     "share",
     "group_expand",
@@ -1872,11 +1901,12 @@ def _imminent_marquee_kickoff_ids(
     * **Not started, and marquee** — ``tier:1`` only, via
       :func:`_discover_event_is_marquee`. Tier 2 would re-open the flood that
       function's own docstring measured on the finished arm.
-    * **Kickoff ahead of us and inside the window** — STRICTLY ahead, because a
-      start time in the past on a still-``scheduled`` row means the status is
-      lagging, not that the game is imminent. ``tonights_games`` rejects that
-      case for the identical reason and this arm must not disagree with the pass
-      it feeds.
+    * **Inside tip-off grace or ahead inside the window (#14086)** — allows
+      ``now - SCHEDULED_TIPOFF_GRACE <= commence <= horizon`` so a marquee
+      game still waiting up to 25 minutes for its first ``live`` reading stays
+      protected on Discover instead of dropping to score 35 and getting pruned
+      by the noise filter; further past tip-off is treated as lagging. ``tonights_games``
+      shares the exact same ``SCHEDULED_TIPOFF_GRACE`` floor.
     * **Has team media** — the bar the live, suspended and lead arms all apply;
       a crest-less card is not a game a reader recognises. As on the finals arm
       this is NOT what bounds the population — the cap is.
@@ -1892,6 +1922,7 @@ def _imminent_marquee_kickoff_ids(
     if now is None:
         now = datetime.now(timezone.utc)
     horizon = now + timedelta(hours=_DISCOVER_IMMINENT_KICKOFF_HOURS)
+    floor = now - SCHEDULED_TIPOFF_GRACE
 
     eligible: list[tuple[float, int]] = []
     for item in feed_items:
@@ -1906,7 +1937,7 @@ def _imminent_marquee_kickoff_ids(
         if not (data.get("home_team_data") or data.get("away_team_data")):
             continue
         commence = _parse_feed_datetime(data.get("commence_time"))
-        if commence is None or not (now < commence <= horizon):
+        if commence is None or not (floor <= commence <= horizon):
             continue
         event_id = data.get("id")
         if event_id is None:
@@ -2561,13 +2592,29 @@ def apply_discover_display_chain(
     # the caller's ordering, and nothing else.
     items = list(items)
 
+    surface_profile = resolve_surface_profile(
+        sports_mode=sports_mode,
+        my_teams_only=my_teams_only,
+    )
+
     # #4818 — before anything ranks, caps or bundles: a golf winner market that
     # a tournament card in this pool already blends is the same question twice.
     items = _drop_futures_blended_into_tournaments(items)
 
     # === RANK ===
-    # Sort by score descending, then by recency as tiebreaker
-    items.sort(key=_rank_key, reverse=True)
+    # Sort by surface-shared score descending, then by recency as tiebreaker.
+    # Discover uses `_rank_key` unmodified so Stage 1 frozen weights cannot drift.
+    if surface_profile.surface == "discover":
+        items.sort(key=_rank_key, reverse=True)
+    else:
+        items.sort(
+            key=lambda item: (
+                score_candidate_for_surface(item, surface_profile, now=now)[0],
+                item.get("_sort_time", 0),
+                _AscendingTieBreak(_canonical_item_key(item)),
+            ),
+            reverse=True,
+        )
 
     # === DIVERSITY GUARANTEE ===
     # Ensure the feed has a mix of events and futures.
@@ -2938,7 +2985,7 @@ def apply_discover_display_chain(
     # spelled the same way everywhere else in this function, so it is spelled
     # that way here too rather than resting on the caller never combining them.
     finished_rail_cap_meta = None
-    if sports_mode and not my_teams_only:
+    if sports_mode and not my_teams_only and surface_profile.surface == "sports":
         items, finished_rail_cap_meta = cap_repeated_finished_rails(
             items, first_page_size=DISCOVER_COMPOSITION_WINDOW
         )
@@ -2984,7 +3031,7 @@ def apply_discover_display_chain(
     # TRUE for My Stuff, and My Stuff's contract is to show everything matching
     # and skip this work entirely.
     client_deletion_swap_meta = None
-    if sports_mode and not my_teams_only:
+    if sports_mode and not my_teams_only and surface_profile.surface == "sports":
         items, client_deletion_swap_meta = (
             swap_client_deleted_finished_off_first_page(
                 items, first_page_size=DISCOVER_COMPOSITION_WINDOW
@@ -3037,7 +3084,7 @@ def apply_discover_display_chain(
     # BEFORE the hoist, like everything else in this chain — that pass is Alex's
     # P1 criterion and keeps the last word on first-page membership.
     futures_cap_meta = None
-    if sports_mode and not my_teams_only:
+    if sports_mode and not my_teams_only and surface_profile.surface == "sports":
         items, futures_cap_meta = cap_futures_on_games_led_first_page(
             items, first_page_size=DISCOVER_COMPOSITION_WINDOW
         )
@@ -3065,7 +3112,7 @@ def apply_discover_display_chain(
     # no score changes and no other card moves. BEFORE #9489's pass, which keeps
     # served order inside its two groups, so a series it touches stays in order.
     series_order_meta = None
-    if sports_mode and not my_teams_only:
+    if sports_mode and not my_teams_only and surface_profile.surface == "sports":
         items, series_order_meta = order_series_games_by_kickoff(items)
     _tick("series_kickoff_order")
 
@@ -3085,7 +3132,7 @@ def apply_discover_display_chain(
     # which vacates the WORST window slots, i.e. the later-starting games this
     # pass has just moved behind tonight's.
     imminent_marquee_meta = None
-    if sports_mode and not my_teams_only:
+    if sports_mode and not my_teams_only and surface_profile.surface == "sports":
         items, imminent_marquee_meta = lead_upcoming_with_imminent_marquee_games(
             items, now=now
         )
@@ -3146,6 +3193,7 @@ def apply_discover_display_chain(
     )
 
     return items, {
+        "surface": surface_profile.surface,
         "reviewed_filtered_count": reviewed_filtered_count,
         "ladder_refused": ladder_refused_count,
         # None = the pass never ran (a non-Discover surface); a zero `seated`
@@ -3309,6 +3357,35 @@ def _drop_dismissed_keyed_items(
     return [item for item in items if _keeps(item)]
 
 
+def _filter_dismissed_bundle_items(
+    items: list[dict],
+    ctx: PersonalizationContext,
+    *,
+    my_teams_only: bool = False,
+) -> list[dict]:
+    """Drop bundled/grouped cards that this viewer dismissed (#13644)."""
+    if my_teams_only or not ctx.recent_dismissed_keys:
+        return items
+    from app.utils.roundup_containers import _roundup_card_candidate_keys
+
+    dismissed = {
+        str(k).strip()
+        for k in ctx.recent_dismissed_keys
+        if isinstance(k, str) and str(k).strip()
+    }
+    if not dismissed:
+        return items
+
+    kept: list[dict] = []
+    for item in items:
+        if item.get("type") == "bundle" and (
+            _roundup_card_candidate_keys(item) & dismissed
+        ):
+            continue
+        kept.append(item)
+    return kept
+
+
 def _keyed_item_sport_identity(item: dict) -> tuple[str | None, str | None]:
     """``(sport_key, sport_category)`` for a string-keyed card, from the
     mappings that ALREADY name its sport — never from its title. #1927.
@@ -3441,6 +3518,12 @@ def _dedupe_futures_by_group_id(
     "Who wins Best Picture?") should appear as one card, not 10.  Markets
     without a group_id pass through unchanged.
     """
+    # A withdrawn leader must not become the representative or a saved sibling.
+    # The bundle assemblers apply their minimum to the candidates that remain.
+    futures_items = [
+        item for item in futures_items
+        if not has_limited_field_price_coverage(item.get("data") or {})
+    ]
     if any(
         item.get("_q8_family_only_admission")
         or any(
@@ -3527,22 +3610,71 @@ def _dedupe_futures_by_group_id(
         key=_rank_key,
         reverse=True,
     )
-    survivor_by_group: dict[str, dict] = {}
+    survivor_idx_by_group: dict[str, int] = {}
+    seen_member_keys_by_group: dict[str, set[str]] = {}
     kept: list[dict] = []
+
+    def _member_dedupe_key(entry: dict) -> str:
+        entry_data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        mid = entry_data.get("id")
+        return f"{entry.get('type')}:{mid}" if mid is not None else f"obj:{id(entry)}"
+
     for item in sorted_items:
         data = item.get("data") or {}
         group_id = data.get("group_id")
         if group_id is not None:
             gid_str = str(group_id)
-            survivor = survivor_by_group.get(gid_str)
-            if survivor is not None:
+            survivor_idx = survivor_idx_by_group.get(gid_str)
+            if survivor_idx is not None:
                 # Preserve the dropped same-group sibling on the surviving card
                 # under a private key so the Discover-mode awards theme bundler
                 # (assemble_awards_theme_bundles) can reconstruct the full race.
-                # Stripped from the default-feed response in the serving path.
-                survivor.setdefault("_grouped_members", []).append(item)
+                # Clone survivor + list before mutating so dual-pool scoring never
+                # mutates a shared item dict across passes or repeats a market (#13805).
+                survivor = kept[survivor_idx]
+                seen_keys = seen_member_keys_by_group[gid_str]
+                members_copy = list(survivor.get("_grouped_members") or [])
+                candidates = [item] + [
+                    sub
+                    for sub in (item.get("_grouped_members") or [])
+                    if isinstance(sub, dict)
+                ]
+                for cand in candidates:
+                    ckey = _member_dedupe_key(cand)
+                    if ckey in seen_keys:
+                        continue
+                    seen_keys.add(ckey)
+                    cand_copy = dict(cand)
+                    cand_copy.pop("_grouped_members", None)
+                    members_copy.append(cand_copy)
+                survivor["_grouped_members"] = members_copy
                 continue
-            survivor_by_group[gid_str] = item
+
+            survivor_copy = dict(item)
+            existing_subs = [
+                sub
+                for sub in (item.get("_grouped_members") or [])
+                if isinstance(sub, dict)
+            ]
+            skey = _member_dedupe_key(survivor_copy)
+            seen_keys = {skey}
+            deduped_subs: list[dict] = []
+            for sub in existing_subs:
+                sub_key = _member_dedupe_key(sub)
+                if sub_key in seen_keys:
+                    continue
+                seen_keys.add(sub_key)
+                sub_copy = dict(sub)
+                sub_copy.pop("_grouped_members", None)
+                deduped_subs.append(sub_copy)
+            if deduped_subs:
+                survivor_copy["_grouped_members"] = deduped_subs
+            else:
+                survivor_copy.pop("_grouped_members", None)
+            survivor_idx_by_group[gid_str] = len(kept)
+            seen_member_keys_by_group[gid_str] = seen_keys
+            kept.append(survivor_copy)
+            continue
         kept.append(item)
     return kept
 
@@ -3807,6 +3939,502 @@ def _split_tag_filter(
                 f"({len(tag)})"
             )
     return parsed, static_tags, dynamic_tags
+
+
+FEED_STALE_REFRESH_ENV = "FEED_STALE_REFRESH_ENABLED"
+_FEED_STALE_REFRESH_MAX_CONCURRENT = 2
+_FEED_STALE_REFRESH_LOCK_TTL_SECONDS = 20
+_FEED_STALE_REFRESH_TIMEOUT_SECONDS = 15.0
+_STALE_REFRESH_LOG_MODES = {"discover": "discover", "sports": "sports"}
+_FEED_STALE_REFRESH_INFLIGHT: set[str] = set()
+_FEED_STALE_REFRESH_TASKS: set[asyncio.Task] = set()
+_STALE_REFRESH_SESSION_FACTORY: Any = None
+
+
+def feed_stale_refresh_enabled() -> bool:
+    """Rollback kill-switch for anonymous stale_hit background refresh (#13573)."""
+    raw = os.environ.get(FEED_STALE_REFRESH_ENV, "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _is_postgres_async_session(db: Any) -> bool:
+    if not isinstance(db, AsyncSession):
+        return False
+    for candidate in (
+        db,
+        getattr(db, "_session", None),
+        getattr(db, "base", None),
+        getattr(db, "sync_session", None),
+    ):
+        bind = getattr(candidate, "bind", None) if candidate is not None else None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            return True
+    return False
+
+
+def _schedule_anonymous_stale_feed_refresh(
+    cache_key: str,
+    *,
+    request: Request,
+    db: Any,
+    shared_redis: Any,
+    rebuild_kwargs: dict[str, Any],
+) -> bool:
+    """Schedule a bounded singleflight background rebuild behind anonymous
+    ``stale_hit`` / ``page_base_stale_hit`` responses (#13573).
+    """
+    from app.utils import request_cache as _rc
+
+    if not feed_stale_refresh_enabled() or not cache_key:
+        return False
+    if cache_key in _FEED_STALE_REFRESH_INFLIGHT:
+        return False
+    if len(_FEED_STALE_REFRESH_INFLIGHT) >= _FEED_STALE_REFRESH_MAX_CONCURRENT:
+        return False
+
+    session_factory = _STALE_REFRESH_SESSION_FACTORY
+    if session_factory is None:
+        if not _is_postgres_async_session(db):
+            return False
+        from app.services.database import async_session_maker
+
+        session_factory = async_session_maker
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+
+    _FEED_STALE_REFRESH_INFLIGHT.add(cache_key)
+    kw = dict(rebuild_kwargs)
+    tier = "page_base" if cache_key.startswith("feed_cache:pagebase:") else "response"
+    mode_label = _STALE_REFRESH_LOG_MODES.get(
+        str(kw.get("mode") or "discover").strip().lower(), "other"
+    )
+    limit_val = int(kw["limit"])
+    offset_val = int(kw["offset"])
+    has_sport = 1 if kw.get("sport") else 0
+    has_category = 1 if kw.get("category") else 0
+    has_tags = 1 if kw.get("tags") else 0
+    machinery_label = (
+        "1"
+        if str(kw.get("machinery") or "").strip().lower() in {"1", "true", "yes"}
+        else "0"
+    )
+
+    async def _run() -> None:
+        started_at = time.monotonic()
+        outcome = "failed"
+        err_type = "none"
+        try:
+            if shared_redis is not None and callable(getattr(shared_redis, "set", None)):
+                lock_res = await _rc.bounded_redis_call(
+                    lambda: shared_redis.set(
+                        f"{cache_key}:bg_refresh",
+                        "1",
+                        ex=_FEED_STALE_REFRESH_LOCK_TTL_SECONDS,
+                        nx=True,
+                    )
+                )
+                if lock_res.is_failure:
+                    outcome = "failed"
+                    err_type = "redis_lock_error"
+                    return
+                if not lock_res.is_ok or not lock_res.value:
+                    outcome = "lock_held"
+                    return
+
+            bg_request = build_feed_prewarm_request(
+                allow_machinery=machinery_label == "1"
+            )
+            async with session_factory() as bg_db:
+                await asyncio.wait_for(
+                    get_feed(
+                        response=Response(),
+                        request=bg_request,
+                        limit=kw["limit"],
+                        offset=kw["offset"],
+                        sport=kw["sport"],
+                        category=kw["category"],
+                        include_events=kw["include_events"],
+                        include_futures=kw["include_futures"],
+                        my_teams_only=False,
+                        mode=kw["mode"],
+                        tags=kw["tags"],
+                        event_pct=kw["event_pct"],
+                        edition=None,
+                        debug=False,
+                        debug_ground_truth=False,
+                        debug_personalization=False,
+                        exclude_reviewed=False,
+                        reviewer=None,
+                        reviewed_surface=None,
+                        machinery=kw["machinery"],
+                        secret=None,
+                        db=bg_db,
+                        user=None,
+                    ),
+                    timeout=_FEED_STALE_REFRESH_TIMEOUT_SECONDS,
+                )
+            outcome = "rebuilt"
+        except asyncio.TimeoutError:
+            outcome = "timed_out"
+            err_type = "TimeoutError"
+        except Exception as exc:  # noqa: BLE001 — background refresh never escapes
+            outcome = "failed"
+            err_type = type(exc).__name__
+            logger.warning(
+                "Feed stale_hit background refresh failed for %s (%s)",
+                cache_key,
+                err_type,
+            )
+        finally:
+            _FEED_STALE_REFRESH_INFLIGHT.discard(cache_key)
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
+            logger.info(
+                "Feed stale_hit background refresh outcome=%s elapsed_ms=%.1f "
+                "tier=%s mode=%s limit=%d offset=%d sport=%d category=%d tags=%d "
+                "machinery=%s key=%s err_type=%s",
+                outcome,
+                elapsed_ms,
+                tier,
+                mode_label,
+                limit_val,
+                offset_val,
+                has_sport,
+                has_category,
+                has_tags,
+                machinery_label,
+                cache_key,
+                err_type,
+            )
+
+    task = loop.create_task(_run())
+    _FEED_STALE_REFRESH_TASKS.add(task)
+    task.add_done_callback(_FEED_STALE_REFRESH_TASKS.discard)
+    return True
+
+
+#: Hard Postgres statement bound for ``_load_live_sports_size_scores`` so a
+#: slow pregame lookup can never stall ``GET /api/feed`` (#11937, #14094).
+LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS = 250
+#: Once a live game starts (`commence_time <= now`), its pregame sportsbook
+#: count (`captured_at <= commence_time`) is immutable, so repeat Sports builds
+#: read it in one Redis MGET instead of re-querying `odds_snapshots` (#14094).
+LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS = 43200
+_LIVE_SPORTS_PREGAME_CACHE_PREFIX = "sports_live_pregame_books:v2:"
+_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS = 50
+
+
+def _commence_timestamp(value: object) -> int | None:
+    """Normalize a datetime or ISO string to UTC epoch seconds, or ``None``."""
+    import datetime as _dt_mod
+
+    if value is None:
+        return None
+    if isinstance(value, _dt_mod.datetime):
+        dt = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            dt = _dt_mod.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return int(dt.timestamp())
+
+
+def _live_pregame_cache_key(event_id: int, commence_time: object) -> str | None:
+    """Cache key scoped by ``(event_id, commence_ts)`` so rescheduled starts miss (#14094)."""
+    if isinstance(commence_time, int) and not isinstance(commence_time, bool):
+        ts: int | None = commence_time
+    else:
+        ts = _commence_timestamp(commence_time)
+    if ts is None:
+        return None
+    return f"{_LIVE_SPORTS_PREGAME_CACHE_PREFIX}{int(event_id)}:{ts}"
+
+
+async def _read_cached_live_pregame_counts(
+    commence_ts_by_id: dict[int, int],
+) -> dict[int, int]:
+    """Best-effort fail-open batch read of cached started-game pregame counts.
+
+    Only positive counts (> 0) are accepted so negative/corrupt entries and zeros
+    are never trusted from cache.
+    """
+    keyed_ids: list[tuple[int, str]] = []
+    for eid, ts in commence_ts_by_id.items():
+        key = _live_pregame_cache_key(eid, ts)
+        if key is not None:
+            keyed_ids.append((int(eid), key))
+    if not keyed_ids:
+        return {}
+    from app.utils import request_cache as _rc
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+    except Exception:
+        return {}
+    if redis is None or not callable(getattr(redis, "mget", None)):
+        return {}
+
+    keys = [key for _eid, key in keyed_ids]
+    result = await _rc.bounded_redis_call(
+        lambda: redis.mget(keys),
+        deadline_ms=_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS,
+    )
+    if not result.is_ok or not isinstance(result.value, (list, tuple)):
+        return {}
+    cached: dict[int, int] = {}
+    for (eid, _key), raw in zip(keyed_ids, result.value):
+        if raw is None:
+            continue
+        try:
+            text_val = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+            parsed = int(text_val)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            continue
+        if parsed > 0:
+            cached[eid] = parsed
+    return cached
+
+
+async def _write_cached_live_pregame_counts(
+    entries: dict[int, tuple[int, int]],
+) -> None:
+    """Best-effort fail-open write of positive started-game pregame counts."""
+    writable: list[tuple[str, str]] = []
+    for eid, (ts, cnt) in entries.items():
+        if int(cnt) <= 0:
+            continue
+        key = _live_pregame_cache_key(eid, ts)
+        if key is not None:
+            writable.append((key, str(int(cnt))))
+    if not writable:
+        return
+    from app.utils import request_cache as _rc
+
+    try:
+        redis = await _rc.get_shared_async_redis()
+    except Exception:
+        return
+    if redis is None:
+        return
+
+    async def _store() -> None:
+        if callable(getattr(redis, "pipeline", None)):
+            pipe = redis.pipeline(transaction=False)
+            for key, val in writable:
+                pipe.set(
+                    key,
+                    val,
+                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                )
+            await pipe.execute()
+            return
+        if callable(getattr(redis, "set", None)):
+            for key, val in writable:
+                await redis.set(
+                    key,
+                    val,
+                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                )
+
+    await _rc.bounded_redis_call(
+        _store,
+        deadline_ms=_LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS,
+    )
+
+
+async def _load_live_sports_size_scores(
+    db: AsyncSession,
+    feed_items: list[dict],
+    *,
+    timeout_ms: int = LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS,
+) -> dict[int, float]:
+    """Compute stored #11937 game size scores for live event cards on Sports 'All'.
+
+    Isolated inside a database savepoint with a strict Postgres
+    ``statement_timeout`` and explicit rollback in ``finally`` so:
+    1) A failed or timed-out query can NEVER abort the outer session's
+       transaction and break ``_attach_feed_venue_settlement`` afterwards.
+    2) ``SET LOCAL statement_timeout`` never leaks onto subsequent queries on
+       clean exit (gotcha #42 / #7807 savepoint GUC rule).
+    """
+    from types import SimpleNamespace
+    from sqlalchemy import text as sa_text
+
+    now_utc = datetime.now(timezone.utc)
+    now_ts = int(now_utc.timestamp())
+    live_ids: list[int] = []
+    started_feed_commence_ts: dict[int, int] = {}
+    seen: set[int] = set()
+    for item in feed_items:
+        if item.get("type") != "event":
+            continue
+        data = item.get("data")
+        if not isinstance(data, dict):
+            continue
+        status = str(data.get("status") or "").strip().lower()
+        if status not in ("live", "in_progress"):
+            continue
+        eid = data.get("id")
+        if isinstance(eid, int) and not isinstance(eid, bool) and eid not in seen:
+            seen.add(eid)
+            live_ids.append(eid)
+            feed_ts = _commence_timestamp(data.get("commence_time"))
+            if feed_ts is not None and feed_ts <= now_ts:
+                started_feed_commence_ts[eid] = feed_ts
+    if db is None:
+        return {}
+    if not live_ids:
+        logger.info(
+            "sports_live_size_lookup path=no_live_events live_count=0 scored=0 cache_hits=0 cache_misses=0 elapsed_ms=0.0"
+        )
+        return {}
+
+    from app.utils import size_score as _size_score_mod
+    from app.utils.size_score import _is_postgres_session
+
+    started = time.monotonic()
+    # Read immutable pregame bookmaker counts before opening the DB savepoint so
+    # Redis round-trips never extend the Postgres savepoint lifetime (#14094).
+    raw_cached_pregame = (
+        await _read_cached_live_pregame_counts(started_feed_commence_ts)
+        if started_feed_commence_ts
+        else {}
+    )
+
+    nested = None
+    scores: dict[int, float] = {}
+    new_pregame_to_cache: dict[int, tuple[int, int]] = {}
+    lookup_succeeded = False
+
+    try:
+        if hasattr(db, "begin_nested"):
+            nested = await db.begin_nested()
+        if _is_postgres_session(db):
+            await db.execute(
+                sa_text("SELECT set_config('statement_timeout', CAST(:ms AS text), true)"),
+                {"ms": f"{int(timeout_ms)}ms"},
+            )
+        rows = (
+            await db.execute(
+                select(
+                    Event.id,
+                    Event.sport_id,
+                    Sport.key.label("sport_key"),
+                    Event.home_team_name,
+                    Event.away_team_name,
+                    Event.win_probability_sources,
+                    Event.espn_win_prob_home,
+                    Event.commence_time,
+                )
+                .outerjoin(Sport, Sport.id == Event.sport_id)
+                .where(Event.id.in_(live_ids))
+            )
+        ).all()
+        if not rows:
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            logger.info(
+                "sports_live_size_lookup path=stored_empty live_count=%d scored=0 cache_hits=0 cache_misses=0 elapsed_ms=%.1f",
+                len(live_ids),
+                elapsed_ms,
+            )
+            return {}
+
+        db_now_utc = datetime.now(timezone.utc)
+        sport_keys_by_id: dict[int, str] = {}
+        started_db_ts: dict[int, int] = {}
+        events = []
+        for r in rows:
+            eid = int(r.id)
+            if r.sport_id is not None and r.sport_key:
+                sport_keys_by_id[int(r.sport_id)] = str(r.sport_key)
+            ct = r.commence_time
+            if ct is not None:
+                ct_utc = ct.replace(tzinfo=timezone.utc) if ct.tzinfo is None else ct
+                if ct_utc <= db_now_utc:
+                    ts = _commence_timestamp(ct_utc)
+                    if ts is not None:
+                        started_db_ts[eid] = ts
+            events.append(
+                SimpleNamespace(
+                    id=eid,
+                    sport_id=r.sport_id,
+                    sport_key=r.sport_key,
+                    home_team_name=r.home_team_name,
+                    away_team_name=r.away_team_name,
+                    win_probability_sources=r.win_probability_sources,
+                    espn_win_prob_home=r.espn_win_prob_home,
+                    commence_time=r.commence_time,
+                )
+            )
+
+        usable_cached = {
+            eid: cnt
+            for eid, cnt in raw_cached_pregame.items()
+            if (
+                cnt > 0
+                and eid in started_db_ts
+                and started_feed_commence_ts.get(eid) == started_db_ts[eid]
+            )
+        }
+        cache_hits = len(usable_cached)
+        cache_misses = len(events) - cache_hits
+        resolved_pregame: dict[int, int] = {}
+
+        scores = await _size_score_mod.compute_game_size_scores(
+            db,
+            events,
+            sport_keys_by_id=sport_keys_by_id,
+            pregame_counts=usable_cached or None,
+            out_pregame_counts=resolved_pregame,
+        )
+        new_pregame_to_cache = {
+            eid: (started_db_ts[eid], int(cnt))
+            for eid, cnt in resolved_pregame.items()
+            if eid in started_db_ts and eid not in usable_cached and int(cnt) > 0
+        }
+        lookup_succeeded = True
+    except Exception as exc:
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        logger.warning(
+            "sports_live_size_lookup path=fallback live_count=%d elapsed_ms=%.1f error=%s",
+            len(live_ids),
+            elapsed_ms,
+            str(exc)[:200],
+        )
+        return {}
+    finally:
+        if nested is not None:
+            try:
+                await nested.rollback()
+            except Exception:  # noqa: BLE001 — unwind savepoint GUC + clean any aborted state
+                pass
+
+    if lookup_succeeded and new_pregame_to_cache:
+        await _write_cached_live_pregame_counts(new_pregame_to_cache)
+
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    logger.info(
+        "sports_live_size_lookup path=stored live_count=%d scored=%d cache_hits=%d cache_misses=%d elapsed_ms=%.1f",
+        len(live_ids),
+        len(scores),
+        cache_hits,
+        cache_misses,
+        elapsed_ms,
+    )
+    return scores
 
 
 @router.get("")
@@ -4604,10 +5232,15 @@ async def get_feed(
         if isinstance(machinery, (str, int))
         else ""
     )
+    _allow_stale_refresh_machinery = bool(
+        getattr(request, "scope", None)
+        and request.scope.get(FEED_STALE_REFRESH_ALLOW_MACHINERY_SCOPE_KEY)
+    )
     _include_machinery_preview = _machinery_raw == "preview" and not _prewarm_rebuild
-    _include_machinery_feed = (
-        _include_machinery_preview or _machinery_raw in {"1", "true", "yes"}
-    ) and not _prewarm_rebuild
+    _include_machinery_feed = _include_machinery_preview or (
+        _machinery_raw in {"1", "true", "yes"}
+        and (not _prewarm_rebuild or _allow_stale_refresh_machinery)
+    )
     _machinery_cache_mode: bool | str = (
         "preview" if _include_machinery_preview else _include_machinery_feed
     )
@@ -4778,6 +5411,34 @@ async def get_feed(
                             returned=len(payload.get("items") or []),
                         ),
                     )
+                    if (
+                        feed_user is None
+                        and feed_session_id is None
+                        and not _prewarm_rebuild
+                        and not my_teams_only
+                        and not _edition_request
+                        and not _include_machinery_preview
+                        and not debug
+                        and not exclude_reviewed
+                    ):
+                        _schedule_anonymous_stale_feed_refresh(
+                            _cache_key,
+                            request=request,
+                            db=db,
+                            shared_redis=_shared_redis,
+                            rebuild_kwargs={
+                                "limit": limit,
+                                "offset": offset,
+                                "sport": sport,
+                                "category": category,
+                                "include_events": include_events,
+                                "include_futures": include_futures,
+                                "mode": mode,
+                                "tags": tags,
+                                "event_pct": event_pct,
+                                "machinery": machinery,
+                            },
+                        )
                     return await _finish_feed_payload(sanitize_feed_response_images(payload))
             if _fresh.is_failure or _stale.is_failure:
                 # Redis stalled/errored (NOT a clean miss). Serve process-local
@@ -5026,6 +5687,18 @@ async def get_feed(
             ctx = PersonalizationContext()
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "personalization"
+        )
+        _defer_odd_for_new_reader = bool(
+            (mode or "discover").strip().lower() == "discover"
+            and not my_teams_only
+            and sport is None
+            and category is None
+            and tags is None
+            and not debug
+            and not exclude_reviewed
+            and include_events
+            and include_futures
+            and is_new_discover_reader(ctx)
         )
 
         # --- T4-B2 / #5102: an INERT session reads the ANONYMOUS edition ------
@@ -5316,10 +5989,32 @@ async def get_feed(
             else:
                 _base_raw, _base_status, _base_body = None, None, None
                 _used_machinery_page_base = False
-                if _include_machinery_feed and not _include_machinery_preview:
-                    _mach_pb_key = feed_machinery_page_base_key(_page_base_key)
+                _candidate_pb_keys = [_page_base_key] + [
+                    feed_page_base_cache_key(
+                        **{**_page_base_shape, "limit": _fb_limit}
+                    )
+                    for _fb_limit in feed_page_base_fallback_limits(
+                        limit=limit,
+                        include_events=include_events,
+                        include_futures=include_futures,
+                    )
+                ]
+                for _cand_pb_key in _candidate_pb_keys:
+                    if _include_machinery_feed and not _include_machinery_preview:
+                        _mach_pb_key = feed_machinery_page_base_key(_cand_pb_key)
+                        _base_raw, _base_status = await _read_shared_feed_cache(
+                            _shared_redis, _mach_pb_key
+                        )
+                        _base_body = (
+                            _safe_cache_payload(_base_raw)
+                            if _base_raw is not None
+                            else None
+                        )
+                        if _base_body is not None:
+                            _used_machinery_page_base = True
+                            break
                     _base_raw, _base_status = await _read_shared_feed_cache(
-                        _shared_redis, _mach_pb_key
+                        _shared_redis, _cand_pb_key
                     )
                     _base_body = (
                         _safe_cache_payload(_base_raw)
@@ -5327,16 +6022,7 @@ async def get_feed(
                         else None
                     )
                     if _base_body is not None:
-                        _used_machinery_page_base = True
-                if _base_body is None:
-                    _base_raw, _base_status = await _read_shared_feed_cache(
-                        _shared_redis, _page_base_key
-                    )
-                    _base_body = (
-                        _safe_cache_payload(_base_raw)
-                        if _base_raw is not None
-                        else None
-                    )
+                        break
             if (
                 _base_body is not None
                 and _include_machinery_feed
@@ -5370,6 +6056,7 @@ async def get_feed(
                         machinery_only=True,
                         include_preview=_include_machinery_preview,
                         apply_opening_mix=bool(_opening_seating),
+                        defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
                     _base_body = {
                         **_base_body,
@@ -5444,6 +6131,7 @@ async def get_feed(
                         requested_token=_edition_request,
                         requested_policy=_edition_policy,
                         now=_request_now,
+                        defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
                     _log_opening_outcome(
                         _base_opening,
@@ -5500,11 +6188,33 @@ async def get_feed(
                     offset=offset,
                 )
             else:
-                _base_page = (
-                    render_feed_page_from_base(_base_body, limit=limit, offset=offset)
-                    if _base_body is not None
-                    else None
-                )
+                if (
+                    _defer_odd_for_new_reader
+                    and _base_body is not None
+                    and isinstance(_base_body.get("items"), list)
+                ):
+                    from app.utils.discover_odd_filter import (
+                        defer_odd_cards_from_first_seats,
+                    )
+
+                    _deferred_base_items = defer_odd_cards_from_first_seats(
+                        _base_body["items"]
+                    )
+                    _base_page = render_feed_page_from_base(
+                        {
+                            **_base_body,
+                            "items": _deferred_base_items,
+                            "total": len(_deferred_base_items),
+                        },
+                        limit=limit,
+                        offset=offset,
+                    )
+                else:
+                    _base_page = (
+                        render_feed_page_from_base(_base_body, limit=limit, offset=offset)
+                        if _base_body is not None
+                        else None
+                    )
             if _base_page is not None and _edition_status is not None:
                 _base_page[FEED_EDITION_STATUS_FIELD] = _edition_status
                 if _base_pinned_items is not None:
@@ -5642,6 +6352,36 @@ async def get_feed(
                         returned=len(_base_page.get("items") or []),
                     ),
                 )
+                if (
+                    _pb_status == "page_base_stale_hit"
+                    and _page_base_key
+                    and feed_user is None
+                    and feed_session_id is None
+                    and not _prewarm_rebuild
+                    and not my_teams_only
+                    and not _edition_request
+                    and not _include_machinery_preview
+                    and not debug
+                    and not exclude_reviewed
+                ):
+                    _schedule_anonymous_stale_feed_refresh(
+                        _page_base_key,
+                        request=request,
+                        db=db,
+                        shared_redis=_shared_redis,
+                        rebuild_kwargs={
+                            "limit": limit,
+                            "offset": 0,
+                            "sport": sport,
+                            "category": category,
+                            "include_events": include_events,
+                            "include_futures": include_futures,
+                            "mode": mode,
+                            "tags": tags,
+                            "event_pct": event_pct,
+                            "machinery": machinery,
+                        },
+                    )
                 return await _finish_feed_payload(sanitize_feed_response_images(_base_page))
 
         # Build team name set once (used by both scoring functions + response).
@@ -5653,6 +6393,10 @@ async def get_feed(
         # Used by futures matching (BR53) to prevent cross-sport false positives
         # like "Aliya Boston" (WNBA) matching "Boston Bruins" (NHL).
         my_team_sport_categories: dict[str, set[str]] = {}
+        # Map team name -> set of exact Sport.key values the user follows that
+        # team in, so name matching for events never leaks e.g. Notre Dame
+        # basketball games to a user following only Notre Dame football.
+        my_team_sport_keys: dict[str, set[str]] = {}
         if my_teams_only and feed_user and ctx.team_relations:
             team_ids = list(ctx.team_relations.keys())
             team_name_result = await db.execute(
@@ -5663,6 +6407,8 @@ async def get_feed(
             for name, sport_key in team_name_result.all():
                 if name:
                     my_team_names.append(name)
+                    if sport_key:
+                        my_team_sport_keys.setdefault(name, set()).add(sport_key)
                     cat = _personalization_category_from_sport_key(sport_key)
                     if cat:
                         my_team_sport_categories.setdefault(name, set()).add(cat)
@@ -5821,6 +6567,7 @@ async def get_feed(
                             ctx,
                             my_teams_only=my_teams_only,
                             my_team_names=my_team_names,
+                            my_team_sport_keys=my_team_sport_keys,
                             tag_filter=dynamic_tag_filter or None,
                             static_tag_filter=static_tag_filter or None,
                             sports_mode=(mode or "").lower() == "sports",
@@ -6567,6 +7314,58 @@ async def get_feed(
         if _capture is not None:
             _capture.record_chain_exit(feed_items, _chain_meta)
 
+        # #13013 (Rulings 256: B & 267: A): Sports "All" four-block order
+        # (live -> starting within 6h -> recent finals -> futures shelf) and
+        # approved major/minor league classification (`sports_all_tucked: True`
+        # on minor-league event cards for Builder C's "and more" control).
+        # Applies ONLY to Sports "All" (mode=sports, no sport/category/tag
+        # filter, not My Stuff).
+        if (
+            _is_sports_mode
+            and not sport
+            and not category
+            and not tags
+            and not my_teams_only
+        ):
+            from app.utils.sports_all_order import (
+                mark_sports_all_tucked,
+                order_sports_all_feed,
+            )
+
+            _followed_ids = (
+                {
+                    tid
+                    for tid, rels in ctx.team_relations.items()
+                    if "follow" in rels or "local" in rels or "alma_mater" in rels
+                }
+                if ctx.team_relations
+                else None
+            )
+            if include_futures:
+                _live_size_scores = await _load_live_sports_size_scores(db, feed_items)
+                feed_items = order_sports_all_feed(
+                    feed_items,
+                    now=now,
+                    followed_team_ids=_followed_ids or None,
+                    pinned_event_ids=(
+                        set(ctx.pinned_event_ids) if ctx.pinned_event_ids else None
+                    ),
+                    game_size_scores=_live_size_scores or None,
+                )
+                if _capture is not None:
+                    _capture.abandon("sports_all_order")
+            else:
+                # #13887 / #4454: `mode=sports&include_futures=false` powers the
+                # website's Finished lookup and keeps display-chain order, while
+                # still stamping minor-league `sports_all_tucked` metadata.
+                feed_items = mark_sports_all_tucked(
+                    feed_items,
+                    followed_team_ids=_followed_ids or None,
+                    pinned_event_ids=(
+                        set(ctx.pinned_event_ids) if ctx.pinned_event_ids else None
+                    ),
+                )
+
         # #12091 (Decide 32-A): movement orders the concept cards. Dark unless
         # DISCOVER_CONCEPT_MOVEMENT is on; Discover deck only. A permutation of
         # the theme-bundle seats on the full deck, before collections, round-ups
@@ -6712,12 +7511,20 @@ async def get_feed(
                     machinery_only=True,
                     include_preview=_include_machinery_preview,
                     apply_opening_mix=bool(_opening_seating),
+                    defer_odd_from_first_three=_defer_odd_for_new_reader,
                 )
             if _capture is not None and feed_items is not _before_roundups:
                 _capture.abandon("roundup_containers")
             _previous_at = _record_feed_timing(
                 _timings, _started_at, _previous_at, "roundups"
             )
+        feed_items = _filter_dismissed_bundle_items(
+            feed_items, ctx, my_teams_only=my_teams_only
+        )
+        if _defer_odd_for_new_reader:
+            from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
+
+            feed_items = defer_odd_cards_from_first_seats(feed_items)
 
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —
@@ -6768,6 +7575,7 @@ async def get_feed(
                 requested_token=_edition_request,
                 requested_policy=_edition_policy,
                 now=now,
+                defer_odd_from_first_three=_defer_odd_for_new_reader,
             )
             _log_opening_outcome(
                 _opening,
@@ -9236,7 +10044,10 @@ def _field_has_withheld_legs(
     withheld = _resolve_withheld_ids(market, withheld_ids)
     if withheld:
         withheld_ids = set(withheld)
-        if any(getattr(o, "id", None) in withheld_ids for o in outcomes):
+        if any(
+            getattr(o, "id", None) in withheld_ids and open_kalshi_yes_bid(market, o) != 0
+            for o in outcomes
+        ):
             return True
     # The page's second union term. Reached even when the arms named nothing,
     # which is the whole of the residual: on all five specimens above the arms
@@ -9248,6 +10059,80 @@ def _field_has_withheld_legs(
 #: read above stays a `__dict__` read on every shape. Module-level and never
 #: written to, the same construction `futures_market_snapshot` uses.
 _NO_MARKET_DICT: dict = {}
+
+
+def _withhold_unsupported_field_leader(
+    item: dict, market, screened_outcomes: list, *, field_incomplete: bool,
+    stale_outcome_ids: Collection[int] = (),
+) -> None:
+    """Keep the market link when the full screened field cannot support a leader."""
+    data = item["data"]
+    card = data.get("discover_card") or {}
+    if (
+        data["status"] != "open"
+        or data["market_type"] not in ("field", "participation")
+        or card.get("suggested_format") != "outcome_distribution"
+        or card.get("ladder_treatment_refused")
+    ):
+        return
+
+    metadata = market.market_metadata
+    shape = metadata.get("shape") if isinstance(metadata, dict) else None
+    expected = shape.get("expected_winners") if isinstance(shape, dict) else None
+    places = field_winner_places(market.name, _market_exclusivity(market), expected)
+    field_outcomes = drop_duplicate_legs(market.outcomes, lambda outcome: outcome.external_id)
+    graded = {
+        outcome.id: getattr(outcome, "is_winner", None) is True
+        for outcome in field_outcomes
+        if row_carries_a_verdict(getattr(outcome, "resolution_source", None))
+    }
+    if places is not None:
+        places -= sum(graded.values())
+    open_prices = {
+        outcome.id: outcome.current_probability
+        for outcome in screened_outcomes if outcome.id not in graded
+    }
+    missing_price_ceiling = None
+    if places == 1 and getattr(market, "source", None) == "kalshi":
+        priced_ids = {
+            outcome_id for outcome_id, probability in open_prices.items()
+            if probability is not None and isfinite(probability) and 0 <= probability <= 1
+        }
+        missing = [
+            outcome for outcome in field_outcomes
+            if outcome.id not in graded and outcome.id not in priced_ids
+        ]
+        if any(open_kalshi_yes_bid(market, outcome) == 0 for outcome in missing):
+            field_incomplete = True
+            missing_price_ceiling = greatest_trusted_ask_ceiling(
+                getattr(outcome, "current_yes_ask", None)
+                if outcome.id not in stale_outcome_ids and open_kalshi_yes_bid(market, outcome) == 0
+                else None
+                for outcome in missing
+            )
+    incomplete = field_leader_is_unsupported(
+        open_prices.values(),
+        places,
+        open_outcome_count=len(field_outcomes) - len(graded),
+        omitted_contender=field_incomplete,
+        missing_price_ceiling=missing_price_ceiling,
+    )
+    data["field_price_coverage_incomplete"] = incomplete
+    if not incomplete:
+        return
+
+    notice = "No recent probability"
+    item.update(headline=None, reason=notice, context_summary=notice)
+    data.update(
+        top_outcomes=[],
+        hook_description=None,
+        price_observed_at=None,
+        card_sum_reason=None,
+    )
+    # Both card formats and their share text pick a leader from these rows.
+    data.pop("discover_card", None)
+    data.pop("full_field_rendered", None)
+    data.pop("matched_outcomes", None)
 
 
 def _card_price_observed_at(displayed_outcomes: list) -> str | None:
@@ -9448,9 +10333,21 @@ def _market_exclusivity(market) -> bool | None:
     return getattr(market, "mutually_exclusive", None)
 
 
+def _feed_display_rows(outcomes: list, market=None) -> list[dict]:
+    rows = [
+        {"id": getattr(o, "id", None), "name": getattr(o, "name", ""),
+         "probability": o.current_probability, "is_winner": getattr(o, "is_winner", None),
+         "resolution_source": getattr(o, "resolution_source", None)}
+        for o in outcomes
+    ]
+    if getattr(market, "source", None) == "kalshi":
+        mark_kalshi_ask_ceilings(market, rows, {o.id: o for o in outcomes})
+    return rows
+
+
 def _feed_display_scale(
     all_sorted_outcomes: list, question: str | None = None, *,
-    mutually_exclusive: bool | None = None, field_complete: bool = True,
+    mutually_exclusive: bool | None = None, field_complete: bool = True, market=None,
 ) -> float:
     """The detail page's full-field divisor, before the card preview (#11995)."""
     from app.utils.outcome_display import display_probability_divisor
@@ -9458,10 +10355,7 @@ def _feed_display_scale(
     if _outcomes_are_cumulative_ladder(all_sorted_outcomes, question):
         return 1.0
     return display_probability_divisor(
-        [{"name": getattr(o, "name", ""), "probability": o.current_probability,
-          "is_winner": getattr(o, "is_winner", None),
-          "resolution_source": getattr(o, "resolution_source", None)}
-         for o in all_sorted_outcomes],
+        _feed_display_rows(all_sorted_outcomes, market),
         mutually_exclusive=mutually_exclusive,
         field_complete=field_complete, question=question,
     ) or 1.0
@@ -9631,7 +10525,11 @@ def _printed_outcome_name(
         _negates_market_question,
         _weak_outcome_label,
         format_tied_leaders,
+        is_opposing_binary_pair,
     )
+
+    if len(tied_names) == 2 and is_opposing_binary_pair(tied_names):
+        return single
 
     if any(
         n.lower() in {"yes", "no"}
@@ -9643,26 +10541,44 @@ def _printed_outcome_name(
     return format_tied_leaders(tied_names) or single
 
 
+def _is_even_two_way_board(
+    outcomes_data: list[dict],
+    printed_leader: Optional[int],
+    printed_runner_up: Optional[int],
+    field_is_a_race: Optional[bool],
+) -> bool:
+    """True when a 2-outcome exclusive board ties evenly on opposing generic labels (e.g. Down 50% / Up 50%) (#13645)."""
+    if (
+        len(outcomes_data) != 2
+        or printed_leader is None
+        or printed_runner_up is None
+        or int(printed_leader) != int(printed_runner_up)
+        or field_is_a_race is False
+    ):
+        return False
+    from app.utils.feed_reasons import is_opposing_binary_pair
+
+    names = [str(o.get("name") or "").strip() for o in outcomes_data]
+    return is_opposing_binary_pair(names)
+
+
 def _normalize_feed_probabilities(
     top_outcomes: list[dict], all_sorted_outcomes: list,
     question: str | None = None, *, mutually_exclusive: bool | None = None,
-    field_complete: bool = True,
+    field_complete: bool = True, market=None,
 ) -> list[dict]:
     """Normalize and allocate over the whole field, then project the preview."""
     from app.utils.outcome_display import normalize_display_probs
 
-    full = [{"id": getattr(o, "id", None), "name": getattr(o, "name", ""),
-             "probability": o.current_probability,
-             "is_winner": getattr(o, "is_winner", None),
-             "resolution_source": getattr(o, "resolution_source", None)}
-            for o in all_sorted_outcomes]
+    full = _feed_display_rows(all_sorted_outcomes, market)
     normalize_display_probs(full, mutually_exclusive=mutually_exclusive,
                             field_complete=field_complete, question=question)
+    book_backed = mutually_exclusive is True and any("kalshi_no_bid" in row for row in full)
     by_id = {o["id"]: o for o in full if o["id"] is not None}
     by_name = {o["name"]: o for o in full}
     scale = _feed_display_scale(all_sorted_outcomes, question,
                                 mutually_exclusive=mutually_exclusive,
-                                field_complete=field_complete)
+                                field_complete=field_complete, market=market)
     for o in top_outcomes:
         row = by_id.get(o.get("id")) or by_name.get(o.get("name"))
         if row is not None:
@@ -9675,6 +10591,10 @@ def _normalize_feed_probabilities(
             )
             if "rendered_percent" in row:
                 o["rendered_percent"] = row["rendered_percent"]
+            elif book_backed:
+                # Round the supported field's unscaled rows before the card's
+                # two-row preview can treat them as complementary sides.
+                o["rendered_percent"] = rendered_percent(row["probability"])
         elif mutually_exclusive is None:
             o["probability"] = _scale_display_probability(o.get("probability"), scale)
     return top_outcomes
@@ -9682,13 +10602,13 @@ def _normalize_feed_probabilities(
 
 def _annotate_distribution_allocations(
     card: dict, outcomes: list, question: str | None, *,
-    mutually_exclusive: bool | None, field_complete: bool,
+    mutually_exclusive: bool | None, field_complete: bool, market=None,
 ) -> None:
     """Copy the full field's shared whole numbers after classification (#11995)."""
     rows = _normalize_feed_probabilities(
         [{"id": o.id, "name": o.name, "probability": o.current_probability} for o in outcomes],
         outcomes, question, mutually_exclusive=mutually_exclusive,
-        field_complete=field_complete,
+        field_complete=field_complete, market=market,
     )
     by_id = {row["id"]: row.get("rendered_percent") for row in rows}
     by_label = {_card_outcome_name(o): by_id.get(o.id) for o in outcomes}
@@ -11440,6 +12360,44 @@ async def build_discover_market_trace(
     return trace
 
 
+def _net_active_like_interactions(
+    events,
+) -> tuple[dict[str, int], dict[tuple[str, str, str], int]]:
+    """Reconcile chronological ``like`` and ``like_undo`` events per card.
+
+    ``like_undo`` cancels that reader's prior ``like`` on the same card and does
+    nothing else: ``like -> like_undo`` nets ``0``, ``like -> like_undo -> like``
+    nets ``1``, and an unmatched ``like_undo`` is a no-op (never negative).
+    """
+    active_by_card: dict[tuple[str, str], list[tuple[str, str | None, str | None]]] = {}
+    for item_type, item_id, category, item_name, action in events:
+        card_key = (
+            str(item_type or "").strip(),
+            str(item_id or "").strip(),
+        )
+        if action == "like":
+            active_by_card.setdefault(card_key, []).append(
+                (
+                    str(item_type or "futures"),
+                    item_name,
+                    category,
+                )
+            )
+        elif action == "like_undo":
+            active_by_card.pop(card_key, None)
+
+    category_likes: dict[str, int] = {}
+    feature_likes: dict[tuple[str, str, str], int] = {}
+    for card_likes in active_by_card.values():
+        for itype, iname, cat in card_likes:
+            if cat is not None:
+                category_likes[cat] = category_likes.get(cat, 0) + 1
+            if iname is not None and cat is not None:
+                fkey = (itype, iname, cat)
+                feature_likes[fkey] = feature_likes.get(fkey, 0) + 1
+    return category_likes, feature_likes
+
+
 async def _load_personalization_context(
     db: AsyncSession,
     user: Optional[User],
@@ -11591,6 +12549,49 @@ async def _load_personalization_context(
             )
         )
         feature_interaction_rows = feature_interactions_result.all()
+        if any(
+            action == "like_undo" and int(count or 0) > 0
+            for _, action, count in category_interaction_rows
+        ):
+            like_events_result = await db.execute(
+                select(
+                    DiscoverInteraction.item_type,
+                    DiscoverInteraction.item_id,
+                    DiscoverInteraction.category,
+                    DiscoverInteraction.item_name,
+                    DiscoverInteraction.action,
+                )
+                .where(
+                    DiscoverInteraction.user_id == user.id,
+                    DiscoverInteraction.created_at >= interaction_cutoff,
+                    DiscoverInteraction.action.in_(("like", "like_undo")),
+                )
+                .order_by(
+                    DiscoverInteraction.created_at.asc(),
+                    DiscoverInteraction.id.asc(),
+                )
+            )
+            active_cat_likes, active_feat_likes = _net_active_like_interactions(
+                like_events_result.all()
+            )
+            category_interaction_rows = [
+                (category, action, count)
+                for category, action, count in category_interaction_rows
+                if action not in ("like", "like_undo")
+            ] + [
+                (category, "like", count)
+                for category, count in active_cat_likes.items()
+                if count > 0
+            ]
+            feature_interaction_rows = [
+                (item_type, item_name, category, action, count)
+                for item_type, item_name, category, action, count in feature_interaction_rows
+                if action not in ("like", "like_undo")
+            ] + [
+                (item_type, item_name, category, "like", count)
+                for (item_type, item_name, category), count in active_feat_likes.items()
+                if count > 0
+            ]
     recent_items_result = await db.execute(
         select(
             DiscoverInteraction.item_type,
@@ -11681,8 +12682,8 @@ async def _load_personalization_context(
                     continue
             last_seen_dt = _utc(last_seen)
             if action in _DISCOVER_NEGATIVE_ACTIONS:
-                if item_id is None:
-                    recent_dismissed_keys.add(item_id_raw)
+                if item_id is None or item_type == "bundle":
+                    recent_dismissed_keys.add(str(item_id_raw).strip())
                 elif item_type == "event":
                     recent_dismissed_event_ids.add(item_id)
                 elif item_type == "futures":
@@ -11861,7 +12862,11 @@ def _build_discover_category_affinities(rows) -> dict[str, float]:
         "unlike": -1.0,
         "dismiss": -2.0,
     }
-    all_rows = list(rows)
+    all_rows = [
+        (category, action, count)
+        for category, action, count in rows
+        if action != "like_undo"
+    ]
     total_interactions = sum(int(count or 0) for _, _, count in all_rows)
     _cold_start = total_interactions < 20
     cold_start_boost = 2.0 if _cold_start else 1.0
@@ -12300,6 +13305,61 @@ def _personalization_category_from_sport_key(sport_key: str | None) -> str | Non
     return root
 
 
+def _sport_key_compatible_sql(followed_keys: Collection[str] | None):
+    """SQL twin of ``same_sport_same_gender(fk, Sport.key)`` for My Stuff filtering.
+
+    Matches across competitions within the same sport family (e.g., an Arsenal
+    Premier League follow in ``soccer_epl`` keeps ``soccer_uefa_champs_league``)
+    while rejecting cross-sport matches (e.g., football vs basketball) and
+    men's/women's crossovers when the key identifies competition gender.
+    """
+    if not followed_keys:
+        return None
+
+    low_key = func.lower(Sport.key)
+    womens_sql = or_(
+        low_key.in_(sorted(_WOMENS_COMPETITION_KEYS)),
+        low_key.like("%/_women%", escape="/"),
+        low_key == "tennis_wta",
+        low_key.like("tennis/_wta/_%", escape="/"),
+    )
+    catch_all_sql = low_key.like("%/_other", escape="/")
+
+    clauses = []
+    for fk in sorted(followed_keys):
+        fam = sport_family_key(fk)
+        if fam is None:
+            return true()
+        fam_lower = fam.lower()
+        escaped_fam = (
+            fam_lower.replace("/", "//").replace("%", "/%").replace("_", "/_")
+        )
+        if fam_lower == "rugby":
+            fam_cond = low_key.like("rugby%")
+        elif fam_lower in ("rugbyleague", "rugbyunion"):
+            fam_cond = or_(
+                low_key == fam_lower,
+                low_key.like(f"{escaped_fam}/_%", escape="/"),
+                low_key == "rugby",
+                low_key == "rugby_other",
+            )
+        else:
+            fam_cond = or_(
+                low_key == fam_lower,
+                low_key.like(f"{escaped_fam}/_%", escape="/"),
+            )
+
+        gender = competition_gender(fk)
+        if gender is None:
+            clauses.append(fam_cond)
+        elif gender == "women":
+            clauses.append(and_(fam_cond, or_(catch_all_sql, womens_sql)))
+        else:
+            clauses.append(and_(fam_cond, or_(catch_all_sql, not_(womens_sql))))
+
+    return or_(*clauses) if clauses else None
+
+
 def _build_personalization_trace(
     *,
     ctx: PersonalizationContext,
@@ -12397,6 +13457,7 @@ async def _score_events(
     ctx: PersonalizationContext,
     my_teams_only: bool = False,
     my_team_names: Optional[list] = None,
+    my_team_sport_keys: Optional[dict[str, set[str]]] = None,
     tag_filter: Optional[list[str]] = None,
     static_tag_filter: Optional[list[str]] = None,
     price_refresh_events: list | None = None,
@@ -12621,12 +13682,22 @@ async def _score_events(
                 team_conditions.append(Event.home_team_id.in_(user_team_ids_list))
                 team_conditions.append(Event.away_team_id.in_(user_team_ids_list))
             if my_team_names:
-                for tn in my_team_names:
+                for tn in dict.fromkeys(my_team_names):
                     escaped = (
                         tn.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                     )
-                    team_conditions.append(Event.home_team_name.ilike(f"%{escaped}%"))
-                    team_conditions.append(Event.away_team_name.ilike(f"%{escaped}%"))
+                    name_cond = or_(
+                        Event.home_team_name.ilike(f"%{escaped}%"),
+                        Event.away_team_name.ilike(f"%{escaped}%"),
+                    )
+                    if my_team_sport_keys is not None:
+                        allowed_keys = my_team_sport_keys.get(tn)
+                        sport_cond = _sport_key_compatible_sql(allowed_keys)
+                        if sport_cond is None:
+                            continue
+                        team_conditions.append(and_(name_cond, sport_cond))
+                    else:
+                        team_conditions.append(name_cond)
             if team_conditions:
                 query = query.where(or_(*team_conditions))
             else:
@@ -12778,6 +13849,7 @@ async def _score_events(
                     len(_unified_feed.fold_result.merged_sources),
                     _unified_feed.fold_result.dropped_ids[:20],
                 )
+            _mark_event_stage("unified_read")
         if _unified_feed is not None:
             _proven_absorbed_by_canonical = {
                 eid: read.absorbed_ids
@@ -12978,7 +14050,17 @@ async def _score_events(
                 if not matched_by_id and my_team_names:
                     home_name = event.home_team_name or ""
                     away_name = event.away_team_name or ""
+                    event_sport_key = (
+                        event.sport.key if getattr(event, "sport", None) else None
+                    )
                     for team_name in my_team_names or []:
+                        if my_team_sport_keys is not None:
+                            allowed_keys = my_team_sport_keys.get(team_name)
+                            if not allowed_keys or not any(
+                                same_sport_same_gender(fk, event_sport_key)
+                                for fk in allowed_keys
+                            ):
+                                continue
                         if _team_name_matches(team_name, home_name):
                             matched_by_name = True
                             break
@@ -13725,11 +14807,30 @@ async def _score_events(
         # above (see `card_projected_pair`). After the loop, so only cards that were
         # admitted are read. `projection_budget_s` is the request budget still left
         # (the events stage passes it), so the optional read is bounded inside it.
+        # Reuse owner-scoped snapshots already loaded by `load_unified_game_reads`
+        # so the feed build never executes `latest_odds_per_bookmaker_query` twice.
+        from app.utils.unified_game_read import UnifiedGameReadBatch
+
+        _preloaded_card_snaps: dict[int, list] | None = None
+        if (
+            isinstance(_unified_feed, UnifiedGameReadBatch)
+            and _unified_feed.odds_resolved
+            and _unified_feed.odds_complete
+        ):
+            _preloaded_card_snaps = {
+                eid: [
+                    s
+                    for s in read.latest_raw_snapshots
+                    if getattr(s, "event_id", None) == eid
+                ]
+                for eid, read in _unified_feed.by_id.items()
+            }
         await _attach_card_projected_pairs(
             db,
             scored_items,
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
+            preloaded_snapshots_by_event=_preloaded_card_snaps,
         )
         # #11296 — a finished card's pregame projection, by the same served status,
         # so no card carries both pairs, under its own bound inside what is left
@@ -13857,6 +14958,7 @@ async def _attach_card_projected_pairs(
     events: list,
     *,
     remaining_s: float | None = None,
+    preloaded_snapshots_by_event: dict[int, list] | None = None,
 ) -> None:
     """Add the detail page's projected pair to each scheduled/live game card.
 
@@ -13897,9 +14999,18 @@ async def _attach_card_projected_pairs(
     if not cards:
         return
     try:
-        pairs = await read_card_projected_pairs_bounded(
-            db, cards, timeout_ms=card_projection_read_timeout_ms(remaining_s)
-        )
+        timeout_ms = card_projection_read_timeout_ms(remaining_s)
+        if preloaded_snapshots_by_event is not None:
+            pairs = await read_card_projected_pairs_bounded(
+                db,
+                cards,
+                timeout_ms=timeout_ms,
+                preloaded_snapshots_by_event=preloaded_snapshots_by_event,
+            )
+        else:
+            pairs = await read_card_projected_pairs_bounded(
+                db, cards, timeout_ms=timeout_ms
+            )
     except Exception:  # noqa: BLE001 — see the docstring
         logger.exception("Feed: projected-pair read failed; cards keep no pair")
         return
@@ -14620,6 +15731,7 @@ async def _score_sports_mode_futures(
             market.name,
             mutually_exclusive=_market_exclusivity(market),
             field_complete=not _field_incomplete,
+            market=market,
         )
         display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
         _display_comparisons = normalized_field_comparisons(
@@ -14781,6 +15893,7 @@ async def _score_sports_mode_futures(
             market.name,
             mutually_exclusive=_market_exclusivity(market),
             field_complete=not _field_incomplete,
+            market=market,
         )
         mark_futures_card_rows(market, top_outcomes_data)
         _full_field_rendered = bool(top_outcomes_data) and all(
@@ -14803,6 +15916,9 @@ async def _score_sports_mode_futures(
 
         # THE PRINT STEP (#6552). These three are the only completed copies;
         # every predicate above keeps the raw `*_name` it matched on.
+        _even_two_way = _is_even_two_way_board(
+            outcomes_data, _printed_leader, _printed_runner_up, _field_is_a_race
+        )
         _h_leader = _printed_outcome_name(leader_name, display_names, market.name, top_outcomes_data)
         _h_mover = _printed_outcome_name(top_mover_name, display_names, market.name)
         _h_surprise = _printed_outcome_name(
@@ -14833,6 +15949,7 @@ async def _score_sports_mode_futures(
                 rendered_affirmative_percent=_printed_affirmative,
                 top_surprise_opened_at=top_surprise_opened_at,
                 now=now,
+                even_two_way_tie=_even_two_way,
             )
             or highlight_result.primary_reason
         )
@@ -14856,6 +15973,7 @@ async def _score_sports_mode_futures(
             top_surprise_change=top_surprise_change,
             top_surprise_opened_at=top_surprise_opened_at,
             now=now,
+            even_two_way_tie=_even_two_way,
         )
 
         quality = classify_market_quality(
@@ -14931,6 +16049,7 @@ async def _score_sports_mode_futures(
             rendered_affirmative_percent=_printed_affirmative,
             top_surprise_opened_at=top_surprise_opened_at,
             now=now,
+            even_two_way_tie=_even_two_way,
         )
 
         source_names = (
@@ -15004,6 +16123,7 @@ async def _score_sports_mode_futures(
             discover_card, card_outcomes, market.name,
             mutually_exclusive=_market_exclusivity(market),
             field_complete=not _field_incomplete,
+            market=market,
         )
 
         futures_data = {
@@ -15160,6 +16280,10 @@ async def _score_sports_mode_futures(
             ),
             "outcome_names": [str(n) for n in outcome_names],
         }
+        _withhold_unsupported_field_leader(
+            item, market, card_outcomes, field_incomplete=_field_incomplete,
+            stale_outcome_ids=_stale_ids,
+        )
         scored_items.append(item)
 
     if not _from_shared_cache:
@@ -16494,6 +17618,7 @@ async def _score_futures(
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
                 field_complete=not _field_incomplete,
+                market=market,
             )
             display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
             _display_comparisons = normalized_field_comparisons(
@@ -16766,6 +17891,7 @@ async def _score_futures(
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
                 field_complete=not _field_incomplete,
+                market=market,
             )
             mark_futures_card_rows(market, top_outcomes_data)
             _full_field_rendered = bool(top_outcomes_data) and all(
@@ -16790,6 +17916,9 @@ async def _score_futures(
             # "Anthropic leads at 69%" instead of "Yes leads at 69%".
             # …and #6552's completed club label is applied in the same step,
             # so the raw `*_name` above stays the lookup key it has to be.
+            _even_two_way = _is_even_two_way_board(
+                outcomes_data, _printed_leader, _printed_runner_up, _field_is_a_race
+            )
             _h_leader = _printed_outcome_name(leader_name, display_names, market.name, top_outcomes_data)
             _h_mover = _printed_outcome_name(
                 top_mover_name, display_names, market.name
@@ -16822,6 +17951,7 @@ async def _score_futures(
                     rendered_affirmative_percent=_printed_affirmative,
                     top_surprise_opened_at=top_surprise_opened_at,
                     now=now,
+                    even_two_way_tie=_even_two_way,
                 )
                 or highlight_result.primary_reason
             )
@@ -16845,6 +17975,7 @@ async def _score_futures(
                 top_surprise_change=top_surprise_change,
                 top_surprise_opened_at=top_surprise_opened_at,
                 now=now,
+                even_two_way_tie=_even_two_way,
             )
 
             quality = classify_market_quality(
@@ -16905,7 +18036,10 @@ async def _score_futures(
             # personalization feature tokens, the card-archetype axes, and the
             # public `discover_llm` payload. v1 profiles read natively; v2
             # profiles are adapted to the v1 shape (#1808).
-            discover_llm_metadata = _get_discover_llm_view(market.market_metadata)
+            discover_llm_metadata = _get_discover_llm_view(
+                market.market_metadata,
+                outcome_names=(outcome.name for outcome in market.outcomes),
+            )
             llm_score_adjustment = _discover_llm_score_adjustment(discover_llm_metadata)
             # #13100 (Ruling 277: A): a far-out quiet awards market whose gravity
             # is deferred gets no positive discover_llm_score lift above its
@@ -17248,6 +18382,7 @@ async def _score_futures(
                 rendered_affirmative_percent=_printed_affirmative,
                 top_surprise_opened_at=top_surprise_opened_at,
                 now=now,
+                even_two_way_tie=_even_two_way,
             )
 
             source_names = (
@@ -17325,6 +18460,7 @@ async def _score_futures(
                 discover_card, card_outcomes, market.name,
                 mutually_exclusive=_market_exclusivity(market),
                 field_complete=not _field_incomplete,
+                market=market,
             )
 
             futures_data = {
@@ -17529,6 +18665,10 @@ async def _score_futures(
             if is_recycled:
                 item["recycled"] = True
 
+            _withhold_unsupported_field_leader(
+                item, market, card_outcomes, field_incomplete=_field_incomplete,
+                stale_outcome_ids=_stale_ids,
+            )
             scored_items.append(item)
             # LAT-P105: on the fused path `scored_items` is the RELAXED pool, so
             # the strict pool is collected alongside it in the same candidate
@@ -19548,54 +20688,77 @@ async def _candidate_tag_counts(
     # and `tests/integration/test_tag_counts_real_postgres.py` (this handler's
     # own statements, prepared by a real PostgreSQL).
 
+    # #14086: compile `candidate_window_conditions` directly so `_score_events`
+    # and `_candidate_tag_counts` evaluate ONE predicate definition with zero
+    # hand-written SQL duplication, while preserving the `text(...)` literal
+    # shape required by `test_tag_counts_category_vocabulary.py` and
+    # `scripts/evals/tag_counts_group_by_mutations.py`.
+    from sqlalchemy import bindparam
+    from sqlalchemy.dialects import postgresql
+
+    candidate_conditions = candidate_window_conditions(
+        now=now,
+        live_start_cutoff=now + timedelta(hours=1),
+        upcoming_cutoff=upcoming_cutoff,
+        recent_cutoff=recent_cutoff,
+        marquee_upcoming_cutoff=now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS),
+        marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
+    )
+    compiled_where = and_(*candidate_conditions).compile(
+        dialect=postgresql.dialect(paramstyle="named"),
+    )
+    candidate_where_sql = re.sub(
+        r"\(__\[POSTCOMPILE_([a-zA-Z0-9_]+)\]\)",
+        r":\1",
+        str(compiled_where),
+    )
+    expanding_binds = [
+        bindparam(compiled_where.bind_names[bp], expanding=True)
+        for bp in compiled_where.binds.values()
+        if bp.expanding
+    ]
+    candidate_where_params = {
+        name: (
+            sorted(val)
+            if isinstance(val, (set, frozenset))
+            else list(val)
+            if isinstance(val, tuple)
+            else val
+        )
+        for name, val in compiled_where.params.items()
+    }
+
     # Count events by sport key prefix (first segment before '_')
-    event_counts_result = await db.execute(
-        text("""
+    event_counts_stmt = text(f"""
             SELECT
                 CASE
-                    WHEN s.key LIKE 'americanfootball_%' THEN 'football'
-                    WHEN s.key LIKE 'basketball_%' THEN 'basketball'
-                    WHEN s.key LIKE 'baseball_%' THEN 'baseball'
-                    WHEN s.key LIKE 'icehockey_%' THEN 'hockey'
-                    WHEN s.key LIKE 'soccer_%' THEN 'soccer'
-                    WHEN s.key LIKE 'mma_%' THEN 'mma'
-                    WHEN s.key LIKE 'boxing_%' THEN 'boxing'
-                    WHEN s.key LIKE 'golf_%' THEN 'golf'
-                    WHEN s.key LIKE 'tennis_%' THEN 'tennis'
-                    WHEN s.key LIKE 'cricket_%' THEN 'cricket'
-                    WHEN s.key LIKE 'rugbyleague_%' OR s.key LIKE 'rugbyunion_%' THEN 'rugby'
-                    WHEN s.key LIKE 'aussierules_%' THEN 'aussierules'
-                    WHEN s.key LIKE 'esports_%' THEN 'esports'
-                    WHEN s.key LIKE 'lacrosse_%' THEN 'lacrosse'
-                    -- 'motorsports', PLURAL, because the futures arm below
-                    -- emits raw `llm_sport_category` and the classifier stores
-                    -- the plural. This arm was the only singular, so the two
-                    -- halves of one response described one category under two
-                    -- keys: the reader (`/categories`) looks up a single key,
-                    -- found the event count under 'motorsport' and the market
-                    -- count under 'motorsports', and could only ever print one
-                    -- of them (#2627).
-                    WHEN s.key LIKE 'motorsport_%' OR s.key LIKE 'racing_%' THEN 'motorsports'
+                    WHEN sports.key LIKE 'americanfootball_%' THEN 'football'
+                    WHEN sports.key LIKE 'basketball_%' THEN 'basketball'
+                    WHEN sports.key LIKE 'baseball_%' THEN 'baseball'
+                    WHEN sports.key LIKE 'icehockey_%' THEN 'hockey'
+                    WHEN sports.key LIKE 'soccer_%' THEN 'soccer'
+                    WHEN sports.key LIKE 'mma_%' THEN 'mma'
+                    WHEN sports.key LIKE 'boxing_%' THEN 'boxing'
+                    WHEN sports.key LIKE 'golf_%' THEN 'golf'
+                    WHEN sports.key LIKE 'tennis_%' THEN 'tennis'
+                    WHEN sports.key LIKE 'cricket_%' THEN 'cricket'
+                    WHEN sports.key LIKE 'rugbyleague_%' OR sports.key LIKE 'rugbyunion_%' THEN 'rugby'
+                    WHEN sports.key LIKE 'aussierules_%' THEN 'aussierules'
+                    WHEN sports.key LIKE 'esports_%' THEN 'esports'
+                    WHEN sports.key LIKE 'lacrosse_%' THEN 'lacrosse'
+                    -- 'motorsports', PLURAL — matches `llm_sport_category` (#2627).
+                    WHEN sports.key LIKE 'motorsport_%' OR sports.key LIKE 'racing_%' THEN 'motorsports'
                     ELSE 'other'
                 END AS category,
                 COUNT(*) AS cnt
-            FROM events e
-            JOIN sports s ON e.sport_id = s.id
-            WHERE (
-                (e.status = 'live')
-                OR (e.status = 'scheduled' AND e.commence_time <= :upcoming AND e.commence_time >= :now)
-                -- live/048 + CERT-786: `suspended` on the same window it is
-                -- admitted on in `candidate_conditions`. This count is a promise
-                -- about what the category page will show, so the two predicates
-                -- are one predicate written twice and must widen together —
-                -- otherwise `/categories` advertises a tennis count of 4 and the
-                -- page renders 5.
-                OR (e.status IN ('completed', 'closed', 'suspended') AND e.commence_time >= :recent)
-            )
+            FROM events
+            JOIN sports ON events.sport_id = sports.id
+            WHERE ({candidate_where_sql})
             GROUP BY 1
-        """),
-        {"now": now, "upcoming": upcoming_cutoff, "recent": recent_cutoff},
-    )
+        """)
+    if expanding_binds:
+        event_counts_stmt = event_counts_stmt.bindparams(*expanding_binds)
+    event_counts_result = await db.execute(event_counts_stmt, candidate_where_params)
     event_counts: dict[str, int] = {}
     for row in event_counts_result.all():
         event_counts[row.category] = row.cnt

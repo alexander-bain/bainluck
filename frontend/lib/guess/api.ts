@@ -1,0 +1,379 @@
+// Client helpers for the daily /guess challenge and group boards (#12619, 443: A).
+// Talks ONLY to `/api/guess/*`, sends ONLY `(day, nickname, answers, step_times)`,
+// and merges stored group entries with local and `#g=` link entries without duplicates.
+
+import { API_URL } from "../api";
+import type { GamePack, PlayerEntry } from "./types";
+
+export const GROUP_CODE_RE = /^[a-z0-9]{8,24}$/;
+const CODE_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+export interface DailyEditionResponse {
+  day: string;
+  today_day?: string;
+  is_today?: boolean;
+  edition_code: string;
+  frozen_at: string;
+  pack: GamePack;
+}
+
+export interface GroupBoardEntry {
+  entry_id?: number;
+  nickname: string;
+  answers: number[];
+  step_times: number[];
+  points: number;
+  step_points: number[];
+  step_labels?: string[];
+  total_time_seconds: number;
+}
+
+export interface PublicBoardEntry {
+  entry_id: number;
+  rank: number;
+  nickname: string;
+  points: number;
+  step_points: number[];
+  step_labels: string[];
+  total_time_seconds: number;
+}
+
+export interface PublicBoardResponse {
+  day: string;
+  edition_code: string;
+  steps: { name: string }[];
+  total_count: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  entries: PublicBoardEntry[];
+  me: PublicBoardEntry | null;
+}
+
+export interface GroupBoardResponse {
+  day: string;
+  edition_code: string;
+  group_code: string;
+  entries: GroupBoardEntry[];
+}
+
+export interface GroupEntrySubmissionPayload {
+  day: string;
+  nickname: string;
+  answers: number[];
+  step_times: number[];
+}
+
+export interface AdminHiddenEntry {
+  entry_id: number;
+  nickname: string;
+  points: number;
+  total_time_seconds: number;
+  hidden_at: string | null;
+  in_group: boolean;
+}
+
+export interface AdminHiddenResponse {
+  authorized: boolean;
+  day: string;
+  entries: AdminHiddenEntry[];
+}
+
+export class GuessApiError extends Error {
+  status: number;
+  reason: string | null;
+  constructor(status: number, message: string, reason: string | null = null) {
+    super(message);
+    this.name = "GuessApiError";
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+const EXTRA_LATIN_FOLDS: Record<string, string> = {
+  ø: "o",
+  ð: "d",
+  đ: "d",
+  þ: "th",
+  ł: "l",
+  ß: "ss",
+  æ: "ae",
+  œ: "oe",
+  ı: "i",
+};
+
+function foldNicknameLetter(ch: string): string {
+  let mapped = "";
+  for (const c of ch.toLowerCase()) {
+    mapped += EXTRA_LATIN_FOLDS[c] ?? c;
+  }
+  const plain = mapped.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return plain.length > 0 && /^[a-z]+$/.test(plain) ? plain : "";
+}
+
+export function cleanDailyNickname(raw: string): string {
+  const normalized = raw
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .normalize("NFC")
+    .replace(/[’‘ʼ]/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return Array.from(normalized).slice(0, 12).join("").trim();
+}
+
+export function isAllowedNicknameChars(raw: string): boolean {
+  const normalized = cleanDailyNickname(raw);
+  if (!normalized) return false;
+  let hasLetterOrDigit = false;
+  for (const ch of normalized) {
+    if (ch === " " || ch === "." || ch === "'" || ch === "-") {
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      hasLetterOrDigit = true;
+      continue;
+    }
+    if (foldNicknameLetter(ch)) {
+      hasLetterOrDigit = true;
+      continue;
+    }
+    return false;
+  }
+  return hasLetterOrDigit;
+}
+
+export function formatOrdinal(n: number): string {
+  const num = Math.trunc(Math.abs(n));
+  const mod100 = num % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${num}th`;
+  switch (num % 10) {
+    case 1:
+      return `${num}st`;
+    case 2:
+      return `${num}nd`;
+    case 3:
+      return `${num}rd`;
+    default:
+      return `${num}th`;
+  }
+}
+
+export function readerSafeBoardError(err: unknown, fallback: string): string {
+  if (
+    err instanceof GuessApiError &&
+    (err.status === 409 || err.status === 429 || err.reason === "nickname_refused")
+  ) {
+    return err.message;
+  }
+  return fallback;
+}
+
+export function isValidGroupCode(raw: string | null | undefined): raw is string {
+  return typeof raw === "string" && GROUP_CODE_RE.test(raw);
+}
+
+/** Extract the 2-char legacy edition code from `#g=<code>...` when present in `knownCodes`. */
+export function extractLegacyHashCode(fragment: string, knownCodes: Record<string, unknown>): string | null {
+  const raw = fragment.replace(/^#/, "");
+  if (!raw.startsWith("g=")) return null;
+  const code = raw.slice(2).split(".")[0] ?? "";
+  return code && Object.prototype.hasOwnProperty.call(knownCodes, code) ? code : null;
+}
+
+/** Generate a fresh 10-character lowercase alphanumeric group code. */
+export function generateGroupCode(): string {
+  const len = 10;
+  const out: string[] = [];
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(len);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < len; i += 1) {
+      out.push(CODE_CHARS[bytes[i] % CODE_CHARS.length]);
+    }
+    return out.join("");
+  }
+  for (let i = 0; i < len; i += 1) {
+    out.push(CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]);
+  }
+  return out.join("");
+}
+
+async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
+  try {
+    const body = (await res.json()) as { detail?: unknown; reason?: unknown };
+    const detail = typeof body?.detail === "string" && body.detail.trim() ? body.detail : fallback;
+    const reason = typeof body?.reason === "string" && body.reason.trim() ? body.reason : null;
+    return { detail, reason };
+  } catch {
+    // Non-JSON body; keep the caller-friendly fallback message.
+  }
+  return { detail: fallback, reason: null };
+}
+
+export async function fetchTodayPack(day?: string | null): Promise<DailyEditionResponse> {
+  const qs = day ? `?day=${encodeURIComponent(day)}` : "";
+  const res = await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store" });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Today's cards are not ready right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  const data = (await res.json()) as DailyEditionResponse;
+  if (!data?.pack || !Array.isArray(data.pack.cards) || data.pack.cards.length === 0) {
+    throw new GuessApiError(502, "Today's cards came back incomplete.");
+  }
+  return data;
+}
+
+export async function fetchGroupBoard(groupCode: string, day?: string | null): Promise<GroupBoardResponse> {
+  const qs = day ? `?day=${encodeURIComponent(day)}` : "";
+  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}${qs}`, { cache: "no-store" });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not load the group board right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  return (await res.json()) as GroupBoardResponse;
+}
+
+export async function fetchPublicBoard(
+  day: string,
+  page = 1,
+  pageSize = 20,
+  entryId?: number | null,
+): Promise<PublicBoardResponse> {
+  const params = new URLSearchParams({
+    day,
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  if (typeof entryId === "number" && Number.isInteger(entryId) && entryId > 0) {
+    params.set("entry_id", String(entryId));
+  }
+  const res = await fetch(`${API_URL}/api/guess/board?${params.toString()}`, { cache: "no-store" });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not load the public board right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  return (await res.json()) as PublicBoardResponse;
+}
+
+export async function fetchAdminHiddenEntries(
+  day: string,
+  token: string,
+  groupCode?: string | null,
+): Promise<AdminHiddenResponse> {
+  const params = new URLSearchParams({ day });
+  if (groupCode) params.set("group_code", groupCode);
+  const res = await fetch(`${API_URL}/api/guess/admin/hidden?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Admin check failed.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  return (await res.json()) as AdminHiddenResponse;
+}
+
+export async function adminHideGuessEntry(entryId: number, token: string): Promise<void> {
+  const res = await fetch(`${API_URL}/api/guess/admin/entries/${entryId}/hide`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not hide that entry right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+}
+
+export async function adminUnhideGuessEntry(entryId: number, token: string): Promise<void> {
+  const res = await fetch(`${API_URL}/api/guess/admin/entries/${entryId}/unhide`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not put that entry back right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+}
+
+export async function submitGroupEntry(groupCode: string, payload: GroupEntrySubmissionPayload): Promise<GroupBoardResponse> {
+  // Send ONLY day, nickname, answers, step_times — never a client-computed score or identifier.
+  const body = {
+    day: payload.day,
+    nickname: payload.nickname,
+    answers: payload.answers,
+    step_times: payload.step_times,
+  };
+  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}/entries`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not save your finished game right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  return (await res.json()) as GroupBoardResponse;
+}
+
+export function groupEntryToPlayerEntry(pack: GamePack, row: GroupBoardEntry): PlayerEntry {
+  const name = cleanDailyNickname(row.nickname) || row.nickname.slice(0, 12);
+  return {
+    entryId: typeof row.entry_id === "number" && row.entry_id > 0 ? row.entry_id : undefined,
+    name,
+    guesses: pack.cards.map((_, i) => (typeof row.answers[i] === "number" ? row.answers[i] : null)),
+    ratings: pack.cards.map(() => 0),
+    good: pack.cards.map(() => false),
+    times: pack.steps.map((_, s) => (typeof row.step_times[s] === "number" ? row.step_times[s] : 0)),
+    fun: 0,
+    from: "server",
+  };
+}
+
+/**
+ * Merge local players (`here`), stored group board players (`stored`), and
+ * `#g=` fragment players (`fromLink`) with strictly ONE row per nickname.
+ */
+export function mergeGroupPlayers(here: PlayerEntry[], stored: PlayerEntry[], fromLink: PlayerEntry[]): PlayerEntry[] {
+  const out: PlayerEntry[] = [];
+  const seen = new Set<string>();
+  const add = (entry: PlayerEntry) => {
+    const key = entry.name.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(entry);
+  };
+  for (const p of here) add(p);
+  for (const p of stored) add(p);
+  for (const p of fromLink) add(p);
+  return out;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Format a YYYY-MM-DD day string as a short readable label without timezone shift. */
+export function formatDayLabel(dayIso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayIso.trim());
+  if (!m) return dayIso;
+  const monthIdx = Number(m[2]) - 1;
+  const dayNum = Number(m[3]);
+  const monthName = MONTHS[monthIdx];
+  if (!monthName || !Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) return dayIso;
+  return `${monthName} ${dayNum}`;
+}
+
+/** Decide whether a finished local player opening a group link lands on Results and needs one-tap Add. */
+export function evaluateGroupVisitOnResults(
+  isLegacyPack: boolean,
+  saved: { phase: string; groupCode?: string | null; joinedGroups?: string[] } | null,
+  initialGroupCode: string | null,
+): { restoreResults: boolean; needsAddTap: boolean } {
+  if (isLegacyPack || !saved || saved.phase !== "results") {
+    return { restoreResults: false, needsAddTap: false };
+  }
+  if (!initialGroupCode) {
+    return { restoreResults: true, needsAddTap: false };
+  }
+  const joined = new Set([...(saved.joinedGroups ?? []), ...(saved.groupCode ? [saved.groupCode] : [])]);
+  return { restoreResults: true, needsAddTap: !joined.has(initialGroupCode) };
+}

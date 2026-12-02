@@ -87,11 +87,10 @@ struct SportCategoryView: View {
         .navigationBarTitleDisplayMode(.large)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
+            if FollowSupportPolicy14244.supportsCategoryPageFollow(categoryKey: categoryKey) {
+                FollowToolbarItem295A(
                     subject: .league(slug: categoryKey, sportKey: categoryKey, name: categoryName),
-                    pageContextId: "sport-category:\(categoryKey)",
-                    compact: true
+                    pageContextId: "sport-category:\(categoryKey)"
                 )
             }
         }
@@ -122,7 +121,10 @@ struct SportCategoryView: View {
         case "tennis": return "tennis.racket"
         case "mma": return "figure.boxing"
         case "politics": return "building.columns.fill"
-        case "entertainment": return "star.fill"
+        case "entertainment": return "film.fill"
+        case "tech": return "cpu.fill"
+        case "economics": return "chart.bar.fill"
+        case "weather": return "cloud.sun.fill"
         case "crypto": return "bitcoinsign.circle.fill"
         default: return "sportscourt"
         }
@@ -130,10 +132,12 @@ struct SportCategoryView: View {
 
     private var categoryList: some View {
         List {
-            Section {
-                GameAlertsInlinePageSlot295A(contextId: "sport-category:\(categoryKey)")
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+            if FollowSupportPolicy14244.supportsCategoryPageFollow(categoryKey: categoryKey) {
+                Section {
+                    GameAlertsInlinePageSlot295A(contextId: "sport-category:\(categoryKey)")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             }
 
             if !viewModel.liveNow.isEmpty || !viewModel.leagueLiveGames.isEmpty {
@@ -255,21 +259,12 @@ struct SportCategoryView: View {
                 .buttonStyle(.plain)
             }
         } header: {
-            HStack(spacing: 6) {
-                Label(title, systemImage: systemImage)
-                    .foregroundStyle(imageColor)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .textCase(nil)
-                Text("\(totalCount)")
-                    .font(.caption2)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12))
-                    .clipShape(Capsule())
-            }
+            SectionBandHeaderView(
+                title: title,
+                systemImage: systemImage,
+                imageColor: imageColor,
+                count: totalCount
+            )
         }
     }
 
@@ -321,21 +316,12 @@ struct SportCategoryView: View {
                 }
             }
         } header: {
-            HStack(spacing: 6) {
-                Label(title, systemImage: systemImage)
-                    .foregroundStyle(imageColor)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .textCase(nil)
-                Text("\(items.count)")
-                    .font(.caption2)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12))
-                    .clipShape(Capsule())
-            }
+            SectionBandHeaderView(
+                title: title,
+                systemImage: systemImage,
+                imageColor: imageColor,
+                count: items.count
+            )
         }
     }
 
@@ -361,7 +347,7 @@ struct SportCategoryView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Text("\(Int(o.prob))%")
+                        Text(formatProbability(o.prob / 100.0))
                             .font(.caption)
                             .fontWeight(.bold)
                             .monospacedDigit()
@@ -497,8 +483,8 @@ struct SportCategoryView: View {
                 HStack(spacing: 6) {
                     Text(leaderName)
                         .font(.caption.weight(.medium))
-                    if let p = renderedPercent(leaderProbability) {
-                        Text("\(p)%")
+                    if let prob = leaderProbability, let p = renderedPercent(prob) {
+                        Text(formatProbability(prob, renderedPercent: p))
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }

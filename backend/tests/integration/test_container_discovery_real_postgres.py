@@ -703,3 +703,223 @@ class TestFeedCollectionsStatementTimeoutRealPostgres11931:
         ).scalar_one()
         assert restored == "12345ms"
         assert (await pg_session.execute(text("SELECT 1"))).scalar_one() == 1
+
+
+class TestSearchCollectionsAndDiscoveryRealPostgres13573:
+    """#13573: real-PG parity for split title patterns, UNION member pre-filter,
+    and savepoint-scoped statement_timeout inside attach_search_collections."""
+
+    async def test_title_name_only_month_mixed_and_member_union_parity(self, pg_session):
+        from app.models.models import FuturesOutcome
+
+        _, events = await _seed(pg_session)
+        market_id = (
+            await pg_session.execute(
+                text(
+                    "SELECT id FROM futures_markets WHERE external_id = 'KXNFLGAME-9653'"
+                )
+            )
+        ).scalar_one()
+        pg_session.add(
+            FuturesOutcome(
+                market_id=market_id,
+                external_id="CARDINALS-13573",
+                name="Arizona Cardinals",
+            )
+        )
+        await pg_session.commit()
+
+        # Name-only title search skips schedule EXISTS safely while matching title
+        r_name_only = await discovery.discover_collections(pg_session, query="Week 5")
+        assert [c["slug"] for c in r_name_only.collections] == ["nfl-2026-week-5"]
+
+        # Mixed name + month/day/year search still resolves schedule dates via schedule_part
+        r_mixed = await discovery.discover_collections(pg_session, query="Week Oct 4")
+        assert any(c["slug"] == "nfl-2026-week-5" for c in r_mixed.collections)
+
+        # Pure non-existent token + name misses cleanly
+        r_miss = await discovery.discover_collections(pg_session, query="Week Feb 2026")
+        assert r_miss.collections == []
+
+        # Combined event_ids + market_ids UNION path finds both event-linked and market-linked collections
+        r_union = await discovery.discover_collections(
+            pg_session,
+            event_ids=[events["wk6_a"]],
+            market_ids=[market_id],
+        )
+        slugs = {c["slug"] for c in r_union.collections}
+        assert {"nfl-2026-week-6", "nfl-2026-week-5"}.issubset(slugs)
+
+    async def test_attach_search_collections_timeout_restores_timeout_on_real_pg(
+        self, pg_session, monkeypatch
+    ):
+        from app.utils import search_collections as sc
+
+        monkeypatch.setattr(sc, "search_collections_enabled", lambda: True)
+        monkeypatch.setattr(
+            sc, "_attach_theme_family_refs", lambda p: sc.asyncio.sleep(0, result=p)
+        )
+        await _seed(pg_session)
+        await pg_session.execute(text("SET LOCAL statement_timeout = '12345ms'"))
+
+        async def _slow_discover(db, **kwargs):
+            await db.execute(text("SELECT pg_sleep(0.4)"))
+            return discovery.CollectionDiscoveryResult(collections=[])
+
+        monkeypatch.setattr(discovery, "discover_collections", _slow_discover)
+        payload = {"query": "Week 5", "results": []}
+        res = await sc.attach_search_collections(pg_session, payload, budget_seconds=0.05)
+        assert "collections" in res.get("degraded", [])
+        restored = (
+            await pg_session.execute(text("SHOW statement_timeout"))
+        ).scalar_one()
+        assert restored == "12345ms"
+        assert (await pg_session.execute(text("SELECT 1"))).scalar_one() == 1
+
+    async def test_brief_title_sql_excludes_withdrawn_child_from_membership_and_dates_14102(
+        self, pg_session
+    ):
+        """#14102 / #14058: withdrawn child parts never make a hub discoverable and
+        never widen a published hub's first_game_at / last_game_at schedule range."""
+        from app.models.models import Container, Event, EventEdge, Sport
+
+        nfl = Sport(key="americanfootball_nfl", name="NFL", active=True)
+        pg_session.add(nfl)
+        await pg_session.flush()
+
+        t_pub = datetime(2026, 10, 4, 17, 0, tzinfo=timezone.utc)
+        t_withdrawn_late = datetime(2026, 10, 25, 17, 0, tzinfo=timezone.utc)
+        t_withdrawn_only = datetime(2026, 10, 18, 17, 0, tzinfo=timezone.utc)
+
+        ev_pub = Event(
+            sport_id=nfl.id,
+            home_team_name="Pub Home",
+            away_team_name="Pub Away",
+            commence_time=t_pub,
+            status="scheduled",
+        )
+        ev_withdrawn_late = Event(
+            sport_id=nfl.id,
+            home_team_name="Late Withdrawn Home",
+            away_team_name="Late Withdrawn Away",
+            commence_time=t_withdrawn_late,
+            status="scheduled",
+        )
+        ev_withdrawn_only = Event(
+            sport_id=nfl.id,
+            home_team_name="Only Withdrawn Home",
+            away_team_name="Only Withdrawn Away",
+            commence_time=t_withdrawn_only,
+            status="scheduled",
+        )
+        pg_session.add_all([ev_pub, ev_withdrawn_late, ev_withdrawn_only])
+        await pg_session.flush()
+
+        hub_withdrawn_only = Container(
+            kind="season",
+            name="NFL 2026 · Week 14",
+            slug="nfl-2026-week-14",
+            status="scheduled",
+            window_start=t_withdrawn_only,
+            window_end=t_withdrawn_only + timedelta(days=7),
+        )
+        hub_mixed = Container(
+            kind="season",
+            name="NFL 2026 · Week 15",
+            slug="nfl-2026-week-15",
+            status="scheduled",
+            window_start=t_pub,
+            window_end=t_pub + timedelta(days=7),
+        )
+        pg_session.add_all([hub_withdrawn_only, hub_mixed])
+        await pg_session.flush()
+
+        part_withdrawn_only = Container(
+            kind="season",
+            name="Week 14 withdrawn draw",
+            slug="nfl-2026-week-14-draw",
+            status="scheduled",
+            parent_container_id=hub_withdrawn_only.id,
+        )
+        part_mixed_pub = Container(
+            kind="season",
+            name="Week 15 published draw",
+            slug="nfl-2026-week-15-pub",
+            status="scheduled",
+            parent_container_id=hub_mixed.id,
+        )
+        part_mixed_withdrawn = Container(
+            kind="season",
+            name="Week 15 withdrawn draw",
+            slug="nfl-2026-week-15-withdrawn",
+            status="scheduled",
+            parent_container_id=hub_mixed.id,
+        )
+        pg_session.add_all([part_withdrawn_only, part_mixed_pub, part_mixed_withdrawn])
+        await pg_session.flush()
+
+        pg_session.add_all([
+            EventEdge(
+                parent_type="container",
+                parent_id=part_withdrawn_only.id,
+                child_type="event",
+                child_id=ev_withdrawn_only.id,
+                kind="contains",
+                edge_class="match_winner",
+                source="register",
+                confidence=1,
+            ),
+            EventEdge(
+                parent_type="container",
+                parent_id=part_mixed_pub.id,
+                child_type="event",
+                child_id=ev_pub.id,
+                kind="contains",
+                edge_class="match_winner",
+                source="register",
+                confidence=1,
+            ),
+            EventEdge(
+                parent_type="container",
+                parent_id=part_mixed_withdrawn.id,
+                child_type="event",
+                child_id=ev_withdrawn_late.id,
+                kind="contains",
+                edge_class="match_winner",
+                source="register",
+                confidence=1,
+            ),
+        ])
+        await pg_session.flush()
+
+        for cid, state in (
+            (hub_withdrawn_only.id, "published"),
+            (hub_mixed.id, "published"),
+            (part_withdrawn_only.id, "withdrawn"),
+            (part_mixed_pub.id, "published"),
+            (part_mixed_withdrawn.id, "withdrawn"),
+        ):
+            await pg_session.execute(
+                text(
+                    "UPDATE containers SET publication_state = :s, membership_revision = 1 "
+                    "WHERE id = :id"
+                ),
+                {"s": state, "id": cid},
+            )
+        await pg_session.commit()
+
+        res_withdrawn = await discovery.discover_collections(
+            pg_session, query="Week 14", titles_only=True
+        )
+        assert res_withdrawn.collections == [], (
+            f"withdrawn-only child made root hub discoverable: {res_withdrawn.collections}"
+        )
+
+        res_mixed = await discovery.discover_collections(
+            pg_session, query="Week 15", titles_only=True
+        )
+        assert [c["slug"] for c in res_mixed.collections] == ["nfl-2026-week-15"]
+        card_name = res_mixed.collections[0]["name"]
+        assert "Oct 25" not in card_name, (
+            f"withdrawn child date leaked into brief title schedule: {card_name!r}"
+        )

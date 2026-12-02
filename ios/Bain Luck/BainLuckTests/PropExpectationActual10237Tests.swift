@@ -173,7 +173,10 @@ final class PropExpectationActual10237Tests: XCTestCase {
         let edited = try props(try editingQuestion(rice2) { $0["comparison"] = ["state": "below", "reason": NSNull()] })
         let q = try question(edited, rice2)
         XCTAssertEqual(PropExpectationActualDisplay.mark(q, actual: edited.actual(for: q)), .below)
-        XCTAssertEqual(PropExpectationActualDisplay.markText(.below), "Below")
+        XCTAssertEqual(PropExpectationActualDisplay.markSymbol(.reached), "✓")
+        XCTAssertEqual(PropExpectationActualDisplay.markSymbol(.below), "✗")
+        XCTAssertEqual(PropExpectationActualDisplay.markText(.reached), "✓ Happened")
+        XCTAssertEqual(PropExpectationActualDisplay.markText(.below), "✗ Did not happen")
 
         for state in ["unknown", "graded", ""] {
             let other = try props(try editingQuestion(rice2) { $0["comparison"] = ["state": state, "reason": NSNull()] })
@@ -276,7 +279,7 @@ final class PropExpectationActual10237Tests: XCTestCase {
         let spoken = PropExpectationActualDisplay.accessibilityLabel(q, actual: after.actual(for: q), stat: stat)
         XCTAssertTrue(spoken.hasPrefix("Ben Rice"), spoken)
         XCTAssertTrue(spoken.localizedCaseInsensitiveContains("saved pregame chance"), spoken)
-        XCTAssertTrue(spoken.localizedCaseInsensitiveContains("reached"), spoken)
+        XCTAssertTrue(spoken.localizedCaseInsensitiveContains("result happened"), spoken)
         for code in ["player_not_in_box", "record_version", "kalshi_settled", "pregame_pin_5509"] {
             XCTAssertFalse(spoken.contains(code), code)
         }
@@ -382,7 +385,7 @@ final class PropExpectationActual10237Tests: XCTestCase {
             XCTAssertEqual(PropExpectationActualDisplay.expectation(q.expectation).valueText, visual)
             let spoken = PropExpectationActualDisplay.accessibilityLabel(q, actual: after.actual(for: q), stat: after.stat("home_runs"))
             XCTAssertTrue(spoken.contains("saved pregame chance \(spokenChance)"), spoken)
-            XCTAssertTrue(spoken.hasSuffix("result reached"), "the chance never grades: \(spoken)")
+            XCTAssertTrue(spoken.hasSuffix("result happened"), "the chance never grades: \(spoken)")
         }
     }
 

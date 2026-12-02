@@ -281,14 +281,21 @@ extension PlayerMilestoneComparison9483 {
 
         var resultText: String? {
             switch result {
-            case .reached?: return "Reached"
-            case .notReached?: return "Not reached"
+            case .reached?: return "✓ Happened"
+            case .notReached?: return "✗ Did not happen"
             case .ungraded?: return "Not graded yet"
             case nil: return nil
             }
         }
 
-        var resultSpoken: String? { resultText.map { "Line result, \($0.lowercased())" } }
+        var resultSpoken: String? {
+            switch result {
+            case .reached?: return "Line result, happened"
+            case .notReached?: return "Line result, did not happen"
+            case .ungraded?: return "Line result, not graded yet"
+            case nil: return nil
+            }
+        }
     }
 
     /// Resolves only `selectedRowID` on `card`: nil selects nothing and an

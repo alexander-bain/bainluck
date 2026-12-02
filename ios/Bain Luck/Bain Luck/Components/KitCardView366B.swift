@@ -11,6 +11,7 @@ struct KitCardView366B: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.discoverCardLikeAction420D) private var likeAction
 
     static func supportsLayout(_ layout: KitV1Layout) -> Bool {
         switch layout {
@@ -33,6 +34,9 @@ struct KitCardView366B: View {
             cardHeader
             bodyContent
             cardFooter
+            if let likeAction {
+                DiscoverCardActionBar420D(actions: likeAction, topDivider: true, horizontalPadding: 0, verticalPadding: 4)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1121,6 +1125,16 @@ struct KitAxisBodyView366B: View {
             : chosen.joined(separator: ", ")
     }
 
+    static func formatPercentDotValue(_ scaledPercent: Double) -> String {
+        if scaledPercent <= 0 {
+            return "0%"
+        }
+        if scaledPercent >= 100 {
+            return "100%"
+        }
+        return formatProbability(scaledPercent / 100.0)
+    }
+
     private func compactDotValue(_ dot: KitV1DotMark) -> String {
         let scale = axisBody.scale
         let isPercent = scale.scaleKind == .percent
@@ -1133,10 +1147,7 @@ struct KitAxisBodyView366B: View {
             return dot.x
         }()
         if isPercent {
-            if scaled > 0 && scaled < 1.0 {
-                return "<1%"
-            }
-            return "\(Int(scaled.rounded()))%"
+            return Self.formatPercentDotValue(scaled)
         }
         let formatted = abs(scaled.rounded() - scaled) < 0.05
             ? "\(Int(scaled.rounded()))"
@@ -1156,6 +1167,10 @@ struct KitAxisBodyView366B: View {
         return inset + usable * xFraction(value)
     }
 
+    private var movingLines: [KitV1LineMark] {
+        lines.filter { DiscoverCardChartRules13773.hasMovingKitLine($0.points) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !dots.isEmpty {
@@ -1169,12 +1184,27 @@ struct KitAxisBodyView366B: View {
                 accessibleBubbleTeamsList
             }
 
-            if !lines.isEmpty && dots.isEmpty {
+            if !movingLines.isEmpty && dots.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    ForEach(Array(movingLines.enumerated()), id: \.offset) { _, line in
                         KitLineMarkView366B(mark: line)
                     }
-                    scaleTicksView
+                    if !axisBody.scale.ticks.isEmpty {
+                        scaleTicksView
+                    } else if let firstLabel = movingLines.first?.points.first?.label,
+                              let lastLabel = movingLines.first?.points.last?.label,
+                              !firstLabel.isEmpty, !lastLabel.isEmpty {
+                        HStack(spacing: 8) {
+                            Text(firstLabel)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(lastLabel)
+                                .lineLimit(1)
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(KitTones366B.textColor(for: .muted, scheme: colorScheme))
+                        .accessibilityIdentifier("kit.lineMark.xAxis")
+                    }
                 }
             }
 
@@ -1184,7 +1214,7 @@ struct KitAxisBodyView366B: View {
                         axisSeriesRow(row, index: idx, total: series.count)
                     }
 
-                    if dots.isEmpty && lines.isEmpty && !axisBody.scale.ticks.isEmpty {
+                    if dots.isEmpty && movingLines.isEmpty && !axisBody.scale.ticks.isEmpty {
                         Rectangle()
                             .fill(KitTones366B.divider(for: colorScheme))
                             .frame(height: 1)

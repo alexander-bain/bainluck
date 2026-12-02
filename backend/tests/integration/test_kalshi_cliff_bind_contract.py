@@ -252,7 +252,7 @@ async def test_the_remaining_count_shares_the_bind_and_therefore_the_fix(
 
 
 async def test_the_at_risk_band_query_executes_against_real_postgres(pg_session):
-    """A cold at-risk watermark selects an outcome inside the 74-86d band."""
+    """A cold at-risk watermark selects an outcome inside the at-risk band."""
     from sqlalchemy import text
     from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
 
@@ -304,6 +304,114 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
     assert rows == []
 
 
+async def test_warm_cursor_lower_bound_preserves_same_timestamp_tie_breaking(pg_session):
+    """``fm.resolution_date >= :cursor_date`` preserves tie-breaking across all 4 queries."""
+    from sqlalchemy import text
+    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
+
+    # Inside both the main cohort window and the at-risk band.
+    settled = datetime.now(timezone.utc) - timedelta(days=PROVABLY_PURGED_AGE_DAYS - 5)
+    mid = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_markets
+                    (name, source, category, mutually_exclusive,
+                     status, resolution_date, external_id)
+                VALUES
+                    ('Tie break market', 'kalshi', 'championship', TRUE,
+                     'resolved', :settled, 'KXTIE-26')
+                RETURNING id
+                """
+            ),
+            {"settled": settled},
+        )
+    ).scalar()
+    first_id = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_outcomes
+                    (market_id, name, external_id, is_winner)
+                VALUES (:mid, 'Yes', 'KXTIE-26-YES', FALSE)
+                RETURNING id
+                """
+            ),
+            {"mid": mid},
+        )
+    ).scalar()
+    second_id = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_outcomes
+                    (market_id, name, external_id, is_winner)
+                VALUES (:mid, 'No', 'KXTIE-26-NO', FALSE)
+                RETURNING id
+                """
+            ),
+            {"mid": mid},
+        )
+    ).scalar()
+    await pg_session.commit()
+
+    warm = drain._default_state()
+    warm["cursor_date"] = settled.isoformat()
+    warm["cursor_id"] = first_id
+    warm["at_risk_cursor_date"] = settled.isoformat()
+    warm["at_risk_cursor_id"] = first_id
+
+    cohort_rows = (
+        await pg_session.execute(
+            text(drain._COHORT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "limit": 10,
+                **drain._cursor_params(warm),
+            },
+        )
+    ).fetchall()
+    assert [r.outcome_id for r in cohort_rows] == [second_id]
+
+    remaining = (
+        await pg_session.execute(
+            text(drain._REMAINING_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "cap": drain._REMAINING_CAP,
+                **drain._cursor_params(warm),
+            },
+        )
+    ).scalar()
+    assert remaining == 1
+
+    at_risk_rows = (
+        await pg_session.execute(
+            text(drain._AT_RISK_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "limit": 10,
+                **drain._at_risk_cursor_params(warm),
+            },
+        )
+    ).fetchall()
+    assert [r.outcome_id for r in at_risk_rows] == [second_id]
+
+    at_risk_count = (
+        await pg_session.execute(
+            text(drain._AT_RISK_COUNT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS,
+                **drain._at_risk_cursor_params(warm),
+            },
+        )
+    ).one()
+    assert at_risk_count.ahead == 1
+
+
 async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
     """`ahead` is recoverable; `expiring_soon` has a deadline. One number for
     both would make the alarm fire on work that is merely queued."""
@@ -335,3 +443,295 @@ async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
 
     assert row.ahead == 2
     assert row.expiring_soon == 1
+
+
+async def test_split_at_risk_counts_execute_against_real_postgres(pg_session):
+    """Split expiring + ahead probes execute with real timestamptz binds & tie-breaking."""
+    from sqlalchemy import text
+    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
+
+    # Seed one non-expiring (76d) and two identical-timestamp expiring (85d) rows.
+    await _seed_one_recoverable_outcome(pg_session, age_days=76, ext="KXSPLIT-76")
+    settled_85 = datetime.now(timezone.utc) - timedelta(days=85)
+    mid = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_markets
+                    (name, source, category, mutually_exclusive,
+                     status, resolution_date, external_id)
+                VALUES
+                    ('Split tie market', 'kalshi', 'championship', TRUE,
+                     'resolved', :settled, 'KXSPLIT-85')
+                RETURNING id
+                """
+            ),
+            {"settled": settled_85},
+        )
+    ).scalar()
+    first_id = (
+        await pg_session.execute(
+            text(
+                """
+                INSERT INTO futures_outcomes
+                    (market_id, name, external_id, is_winner)
+                VALUES (:mid, 'Yes', 'KXSPLIT-85-YES', FALSE)
+                RETURNING id
+                """
+            ),
+            {"mid": mid},
+        )
+    ).scalar()
+    await pg_session.execute(
+        text(
+            """
+            INSERT INTO futures_outcomes
+                (market_id, name, external_id, is_winner)
+            VALUES (:mid, 'No', 'KXSPLIT-85-NO', FALSE)
+            """
+        ),
+        {"mid": mid},
+    )
+    await pg_session.commit()
+
+    cold_params = drain._at_risk_cursor_params(drain._default_state())
+    exp_cold = (
+        await pg_session.execute(
+            text(drain._AT_RISK_EXPIRING_COUNT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS,
+                "cap": drain._AT_RISK_COUNT_CAP,
+                **cold_params,
+            },
+        )
+    ).scalar()
+    ahead_cold = (
+        await pg_session.execute(
+            text(drain._AT_RISK_AHEAD_COUNT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "cap": drain._AT_RISK_COUNT_CAP,
+                **cold_params,
+            },
+        )
+    ).scalar()
+    assert exp_cold == 2
+    assert ahead_cold == 3
+
+    warm = drain._default_state()
+    warm["at_risk_cursor_date"] = settled_85.isoformat()
+    warm["at_risk_cursor_id"] = first_id
+    warm_params = drain._at_risk_cursor_params(warm)
+    exp_warm = (
+        await pg_session.execute(
+            text(drain._AT_RISK_EXPIRING_COUNT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS,
+                "cap": drain._AT_RISK_COUNT_CAP,
+                **warm_params,
+            },
+        )
+    ).scalar()
+    ahead_warm = (
+        await pg_session.execute(
+            text(drain._AT_RISK_AHEAD_COUNT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "at_risk_days": AT_RISK_AGE_DAYS,
+                "cap": drain._AT_RISK_COUNT_CAP,
+                **warm_params,
+            },
+        )
+    ).scalar()
+    assert exp_warm == 1
+    assert ahead_warm == 2
+
+
+async def test_age_band_and_crossed_7d_queries_execute_against_real_postgres(pg_session):
+    """Per-band age counts and 7-day crossed-line breakdown against real Postgres."""
+    from sqlalchemy import insert, text, update
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
+
+    # 1 uncovered outcome in each of the 4 age bands inside PROVABLY_PURGED_AGE_DAYS.
+    await _seed_one_recoverable_outcome(pg_session, age_days=10, ext="KXBAND-YOUNG")
+    await _seed_one_recoverable_outcome(pg_session, age_days=40, ext="KXBAND-EARLY")
+    await _seed_one_recoverable_outcome(pg_session, age_days=60, ext="KXBAND-MID")
+    await _seed_one_recoverable_outcome(pg_session, age_days=85, ext="KXBAND-EXP")
+
+    # 4 outcomes inside [86..93d): saved, unsaved zero vol, unsaved >0 vol, unsaved NULL vol.
+    oid_saved, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D-SAVED"
+    )
+    oid_zero, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D-ZERO"
+    )
+    oid_pos, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D-POS"
+    )
+    await _seed_one_recoverable_outcome(pg_session, age_days=89, ext="KX7D-NULL")
+    # 1 older market (>93d) must stay out of the 7-day window.
+    await _seed_one_recoverable_outcome(pg_session, age_days=100, ext="KX7D-OLD")
+
+    await pg_session.execute(
+        insert(FuturesOddsSnapshot),
+        [{"outcome_id": oid_saved, "bookmaker": "kalshi", "probability": 0.45}],
+    )
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_zero).values(volume=0)
+    )
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_pos).values(volume=250)
+    )
+    await pg_session.commit()
+
+    early_start = AT_RISK_AGE_DAYS - drain.EARLY_LOOK_LEAD_DAYS
+    expiry_edge = PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS
+    band_counts = []
+    for lo, hi in (
+        (0, early_start),
+        (early_start, AT_RISK_AGE_DAYS),
+        (AT_RISK_AGE_DAYS, expiry_edge),
+        (expiry_edge, PROVABLY_PURGED_AGE_DAYS),
+    ):
+        c = (
+            await pg_session.execute(
+                text(drain._AGE_BAND_COUNT_SQL),
+                {"min_age_days": lo, "max_age_days": hi, "cap": drain._AT_RISK_COUNT_CAP},
+            )
+        ).scalar()
+        band_counts.append(c)
+    assert band_counts == [1, 1, 1, 1]
+
+    row = (
+        await pg_session.execute(
+            text(drain._CROSSED_LINE_7D_SQL),
+            {
+                "window_start_days": (
+                    PROVABLY_PURGED_AGE_DAYS + drain.CROSSED_LINE_WINDOW_DAYS
+                ),
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+            },
+        )
+    ).one()
+    assert row.total_crossed == 4
+    assert row.saved_history == 1
+    assert row.unsaved_zero_volume == 1
+    assert row.unsaved_positive_volume == 1
+    assert row.unsaved_volume_unknown == 1
+
+
+def _wire_pg_session(monkeypatch, pg_session):
+    """Route ``drain.get_task_session`` to the real asyncpg test session."""
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def _use_pg(**_budget):
+        yield pg_session
+
+    monkeypatch.setattr(drain, "get_task_session", _use_pg)
+
+
+async def test_count_at_risk_binds_expiry_edge_not_whole_band_against_real_postgres(
+    pg_session, monkeypatch
+):
+    """``_count_at_risk`` binds expiry_edge_days on expiring_soon, not at_risk_days."""
+    # One outcome 1 day inside the 2d grace (85d), one 1 day outside it (83d).
+    await _seed_one_recoverable_outcome(
+        pg_session, age_days=PROVABLY_PURGED_AGE_DAYS - 1, ext="KXEDGE-IN"
+    )
+    await _seed_one_recoverable_outcome(
+        pg_session,
+        age_days=PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS - 1,
+        ext="KXEDGE-OUT",
+    )
+
+    _wire_pg_session(monkeypatch, pg_session)
+    res = await drain._count_at_risk(drain._default_state())
+    assert res["expiring_soon"] == 1
+    assert res["ahead"] == 2
+
+
+async def test_crossed_7d_empty_and_zero_volume_saved_against_real_postgres(
+    pg_session, monkeypatch
+):
+    """Empty window yields zeros; zero-volume outcomes WITH snapshots count as saved."""
+    from sqlalchemy import insert, update
+    from app.models.models import FuturesOddsSnapshot, FuturesOutcome
+
+    _wire_pg_session(monkeypatch, pg_session)
+    empty = await drain._count_crossed_7d()
+    assert empty["total_crossed"] == 0
+    assert empty["saved_history"] == 0
+    assert empty["unsaved_zero_volume"] == 0
+    assert empty["unsaved_positive_volume"] == 0
+    assert empty["unsaved_volume_unknown"] == 0
+
+    oid_zero_saved, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D2-Z-SAVED"
+    )
+    oid_zero_unsaved, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D2-Z-UNSAVED"
+    )
+    oid_pos_unsaved, _ = await _seed_one_recoverable_outcome(
+        pg_session, age_days=89, ext="KX7D2-POS-UNSAVED"
+    )
+    await _seed_one_recoverable_outcome(pg_session, age_days=89, ext="KX7D2-NULL")
+
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_zero_saved).values(volume=0)
+    )
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_zero_unsaved).values(volume=0)
+    )
+    await pg_session.execute(
+        update(FuturesOutcome).where(FuturesOutcome.id == oid_pos_unsaved).values(volume=250)
+    )
+    await pg_session.execute(
+        insert(FuturesOddsSnapshot),
+        [{"outcome_id": oid_zero_saved, "bookmaker": "kalshi", "probability": 0.45}],
+    )
+    await pg_session.commit()
+
+    full = await drain._count_crossed_7d()
+    assert full["total_crossed"] == 4
+    assert full["saved_history"] == 1
+    assert full["unsaved_zero_volume"] == 1
+    assert full["unsaved_positive_volume"] == 1
+    assert full["unsaved_volume_unknown"] == 1
+
+
+async def test_exact_cap_flag_at_limit_against_real_postgres(pg_session, monkeypatch):
+    """Real Postgres sets ``capped=True`` at exact ``count == cap`` and ``False`` below it."""
+    await _seed_one_recoverable_outcome(pg_session, age_days=85, ext="KXCAP-1")
+    await _seed_one_recoverable_outcome(pg_session, age_days=85, ext="KXCAP-2")
+
+    _wire_pg_session(monkeypatch, pg_session)
+    state = drain._default_state()
+
+    monkeypatch.setattr(drain, "_AT_RISK_COUNT_CAP", 2)
+    monkeypatch.setattr(drain, "_REMAINING_CAP", 2)
+    at_risk_eq = await drain._count_at_risk(state)
+    rem_eq = await drain._count_remaining(state)
+    bands_eq = await drain._count_age_bands()
+    assert at_risk_eq["expiring_soon"] == 2
+    assert at_risk_eq["expiring_capped"] is True
+    assert at_risk_eq["ahead"] == 2
+    assert at_risk_eq["ahead_capped"] is True
+    assert rem_eq["count"] == 2
+    assert rem_eq["capped"] is True
+    assert bands_eq["bands"]["at_risk_expiring"]["count"] == 2
+    assert bands_eq["bands"]["at_risk_expiring"]["capped"] is True
+
+    monkeypatch.setattr(drain, "_AT_RISK_COUNT_CAP", 3)
+    monkeypatch.setattr(drain, "_REMAINING_CAP", 3)
+    at_risk_under = await drain._count_at_risk(state)
+    rem_under = await drain._count_remaining(state)
+    bands_under = await drain._count_age_bands()
+    assert at_risk_under["expiring_capped"] is False
+    assert at_risk_under["ahead_capped"] is False
+    assert rem_under["capped"] is False
+    assert bands_under["bands"]["at_risk_expiring"]["capped"] is False

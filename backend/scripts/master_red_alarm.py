@@ -24,16 +24,32 @@ run and attempt: each line carries a hidden marker that is checked first.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import subprocess
 from typing import Iterable, Optional
 
+NOW_LINES_ISSUE_FILE = Path(__file__).resolve().parents[2] / ".github" / "now-lines-issue.txt"
+
+
+def read_now_lines_issue(path: Path = NOW_LINES_ISSUE_FILE) -> int:
+    """Return the active NOW-lines GitHub issue number from ``.github/now-lines-issue.txt``."""
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        raise ValueError(f"Invalid NOW-lines issue file {path}: {raw!r}")
+    return int(raw)
+
 #: The line is only for runs that really failed. `cancelled` is a superseded
 #: run (concurrency), not a red master.
 RED_CONCLUSIONS = ("failure", "timed_out")
+FINISHED_CI_CONCLUSIONS = frozenset({"success", "failure", "timed_out"})
+HEAD_CI_TIMEOUT_MINUTES = 40
+DEPLOY_JOB_NAMES = frozenset({"deploy", "deploy-after-full"})
+NON_BLOCKING_JOB_NAMES = frozenset({"flaky-canary"})
 MAX_TESTS = 5
 
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
@@ -64,6 +80,141 @@ def marker(run_id: int, attempt: int) -> str:
 def already_posted(bodies: Iterable[str], run_id: int, attempt: int) -> bool:
     mark = marker(run_id, attempt)
     return any(mark in (body or "") for body in bodies)
+
+
+def head_timeout_marker(sha: str) -> str:
+    return f"<!-- master-head-ci-alarm sha={sha} -->"
+
+
+def already_posted_head_timeout(bodies: Iterable[str], sha: str) -> bool:
+    mark = head_timeout_marker(sha)
+    return any(mark in (body or "") for body in bodies)
+
+
+def _parse_iso_utc(raw: str) -> Optional[datetime]:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def assess_head_ci_timeout(
+    *,
+    head_sha: str,
+    commit_date: str,
+    ci_runs: list[dict],
+    now: datetime,
+    timeout_minutes: int = HEAD_CI_TIMEOUT_MINUTES,
+) -> dict:
+    """Assess whether master's current head commit lacks a finished CI run past timeout_minutes."""
+    now_utc = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    matching = [
+        run
+        for run in ci_runs
+        if run.get("event") == "push"
+        and run.get("head_branch") == "master"
+        and run.get("head_sha") == head_sha
+    ]
+    for run in matching:
+        conclusion = str(run.get("conclusion") or "")
+        if run.get("status") == "completed" and conclusion in FINISHED_CI_CONCLUSIONS:
+            return {
+                "stuck": False,
+                "reason": f"finished ({conclusion})",
+                "age_minutes": 0.0,
+                "latest_run": run,
+                "state_summary": f"completed:{conclusion}",
+            }
+
+    run_times = [
+        ts
+        for run in matching
+        if (ts := _parse_iso_utc(str(run.get("created_at") or ""))) is not None
+    ]
+    push_time = min(run_times) if run_times else _parse_iso_utc(commit_date)
+    if push_time is None:
+        return {
+            "stuck": False,
+            "reason": "unknown_push_time",
+            "age_minutes": 0.0,
+            "latest_run": matching[0] if matching else None,
+            "state_summary": "unknown timestamp",
+        }
+
+    age_minutes = max(0.0, (now_utc - push_time).total_seconds() / 60.0)
+    latest_run = (
+        max(
+            matching,
+            key=lambda r: (
+                _parse_iso_utc(str(r.get("created_at") or ""))
+                or datetime.min.replace(tzinfo=timezone.utc),
+                int(r.get("id") or 0),
+            ),
+        )
+        if matching
+        else None
+    )
+    if latest_run is None:
+        state_summary = "no CI run found"
+    elif latest_run.get("status") == "completed":
+        state_summary = f"latest run {latest_run.get('conclusion') or 'completed'}"
+    else:
+        state_summary = f"latest run {latest_run.get('status') or 'pending'}"
+
+    if age_minutes < float(timeout_minutes):
+        return {
+            "stuck": False,
+            "reason": "within_window",
+            "age_minutes": age_minutes,
+            "latest_run": latest_run,
+            "state_summary": state_summary,
+        }
+
+    return {
+        "stuck": True,
+        "reason": "timeout",
+        "age_minutes": int(age_minutes),
+        "latest_run": latest_run,
+        "state_summary": state_summary,
+    }
+
+
+def compose_head_timeout(
+    *,
+    head_sha: str,
+    title: str,
+    age_minutes: int,
+    state_summary: str,
+    latest_run: Optional[dict],
+) -> str:
+    short_sha = head_sha[:10]
+    headline = title.splitlines()[0][:120] if title else ""
+    ref = pr_reference(headline)
+    what = f" ({ref})" if ref else ""
+    run_link = (
+        f"[run {latest_run['id']}]({latest_run['html_url']})"
+        if latest_run and latest_run.get("id") and latest_run.get("html_url")
+        else state_summary
+    )
+    first = (
+        f"stuck: master head `{short_sha}` has no finished CI run after "
+        f"{int(age_minutes)}m ({state_summary}), {run_link}"
+    )
+    body = (
+        f"\n\nMaster `{short_sha}`{what} — {headline}. "
+        "Posted automatically by `master-head-ci-alarm.yml`: master's head commit has not completed "
+        f"a CI run (`success`, `failure`, or `timed_out`) within {HEAD_CI_TIMEOUT_MINUTES} minutes. "
+        "Check `CI` on this commit before opening the next server turn."
+    )
+    return first + body + "\n\n" + head_timeout_marker(head_sha)
 
 
 def pr_reference(title: str) -> Optional[str]:
@@ -98,6 +249,8 @@ def compose(
     ref = pr_reference(title)
     headline = title.splitlines()[0][:120] if title else ""
     what = f"{ref} " if ref else ""
+    blocking_failed = [j for j in failed_jobs if j not in NON_BLOCKING_JOB_NAMES]
+    canary_only = deployed and bool(failed_jobs) and not blocking_failed
     if rerun is None:
         if deployed:
             rerun = "not_needed"
@@ -105,12 +258,21 @@ def compose(
             rerun = "triggered"
         else:
             rerun = "already_ran"
-    if deployed:
+    if canary_only:
         hold, policy, procedure = (
             "",
-            "This run's `deploy` job still succeeded, so the server slot is not held. ",
+            "This run's release still succeeded (only non-blocking canary failed), so the server slot is not held. ",
             "",
         )
+    elif deployed:
+        hold = "HOLD (no further merges until Fable posts a line), "
+        release_tag = f"`{sha[:10]}`" + (f" ({ref})" if ref else "")
+        policy = (
+            f"Ruling 394(d): the full test run beside release {release_tag} went red "
+            "(run concluded red after release succeeded). "
+            "**No further merge happens until Fable posts a line.**"
+        )
+        procedure = ""
     else:
         hold = "HOLD (server), "
         policy = (
@@ -149,8 +311,9 @@ def compose(
             "tests-only PR (`backend/tests/timing_quarantine.json`) with an issue and 7 days to repair or delete it."
         )
         procedure = f"\n\n{line1}\n{line2}"
+    release_label = f" beside release `{sha[:10]}`{f' ({ref})' if ref else ''}" if (deployed and not canary_only) else ""
     return (
-        f"stuck: master red, {hold}{shown}, [run {run_id}]({run_url})"
+        f"stuck: master red{release_label}, {hold}{shown}, [run {run_id}]({run_url})"
         + (f" (attempt {attempt})" if attempt > 1 else "")
         + f"\n\nMaster `{sha[:10]}` — {what}{headline}. "
         "Posted automatically by `master-red-alarm.yml`. "
@@ -194,13 +357,68 @@ def _recent_comment_bodies(repo: str, issue: int) -> list[str]:
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
+def _run_head_timeout_check(
+    repo: str,
+    issue: int,
+    *,
+    dry_run: bool,
+    now: Optional[datetime] = None,
+) -> int:
+    commit = json.loads(_gh(f"repos/{repo}/commits/master"))
+    head_sha = str(commit.get("sha") or "")
+    commit_meta = commit.get("commit") or {}
+    commit_date = str(
+        ((commit_meta.get("committer") or {}).get("date"))
+        or ((commit_meta.get("author") or {}).get("date"))
+        or ""
+    )
+    title = str(commit_meta.get("message") or "")
+    runs_payload = json.loads(
+        _gh(f"repos/{repo}/actions/workflows/ci.yml/runs?event=push&branch=master&per_page=20")
+    )
+    ci_runs = list(runs_payload.get("workflow_runs") or [])
+    result = assess_head_ci_timeout(
+        head_sha=head_sha,
+        commit_date=commit_date,
+        ci_runs=ci_runs,
+        now=now or datetime.now(timezone.utc),
+    )
+    if not result["stuck"]:
+        print(f"master head {head_sha[:10]} OK ({result['reason']})")
+        return 0
+    if not dry_run and already_posted_head_timeout(_recent_comment_bodies(repo, issue), head_sha):
+        print(f"head timeout already posted for {head_sha}")
+        return 0
+    line = compose_head_timeout(
+        head_sha=head_sha,
+        title=title,
+        age_minutes=int(result["age_minutes"]),
+        state_summary=str(result["state_summary"]),
+        latest_run=result["latest_run"],
+    )
+    print(line)
+    if dry_run:
+        return 0
+    _gh(f"repos/{repo}/issues/{issue}/comments", "--method", "POST", body={"body": line})
+    print(f"posted head timeout alarm on #{issue}")
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="print the line; post nothing")
+    ap.add_argument(
+        "--check-head-timeout",
+        action="store_true",
+        help="check whether master head has a finished CI run within 40 minutes",
+    )
     args = ap.parse_args(argv)
 
     repo = os.environ["REPO"]
-    issue = int(os.environ["NOW_LINES_ISSUE"])
+    raw_issue = os.environ.get("NOW_LINES_ISSUE", "").strip()
+    issue = int(raw_issue) if raw_issue else read_now_lines_issue()
+    if args.check_head_timeout:
+        return _run_head_timeout_check(repo, issue, dry_run=args.dry_run)
     run_id = int(os.environ["RUN_ID"])
 
     run = json.loads(_gh(f"repos/{repo}/actions/runs/{run_id}"))
@@ -228,7 +446,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             if node not in tests:
                 tests.append(node)
 
-    deployed = any(j.get("name") == "deploy" and j.get("conclusion") == "success" for j in jobs)
+    deployed = any(
+        j.get("name") in DEPLOY_JOB_NAMES and j.get("conclusion") == "success" for j in jobs
+    )
 
     if not args.dry_run and already_posted(_recent_comment_bodies(repo, issue), run_id, attempt):
         print(f"already posted for run {run_id} attempt {attempt}")

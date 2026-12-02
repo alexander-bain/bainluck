@@ -17,6 +17,24 @@ final class SportCategoryViewModel: ObservableObject {
     private let pageSize = 50
     private let clock: () -> Date
 
+    /// 498: A — all five non-sports categories use the shared `SportCategoryView`
+    /// template backed by `/api/feed?category=<slug>`.
+    nonisolated static let nonSportsCategoryKeys: Set<String> = [
+        "entertainment", "tech", "economics", "weather", "politics"
+    ]
+
+    nonisolated static func usesCategoryFeed(for categoryKey: String) -> Bool {
+        nonSportsCategoryKeys.contains(categoryKey.lowercased())
+    }
+
+    nonisolated static func feedMode(for categoryKey: String) -> String? {
+        usesCategoryFeed(for: categoryKey) ? nil : "sports"
+    }
+
+    nonisolated static func loadsLeagueMarkets(for categoryKey: String) -> Bool {
+        !usesCategoryFeed(for: categoryKey)
+    }
+
     init(categoryKey: String, clock: @escaping () -> Date = Date.init) {
         self.categoryKey = categoryKey
         self.clock = clock
@@ -26,25 +44,31 @@ final class SportCategoryViewModel: ObservableObject {
         let isInitial = items.isEmpty && leagueMarkets == nil
         if isInitial { loading = true }
 
+        let useCategory = Self.usesCategoryFeed(for: categoryKey)
+        let mode = Self.feedMode(for: categoryKey)
+
         // #13001: publish whichever source arrives first so Tennis (`tennis_atp` + `tennis_wta`
         // in ~0.4s) draws matches immediately without waiting 4s+ on `/api/feed`, and use
-        // `mode: "sports"` on the category feed.
+        // `mode: "sports"` on sports category feeds (non-sports categories use `category=`).
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor [weak self] in
-                guard let self else { return }
-                await self.loadLeagueMarkets()
-                if !self.drawsNoRows {
-                    self.loading = false
+            if Self.loadsLeagueMarkets(for: categoryKey) {
+                group.addTask { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLeagueMarkets()
+                    if !self.drawsNoRows {
+                        self.loading = false
+                    }
                 }
             }
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
                 do {
                     let feed = try await APIClient.shared.fetchFeed(
-                        sport: self.categoryKey,
+                        sport: useCategory ? nil : self.categoryKey,
+                        category: useCategory ? self.categoryKey : nil,
                         limit: self.pageSize,
                         offset: 0,
-                        mode: "sports"
+                        mode: mode
                     )
                     self.items = feed.items
                     self.hasMore = feed.hasMore
@@ -66,21 +90,24 @@ final class SportCategoryViewModel: ObservableObject {
     /// Seed `items` without a network call, so the section partition (#1471)
     /// can be tested on a captured production payload. Test-only by
     /// convention — `items` stays `private(set)` for every other caller.
-    func setItemsForTesting(_ newItems: [FeedItem], leagueMarkets: LeagueMarketsResponse? = nil) {
+    func setItemsForTesting(_ newItems: [FeedItem], leagueMarkets: LeagueMarketsResponse? = nil, hasMore: Bool = false) {
         items = newItems
         self.leagueMarkets = leagueMarkets
+        self.hasMore = hasMore
         loading = false
     }
 
     func loadMore() async {
         guard !loadingMore, hasMore else { return }
         loadingMore = true
+        let useCategory = Self.usesCategoryFeed(for: categoryKey)
         do {
             let feed = try await APIClient.shared.fetchFeed(
-                sport: categoryKey,
+                sport: useCategory ? nil : categoryKey,
+                category: useCategory ? categoryKey : nil,
                 limit: pageSize,
                 offset: items.count,
-                mode: "sports"
+                mode: Self.feedMode(for: categoryKey)
             )
             items.append(contentsOf: feed.items)
             hasMore = feed.hasMore
@@ -98,7 +125,8 @@ final class SportCategoryViewModel: ObservableObject {
     /// screen. The one place that shows is a bug report saying "my match is
     /// gone", which is a harder thing to notice than a wrong badge.
     var liveNow: [FeedItem] {
-        items.filter { EventState.section(of: $0.event) == .live }
+        let now = clock()
+        return items.filter { EventState.section(of: $0.event, now: now) == .live }
     }
 
     /// True when the live bucket is holding a match nobody is watching, so the
@@ -108,7 +136,8 @@ final class SportCategoryViewModel: ObservableObject {
     }
 
     var justHappened: [FeedItem] {
-        items.filter { EventState.section(of: $0.event) == .finished }
+        let now = clock()
+        return items.filter { EventState.section(of: $0.event, now: now) == .finished }
     }
 
     var upcoming: [FeedItem] {
@@ -231,6 +260,7 @@ final class SportCategoryViewModel: ObservableObject {
     }
 
     private func loadLeagueMarkets() async {
+        guard Self.loadsLeagueMarkets(for: categoryKey) else { return }
         if categoryKey == "tennis" {
             async let atpTask = try? APIClient.shared.fetchLeagueMarkets(sportKey: "tennis_atp")
             async let wtaTask = try? APIClient.shared.fetchLeagueMarkets(sportKey: "tennis_wta")

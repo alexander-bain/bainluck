@@ -43,6 +43,35 @@ def _fresh_ts(hours_ago: float = 0.5) -> str:
     return (NOW - timedelta(hours=hours_ago)).isoformat()
 
 
+_REAL_DATETIME = datetime
+
+
+class _FrozenDateTimeMeta(type(_REAL_DATETIME)):
+    def __instancecheck__(cls, inst: object) -> bool:
+        return isinstance(inst, _REAL_DATETIME)
+
+    def __subclasscheck__(cls, sub: type) -> bool:
+        return issubclass(sub, _REAL_DATETIME)
+
+
+class _FrozenDateTime(_REAL_DATETIME, metaclass=_FrozenDateTimeMeta):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.astimezone(tz)
+
+    @classmethod
+    def utcnow(cls):
+        return NOW.replace(tzinfo=None)
+
+
+def _freeze_nuggets_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.utils import game_nuggets as game_nuggets_mod
+
+    monkeypatch.setattr(events_route, "datetime", _FrozenDateTime)
+    monkeypatch.setattr(eval_route, "datetime", _FrozenDateTime)
+    monkeypatch.setattr(game_nuggets_mod, "datetime", _FrozenDateTime)
+
+
 def _rich_payloads():
     game_markets = {
         "totals": [
@@ -350,8 +379,8 @@ def test_pregame_ignores_opening_probability_and_uses_plain_claims_only() -> Non
         now=NOW,
     )
     claims = [n["claim"] for n in pre_res["nuggets"]]
-    assert "The total is set at 53.5 points" in claims
-    assert "The third quarter total is set at 13.5 points" in claims
+    assert "54 or more total points" in claims
+    assert "13 or fewer points in the third quarter" in claims
     assert "Mike Gesicki scores the first touchdown" in claims
     assert all("Oddity Foo" not in c for c in claims)
     assert pre_res["excluded_counts"]["unreadable_claim"] >= 1
@@ -361,7 +390,7 @@ def test_pregame_ignores_opening_probability_and_uses_plain_claims_only() -> Non
     mvp = next(n for n in pre_res["nuggets"] if n["source_market_id"] == 6002)
     assert mvp["change_points"] == 6  # from probability_change_24h, never opening_probability=0.50
     assert mvp["change_since"] == "24h"
-    assert "Moved +6 points in 24h" in mvp["rank_reason"]
+    assert "Moved +6 percentage points in 24h" in mvp["rank_reason"]
 
     # Once game is live: game's own markets use pregame_mark ONLY when pregame_mark_source == "kickoff_pin"
     live_res = rank_game_nuggets(
@@ -373,12 +402,12 @@ def test_pregame_ignores_opening_probability_and_uses_plain_claims_only() -> Non
         now=NOW,
     )
     total_live = next(n for n in live_res["nuggets"] if n["source_market_id"] == 1099)
-    assert total_live["claim"] == "Over 53.5 total points, up 8 points since pregame"
+    assert total_live["claim"] == "54 or more total points, up 8 percentage points since pregame"
     assert total_live["form"] == "pregame_vs_now"
     assert total_live["change_since"] == "pregame"
     assert total_live["pregame_percent"] == 44
     assert total_live["pregame_mark_source"] == "kickoff_pin"
-    assert "Moved +8 points since pregame" in total_live["rank_reason"]
+    assert "Moved +8 percentage points since pregame" in total_live["rank_reason"]
     mvp_live = next(n for n in live_res["nuggets"] if n["source_market_id"] == 6002)
     assert mvp_live["form"] == "history_line"
     assert mvp_live["change_since"] == "24h"
@@ -436,7 +465,7 @@ def test_pregame_ignores_opening_probability_and_uses_plain_claims_only() -> Non
         now=NOW,
     )
     untyped_claims = [n["claim"] for n in untyped_res["nuggets"]]
-    assert "Jayden Daniels's rushing line is 50 yards" in untyped_claims
+    assert "Jayden Daniels rushes for 50 or more yards" in untyped_claims
     assert all("props" not in c.lower() for c in untyped_claims)
     assert all("no 18" not in c.lower() for c in untyped_claims)
     assert untyped_claims.count("Ja'Marr Chase scores the first touchdown") == 1
@@ -469,13 +498,15 @@ def test_number_parity_matches_source_surfaces_and_sparse_sport_never_pads() -> 
         source_probs.setdefault(("related_futures", row["market_id"]), []).append(float(row["probability"]))
     prog_probs = {s["probability"] for t in (tp["home_team"], tp["away_team"]) for s in t["stages"]}
 
+    from app.utils.graded_card import rendered_percent
+
     for n in res["nuggets"]:
         if n["source_surface"] == "team_progression":
             assert n["probability"] in prog_probs
         else:
             candidates = source_probs[(n["source_surface"], n["source_market_id"])]
             assert any(n["probability"] == pytest.approx(cp) for cp in candidates)
-        assert n["percent"] == int(round(n["probability"] * 100.0))
+        assert n["percent"] == rendered_percent(n["probability"])
 
     # Sparse EuroLeague fixture with 1 valid total only: never pads!
     sparse = rank_game_nuggets(
@@ -533,6 +564,7 @@ async def test_related_futures_strips_american_odds_from_fresh_and_cached_payloa
 async def test_http_nuggets_and_admin_grading_scorecard_e2e(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _freeze_nuggets_clock(monkeypatch)
     gm, rf, tp = _rich_payloads()
     fake_ev = SimpleNamespace(
         id=14780582,
@@ -1007,8 +1039,8 @@ def test_round_three_caps_even_set_lines_drops_close_to_even_and_states_ou_line(
     assert res["excluded_counts"]["far_rung_unmoved"] >= 2
     assert all("close to even" not in n["rank_reason"].lower() for n in res["nuggets"])
     assert all("long shot" not in n["rank_reason"].lower() for n in res["nuggets"])
-    assert any(n["claim"] == "The total is set at 54.5 points" for n in res["nuggets"])
-    assert any(n["claim"] == "Player 0's passing line is 250 yards" for n in res["nuggets"])
+    assert any(n["claim"] == "55 or more total points" for n in res["nuggets"])
+    assert any(n["claim"] == "Player 0 passes for 250 or more yards" for n in res["nuggets"])
     assert any(n["claim"] == "Cincinnati Bengals win the Super Bowl" for n in first8)
 
 
@@ -1173,13 +1205,13 @@ def test_round_four_bengals_commanders_fixture_middle_of_ladder_and_named_templa
     assert all(match_claim_template(c) is not None for c in claims)
     assert all("long shot" not in n["rank_reason"].lower() for n in res["nuggets"])
 
-    assert "The total is set at 53.5 points" in claims
-    assert "Joe Burrow's passing line is 265.5 yards" in claims
-    assert "Joe Burrow's passing touchdown line is 1.5" in claims
+    assert "54 or more total points" in claims
+    assert "Joe Burrow passes for 266 or more yards" in claims
+    assert "Joe Burrow throws 2 or more passing touchdowns" in claims
     assert "Cincinnati Bengals win by 4 or more" in claims
-    assert "Cincinnati Bengals team total is set at 27.5 points" in claims
-    assert "Washington Commanders team total is set at 24.5 points" in claims
-    assert "The first half total is set at 26.5 points" in claims
+    assert "Cincinnati Bengals score 28 or more points" in claims
+    assert "Washington Commanders score 25 or more points" in claims
+    assert "27 or more points in the first half" in claims
     assert "Washington Commanders make the playoffs" in claims
     assert "Cincinnati Bengals make the playoffs" in claims
     assert "Cincinnati Bengals win the Super Bowl" in claims
@@ -1227,8 +1259,8 @@ def test_round_four_bengals_commanders_fixture_middle_of_ladder_and_named_templa
         now=NOW,
     )
     moved_claims = [n["claim"] for n in moved_res["nuggets"]]
-    assert "Over 67.5 total points, up 12 points since pregame" in moved_claims
-    assert "Jayden Daniels 3+ passing touchdowns, up 7 points in 24 hours" in moved_claims
+    assert "68 or more total points, up 12 percentage points since pregame" in moved_claims
+    assert "Jayden Daniels throws 3 or more passing touchdowns, up 7 percentage points in 24 hours" in moved_claims
     assert all(match_claim_template(c) is not None for c in moved_claims)
 
     # Real-data TD edge cases: drop team-first-TD, keep highest-probability 1st TD scorer only,
@@ -1286,6 +1318,8 @@ def test_reader_league_name_uses_plain_labels() -> None:
 async def test_game_nuggets_deck_deals_qualified_best_covered_first_with_league_cap_and_shorter_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _freeze_nuggets_clock(monkeypatch)
+
     def _make_ev(eid: int, sport_key: str, sport_name: str, hours_ahead: int, away: str, home: str):
         return SimpleNamespace(
             id=eid,
@@ -1451,6 +1485,8 @@ async def test_game_nuggets_deck_timeout_ceiling_returns_short_deck_cleanly(
 ) -> None:
     """An ~8s ceiling stops slow /deck work and returns what qualified without caching (#13642)."""
     import asyncio
+
+    _freeze_nuggets_clock(monkeypatch)
 
     ev = SimpleNamespace(
         id=4001,

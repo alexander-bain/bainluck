@@ -182,6 +182,24 @@ def is_returning_reader(ctx: Optional[PersonalizationContext]) -> bool:
     )
 
 
+def is_new_discover_reader(ctx: Optional[PersonalizationContext]) -> bool:
+    """Return True when ``ctx`` carries no first-run picks, follows, or pins (#14204, 528: A).
+
+    Impressions, swipes, and dismissals do not end new-reader seat protection;
+    they continue shaping ranking from seat 4 onward as today.
+    """
+    if ctx is None:
+        return True
+    return not bool(
+        ctx.team_relations
+        or ctx.team_weights
+        or ctx.sport_affinities
+        or ctx.pinned_event_ids
+        or ctx.pinned_futures_ids
+        or ctx.roster_player_names
+    )
+
+
 @dataclass
 class PersonalizationResult:
     """Result of personalization scoring for a single feed item."""

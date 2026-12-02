@@ -1340,3 +1340,171 @@ class TestWbbSameDayDetailParity13142:
         else:
             assert detail_payload["hero_probability_source"] == "settled"
             assert detail_payload["hero_probability"] == pytest.approx(1.0)
+
+
+class TestWbbRemainingSpellingTwins13142:
+    """#13142 jump regressions: UT-Rio Grande Valley / Sam Houston St / Mt. St. Mary's & siblings."""
+
+    @pytest.mark.parametrize("pair_status,scores", [("live", (39, 33)), ("completed", (73, 65))])
+    def test_utrgv_sam_houston_folds_onto_anchored_row(self, pair_status: str, scores: tuple[int, int]):
+        """Jump specimen: 15356722 + 15349756 collapse whether 15356722 is live or completed."""
+        anchored = _make_event(
+            15356722,
+            away="UT Rio Grande Valley Vaqueros",
+            home="Sam Houston St Bearkats",
+            commence_time=datetime(2026, 12, 1, 0, 30, tzinfo=timezone.utc),
+            status=pair_status,
+            external_id="2a7ed61e1e343c40d05c113646f78933",
+            home_score=scores[0],
+            away_score=scores[1],
+            sources={"kalshi": {"value": 0.99}, "stat_model": {"value": 0.9489}},
+        )
+        idless = _make_event(
+            15349756,
+            away="Texas-Rio Grande Valley Vaqueros",
+            home="Sam Houston Bearkats",
+            commence_time=datetime(2026, 12, 1, 0, 30, tzinfo=timezone.utc),
+            status="live",
+            external_id=None,
+            espn_id="401922845",
+            home_score=None,
+            away_score=None,
+            sources={"polymarket": {"value": 0.9995}},
+        )
+
+        result = fold_twin_events([idless, anchored])
+        assert result.folded_count == 1
+        assert result.dropped_ids == [15349756]
+        assert [e.id for e in result.events] == [15356722]
+        assert result.events[0].home_score == scores[0]
+        assert result.events[0].away_score == scores[1]
+        assert set(result.merged_sources[15356722]) == {"kalshi", "stat_model", "polymarket"}
+
+    def test_mt_st_marys_umes_folds_onto_completed_row(self):
+        """Production pair 15356657 + 15349762 collapses via leading Mt -> Mount normalization."""
+        anchored = _make_event(
+            15356657,
+            away="Mt. St. Mary's Mountaineers",
+            home="Maryland-Eastern Shore Hawks",
+            commence_time=datetime(2026, 11, 30, 23, 0, tzinfo=timezone.utc),
+            status="completed",
+            external_id="5a7ada548a81eb2a458172125e127cca",
+            home_score=63,
+            away_score=68,
+            sources={"stat_model": {"value": 0.3253}},
+        )
+        idless = _make_event(
+            15349762,
+            away="Mount St. Mary's Mountaineers",
+            home="Maryland Eastern Shore Hawks",
+            commence_time=datetime(2026, 11, 30, 23, 0, tzinfo=timezone.utc),
+            status="suspended",
+            external_id=None,
+            espn_id="401916167",
+            sources={"polymarket": {"value": 0.0005}},
+        )
+
+        result = fold_twin_events([anchored, idless])
+        assert result.folded_count == 1
+        assert result.dropped_ids == [15349762]
+        assert [e.id for e in result.events] == [15356657]
+        assert "polymarket" in result.merged_sources[15356657]
+
+    @pytest.mark.parametrize(
+        "name_a,name_b",
+        [
+            ("CSU Bakersfield Roadrunners", "Bakersfield Roadrunners"),
+            ("SE Missouri St Redhawks", "Southeast Missouri State Redhawks"),
+            ("Army Black Knights", "Army Knights"),
+            ("Delaware Fightin' Blue Hens", "Delaware Blue Hens"),
+            ("Loyola (Chi) Ramblers", "Loyola Chicago Ramblers"),
+            ("GW Revolutionaries", "George Washington Revolutionaries"),
+            ("Massachusetts Minutemen", "Massachusetts Minutewomen"),
+            ("Tennessee State Lady Tigers", "Tennessee St Tigers"),
+            ("Missouri State Lady Bears", "Missouri St Bears"),
+            ("Penn State Lady Lions", "Penn State Nittany Lions"),
+        ],
+    )
+    def test_wbb_spelling_pairs_share_college_squash_and_fold(self, name_a: str, name_b: str):
+        assert _college_squash(name_a, league="basketball_wncaab") == _college_squash(
+            name_b, league="basketball_wncaab"
+        )
+        anchored = _make_event(
+            90101,
+            away=name_a,
+            home="Iowa Hawkeyes",
+            commence_time=datetime(2026, 11, 28, 21, 30, tzinfo=timezone.utc),
+            status="completed",
+            external_id="anchor-1",
+            home_score=80,
+            away_score=65,
+            sources={"stat_model": {"value": 0.85}},
+        )
+        idless = _make_event(
+            90102,
+            away=name_b,
+            home="Iowa Hawkeyes",
+            commence_time=datetime(2026, 11, 28, 21, 30, tzinfo=timezone.utc),
+            status="suspended",
+            external_id=None,
+            sources={"polymarket": {"value": 0.88}},
+        )
+        result = fold_twin_events([anchored, idless])
+        assert result.folded_count == 1
+        assert "polymarket" in result.merged_sources[90101]
+
+    @pytest.mark.parametrize(
+        "name_a,name_b,sport_key",
+        [
+            ("UT Martin Skyhawks", "Texas Longhorns", "basketball_wncaab"),
+            ("West Georgia Wolves", "Georgia Bulldogs", "basketball_wncaab"),
+            ("Mt. St. Mary's Mountaineers", "St. Mary's Gaels", "basketball_wncaab"),
+            ("Sam Houston St Bearkats", "Houston Cougars", "basketball_wncaab"),
+            ("Massachusetts Minutemen", "Massachusetts Minutewomen", "basketball_ncaab"),
+            ("Tennessee State Lady Tigers", "Tennessee St Tigers", "basketball_ncaab"),
+        ],
+    )
+    def test_negative_controls_never_collide_or_bleed_across_leagues(
+        self, name_a: str, name_b: str, sport_key: str
+    ):
+        assert _college_squash(name_a, league=sport_key) != _college_squash(
+            name_b, league=sport_key
+        )
+        row_a = _make_event(
+            91001,
+            sport_key=sport_key,
+            away=name_a,
+            home="Iowa Hawkeyes",
+            commence_time=datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc),
+            status="completed",
+            external_id="a1",
+        )
+        row_b = _make_event(
+            91002,
+            sport_key=sport_key,
+            away=name_b,
+            home="Iowa Hawkeyes",
+            commence_time=datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc),
+            status="completed",
+            external_id=None,
+        )
+        result = fold_twin_events([row_a, row_b])
+        assert result.folded_count == 0
+        assert len(result.events) == 2
+
+    def test_matcher_bridges_new_wbb_spelling_pairs(self):
+        for a, b in [
+            ("Texas-Rio Grande Valley Vaqueros", "UT Rio Grande Valley Vaqueros"),
+            ("Sam Houston Bearkats", "Sam Houston St Bearkats"),
+            ("Mt. St. Mary's Mountaineers", "Mount St. Mary's Mountaineers"),
+        ]:
+            assert _fuzzy_team_match(a, b) is True
+            assert _fuzzy_team_match(b, a) is True
+
+        assert "UT Rio Grande Valley Vaqueros" in _expand_team_search_terms(
+            "Texas-Rio Grande Valley Vaqueros"
+        )
+        assert "Sam Houston State Bearkats" in _expand_team_search_terms("Sam Houston Bearkats")
+        assert "Mount St. Mary's Mountaineers" in _expand_team_search_terms(
+            "Mt. St. Mary's Mountaineers"
+        )

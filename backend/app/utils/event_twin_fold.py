@@ -369,12 +369,12 @@ _WBB_LEAGUE_IDENTITY = league_identity("basketball_wncaab")
 
 
 def _college_squash(name: Optional[str], league: Any = None) -> str:
-    """Squash an NCAA team name with ``St`` -> ``State`` and ``NC State`` expansion.
+    """Squash an NCAA team name with ``St`` -> ``State``, ``Mt`` -> ``Mount``, and ``NC State``.
 
     In women's college basketball (``_WBB_LEAGUE_IDENTITY``), also normalize
-    standalone ``cowboys`` -> ``cowgirls`` so Polymarket's ``Oklahoma State
-    Cowboys`` / ``Wyoming Cowboys`` collapse onto the Odds API's ``Cowgirls``
-    rows strictly inside women's college basketball (#13142).
+    standalone ``cowboys`` -> ``cowgirls``, ``minutemen`` -> ``minutewomen``,
+    and unmapped standalone ``lady`` tokens so Polymarket/ESPN spellings collapse
+    onto Odds API rows strictly inside women's college basketball (#13142).
     """
     if not name:
         return ""
@@ -398,7 +398,9 @@ def _college_squash(name: Optional[str], league: Any = None) -> str:
             expanded.extend(("north", "carolina", "state"))
             idx += 2
             continue
-        if (
+        if idx == 0 and tok == "mt":
+            expanded.append("mount")
+        elif (
             tok == "st"
             and idx > 0
             and tokens[idx - 1] not in _COLLEGE_SAINT_PREV
@@ -407,11 +409,19 @@ def _college_squash(name: Optional[str], league: Any = None) -> str:
             expanded.append("state")
         elif is_wbb and tok == "cowboys":
             expanded.append("cowgirls")
+        elif is_wbb and tok == "minutemen":
+            expanded.append("minutewomen")
         else:
             expanded.append(tok)
         idx += 1
     squashed = "".join(expanded)
-    return _VENUE_SQUASHED.get(squashed, squashed)
+    mapped = _VENUE_SQUASHED.get(squashed)
+    if mapped is not None:
+        return mapped
+    if is_wbb and "lady" in expanded:
+        stripped = "".join(tok for tok in expanded if tok != "lady")
+        return _VENUE_SQUASHED.get(stripped, stripped)
+    return squashed
 
 
 def _is_ncaa_college_league(league: Any) -> bool:
@@ -1010,6 +1020,38 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
     except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
         logger.exception("twin fold: reversed claim merge failed; serving groups")
 
+    # #13142 — reversed WBB pairs split across two disjoint provider anchors
+    # (one ESPN-only `espn_id`, one schedule-only `external_id`), passed by by
+    # `_merge_reversed_anchored_claim_twins` because both sides are anchored.
+    forced_loser_ids: set[int] = set()
+    try:
+        disjoint_flips: dict[int, "_CornerFlip"] = {}
+        grouped = _merge_reversed_disjoint_anchor_twins(
+            grouped,
+            row_identities,
+            corner_flips=disjoint_flips,
+            reversed_ids=reversed_ids,
+            forced_loser_ids=forced_loser_ids,
+        )
+        corner_flips.update(disjoint_flips)
+    except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
+        logger.exception(
+            "twin fold: reversed disjoint anchor merge failed; serving groups"
+        )
+
+    # #13142 — same-orientation WBB pairs split across two disjoint provider anchors
+    # (one ESPN-only `espn_id`, one schedule-only `external_id`) with 1–20m kickoff drift.
+    try:
+        grouped = _merge_same_orientation_disjoint_anchor_twins(
+            grouped,
+            row_identities,
+            forced_loser_ids=forced_loser_ids,
+        )
+    except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
+        logger.exception(
+            "twin fold: same-orientation disjoint anchor merge failed; serving groups"
+        )
+
     # #7993 — last, on whole clusters, for the same reason the catch-all pass is:
     # it only ever UNIONS what the passes above built, so an `mma_other` claim the
     # catch-all pass could not reach is still a cluster this one can place.
@@ -1039,7 +1081,14 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
             continue
 
         try:
-            _elect(members, keep, result, corner_flips, reversed_ids=reversed_ids)
+            _elect(
+                members,
+                keep,
+                result,
+                corner_flips,
+                reversed_ids=reversed_ids,
+                forced_loser_ids=forced_loser_ids,
+            )
         except Exception:  # noqa: BLE001 — one group's failure keeps its rows
             logger.warning(
                 "twin fold: election failed for %s; all rows kept",
@@ -2487,6 +2536,24 @@ def _catchall_name_variant_merges(
             getattr(rep, "away_team_name", None),
         )
 
+    def _catchall_matches_target_league(
+        catchall_names: tuple, target_names: tuple, target_key: str
+    ) -> bool:
+        if not target_key:
+            return False
+        target_league = league_identity(target_key) or target_key
+        c_home, c_away = catchall_names
+        t_home, t_away = target_names
+        c_sq = (
+            _squash_for_league(c_home, target_league),
+            _squash_for_league(c_away, target_league),
+        )
+        t_sq = (
+            _squash_for_league(t_home, target_league),
+            _squash_for_league(t_away, target_league),
+        )
+        return bool(c_sq[0] and c_sq[1]) and c_sq == t_sq
+
     candidates: dict[int, set] = {}
     for index, members in enumerate(clusters):
         for member in members:
@@ -2520,8 +2587,11 @@ def _catchall_name_variant_merges(
                         league_key=target_key,
                     ):
                         continue
-                elif not _pair_matches_after_transliteration(
-                    names(index), names(target)
+                elif not (
+                    _pair_matches_after_transliteration(names(index), names(target))
+                    or _catchall_matches_target_league(
+                        names(index), names(target), target_key
+                    )
                 ):
                     continue
                 elif _names_a_different_squad(names(index), names(target)):
@@ -3455,11 +3525,31 @@ class _CornerFlip:
     opening_away: Any
 
 
+_NON_ORIENTED_SOURCE_KEYS: frozenset[str] = frozenset(
+    {
+        "espn_not_started_at",
+        "statpal_later_session_start",
+        "deep_straggler_asked_at",
+        "unstarted_recovery_asked_at",
+        "espn_stopped_at",
+    }
+)
+
+
 def _corner_flip(member: Any) -> Optional[_CornerFlip]:
     """The row's readings turned round, or ``None`` if any cannot be."""
-    ok, flipped = flip_probability_sources(
-        getattr(member, "win_probability_sources", None)
-    )
+    raw_sources = getattr(member, "win_probability_sources", None)
+    if isinstance(raw_sources, dict):
+        filtered_sources: Optional[dict] = {
+            k: v
+            for k, v in raw_sources.items()
+            if str(k) not in _NON_ORIENTED_SOURCE_KEYS
+        }
+        if not filtered_sources:
+            filtered_sources = None
+    else:
+        filtered_sources = raw_sources
+    ok, flipped = flip_probability_sources(filtered_sources)
     if not ok:
         return None
     return _CornerFlip(
@@ -3754,6 +3844,294 @@ def _merge_reversed_anchored_claim_twins(
     return list(out.values())
 
 
+_REVERSED_DISJOINT_ANCHOR_LEAGUES: frozenset[str] = frozenset(
+    {"basketball_wncaab"}
+)
+SWAPPED_COLLEGE_KICKOFF_DRIFT = timedelta(hours=3)
+_SAME_ORIENTATION_DISJOINT_ANCHOR_LEAGUES: frozenset[str] = frozenset(
+    {"basketball_wncaab"}
+)
+SAME_ORIENTATION_DISJOINT_ANCHOR_DRIFT = timedelta(minutes=30)
+
+
+def _disjoint_anchor_pools(
+    clusters: list[list],
+    identities: dict,
+    leagues: frozenset[str],
+) -> tuple[list[int], list[int], dict[int, str]]:
+    """Partition clusters in ``leagues`` into ESPN-only and external_id-only index lists."""
+    espn_only: list[int] = []
+    ext_only: list[int] = []
+    sports: dict[int, str] = {}
+    for index, members in enumerate(clusters):
+        sport_key = _reversed_claim_league(members)
+        if sport_key not in leagues:
+            continue
+        if not _anchored_claim_group_status_is_known(members):
+            continue
+        if any(id(m) not in identities for m in members):
+            continue
+        has_espn = any(getattr(m, "espn_id", None) is not None for m in members)
+        has_ext = any(getattr(m, "external_id", None) is not None for m in members)
+        if has_espn == has_ext:
+            continue
+        sports[index] = sport_key
+        (espn_only if has_espn else ext_only).append(index)
+    return espn_only, ext_only, sports
+
+
+def _oriented_cluster_scores(members: list) -> Optional[set[tuple[Any, Any]]]:
+    found: set[tuple[Any, Any]] = set()
+    for member in members:
+        home = getattr(member, "home_score", None)
+        away = getattr(member, "away_score", None)
+        if home is not None or away is not None:
+            found.add((home, away))
+    return None if len(found) > 1 else found
+
+
+def _cluster_provider_ids(members: list, attr: str) -> set:
+    return {
+        val
+        for val in (getattr(m, attr, None) for m in members)
+        if val is not None
+    }
+
+
+def _disjoint_pair_anchors_ok(e_members: list, x_members: list) -> bool:
+    return (
+        len(_cluster_provider_ids(e_members, "espn_id") | _cluster_provider_ids(x_members, "espn_id")) <= 1
+        and len(_cluster_provider_ids(e_members, "external_id") | _cluster_provider_ids(x_members, "external_id")) <= 1
+    )
+
+
+def _elect_disjoint_pair(
+    e_idx: int,
+    x_idx: int,
+    e_members: list,
+    x_members: list,
+    e_scores: set[tuple[Any, Any]],
+    x_scores: set[tuple[Any, Any]],
+) -> Optional[tuple[int, int, list, list, set[tuple[Any, Any]]]]:
+    """Return ``(winner_idx, loser_idx, winner_members, loser_members, loser_scores)`` or None."""
+    e_completed = any(getattr(m, "status", None) == "completed" for m in e_members)
+    x_completed = any(getattr(m, "status", None) == "completed" for m in x_members)
+    if e_completed != x_completed:
+        if e_completed:
+            return e_idx, x_idx, e_members, x_members, x_scores
+        return x_idx, e_idx, x_members, e_members, e_scores
+    e_rank = max(twin_identity_rank(m) for m in e_members)
+    x_rank = max(twin_identity_rank(m) for m in x_members)
+    if e_rank == x_rank:
+        return None
+    if e_rank > x_rank:
+        return e_idx, x_idx, e_members, x_members, x_scores
+    return x_idx, e_idx, x_members, e_members, e_scores
+
+
+def _merge_reversed_disjoint_anchor_twins(
+    clusters: list[list],
+    identities: dict,
+    corner_flips: Optional[dict] = None,
+    reversed_ids: Optional[set[int]] = None,
+    forced_loser_ids: Optional[set[int]] = None,
+) -> list[list]:
+    """Fold swapped-side pairs split across disjoint provider anchors (#13142).
+
+    Targeted fail-closed pass for WBB where ESPN and schedule-only providers
+    mint the same neutral-site / MTE fixture with Home/Away reversed: one
+    cluster carries ``espn_id`` (no ``external_id``) and the other carries
+    ``external_id`` (no ``espn_id``). Requires exact swapped squashed names,
+    kickoff delta <= 3h, 1-to-1 uniqueness, orientation-aware mirrored
+    scoreline compatibility, unambiguous winner rank, valid corner flip of
+    all losing readings, and no unscoreless live conflict.
+    """
+    espn_only, ext_only, sports = _disjoint_anchor_pools(
+        clusters, identities, _REVERSED_DISJOINT_ANCHOR_LEAGUES
+    )
+    if not espn_only or not ext_only:
+        return clusters
+
+    def is_reversed_twin(left_members: list, right_members: list) -> bool:
+        for left_row in left_members:
+            l_away, l_home, l_min = identities[id(left_row)]
+            if l_away == l_home:
+                return False
+            for right_row in right_members:
+                r_away, r_home, r_min = identities[id(right_row)]
+                if l_away != r_home or l_home != r_away:
+                    return False
+                if abs(l_min - r_min) > SWAPPED_COLLEGE_KICKOFF_DRIFT:
+                    return False
+        return True
+
+    espn_matches: dict[int, list[int]] = {}
+    ext_matches: dict[int, list[int]] = {}
+    for e_idx in espn_only:
+        for x_idx in ext_only:
+            if sports[e_idx] != sports[x_idx]:
+                continue
+            if is_reversed_twin(clusters[e_idx], clusters[x_idx]):
+                espn_matches.setdefault(e_idx, []).append(x_idx)
+                ext_matches.setdefault(x_idx, []).append(e_idx)
+
+    merged_into: dict[int, int] = {}
+    for e_idx, xs in espn_matches.items():
+        if len(xs) != 1:
+            continue
+        x_idx = xs[0]
+        if len(ext_matches.get(x_idx, ())) != 1:
+            continue
+        e_members, x_members = clusters[e_idx], clusters[x_idx]
+
+        if not _disjoint_pair_anchors_ok(e_members, x_members):
+            continue
+
+        e_scores = _oriented_cluster_scores(e_members)
+        x_scores = _oriented_cluster_scores(x_members)
+        if e_scores is None or x_scores is None:
+            continue
+        if e_scores and x_scores:
+            (eh, ea) = next(iter(e_scores))
+            (xh, xa) = next(iter(x_scores))
+            if (eh, ea) != (xa, xh):
+                continue
+
+        elected = _elect_disjoint_pair(
+            e_idx, x_idx, e_members, x_members, e_scores, x_scores
+        )
+        if elected is None:
+            continue
+        winner_idx, loser_idx, winner_members, loser_members, loser_scores = elected
+
+        if not (
+            _variant_group_is_collapsible(winner_members)
+            and _variant_group_is_collapsible(loser_members)
+        ):
+            if loser_scores and not (e_scores and x_scores):
+                continue
+
+        flips: dict[int, _CornerFlip] = {}
+        if _group_carries_oriented_readings(loser_members):
+            turned = [_corner_flip(member) for member in loser_members]
+            if corner_flips is None or any(t is None for t in turned):
+                continue
+            flips = {
+                id(member): flip
+                for member, flip in zip(loser_members, turned)
+            }
+
+        merged_into[loser_idx] = winner_idx
+        if flips and corner_flips is not None:
+            corner_flips.update(flips)
+        if reversed_ids is not None:
+            reversed_ids.update(id(member) for member in loser_members)
+        if forced_loser_ids is not None:
+            forced_loser_ids.update(id(member) for member in loser_members)
+
+    if not merged_into:
+        return clusters
+
+    out: dict[int, list] = {}
+    for index, members in enumerate(clusters):
+        target = merged_into.get(index, index)
+        out.setdefault(target, []).extend(members)
+    return list(out.values())
+
+
+def _merge_same_orientation_disjoint_anchor_twins(
+    clusters: list[list],
+    identities: dict,
+    forced_loser_ids: Optional[set[int]] = None,
+) -> list[list]:
+    """Fold same-orientation WBB pairs split across disjoint anchors (#13142).
+
+    Matches an ``espn_id``-only cluster and an ``external_id``-only cluster
+    with identical squashed team names in the SAME Home/Away order and
+    kickoff delta ``<= 30m`` (1-to-1 unique, compatible scores).
+    """
+    espn_only, ext_only, sports = _disjoint_anchor_pools(
+        clusters, identities, _SAME_ORIENTATION_DISJOINT_ANCHOR_LEAGUES
+    )
+    if not espn_only or not ext_only:
+        return clusters
+
+    def is_same_orientation_twin(left_members: list, right_members: list) -> bool:
+        for left_row in left_members:
+            l_away, l_home, l_min = identities[id(left_row)]
+            if l_away == l_home:
+                return False
+            for right_row in right_members:
+                r_away, r_home, r_min = identities[id(right_row)]
+                if l_away != r_away or l_home != r_home:
+                    return False
+                if abs(l_min - r_min) > SAME_ORIENTATION_DISJOINT_ANCHOR_DRIFT:
+                    return False
+        return True
+
+    espn_matches: dict[int, list[int]] = {}
+    ext_matches: dict[int, list[int]] = {}
+    for e_idx in espn_only:
+        for x_idx in ext_only:
+            if sports[e_idx] != sports[x_idx]:
+                continue
+            if is_same_orientation_twin(clusters[e_idx], clusters[x_idx]):
+                espn_matches.setdefault(e_idx, []).append(x_idx)
+                ext_matches.setdefault(x_idx, []).append(e_idx)
+
+    merged_into: dict[int, int] = {}
+    for e_idx, xs in espn_matches.items():
+        if len(xs) != 1:
+            continue
+        x_idx = xs[0]
+        if len(ext_matches.get(x_idx, ())) != 1:
+            continue
+        e_members, x_members = clusters[e_idx], clusters[x_idx]
+
+        if not _disjoint_pair_anchors_ok(e_members, x_members):
+            continue
+
+        e_scores = _oriented_cluster_scores(e_members)
+        x_scores = _oriented_cluster_scores(x_members)
+        if e_scores is None or x_scores is None:
+            continue
+        e_completed = any(getattr(m, "status", None) == "completed" for m in e_members)
+        x_completed = any(getattr(m, "status", None) == "completed" for m in x_members)
+        if e_completed and x_completed and e_scores and x_scores:
+            if next(iter(e_scores)) != next(iter(x_scores)):
+                continue
+
+        elected = _elect_disjoint_pair(
+            e_idx, x_idx, e_members, x_members, e_scores, x_scores
+        )
+        if elected is None:
+            continue
+        winner_idx, loser_idx, winner_members, loser_members, loser_scores = elected
+
+        if not (
+            _variant_group_is_collapsible(winner_members)
+            and _variant_group_is_collapsible(loser_members)
+        ):
+            winner_has_espn = any(
+                getattr(m, "espn_id", None) is not None for m in winner_members
+            )
+            if loser_scores and not winner_has_espn:
+                continue
+
+        merged_into[loser_idx] = winner_idx
+        if forced_loser_ids is not None:
+            forced_loser_ids.update(id(member) for member in loser_members)
+
+    if not merged_into:
+        return clusters
+
+    out: dict[int, list] = {}
+    for index, members in enumerate(clusters):
+        target = merged_into.get(index, index)
+        out.setdefault(target, []).extend(members)
+    return list(out.values())
+
+
 def _set_served_value(event: Any, column: str, value: Any) -> None:
     """Place a served reading on a row without making it a pending write.
 
@@ -3780,13 +4158,19 @@ def _elect(
     result: "FoldResult",
     corner_flips: Optional[dict] = None,
     reversed_ids: Optional[set[int]] = None,
+    forced_loser_ids: Optional[set[int]] = None,
 ) -> None:
     """Pick the survivor for one group and union the losers' venues onto it.
 
     A loser in ``corner_flips`` (a reversed bout claim, #7993) contributes its
     numbers read from the survivor's corners, never its stored ones.
     """
-    ranked = sorted(members, key=twin_identity_rank, reverse=True)
+    forced_losers = forced_loser_ids or set()
+    ranked = sorted(
+        members,
+        key=lambda m: (0 if id(m) in forced_losers else 1, twin_identity_rank(m)),
+        reverse=True,
+    )
     survivor, losers = ranked[0], ranked[1:]
     flips = corner_flips or {}
     if id(survivor) in flips:

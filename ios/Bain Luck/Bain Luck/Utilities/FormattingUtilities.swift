@@ -214,3 +214,95 @@ func moneylineToProbability(_ ml: Int) -> Double {
         return abs / (abs + 100.0)
     }
 }
+
+/// Spoken VoiceOver phrasing for a printed probability label (`"<1%"` -> `"less than 1 percent"`,
+/// `">99%"` -> `"more than 99 percent"`, `"—"` -> `"No recent probability"`, `"53%"` -> `"53 percent"`),
+/// preserving plain status words (`"No recent probability"`, `"No probability yet"`, `"Eliminated"`).
+nonisolated func spokenProbabilityText(_ printed: String) -> String {
+    let trimmed = printed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    if trimmed == absentProbabilityMarker {
+        return "No recent probability"
+    }
+    if trimmed.hasPrefix("<"), trimmed.hasSuffix("%"), trimmed.count > 2 {
+        let number = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        return "less than \(number) percent"
+    }
+    if trimmed.hasPrefix(">"), trimmed.hasSuffix("%"), trimmed.count > 2 {
+        let number = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        return "more than \(number) percent"
+    }
+    if trimmed.hasSuffix("%"), trimmed.count > 1 {
+        let number = String(trimmed.dropLast()).trimmingCharacters(in: .whitespaces)
+        return "\(number) percent"
+    }
+    return trimmed
+}
+
+/// Expand `<N%`, `>N%`, and `N%` tokens inside compound VoiceOver sentences (`"from <1%"` ->
+/// `"from less than 1 percent"`).
+nonisolated func spokenTextExpandingProbabilitySymbols(_ text: String) -> String {
+    let patterns: [(String, String)] = [
+        (#"<(\d+(?:\.\d+)?)\s*%"#, "less than $1 percent"),
+        (#">(\d+(?:\.\d+)?)\s*%"#, "more than $1 percent"),
+        (#"(\d+(?:\.\d+)?)\s*%"#, "$1 percent"),
+    ]
+    var out = text
+    for (pattern, template) in patterns {
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let range = NSRange(out.startIndex..<out.endIndex, in: out)
+            out = regex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: template)
+        }
+    }
+    return out
+}
+
+/// Spoken VoiceOver summary for a live-games home widget game row (`LiveGamesWidget`).
+nonisolated func liveGamesWidgetGameVoiceOverSummary(
+    sport: String,
+    periodSpoken: String,
+    awayTeam: String,
+    awayScore: Int?,
+    awayProb: Int?,
+    awayProbText: String? = nil,
+    homeTeam: String,
+    homeScore: Int?,
+    homeProb: Int,
+    homeProbText: String? = nil
+) -> String {
+    let awayScorePart = awayScore.map { " \($0)" } ?? ""
+    let homeScorePart = homeScore.map { " \($0)" } ?? ""
+    let resolvedHomeText = homeProbText
+        ?? ExternalSurfaceProbabilityFormat.openWholePercent(homeProb)
+        ?? ExternalSurfaceProbabilityFormat.missingProbabilityText
+    let homeProbSpoken = spokenProbabilityText(resolvedHomeText)
+    if let awayProb {
+        let resolvedAwayText = awayProbText
+            ?? ExternalSurfaceProbabilityFormat.openWholePercent(awayProb)
+            ?? ExternalSurfaceProbabilityFormat.missingProbabilityText
+        let awayProbSpoken = spokenProbabilityText(resolvedAwayText)
+        return "\(sport), \(periodSpoken). \(awayTeam)\(awayScorePart), \(awayProbSpoken). \(homeTeam)\(homeScorePart), \(homeProbSpoken)."
+    }
+    return "\(sport), \(periodSpoken). \(awayTeam)\(awayScorePart). \(homeTeam)\(homeScorePart), \(homeProbSpoken)."
+}
+
+/// Spoken VoiceOver summary for a trending-market row in `LiveGamesWidget`.
+nonisolated func liveGamesWidgetDiscoverVoiceOverSummary(
+    category: String,
+    name: String,
+    leader: String,
+    probability: Int,
+    probabilityText: String? = nil,
+    movement: Int?
+) -> String {
+    let resolvedText = probabilityText
+        ?? ExternalSurfaceProbabilityFormat.openWholePercent(probability)
+        ?? ExternalSurfaceProbabilityFormat.missingProbabilityText
+    let probSpoken = spokenProbabilityText(resolvedText)
+    let movePart: String = {
+        guard let movement, movement != 0 else { return "" }
+        let pts = abs(movement) == 1 ? "1 point" : "\(abs(movement)) points"
+        return movement > 0 ? ", up \(pts)" : ", down \(pts)"
+    }()
+    return "\(category). \(name). \(leader) \(probSpoken)\(movePart)."
+}

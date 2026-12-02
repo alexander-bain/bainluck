@@ -7,6 +7,7 @@ struct LeagueGridView: View {
     @StateObject private var viewModel: LeagueGridViewModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var showAllUpcoming = false
     @State private var showAllRecent = false
 
@@ -38,18 +39,15 @@ struct LeagueGridView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .navigationTitle(viewModel.displayName)
+        .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "" : viewModel.displayName)
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .league(slug: slug, sportKey: slug, name: viewModel.displayName),
-                    pageContextId: "league-grid:\(slug)",
-                    compact: true
-                )
-            }
+            FollowToolbarItem295A(
+                subject: .league(slug: slug, sportKey: slug, name: viewModel.displayName),
+                pageContextId: "league-grid:\(slug)"
+            )
         }
         .task {
             await viewModel.load()
@@ -99,6 +97,22 @@ struct LeagueGridView: View {
 
     private func gridContent(_ grid: ChampionshipGridResponse?, twoColumns: Bool = false) -> some View {
         List {
+            if dynamicTypeSize.isAccessibilitySize {
+                Section {
+                    Text(viewModel.displayName)
+                        .font(.largeTitle.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(nil)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 2, trailing: 4))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
+
             Section {
                 GameAlertsInlinePageSlot295A(contextId: "league-grid:\(slug)")
                     .listRowInsets(EdgeInsets())
@@ -295,7 +309,7 @@ struct LeagueGridView: View {
             }
             if games.count > limit {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                         expanded.wrappedValue.toggle()
                     }
                 } label: {
@@ -306,19 +320,12 @@ struct LeagueGridView: View {
                 .buttonStyle(.borderless)
             }
         } header: {
-            HStack(spacing: 6) {
-                Label(title, systemImage: systemImage)
-                    .foregroundStyle(imageColor)
-                    .font(.subheadline.weight(.semibold))
-                    .textCase(nil)
-                Text("\(games.count)")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12))
-                    .clipShape(Capsule())
-            }
+            SectionBandHeaderView(
+                title: title,
+                systemImage: systemImage,
+                imageColor: imageColor,
+                count: games.count
+            )
         }
     }
 
@@ -402,7 +409,7 @@ struct LeagueGridView: View {
                             .lineLimit(isAX ? nil : 1)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
-                        Text("\(Int(o.prob))%")
+                        Text(formatProbability(o.prob / 100.0))
                             .font(.caption)
                             .fontWeight(.bold)
                             .monospacedDigit()

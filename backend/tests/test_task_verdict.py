@@ -577,7 +577,41 @@ class TestEnforcementScope:
             # when this week's post is on #12221; a post that did not land is
             # `failed`. Terminal comes from `grouping_sentinel._terminal`.
             "grouping_sentinel",
+            # #14164: nightly snapshot collapse passes (odds, winprob, futures).
+            "collapse_snapshots:odds",
+            "collapse_snapshots:winprob",
+            "collapse_snapshots:futures",
+            # #14183 row 1: movement retirement, dated-basis banking, and movers warm.
+            "update_max_movement",
+            # #13081: Live Activity push-to-start dispatch sweep.
+            "deliver_activitykit_starts",
         }
+
+    def test_deliver_activitykit_starts_truncation_is_loud_partial(self):
+        # Even if a spoofed status/terminal claims ok, fewer scanned than matched
+        # forces PARTIAL so bounded caps never read GREEN when live pinned games wait.
+        verdict = verdict_for(
+            "deliver_activitykit_starts",
+            {
+                "status": "ok",
+                "terminal": "ok",
+                "events_scanned": 50,
+                "events_matched": 55,
+            },
+        )
+        assert verdict.verdict == PARTIAL
+        assert verdict.authoritative is True
+        assert verdict.blocks_success is True
+        assert verdict.reason == "units:events_scanned=50/55"
+
+    def test_deliver_activitykit_starts_complete_when_untruncated_or_empty(self):
+        for summary in (
+            {"status": "ok", "terminal": "ok", "events_scanned": 0, "events_matched": 0},
+            {"status": "ok", "terminal": "ok", "events_scanned": 12, "events_matched": 12},
+        ):
+            verdict = verdict_for("deliver_activitykit_starts", summary)
+            assert verdict.verdict == COMPLETE
+            assert verdict.is_green is True
 
     def test_enforced_task_partial_blocks_success(self):
         verdict = verdict_for(
@@ -604,3 +638,35 @@ class TestEnforcementScope:
     def test_unenforced_reason_carries_what_the_contract_would_have_said(self):
         verdict = verdict_for("espn_sync", {"terminal": "partial"})
         assert "partial" in verdict.reason
+
+
+class TestRaiseIfFailedVerdict:
+
+    def test_raises_on_failed_verdict_with_error_detail(self):
+        from app.utils.task_verdict import TaskFailedVerdictError, raise_if_failed_verdict
+
+        summary = {"terminal": "failed", "errors": ["run_error: timeout"]}
+        with pytest.raises(TaskFailedVerdictError, match="run_error: timeout") as exc_info:
+            raise_if_failed_verdict("kalshi_cliff_drain", summary)
+        assert exc_info.value.task_name == "kalshi_cliff_drain"
+        assert exc_info.value.verdict.verdict == FAILED
+        assert exc_info.value.summary == summary
+
+    @pytest.mark.parametrize("terminal", ["partial", "complete", "no_work"])
+    def test_returns_verdict_for_non_failed_terminals(self, terminal):
+        from app.utils.task_verdict import raise_if_failed_verdict
+
+        verdict = raise_if_failed_verdict("kalshi_cliff_drain", {"terminal": terminal})
+        assert verdict.verdict != FAILED
+
+    def test_raises_on_failed_verdict_even_when_errors_list_is_empty(self):
+        from app.utils.task_verdict import TaskFailedVerdictError, raise_if_failed_verdict
+
+        with pytest.raises(TaskFailedVerdictError, match="kalshi_cliff_drain"):
+            raise_if_failed_verdict("kalshi_cliff_drain", {"terminal": "failed", "errors": []})
+
+    def test_unenforced_task_returning_failed_does_not_raise(self):
+        from app.utils.task_verdict import raise_if_failed_verdict
+
+        verdict = raise_if_failed_verdict("espn_sync", {"terminal": "failed"})
+        assert verdict.verdict == UNKNOWN

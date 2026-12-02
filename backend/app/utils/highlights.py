@@ -20,6 +20,7 @@ from app.utils.draw_priced_winner import printable_away, sport_prices_a_draw
 from app.utils.league_classification import is_power_4_team
 from app.utils.lifecycle import live_start_satisfied
 from app.utils.odds_math import favorite_from_pair
+from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 
 
 # League tier definitions — the most important ranking signal for anonymous users.
@@ -455,6 +456,7 @@ class EventFlags:
     score_swing: Literal["major", "minor", "stable"] = "stable"
     is_starting_soon: bool = False  # <3h
     is_starting_very_soon: bool = False  # <1h
+    is_awaiting_start: bool = False  # scheduled, inside SCHEDULED_TIPOFF_GRACE past tip-off (#14086)
     is_recently_finished: bool = False  # <24h
     is_upset: bool = False  # Closed + favorite switched
     league_tier: int = 4
@@ -1219,6 +1221,17 @@ def compute_highlight(
             flags.is_starting_very_soon = True
             result.score += WEIGHTS["starting_soon_1h"]
             result.reasons.append("starting_very_soon")
+    elif (
+        status == "scheduled"
+        and -(SCHEDULED_TIPOFF_GRACE.total_seconds() / 3600) <= hours_until <= 0
+    ):
+        # #14086: listed start has arrived or passed inside tip-off grace while
+        # still scheduled. Keep full imminent boost without setting
+        # `is_starting_very_soon`, so cards say "Starting soon" — never
+        # "Starting in under an hour".
+        flags.is_awaiting_start = True
+        result.score += WEIGHTS["starting_soon_3h"] + WEIGHTS["starting_soon_1h"]
+        result.reasons.append("awaiting_start")
 
     # Recently finished — prefer the most accurate end reference available.
     #
@@ -1326,6 +1339,7 @@ def compute_highlight(
             closeness_is_interesting = (
                 not is_pre_game  # Live/finished: closeness always matters
                 or flags.is_starting_soon  # Starting soon: closeness is action-relevant
+                or flags.is_awaiting_start  # Tip-off window past listed start: closeness still matters (#14086)
                 or not opening_was_close  # Line tightened from lopsided to close
                 or has_movement  # Significant movement even if both close
                 or opening_closeness_prob is None  # No opening data, give benefit of doubt
@@ -1558,6 +1572,7 @@ def compute_highlight(
         ("championship", "Championship game"),
         ("playoff", "Playoff game"),
         ("live", "Live"),
+        ("awaiting_start", "Starting soon"),
         ("starting_very_soon", "Starting soon"),
         ("starting_soon", "Starting soon"),
         ("recent_finish", "Recently finished"),
@@ -1669,7 +1684,7 @@ def get_highlight_label(
         return "Wild game"
     if flags.is_starting_very_soon and flags.is_close_matchup:
         return "Close matchup"
-    if flags.is_starting_soon and flags.is_close_matchup:
+    if (flags.is_starting_soon or flags.is_awaiting_start) and flags.is_close_matchup:
         return "Close matchup"
     if flags.is_live:
         return "Live"

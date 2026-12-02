@@ -9,7 +9,7 @@ import {
   time,
 } from "./activity";
 import { MACHINE_WAIT_MS, type GitHubActivity } from "./githubActivity";
-import type { FactoryData, Line, Station, Stop } from "./types";
+import type { Change, FactoryData, Line, Station, Stop } from "./types";
 
 type BayAlert = {
   line: Line | null;
@@ -27,7 +27,7 @@ export type FloorVerdict = {
 
 const ACTIVITY_GRACE_MS = 15 * 60_000;
 const MAX_ACTIVITY_AGE_MS = 10 * 60_000;
-const RELEASE_WAIT_MS = 60 * 60_000;
+const RELEASE_WAIT_MS = 25 * 60_000;
 
 function recentActivity(now: string, activity?: GitHubActivity) {
   const age = Date.parse(now) - Date.parse(activity?.checkedAt ?? "");
@@ -66,7 +66,25 @@ function elapsed(now: string, since: string) {
     : duration(seconds);
 }
 
+function waitingToGoLive(change: Change) {
+  return change.station === "Ship" && !!change.merged_at && !change.live_at;
+}
+
+export function appBuildWaitText(data: FactoryData) {
+  const waiting = new Set(data.changes.filter(change =>
+    change.line === "Apps" && waitingToGoLive(change)).map(change => change.number)).size;
+  if (waiting === 0) return;
+  return `${waiting} app ${waiting === 1 ? "change waits" : "changes wait"} for the next build.`;
+}
+
 export function releaseStallText(data: FactoryData, now: string, activity?: GitHubActivity) {
+  const releases = data.changes.filter(change =>
+    change.line !== "Apps" && waitingToGoLive(change));
+  // Age the wait only through the snapshot that observed the release still pending.
+  const cutoff = Date.parse(data.generated_at) - RELEASE_WAIT_MS;
+  if (!releases.some(change => Date.parse(change.merged_at ?? "") < cutoff)) return;
+  const waiting = new Set(releases.map(change => change.number)).size;
+
   const recent = recentActivity(now, activity);
   const separateRead = recent?.oldestRunningCI !== undefined &&
     Date.parse(recent.checkedAt) >= Date.parse(data.generated_at);
@@ -77,9 +95,6 @@ export function releaseStallText(data: FactoryData, now: string, activity?: GitH
   const alreadyReleased = data.changes.some(change =>
     change.line === "Server" && change.station === "Live" && Date.parse(change.live_at ?? "") > since);
   const running = start && age >= 0 && !alreadyReleased ? elapsed(through, start) : undefined;
-  const waiting = new Set(data.changes.filter(change =>
-    change.station === "Ship" && change.merged_at && !change.live_at).map(change => change.number)).size;
-  if (waiting < 5 && !(running && age > RELEASE_WAIT_MS)) return;
   const queue = `${waiting} merged ${waiting === 1 ? "change" : "changes"} waiting to go live`;
   return running
     ? `Releases are stuck with ${queue}, and the oldest shared check has run for ${running}.`

@@ -3,7 +3,17 @@ import SwiftUI
 // MARK: - Golf Category View (Tour-Based Layout)
 
 struct GolfCategoryView: View {
-    @StateObject private var vm = GolfCategoryViewModel()
+    @StateObject private var vm: GolfCategoryViewModel
+
+    init() {
+        _vm = StateObject(wrappedValue: GolfCategoryViewModel())
+    }
+
+    #if DEBUG
+    init(preloadedTourSectionsForTest: [TourSection]) {
+        _vm = StateObject(wrappedValue: GolfCategoryViewModel(preloadedTourSections: preloadedTourSectionsForTest))
+    }
+    #endif
 
     var body: some View {
         Group {
@@ -30,15 +40,6 @@ struct GolfCategoryView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
         #endif
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .league(slug: "golf", sportKey: "golf", name: "Golf"),
-                    pageContextId: "league:golf",
-                    compact: true
-                )
-            }
-        }
         .task {
             await vm.load()
             AnalyticsService.trackScreen(name: "golf_category", type: "category")
@@ -50,9 +51,6 @@ struct GolfCategoryView: View {
     private var loadedView: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                GameAlertsInlinePageSlot295A(contextId: "league:golf")
-                    .padding(.top, 8)
-
                 // Live tournament hero card
                 if let current = vm.currentEvent, let tournament = vm.liveTournament {
                     liveSection(current, tournament)
@@ -124,34 +122,11 @@ struct GolfCategoryView: View {
     private func tourSection(_ section: TourSection) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             // Tour header
-            HStack(alignment: .firstTextBaseline) {
-                Text(section.displayName)
-                    .font(.title3)
-                    .fontWeight(.bold)
-
-                Spacer()
-
-                Button(action: {}) {
-                    Text(section.isFollowing ? "✓ Following" : "+ Follow")
-                        .font(.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(section.isFollowing ? .green : .blue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            section.isFollowing
-                                ? Color.green.opacity(0.1)
-                                : Color.blue.opacity(0.08)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4)
-                                .stroke(section.isFollowing ? Color.green : Color.blue, lineWidth: 0.5)
-                        )
-                }
-            }
-            .padding(.top, 8)
-            .padding(.bottom, 2)
+            Text(section.displayName)
+                .font(.title3)
+                .fontWeight(.bold)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
 
             // Upcoming tournaments
             if section.tournaments.isEmpty {
@@ -206,6 +181,5 @@ struct GolfCategoryView: View {
 struct TourSection: Sendable {
     let tour: String
     let displayName: String
-    let isFollowing: Bool
     let tournaments: [GolfTournamentData]
 }

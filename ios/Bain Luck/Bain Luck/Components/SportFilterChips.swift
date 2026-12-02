@@ -110,6 +110,8 @@ struct SportFilterChips: View {
     var now: Date = Date()
     var calendar: Calendar = .current
     var onNavigate: ((Route) -> Void)? = nil
+    @ScaledMetric(relativeTo: .caption) private var iconSize12312: CGFloat = 10
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private var displayedCategories: [SportCategory] {
         Self.orderedCategories(items: items, now: now, calendar: calendar)
@@ -227,7 +229,7 @@ struct SportFilterChips: View {
         let isSelected = selectedCategory == category.id
         return Button {
             if isAll {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                     selectedCategory = "all"
                 }
             } else if let route = category.route {
@@ -237,7 +239,7 @@ struct SportFilterChips: View {
             HStack(spacing: 4) {
                 if !isAll {
                     Image(systemName: Self.chipIcon(for: category.id))
-                        .font(.system(size: 10))
+                        .font(.system(size: iconSize12312))
                 }
                 Text(category.name)
                     .font(.caption)

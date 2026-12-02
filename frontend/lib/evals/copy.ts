@@ -87,6 +87,54 @@ export const TOP_COPY = {
 } as const;
 
 /**
+ * The top list (#14082, 510: A, 511: A): what Bain Luck has to be good at,
+ * led by whether our probabilities come true, then everything our sources
+ * list, code checks, speed and search, followed by the five planned rows.
+ */
+export const PROGRAM_TOP_COPY = {
+  heading: "What Bain Luck has to be good at, and how we know",
+  calibrationTitle: "When we say 70%, it happens about 70% of the time.",
+  calibrationWhy: "First, do no harm: the numbers we show bear out in real-world events.",
+  calibrationOffBefore: "Off by",
+  calibrationOffMiddle: "points on average, across",
+  calibrationOffAfter: "finished outcomes.",
+  coverageTitle: "Everything our sources list",
+  coveragePlan: "Every non-crypto game and market a source lists appears on Bain Luck before the start",
+  codeTitle: "Code is checked before it reaches you",
+  codeCaughtBefore: "Caught",
+  codeOf: "of",
+  codeBreakagesAfter: "planted breakages",
+  codeWatchersAfter: "site watchers reporting",
+  speedTitle: "Pages open fast",
+  speedPlan: "Share of page reads taking over two seconds",
+  searchTitle: "Search finds what you typed, first",
+  searchPlan: "How often a fixed search list returns the right page first",
+  plannedHeading: "Planned: no number yet",
+  plannedRows: {
+    "matching-audit": {
+      title: "Each thing appears only once",
+      plan: "Two counts: one thing shown twice, and two different things shown as one",
+    },
+    "biggest-first": {
+      title: "The biggest thing comes first",
+      plan: "How often our order agrees with a person's blind pick, on 100 frozen pairs",
+    },
+    "discover-mix": {
+      title: "Discover is not all one thing",
+      plan: "Kinds of card in the first ten, and a blind sample graded keep, fix or drop",
+    },
+    "numbers-fresh": {
+      title: "The numbers are fresh",
+      plan: "How old the number on a page is, against its source's own latest",
+    },
+    "combined-probability": {
+      title: "The combined number on each card",
+      plan: "Is it closer to what happened than any one source alone?",
+    },
+  },
+} as const;
+
+/**
  * The story below the top screen (Alex, Nov 6, 2:04 PM: "tell our ENTIRE story
  * to an interested party in approachable language"). The whole stack, one
  * chapter per step: a few plain sentences each, and at most a picture. No word
@@ -127,9 +175,9 @@ export const STORY_COPY = {
     ],
   },
   comingTrue: {
-    title: "Do our probabilities come true?",
+    title: "When we say 70%, does it happen 70% of the time?",
     paragraphs: [
-      "Every market ends: the team wins or it doesn't, the bill passes or it fails. We keep every finished market and check whether the things we gave a one-in-three chance happened about one time in three, and so on up the scale. The first picture at the top of this page is that check.",
+      "First, do no harm: the numbers we show bear out in real-world events. Every market ends: the team wins or it doesn't, the bill passes or it fails. We keep every finished market and check whether things given a 70% chance happen about 70% of the time, and the same up and down the scale. The first picture at the top of this page is that check.",
     ],
   },
   code: {
@@ -452,6 +500,43 @@ export const TRUTH_CHIP_MEANING = {
     "Read from a saved record of the last run. It shows the run's date and how long ago that was; after two weeks the age turns amber.",
   reviewed: "A list we keep by hand. The date is the last time we went through it.",
   planned: "Not built yet, so it shows no number. It names what it is waiting on.",
+} as const;
+
+export const CU_SCORECARD_COPY = {
+  title: "How well Bain Luck understands its markets",
+  lead: "Every market gets facts read by fixed rules and by AI. Here we score each field on a sealed test set against two-person labels, with what the run cost.",
+  detail:
+    "For each field we separate rules-decided entries from AI-decided entries and count right, wrong, blank and said it did not know.",
+  repeatabilityHeading: "Asking twice",
+  repeatabilityBefore: "Asked the same thing twice, the AI changed at least one answer on",
+  repeatabilityOf: "of",
+  repeatabilityAfter: "markets. Measured",
+  repeatabilityCostBefore: "; the two runs cost",
+  repeatabilityCostAfter: "cents.",
+  repeatabilityLink: "See the run results",
+  coverageHeading: "Coverage run",
+  coverageBeforeChecked: "Of the first",
+  coverageAfterChecked: "markets checked,",
+  coverageAfterProfiled: "have a profile. Measured",
+  coverageCostBefore: ", when the run had cost",
+  coverageCostAfter: "cents.",
+  coverageLink: "See the first-thousand checkpoint",
+  notMeasuredYet: "Not measured yet as of",
+  notMeasuredDetail:
+    "The first published numbers come from the sealed test set once two people have finished labeling its facts.",
+  rulesHeading: "Decided by fixed rules",
+  aiHeading: "Decided by AI",
+  slicesSummary:
+    "Runs are also sliced four ways: by site, by topic, by market shape, and what readers see against the rest.",
+  recordedOn: "Scored on",
+  marketsScored: "Markets scored:",
+  revisionLabel: "Writer revision:",
+  costLabel: "Run cost:",
+  fieldCol: "Field",
+  rulesCol: "Fixed rules",
+  aiCol: "AI",
+  countsLegend: "right / wrong / blank / said it did not know",
+  sliceMarkets: "markets",
 } as const;
 
 export const RESULT_CHIP_MEANING = {

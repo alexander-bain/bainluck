@@ -4,27 +4,21 @@ import UserNotifications
 
 // MARK: - Affinity row layout metrics
 
-/// The geometry of one Settings → Your Interests row, named in one place so the
-/// guard test measures the row the view actually draws (#6681).
+/// The geometry of one Settings → Your Interests card, named in one place so the
+/// guard test measures the layout the view actually draws (#6681, #14221).
 ///
-/// These were literals scattered through `affinityCard`, which is why nothing
-/// could tell that the name label had only ~100pt to live in on the device the
-/// defect was filed from. A test that re-declared them would drift from the
-/// view on the first padding change and then pass forever; sharing them is what
-/// makes `SettingsInterestTileNamesAreReadable6681Tests` a real check.
-///
-/// Not a full model of SwiftUI layout — the row is
-/// `[emoji | name] Spacer() [four capsules]` inside two levels of horizontal
-/// padding, and only the name is compressible. Validated against a photograph:
-/// at 402pt these numbers predict exactly the three names that truncate on the
-/// device, and no others.
+/// Under Decision 530: A (#14221), the four choices are spelled out ("Love it",
+/// "Big moments", "If wild", "Nah"), so each card uses two rows:
+/// `[emoji | name]` on top, and `[four spelled-out capsules]` underneath
+/// (falling back to 2×2 via `ViewThatFits` when narrow or at AX sizes).
 enum AffinityRowMetrics {
-    /// `VStack(spacing: 6) { … }.padding(.horizontal)` around the rows.
+    /// `VStack(spacing: 6) { … }.padding(.horizontal)` around the cards.
     /// SwiftUI's default horizontal padding is 16pt on iPhone.
     static let gridHorizontalPadding: CGFloat = 16
     /// The card's own inset, inside the grid padding.
     static let cardHorizontalPadding: CGFloat = 14
-    /// `HStack(spacing:)` holding [name group, Spacer, capsules] — two gaps.
+    /// Legacy 1-row `HStack(spacing:)` kept so #6681 / #14221 control guards can
+    /// prove a single row cannot carry spelled-out choices alongside long names.
     static let rowSpacing: CGFloat = 10
     static let emojiWidth: CGFloat = 28
     static let emojiNameSpacing: CGFloat = 8
@@ -34,30 +28,23 @@ enum AffinityRowMetrics {
     static let capsuleHorizontalPadding: CGFloat = 10
     static let capsuleFontSize: CGFloat = 11
 
-    /// How far the tile name may shrink before it truncates instead.
-    ///
-    /// 0.65 and not the 0.85 first proposed on #6681. Measured against the real
-    /// font at the three widths that matter, the scale each name NEEDS is:
-    ///
-    ///   | name               | 375pt | 393pt | 402pt |
-    ///   |--------------------|-------|-------|-------|
-    ///   | College Football   | 0.632 | 0.788 | 0.866 |
-    ///   | College Basketball | 0.553 | 0.689 | 0.757 |
-    ///   | Entertainment      | 0.718 | 0.894 | 0.983 |
-    ///
-    /// A floor of 0.85 clears College Football and Entertainment but leaves
-    /// College Basketball truncated on every phone — the longest name, and the
-    /// one whose neighbour two rows up shares its first eight characters. 0.65
-    /// clears all three at 393pt and above with margin. 375pt (SE 3rd gen,
-    /// 13 mini) keeps a named residual; see the guard test.
-    static let nameMinimumScaleFactor: CGFloat = 0.65
-
-    /// Width left for the name on a screen `width` points across, with the
-    /// capsule block measured by the caller (it depends on the font).
-    static func nameBudget(screenWidth: CGFloat, capsuleBlockWidth: CGFloat) -> CGFloat {
+    /// Horizontal width inside a card at screen `width` points across.
+    static func cardContentWidth(screenWidth: CGFloat) -> CGFloat {
         screenWidth
             - 2 * gridHorizontalPadding
             - 2 * cardHorizontalPadding
+    }
+
+    /// Width available to the sport/category name on its dedicated top row.
+    static func nameRowBudget(screenWidth: CGFloat) -> CGFloat {
+        cardContentWidth(screenWidth: screenWidth)
+            - emojiWidth
+            - emojiNameSpacing
+    }
+
+    /// Width left for the name in the legacy 1-row layout (used by control guards).
+    static func nameBudget(screenWidth: CGFloat, capsuleBlockWidth: CGFloat) -> CGFloat {
+        cardContentWidth(screenWidth: screenWidth)
             - emojiWidth
             - emojiNameSpacing
             - 2 * rowSpacing
@@ -90,12 +77,24 @@ private let relationLabel: [String: String] = [
     "rival": "Rivals",
 ]
 
+enum PreferencesOnboardingDestination14217: String, Identifiable {
+    case checklist
+    case follow
+
+    var id: String { rawValue }
+}
+
 struct PreferencesView: View {
     @EnvironmentObject private var authManager: AuthManager
     @StateObject private var viewModel: PreferencesViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.followManager295A) private var followManager
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @ScaledMetric(relativeTo: .subheadline) private var interestNameSizeAX: CGFloat = 15
+    @ScaledMetric(relativeTo: .caption2) private var capsuleFontSizeAX: CGFloat = 11
 
     init() {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
@@ -112,8 +111,16 @@ struct PreferencesView: View {
         _notificationAuthStatus = State(initialValue: notificationAuthStatusForTest)
         _pinGameAlertsStateForTest = State(initialValue: true)
     }
+
+    #if os(iOS)
+    init(appIconSwitcherForTest: AppIconSwitcher423A) {
+        _viewModel = StateObject(wrappedValue: PreferencesViewModel())
+        _appIconSwitcher = State(initialValue: appIconSwitcherForTest)
+        _selectedAppIconChoice = State(initialValue: appIconSwitcherForTest.activeChoice)
+    }
     #endif
-    @State private var showOnboarding = false
+    #endif
+    @State private var activeOnboardingSheet: PreferencesOnboardingDestination14217? = nil
     @State private var showDeleteConfirmation = false
     @State private var isDeletingAccount = false
     /// Set when deletion SUCCEEDS. The reader is told in words that the
@@ -137,6 +144,10 @@ struct PreferencesView: View {
     @State private var pinGameAlertsStateForTest = false
     #endif
     @State private var devSourcesOverlayEnabled = false
+    #if os(iOS)
+    @State private var appIconSwitcher = AppIconSwitcher423A.live
+    @State private var selectedAppIconChoice = AppIconSwitcher423A.live.activeChoice
+    #endif
 
     var body: some View {
         Group {
@@ -169,6 +180,9 @@ struct PreferencesView: View {
             #endif
             if authManager.isAuthenticated {
                 await viewModel.load()
+                if let favorites = viewModel.prefs?.favorites {
+                    followManager.mergeServerFavorites(favorites)
+                }
             }
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
         }
@@ -188,20 +202,46 @@ struct PreferencesView: View {
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
         }
         #if os(iOS)
-        .fullScreenCover(isPresented: $showOnboarding) {
-            OnboardingView()
+        .fullScreenCover(item: $activeOnboardingSheet) { destination in
+            switch destination {
+            case .checklist:
+                OnboardingView(entryPoint: "preferences")
+                    .environmentObject(authManager)
+            case .follow:
+                FirstRunChecklistRootView364A(
+                    initialStep: .follow,
+                    standaloneStep: true,
+                    entryPoint: "preferences"
+                )
                 .environmentObject(authManager)
+            }
         }
         #else
-        .sheet(isPresented: $showOnboarding) {
-            OnboardingView()
-                .environmentObject(authManager)
-                .frame(minWidth: 500, minHeight: 400)
+        .sheet(item: $activeOnboardingSheet) { destination in
+            Group {
+                switch destination {
+                case .checklist:
+                    OnboardingView(entryPoint: "preferences")
+                case .follow:
+                    FirstRunChecklistRootView364A(
+                        initialStep: .follow,
+                        standaloneStep: true,
+                        entryPoint: "preferences"
+                    )
+                }
+            }
+            .environmentObject(authManager)
+            .frame(minWidth: 500, minHeight: 400)
         }
         #endif
-        .onChange(of: showOnboarding) { _, isShowing in
-            if !isShowing {
-                Task { await viewModel.load() }
+        .onChange(of: activeOnboardingSheet) { _, newValue in
+            if newValue == nil, authManager.isAuthenticated {
+                Task {
+                    await viewModel.load()
+                    if let favorites = viewModel.prefs?.favorites {
+                        followManager.mergeServerFavorites(favorites)
+                    }
+                }
                 Task { await authManager.refreshProfile() }
             }
         }
@@ -232,7 +272,7 @@ struct PreferencesView: View {
 
     #if os(iOS)
     private var preferencesTitleDisplayMode: NavigationBarItem.TitleDisplayMode {
-        if sizeClass == .regular { return .inline }
+        if sizeClass == .regular || dynamicTypeSize.isAccessibilitySize { return .inline }
         return .large
     }
     #endif
@@ -247,6 +287,9 @@ struct PreferencesView: View {
                     interestsSection
                 }
                 notificationsSection
+                #if os(iOS)
+                appIconSection
+                #endif
                 privacySection
                 if authManager.isAuthenticated || viewModel.prefs != nil {
                     actionsSection
@@ -264,6 +307,16 @@ struct PreferencesView: View {
             telemetryPersistence = TelemetryConsent.shared.persistence
             groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
             devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
+            #if os(iOS)
+            selectedAppIconChoice = appIconSwitcher.activeChoice
+            #endif
+        }
+        .onChange(of: scenePhase) { _, phase in
+            #if os(iOS)
+            if phase == .active {
+                selectedAppIconChoice = appIconSwitcher.activeChoice
+            }
+            #endif
         }
         .onChange(of: authManager.user?.id) { _, _ in
             groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
@@ -425,12 +478,13 @@ struct PreferencesView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
-                showOnboarding = true
+                activeOnboardingSheet = .follow
             } label: {
-                Text("Set up your teams")
+                Text("Follow your teams")
                     .font(.subheadline)
                     .fontWeight(.semibold)
                     .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
                     .background(Color.accentColor, in: Capsule())
@@ -494,7 +548,7 @@ struct PreferencesView: View {
             Spacer()
 
             Button(role: .destructive) {
-                withAnimation(.easeInOut(duration: 0.25)) {
+                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
                     viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
                 }
             } label: {
@@ -514,14 +568,15 @@ struct PreferencesView: View {
 
     private var editTeamsButton: some View {
         Button {
-            showOnboarding = true
+            activeOnboardingSheet = .follow
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "pencil.circle.fill")
                     .font(.system(size: 16))
-                Text("Edit Teams")
+                Text("Edit what you follow")
                     .font(.subheadline)
                     .fontWeight(.semibold)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(Color.accentColor)
             .padding(.horizontal, 20)
@@ -536,6 +591,8 @@ struct PreferencesView: View {
 
     // MARK: - Interests Section
 
+    static let interestsExplanationCopy14221 = "More or less of each on Discover. Nothing is hidden."
+
     private var interestsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader(
@@ -544,14 +601,11 @@ struct PreferencesView: View {
                 count: viewModel.sportAffinities.filter { $0.value > 0 }.count
             )
 
-            // Legend
-            HStack(spacing: 8) {
-                ForEach(AffinityLevel.allCases, id: \.rawValue) { level in
-                    legendChip(level)
-                }
-                Spacer()
-            }
-            .padding(.horizontal)
+            Text(Self.interestsExplanationCopy14221)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal)
 
             // Sports
             VStack(spacing: 6) {
@@ -583,97 +637,55 @@ struct PreferencesView: View {
         }
     }
 
-    private func legendChip(_ level: AffinityLevel) -> some View {
-        let color = affinityColor[level] ?? .gray
-        return HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-            Text(level.shortLabel)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private func affinityCard(item: SportItem) -> some View {
         let currentLevel = viewModel.affinityLevel(for: item.key)
         let isActive = currentLevel != .nah
         let activeColor = affinityColor[currentLevel] ?? .gray
+        let isAX = dynamicTypeSize.isAccessibilitySize
 
-        return HStack(spacing: AffinityRowMetrics.rowSpacing) {
-            // Emoji + name
-            HStack(spacing: AffinityRowMetrics.emojiNameSpacing) {
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: AffinityRowMetrics.emojiNameSpacing) {
                 Text(item.emoji)
-                    .font(.title3)
-                    .frame(width: AffinityRowMetrics.emojiWidth)
+                    .font(isAX ? .system(size: min(interestNameSizeAX * 1.15, 28)) : .title3)
+                    .frame(width: isAX ? nil : AffinityRowMetrics.emojiWidth, alignment: .center)
+                    .frame(minWidth: isAX ? AffinityRowMetrics.emojiWidth : nil)
 
-                // #6681 — the four capsules are `.fixedSize()` and the Spacer
-                // absorbs nothing, so the name is the only thing in this row
-                // that can give, and three of the 22 gave: "College Foo…",
-                // "College Basketball", "Entertainm…". The name is also the
-                // ONLY thing telling one row from the next — every row's
-                // capsules read Love/Big/Wild/Nah — so a truncated name is a
-                // row a reader cannot identify.
-                //
-                // A floor, not a size: `minimumScaleFactor` shrinks only the
-                // labels that would otherwise truncate, so 19 of 22 are
-                // untouched. Wrapping to two lines was the alternative and was
-                // weighed — it keeps full size but makes 3 of 22 rows taller,
-                // and the ragged rhythm costs more scanning than a slightly
-                // smaller label on three rows.
                 Text(item.name)
-                    .font(.subheadline)
-                    .fontWeight(isActive ? .semibold : .regular)
+                    .font(
+                        isAX
+                            ? .system(size: min(interestNameSizeAX, 27), weight: isActive ? .semibold : .regular)
+                            : .subheadline.weight(isActive ? .semibold : .regular)
+                    )
                     .foregroundStyle(isActive ? .primary : .secondary)
-                    .lineLimit(2)
-                    .allowsTightening(true)
-                    .minimumScaleFactor(AffinityRowMetrics.nameMinimumScaleFactor)
+                    .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Spacer(minLength: 0)
-
-            // Affinity capsules
-            HStack(spacing: AffinityRowMetrics.capsuleSpacing) {
-                ForEach(AffinityLevel.allCases, id: \.rawValue) { level in
-                    let selected = currentLevel == level
-                    let color = affinityColor[level] ?? .gray
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            viewModel.setAffinity(item.key, level: level)
-                        }
-                    } label: {
-                        Text(level.shortLabel)
-                            .font(.system(
-                                size: AffinityRowMetrics.capsuleFontSize,
-                                weight: selected ? .bold : .medium
-                            ))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, AffinityRowMetrics.capsuleHorizontalPadding)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(selected ? .white : color.opacity(0.7))
-                            .background(
-                                selected
-                                    ? AnyShapeStyle(color)
-                                    : AnyShapeStyle(color.opacity(0.08))
-                            )
-                            .clipShape(Capsule())
-                            .overlay(
-                                Capsule()
-                                    .stroke(
-                                        selected ? color.opacity(0.3) : color.opacity(0.12),
-                                        lineWidth: selected ? 1.5 : 0.5
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
+            ViewThatFits(in: .horizontal) {
+                affinityCapsulesRow(
+                    itemKey: item.key,
+                    currentLevel: currentLevel,
+                    isAccessibility: isAX
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    affinityCapsulesSubset(
+                        itemKey: item.key,
+                        levels: Array(AffinityLevel.allCases.prefix(2)),
+                        currentLevel: currentLevel,
+                        isAccessibility: isAX
+                    )
+                    affinityCapsulesSubset(
+                        itemKey: item.key,
+                        levels: Array(AffinityLevel.allCases.dropFirst(2)),
+                        currentLevel: currentLevel,
+                        isAccessibility: isAX
+                    )
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, AffinityRowMetrics.cardHorizontalPadding)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(
             isActive
                 ? AnyShapeStyle(activeColor.opacity(0.04))
@@ -690,30 +702,97 @@ struct PreferencesView: View {
         .shadow(color: .black.opacity(isActive ? 0.04 : 0.02), radius: 4, x: 0, y: 2)
     }
 
+    private func affinityCapsulesRow(
+        itemKey: String,
+        currentLevel: AffinityLevel,
+        isAccessibility: Bool
+    ) -> some View {
+        affinityCapsulesSubset(
+            itemKey: itemKey,
+            levels: AffinityLevel.allCases,
+            currentLevel: currentLevel,
+            isAccessibility: isAccessibility
+        )
+    }
+
+    private func affinityCapsulesSubset(
+        itemKey: String,
+        levels: [AffinityLevel],
+        currentLevel: AffinityLevel,
+        isAccessibility: Bool
+    ) -> some View {
+        HStack(spacing: AffinityRowMetrics.capsuleSpacing) {
+            ForEach(levels, id: \.rawValue) { level in
+                let selected = currentLevel == level
+                let color = affinityColor[level] ?? .gray
+
+                Button {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
+                        viewModel.setAffinity(itemKey, level: level)
+                    }
+                } label: {
+                    Text(level.label)
+                        .font(
+                            isAccessibility
+                                ? .system(
+                                    size: min(capsuleFontSizeAX, 15),
+                                    weight: selected ? .bold : .medium
+                                )
+                                : .system(
+                                    size: AffinityRowMetrics.capsuleFontSize,
+                                    weight: selected ? .bold : .medium
+                                )
+                        )
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, AffinityRowMetrics.capsuleHorizontalPadding)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(selected ? .white : color.opacity(0.7))
+                        .background(
+                            selected
+                                ? AnyShapeStyle(color)
+                                : AnyShapeStyle(color.opacity(0.08))
+                        )
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(
+                                    selected ? color.opacity(0.3) : color.opacity(0.12),
+                                    lineWidth: selected ? 1.5 : 0.5
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     // MARK: - Actions Section
 
     private var actionsSection: some View {
         VStack(spacing: 10) {
             Button {
-                showOnboarding = true
+                activeOnboardingSheet = .checklist
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.counterclockwise.circle.fill")
                         .font(.system(size: 20))
                         .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Redo Onboarding")
+                        Text("Open the checklist")
                             .font(.subheadline)
                             .fontWeight(.medium)
                             .foregroundStyle(.primary)
-                        Text("Start fresh with team selection and interests")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Follow teams and topics, pick sets, turn on alerts")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
@@ -738,12 +817,12 @@ struct PreferencesView: View {
                             .foregroundStyle(.primary)
                         Text("What Bain Luck is, and the story behind the numbers")
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(DS.textSecondaryReadable)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
@@ -799,12 +878,12 @@ struct PreferencesView: View {
                                 .foregroundStyle(.primary)
                             Text("Admin-gated review of Discover debug cards")
                                 .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(DS.textSecondaryReadable)
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -961,10 +1040,99 @@ struct PreferencesView: View {
         return "We couldn't delete your account. Your account has not been deleted. Try again in a moment."
     }
 
+    #if os(iOS)
+    // MARK: - App Icon (#13767, 423: A)
+
+    private var appIconSection: some View {
+        VStack(spacing: 10) {
+            sectionHeader(emoji: "\u{1F3A8}", title: "App", count: nil)
+            appIconRow
+                .padding(.horizontal)
+        }
+    }
+
+    private var appIconRow: some View {
+        NavigationLink {
+            AppIconPickerView423A(switcher: appIconSwitcher) { choice in
+                selectedAppIconChoice = choice
+            }
+        } label: {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            AppIconPreviewBadge423A(choice: selectedAppIconChoice, size: 36)
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("App icon")
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(selectedAppIconChoice.displayName)
+                                .font(.caption2)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        AppIconPreviewBadge423A(choice: selectedAppIconChoice, size: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("App icon")
+                                .font(.subheadline)
+                                .fontWeight(.medium)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(selectedAppIconChoice.displayName)
+                                .font(.caption2)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("App icon")
+        .accessibilityValue(selectedAppIconChoice.displayName)
+        .accessibilityHint("Choose an app icon")
+        .accessibilityIdentifier("preferences.appIconRow")
+    }
+    #endif
+
     // MARK: - Notifications
 
+    /// Decision 532: A (#14224) — Morning Digest shows only to the owner account
+    /// (`GroupingMachineryGate12288.isOwnerUser`) until the digest is rebuilt.
+    static func shouldShowMorningDigestRow14224(
+        isAuthenticated: Bool,
+        user: AuthUser?
+    ) -> Bool {
+        isAuthenticated && GroupingMachineryGate12288.isOwnerUser(user)
+    }
+
     /// Notification preferences. On iPhone, "Game alerts" is kept on-device (262: A)
-    /// and shown signed in or signed out (177: A); "Morning Digest" stays per-account.
+    /// and shown signed in or signed out (177: A); "Morning Digest" is owner-only (#14224).
     @ViewBuilder
     private var notificationsSection: some View {
         #if os(iOS)
@@ -972,13 +1140,19 @@ struct PreferencesView: View {
             sectionHeader(emoji: "\u{1F514}", title: "Notifications", count: nil)
             gameAlertsRow
                 .padding(.horizontal)
-            if authManager.isAuthenticated {
+            if Self.shouldShowMorningDigestRow14224(
+                isAuthenticated: authManager.isAuthenticated,
+                user: authManager.user
+            ) {
                 morningDigestRow
                     .padding(.horizontal)
             }
         }
         #else
-        if authManager.isAuthenticated {
+        if Self.shouldShowMorningDigestRow14224(
+            isAuthenticated: authManager.isAuthenticated,
+            user: authManager.user
+        ) {
             VStack(spacing: 10) {
                 sectionHeader(emoji: "\u{1F514}", title: "Notifications", count: nil)
                 morningDigestRow
@@ -991,40 +1165,27 @@ struct PreferencesView: View {
     #if os(iOS)
     private var gameAlertsRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(
-                get: { gameAlertsEnabled },
-                set: { enabled in
-                    gameAlertsEnabled = enabled
-                    if enabled {
-                        Task {
-                            notificationAuthStatus = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+            preferenceSwitchContent(
+                title: "Game alerts",
+                subtitle: GameAlertsPreference13083.subtitle,
+                subtitleColor: DS.textSecondaryReadable,
+                iconName: "bell.badge.fill",
+                iconAlignment: .top,
+                isOn: Binding(
+                    get: { gameAlertsEnabled },
+                    set: { enabled in
+                        gameAlertsEnabled = enabled
+                        if enabled {
+                            Task {
+                                notificationAuthStatus = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+                            }
+                        } else {
+                            GameAlertsPreference13083.shared.setEnabled(false)
                         }
-                    } else {
-                        GameAlertsPreference13083.shared.setEnabled(false)
                     }
-                }
-            )) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "bell.badge.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Game alerts")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(GameAlertsPreference13083.subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary.opacity(0.75))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .toggleStyle(.switch)
-            .tint(Color.accentColor)
-            .accessibilityIdentifier("preferences.gameAlertsToggle")
+                ),
+                accessibilityIdentifier: "preferences.gameAlertsToggle"
+            )
 
             if gameAlertsEnabled && notificationAuthStatus == .denied {
                 Divider()
@@ -1080,7 +1241,7 @@ struct PreferencesView: View {
                         .foregroundStyle(.primary)
                     Text(morningDigestSubtitle)
                         .font(.caption2)
-                        .foregroundStyle(viewModel.morningDigestError == nil ? Color.secondary.opacity(0.7) : Color.red)
+                        .foregroundStyle(viewModel.morningDigestError == nil ? DS.textSecondaryReadable : Color.red)
                 }
             }
         }
@@ -1092,6 +1253,7 @@ struct PreferencesView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+        .accessibilityIdentifier("preferences.morningDigestToggle")
     }
 
     // MARK: - Owner-Only Grouping Machinery Preview (#12288)
@@ -1188,7 +1350,57 @@ struct PreferencesView: View {
             sectionHeader(emoji: "\u{1F512}", title: "Privacy", count: nil)
             analyticsConsentRow
                 .padding(.horizontal)
+            anonymousCountsDisclosureRow
+                .padding(.horizontal)
+            watchDiagnosticsInfoRow
+                .padding(.horizontal)
         }
+    }
+
+    private var anonymousCountsDisclosureRow: some View {
+        Text(AnonymousLifecycleCounts424A.privacyDisclosureSentence)
+            .font(.footnote)
+            .foregroundStyle(DS.textSecondaryReadable)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+            .accessibilityIdentifier("preferences.anonymousCountsDisclosure")
+    }
+
+    private var watchDiagnosticsInfoRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "applewatch")
+                .font(.system(size: 20))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Apple Watch diagnostics")
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                    .foregroundStyle(.primary)
+                Text(
+                    analyticsConsentGranted
+                        ? "Requires Share Watch diagnostics on Watch (off by default on Watch)"
+                        : "Off \u{2014} allow analytics above and turn on Diagnostics on your Watch to share Watch stats"
+                )
+                .font(.caption2)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+        .accessibilityIdentifier("preferences.watchDiagnosticsInfo")
     }
 
     private var analyticsConsentSubtitle: String {
@@ -1200,39 +1412,28 @@ struct PreferencesView: View {
         case .unknown, .saved:
             return analyticsConsentGranted
                 ? "Anonymous usage stats help us find what\u{2019}s broken"
-                : "Off \u{2014} no usage analytics or crash reports are sent"
+                : "Off \u{2014} optional usage analytics and crash reports are off"
         }
     }
 
     private var analyticsConsentRow: some View {
-        Toggle(isOn: Binding(
-            get: { analyticsConsentGranted },
-            set: { granted in
-                telemetryPersistence = TelemetryConsent.shared.set(granted ? .analytics : .none)
-                analyticsConsentGranted = TelemetryConsent.shared.isGranted
-            }
-        )) {
-            HStack(spacing: 10) {
-                Image(systemName: "chart.bar.doc.horizontal")
-                    .font(.system(size: 20))
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Share usage analytics")
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .foregroundStyle(.primary)
-                    Text(analyticsConsentSubtitle)
-                        .font(.caption2)
-                        .foregroundStyle(
-                            telemetryPersistence == .unavailable
-                                ? Color.orange
-                                : Color.secondary.opacity(0.7)
-                        )
+        preferenceSwitchContent(
+            title: "Share usage analytics",
+            subtitle: analyticsConsentSubtitle,
+            subtitleColor: telemetryPersistence == .unavailable
+                ? Color.orange
+                : DS.textSecondaryReadable,
+            iconName: "chart.bar.doc.horizontal",
+            iconAlignment: .center,
+            isOn: Binding(
+                get: { analyticsConsentGranted },
+                set: { granted in
+                    telemetryPersistence = TelemetryConsent.shared.set(granted ? .analytics : .none)
+                    analyticsConsentGranted = TelemetryConsent.shared.isGranted
                 }
-            }
-        }
-        .toggleStyle(.switch)
-        .tint(Color.accentColor)
+            ),
+            accessibilityIdentifier: nil
+        )
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .background(Color.cardBackground)
@@ -1241,12 +1442,87 @@ struct PreferencesView: View {
         .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
     }
 
+    @ViewBuilder
+    private func preferenceSwitchContent(
+        title: String,
+        subtitle: String,
+        subtitleColor: Color,
+        iconName: String,
+        iconAlignment: VerticalAlignment,
+        isOn: Binding<Bool>,
+        accessibilityIdentifier: String?
+    ) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            let switchControl = Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Color.accentColor)
+                .accessibilityLabel(title)
+                .modifier(OptionalAccessibilityIdentifierModifier(identifier: accessibilityIdentifier))
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 10) {
+                        Text(title)
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        switchControl
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title)
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Spacer(minLength: 0)
+                            switchControl
+                        }
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(subtitleColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Toggle(isOn: isOn) {
+                HStack(alignment: iconAlignment, spacing: 10) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 20))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, iconAlignment == .top ? 2 : 0)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(subtitleColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .toggleStyle(.switch)
+            .tint(Color.accentColor)
+            .modifier(OptionalAccessibilityIdentifierModifier(identifier: accessibilityIdentifier))
+        }
+    }
+
     // MARK: - Shared Components
 
     private func sectionHeader(emoji: String, title: String, count: Int?) -> some View {
         HStack {
             Text("\(emoji) \(title)")
                 .font(.title3).fontWeight(.bold)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 1 : nil)
+                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.68 : 1.0)
+                .allowsTightening(true)
             Spacer()
             if let count, count > 0 {
                 HStack(spacing: 2) {
@@ -1261,5 +1537,17 @@ struct PreferencesView: View {
             }
         }
         .padding(.horizontal)
+    }
+}
+
+private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
+    let identifier: String?
+
+    func body(content: Content) -> some View {
+        if let identifier, !identifier.isEmpty {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
     }
 }

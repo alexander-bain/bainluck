@@ -16,20 +16,12 @@ enum DiscoverSingleGameCard190C {
 
     // MARK: - 190-C / 191-A Eligibility
 
-    /// #12824 — strips win-chance fields from `currentOdds` when the feed item's
-    /// hero source is `"opening"` while retaining score projections.
+    /// #12824 / #13775 — resolves card-facing `currentOdds` through the single shared
+    /// `CompactGameCard12616.currentOddsForCard` rule (withholds opening-only chances while
+    /// falling back to `hero_probability` / `hero_probability_away` when `current_odds` is nil).
     nonisolated private static func sanitizedEventForCurrentChance(_ event: FeedEventData) -> FeedEventData {
-        guard event.heroProbabilitySource == OpeningLineHero.openingSource,
-              var odds = event.currentOdds else {
-            return event
-        }
         var copy = event
-        odds.homeProbability = nil
-        odds.awayProbability = nil
-        odds.drawProbability = nil
-        odds.homeRenderedPercent = nil
-        odds.awayRenderedPercent = nil
-        copy.currentOdds = odds
+        copy.currentOdds = CompactGameCard12616.currentOddsForCard(event)
         return copy
     }
 
@@ -71,6 +63,9 @@ enum DiscoverSingleGameCard190C {
         event: FeedEventData,
         prematch: PrematchReading?
     ) -> Bool {
+        if EventState.isSilentWithinLiveWindow(of: event) {
+            return true
+        }
         let isSuspended = EventState.isSuspendedAndStarted(
             event.status, commenceTime: event.commenceTime?.asDate)
         if event.status == "live" && !isSuspended {
@@ -87,7 +82,7 @@ enum DiscoverSingleGameCard190C {
     /// - Suspended or venue-closed-no-winner: stays compact (`false`).
     /// - Games with zero win-probability readings: stays compact (`false`) rather
     ///   than drawing a blank chart frame.
-    /// - Games in progress (`live`) and finished games (`isFinished`) that hold
+    /// - Games in progress (`live` or silent inside sport length) and finished games (`isFinished`) that hold
     ///   win-probability data: carries the `191-A` chart panel under the rows (`true`).
     nonisolated static func qualifiesForPicture191A(
         event rawEvent: FeedEventData,
@@ -95,7 +90,8 @@ enum DiscoverSingleGameCard190C {
     ) -> Bool {
         let event = sanitizedEventForCurrentChance(rawEvent)
         let commence = event.commenceTime?.asDate
-        let isSuspended = EventState.isSuspendedAndStarted(event.status, commenceTime: commence)
+        let silentWithinLive = EventState.isSilentWithinLiveWindow(of: event)
+        let isSuspended = !silentWithinLive && EventState.isSuspendedAndStarted(event.status, commenceTime: commence)
         let closedNoWinner = EventState.showsVenueClosedNoWinner(
             event.status,
             venueSettled: nil,
@@ -103,7 +99,7 @@ enum DiscoverSingleGameCard190C {
             commenceTime: commence
         )
         guard !isSuspended, !closedNoWinner else { return false }
-        guard event.status == "live" || EventState.isFinished(event.status) else {
+        guard event.status == "live" || silentWithinLive || EventState.isFinished(event.status) else {
             return false
         }
         let resolvedPrematch = prematch
@@ -185,16 +181,18 @@ enum DiscoverSingleGameCard190C {
         prematch: PrematchReading?,
         showsInlinePregame: Bool = true,
         usesPictureLayout: Bool = false,
-        showsLiveTenths: Bool = false
+        showsLiveTenths: Bool = false,
+        now: Date = Date()
     ) -> Model {
         let event = sanitizedEventForCurrentChance(rawEvent)
-        let isLive = event.status == "live"
+        let silentWithinLive = EventState.isSilentWithinLiveWindow(of: event, now: now)
+        let isLive = event.status == "live" || silentWithinLive
         let isFinished = EventState.isFinished(event.status)
-        let isSuspended = EventState.isSuspendedAndStarted(
-            event.status, commenceTime: event.commenceTime?.asDate)
+        let isSuspended = !silentWithinLive && EventState.isSuspendedAndStarted(
+            event.status, commenceTime: event.commenceTime?.asDate, now: now)
         let isScheduled = !isSuspended && (event.status == "scheduled" || (!isLive && !isFinished))
-        let canStillBeGraded = EventState.canStillBeGraded(
-            event.status, commenceTime: event.commenceTime?.asDate)
+        let canStillBeGraded = silentWithinLive || EventState.canStillBeGraded(
+            event.status, commenceTime: event.commenceTime?.asDate, now: now)
         let outcome = EventOutcome.resolve(
             status: event.status, homeScore: event.homeScore, awayScore: event.awayScore)
 
@@ -202,7 +200,7 @@ enum DiscoverSingleGameCard190C {
             away: event.awayTeam, home: event.homeTeam, sportKey: event.sport)
         let pregameLabels = CompactGameCard12616.liveSidePregameLabels(
             event: event, prematch: prematch)
-        let liveProjectedLabels: (away: String, home: String)? = (isLive && !isSuspended)
+        let liveProjectedLabels: (away: String, home: String)? = (isLive && !isSuspended && !silentWithinLive)
             ? CompactGameCard12616.liveProjectedColumnLabels(
                 printed: LiveProjectedFinal2920.card(event),
                 awayScore: event.awayScore,
@@ -218,10 +216,11 @@ enum DiscoverSingleGameCard190C {
             // On Finished, honour `showsInlinePregame` so `.xxxLarge` long single-word names never break mid-word.
             return showsInlinePregame && hasPrematchAny
         }()
-        let showLiveProjectedColumn: Bool = isLive && !isSuspended && showsInlinePregame && liveProjectedLabels != nil
+        let showLiveProjectedColumn: Bool = isLive && !isSuspended && !silentWithinLive && showsInlinePregame && liveProjectedLabels != nil
         let showScheduledProjectedColumn: Bool = isScheduled && showsInlinePregame && scheduledProjection != nil
 
-        let hasScore = (isLive || isFinished || isSuspended)
+        let hasScore = !silentWithinLive
+            && (isLive || isFinished || isSuspended)
             && event.scoreSourceUnavailable != true
             && (event.awayScore != nil || event.homeScore != nil)
 

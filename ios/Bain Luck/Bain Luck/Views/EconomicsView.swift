@@ -101,7 +101,9 @@ struct EconomicsView: View {
                 footerSection(data)
             }
             .padding(.vertical)
-            .frame(maxWidth: contentMaxWidth)
+            .containerRelativeFrame(.horizontal) { length, _ in
+                contentMaxWidth.isFinite ? min(length, contentMaxWidth) : length
+            }
             .frame(maxWidth: .infinity)
         }
         .background(DS.surface)
@@ -145,6 +147,7 @@ struct EconomicsView: View {
                     .font(.system(size: 28, weight: .semibold))
                     .tracking(-0.5)
                     .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 // #5908: the page shipped a literal ASCII `--` here. It draws as
                 // two hyphens, which is a typewriter artefact and not a dash.
@@ -152,6 +155,7 @@ struct EconomicsView: View {
                     .font(.system(size: 15))
                     .foregroundStyle(DS.textSecondary)
                     .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal)
 
@@ -287,7 +291,9 @@ struct EconomicsView: View {
                         .padding(.horizontal)
 
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 260, maximum: 400))],
+                        columns: sizeClass == .regular
+                            ? [GridItem(.adaptive(minimum: 260, maximum: 400))]
+                            : [GridItem(.flexible())],
                         spacing: 12
                     ) {
                         ForEach(sideMarkets.prefix(6)) { market in
@@ -366,10 +372,11 @@ struct EconomicsView: View {
                 color: prob > 50 ? econGreen : DS.purple.opacity(0.5)
             )
 
-            Text("\(Int(prob))%")
+            Text(formatProbability(prob / 100.0))
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundStyle(prob > 50 ? econGreen : DS.textMuted)
-                .frame(width: 36, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 36, alignment: .trailing)
         }
     }
 
@@ -415,7 +422,9 @@ struct EconomicsView: View {
                                 .padding(.horizontal)
 
                             LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 260, maximum: 400))],
+                                columns: sizeClass == .regular
+                                    ? [GridItem(.adaptive(minimum: 260, maximum: 400))]
+                                    : [GridItem(.flexible())],
                                 spacing: 12
                             ) {
                                 ForEach(sideMarkets.prefix(6)) { market in
@@ -538,7 +547,7 @@ struct EconomicsView: View {
 
                         VStack(spacing: 2) {
                             if isPeak {
-                                Text("\(Int(prob))%")
+                                Text(formatProbability(prob / 100.0))
                                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                                     .foregroundStyle(DS.textPrimary)
                             }
@@ -672,7 +681,9 @@ struct EconomicsView: View {
             #endif
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 260, maximum: 400))],
+                columns: sizeClass == .regular
+                    ? [GridItem(.adaptive(minimum: 260, maximum: 400))]
+                    : [GridItem(.flexible())],
                 spacing: 12
             ) {
                 ForEach(Array(theme.markets.prefix(limit))) { market in

@@ -439,6 +439,12 @@ struct EvolutionChartView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.timeZone) private var timeZone
     @Environment(\.calendar) private var calendar
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     init(
         marketId: Int,
@@ -859,7 +865,7 @@ struct EvolutionChartView: View {
                 return
             }
             if let seconds = FuturesPriceReadCooldown.timelineRetrySeconds(for: apiError) {
-                self.error = "Prices are temporarily unavailable. Trying again shortly."
+                self.error = "Probabilities are temporarily unavailable. Trying again shortly."
                 errorIsRetryable = true
                 loading = false
                 // A successful detail must not strand its chart after the last
@@ -1451,12 +1457,12 @@ struct EvolutionChartView: View {
     ) -> String? {
         if EvolutionFullRange.servedPartially(historyRange) { return EvolutionFullRange.partialNote }
         if let seen = observationTimes, seen > 0, seen <= 3 {
-            return seen == 1 ? "Only one price seen so far" : "Only \(seen) prices seen so far"
+            return seen == 1 ? "Only one reading seen so far" : "Only \(seen) readings seen so far"
         }
         guard !EvolutionFullRange.earliestPointIsUnproven(historyRange) else { return nil }
         guard let covered = coverageHours, covered >= 0, requestedHours > 0 else { return nil }
         guard covered < Double(requestedHours) * 0.5 else { return nil }
-        return "Prices only go back \(coverageSpanWord(covered))"
+        return "Readings only go back \(coverageSpanWord(covered))"
     }
 
     /// #10141 — *Will the Iranian regime fall before 2027?* (113200) on Alex's build 34:
@@ -1466,7 +1472,7 @@ struct EvolutionChartView: View {
     ///
     /// Says "Unchanged <window>" only when every plotted outcome has at least two
     /// prices in the window and all of them are equal, and the window holds more
-    /// instants than the "Only N prices seen so far" sentence covers — a two-dot line
+    /// instants than the "Only N readings seen so far" sentence covers — a two-dot line
     /// is not evidence of holding steady.
     static let heldSteadyMinimumInstants = 4
 
@@ -1537,9 +1543,9 @@ struct EvolutionChartView: View {
     ///
     /// #683 (CERT-4158) — a full read the server served `partial` withheld older
     /// prices it could not place, so when the window already holds everything the
-    /// response carries, "No price history yet" and "… seen so far" are both untrue:
+    /// response carries, "No probability history yet" and "… seen so far" are both untrue:
     /// the card says the one partial sentence instead, as `coverageNote` does over a
-    /// plot. A window with earlier prices outside it keeps its own sentence and its
+    /// plot. A window with earlier readings outside it keeps its own sentence and its
     /// hint — that sentence is about the window, and the widest chip says the rest.
     static func sparseCopy(
         windowInstants: Int, totalInstants: Int, windowWord: String,
@@ -1560,7 +1566,7 @@ struct EvolutionChartView: View {
             return SparseCopy(note: EvolutionFullRange.partialNote, hint: nil)
         }
 
-        guard seen > 0 else { return SparseCopy(note: "No price history yet", hint: nil) }
+        guard seen > 0 else { return SparseCopy(note: "No probability history yet", hint: nil) }
 
         // 🔴 The window count is NOT capped at one. `cardBody` gates on POINTS and
         // this sentence counts INSTANTS, and the two diverge: `chartEntries` only
@@ -1571,9 +1577,9 @@ struct EvolutionChartView: View {
         // every one of them as "One price". Count what is there.
         let windowPhrase: String
         switch inWindow {
-        case 0: windowPhrase = "No prices \(windowWord)"
-        case 1: windowPhrase = "One price \(windowWord)"
-        default: windowPhrase = "\(inWindow) prices \(windowWord)"
+        case 0: windowPhrase = "No readings \(windowWord)"
+        case 1: windowPhrase = "One reading \(windowWord)"
+        default: windowPhrase = "\(inWindow) readings \(windowWord)"
         }
 
         // Nothing older means the window already holds everything the response has,
@@ -1582,19 +1588,19 @@ struct EvolutionChartView: View {
         guard earlier > 0 else {
             return SparseCopy(
                 note: inWindow == 1
-                    ? "Only one price seen so far"
-                    : "\(inWindow) prices seen so far",
+                    ? "Only one reading seen so far"
+                    : "\(inWindow) readings seen so far",
                 hint: nil)
         }
 
-        let earlierPhrase = earlier == 1 ? "one earlier price" : "\(earlier) earlier prices"
+        let earlierPhrase = earlier == 1 ? "one earlier reading" : "\(earlier) earlier readings"
         let note = "\(windowPhrase) — \(earlierPhrase)"
         return SparseCopy(note: note, hint: "Try a longer range")
     }
 
     /// The window a chip actually selects, as it reads INSIDE the sentence — the
     /// preposition belongs to the phrase, because `Today` does not take one and
-    /// every other window does ("No prices today", "No prices in the last 7 days").
+    /// every other window does ("No readings today", "No readings in the last 7 days").
     ///
     /// Named from the RANGE, never from the chip's own label: `Max` reads fine on a
     /// chip and not in a sentence, and the widest range's cutoff is nil — so when it
@@ -1776,6 +1782,23 @@ struct EvolutionChartView: View {
             // Data lines — one solid series per RUN (#11184), so the stroke
             // touches only real observations and never crosses a gap.
             ForEach(entries) { point in
+                let seriesIndex = displayedNames.firstIndex(of: point.name) ?? 0
+                let lineDash: [CGFloat] = {
+                    if point.isCombined { return [7, 4] }
+                    return DifferentiateWithoutColorSupport.seriesDash(
+                        index: seriesIndex,
+                        enabled: differentiateWithoutColor
+                    )
+                }()
+                let symbolShape: BasicChartSymbolShape = (differentiateWithoutColor && !point.isCombined)
+                    ? DifferentiateWithoutColorSupport.seriesSymbol(index: seriesIndex)
+                    : .circle
+                let markerArea: CGFloat = {
+                    if showsObservationMarks || point.standsAlone {
+                        return differentiateWithoutColor ? 26 : 14
+                    }
+                    return 0
+                }()
                 LineMark(
                     x: .value("Time", point.date),
                     y: .value("Probability", point.probability),
@@ -1787,12 +1810,12 @@ struct EvolutionChartView: View {
                 // is a second code path for the same series, and this is one
                 // property of one mark. #11184: a point alone in its run is
                 // always marked, or no segment would show it at all.
-                .symbol(.circle)
-                .symbolSize(showsObservationMarks || point.standsAlone ? 14 : 0)
+                .symbol(symbolShape)
+                .symbolSize(markerArea)
                 .lineStyle(StrokeStyle(
                     lineWidth: lineWidth(for: point.name, isCombined: point.isCombined),
-                    lineCap: .round,
-                    dash: point.isCombined ? [7, 4] : []
+                    lineCap: differentiateWithoutColor ? .butt : .round,
+                    dash: lineDash
                 ))
                 .opacity(lineOpacity(for: point.name, isCombined: point.isCombined))
             }
@@ -2216,7 +2239,7 @@ struct EvolutionChartView: View {
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.3)
                         .onEnded { _ in
-                            withAnimation(.easeInOut(duration: 0.15)) {
+                            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                                 highlightedName = highlightedName == outcome.name ? nil : outcome.name
                             }
                         }
@@ -2271,12 +2294,9 @@ struct EvolutionChartView: View {
 struct EvolutionLeaderboardHeader: View {
     let columns: EvolutionLeaderboardGeometry.Columns
 
-    /// #8429 — at accessibility sizes the rows are two lines (name, then numbers),
+    /// #8429 / #14194 — at accessibility sizes the rows are two lines (name, then numbers),
     /// so the header no longer has columns to sit over; what it must not do is split
-    /// its own word. Measured at `.accessibility5` on a 375pt phone the fixed `#`
-    /// and `Prob` cells left "Participant" too little room and it printed
-    /// **Partici- / pant**. So there it is whole words, one line if they fit, else
-    /// `Prob` on the line beneath.
+    /// its own word (`Partici- / pant` earlier; now `"Outcome"`, #14194).
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -2285,14 +2305,14 @@ struct EvolutionLeaderboardHeader: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
                         Text("#").fixedSize()
-                        Text("Participant").fixedSize()
+                        Text("Outcome").fixedSize()
                         Spacer(minLength: 6)
                         Text("Prob").fixedSize()
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text("#").fixedSize()
-                            Text("Participant").fixedSize()
+                            Text("Outcome").fixedSize()
                         }
                         Text("Prob")
                             .fixedSize()
@@ -2303,7 +2323,7 @@ struct EvolutionLeaderboardHeader: View {
                 HStack {
                     Text("#")
                         .frame(width: 24, alignment: .leading)
-                    Text("Participant")
+                    Text("Outcome")
                     Spacer()
                     Text("Prob")
                         .frame(width: columns.prob, alignment: .trailing)
@@ -2388,16 +2408,30 @@ struct EvolutionLeaderboardRow: View {
 
     /// #8429 — which arrangement the participant gets; see `stacksParticipant`.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     /// `grows`: the 24pt cell is sized for `caption2` at default size; at
     /// accessibility sizes "•2" overran it into the logo, so there it is a minimum.
     @ViewBuilder
     private func positionCell(grows: Bool) -> some View {
         let cell = HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-                .opacity(isSelected ? 1 : 0.3)
+            if differentiateWithoutColor {
+                DifferentiateWithoutColorSupport.SeriesShapeMark(
+                    index: max(0, position - 1),
+                    color: color,
+                    size: 7
+                )
+                .opacity(isSelected ? 1 : 0.35)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+                    .opacity(isSelected ? 1 : 0.3)
+            }
             Text("\(position)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)

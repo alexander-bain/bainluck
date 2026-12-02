@@ -7,6 +7,9 @@ struct DiscoverCollectionCard: View {
     @Binding var navigationPath: NavigationPath
     var onOpen: (() -> Void)? = nil
 
+    @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
@@ -36,6 +39,11 @@ struct DiscoverCollectionCard: View {
                 .font(.subheadline)
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let likeAction {
+                DiscoverCardActionBar420D(actions: likeAction, topDivider: true, horizontalPadding: 0, verticalPadding: 4)
+                    .padding(.top, 4)
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -45,6 +53,7 @@ struct DiscoverCollectionCard: View {
         // As with group rows, a tap gesture lets a swipe finish as feedback
         // rather than navigating on touch-up through a NavigationLink.
         .onTapGesture {
+            guard tapGuard?.allowsTap() != false else { return }
             onOpen?()
             navigationPath.append(entry.route)
         }

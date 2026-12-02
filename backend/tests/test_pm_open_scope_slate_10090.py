@@ -307,7 +307,7 @@ class ScopeRig(_Rig):
         self.slate = slate
         self.open_rows = open_rows
         self.eligible = list(eligible)
-        self.catalog_reads = self.open_reads = self.seed_reads = 0
+        self.catalog_reads = self.open_reads = self.held_open_reads = self.seed_reads = 0
         self.on_slate_read = None
         # #10090 held seeds: (market_id, event_id) rows the held-market read
         # can return; it answers the ones its statement asks about.
@@ -329,6 +329,10 @@ class ScopeRig(_Rig):
                     if sql == str(open_mod.open_contract_markets_stmt()):
                         rig.open_reads += 1
                         return _Result(rig.open_rows)
+                    if sql == str(open_mod.open_contract_markets_by_ids_stmt()):
+                        rig.held_open_reads += 1
+                        asked_ids = set(stmt.compile().params.get("market_ids") or ())
+                        return _Result([r for r in rig.open_rows if r[0] in asked_ids])
                     if sql == str(open_mod.open_contract_outcomes_stmt()):
                         return _Result(OPEN_LEGS)
                     if sql == str(open_mod.open_contract_scope_markets_stmt()):

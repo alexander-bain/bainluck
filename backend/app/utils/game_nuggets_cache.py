@@ -16,14 +16,14 @@ import time
 from typing import Any, Mapping, Optional
 
 NUGGETS_CACHE_PREFIX = "bainluck:game_nuggets:v1:"
-NUGGETS_SCHEMA_VERSION = "2026-11-24-v2"
+NUGGETS_SCHEMA_VERSION = "2026-11-29-v3"
 
 FRESH_TTL_LIVE = 30
 STALE_TTL_LIVE = 300
 FRESH_TTL_FINAL = 604800  # 7 days
 L1_MAX_SIZE = 128
 
-_FINAL_STATUSES = frozenset({"completed", "closed"})
+_FINAL_STATUSES = frozenset({"completed", "closed", "final"})
 _MARKET_ROW_BUCKETS = (
     "totals",
     "spreads",

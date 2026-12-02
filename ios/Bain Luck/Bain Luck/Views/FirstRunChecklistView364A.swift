@@ -3,6 +3,21 @@ import SwiftUI
 
 // MARK: - Decision 364: A — Single-Screen Five-Row First-Run Checklist (#11934)
 
+private enum ChecklistColumn364A {
+    static let maxWidth: CGFloat = 680
+}
+
+private extension View {
+    func checklistReadableColumn364A(
+        alignment: Alignment = .leading,
+        maxWidth: CGFloat = ChecklistColumn364A.maxWidth
+    ) -> some View {
+        self
+            .frame(maxWidth: maxWidth, alignment: alignment)
+            .frame(maxWidth: .infinity)
+    }
+}
+
 /// Shared live thumbnail helper that checks `machineryPreloadedImages12288` first
 /// (making offline simulator renders crisp and network-free), then falls back to
 /// `AsyncImage` over HTTPS, or a tinted SF Symbol badge when no URL is served.
@@ -51,6 +66,7 @@ struct ChecklistThumbnail364A: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(DS.border, lineWidth: 1)
         )
+        .accessibilityHidden(true)
     }
 
     private var fallbackIcon: some View {
@@ -74,6 +90,10 @@ struct FirstRunChecklistView364A: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var columnMaxWidth: CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? 800 : ChecklistColumn364A.maxWidth
+    }
+
     private var solidButtonForeground: Color {
         colorScheme == .dark ? Color(hex: "#0F172A") : .white
     }
@@ -89,13 +109,13 @@ struct FirstRunChecklistView364A: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 8)
-            .frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: columnMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
             .background(DS.surface)
 
             #if os(iOS)
             GeometryReader { proxy in
-                checklistScrollBody(columnWidth: min(680, max(1, proxy.size.width)))
+                checklistScrollBody(columnWidth: min(columnMaxWidth, max(1, proxy.size.width)))
             }
             #else
             checklistScrollBody(columnWidth: nil)
@@ -109,6 +129,7 @@ struct FirstRunChecklistView364A: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("checklist364A.root")
     }
 
@@ -121,7 +142,7 @@ struct FirstRunChecklistView364A: View {
                 }
                 rowsCard
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 12 : 16)
             .padding(.top, 2)
             .padding(.bottom, 14)
 
@@ -131,7 +152,7 @@ struct FirstRunChecklistView364A: View {
                     .frame(maxWidth: .infinity)
             } else {
                 column
-                    .frame(maxWidth: 680, alignment: .leading)
+                    .frame(maxWidth: columnMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
             }
         }
@@ -166,6 +187,17 @@ struct FirstRunChecklistView364A: View {
                     .fixedSize(horizontal: true, vertical: false)
                 HStack(spacing: 8) {
                     topBarTrailingControls
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                brandWordmark
+                    .fixedSize(horizontal: true, vertical: false)
+                if state.completedCount > 0 {
+                    progressBadgeView
+                }
+                if state.completedCount < state.totalCount {
+                    skipButton
                 }
             }
         }
@@ -212,23 +244,38 @@ struct FirstRunChecklistView364A: View {
             .overlay(Capsule().stroke(DS.border, lineWidth: 1))
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("Skip")
             .accessibilityIdentifier("checklist364A.skipButton")
     }
 
     private var headerBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("Start anywhere")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
 
-            if dynamicTypeSize < .accessibility4 {
-                Text(FirstRunChecklistContent364A.butlerQuote)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("checklist364A.butlerQuote")
-            }
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine1)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine1")
+
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine2")
+
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)
+                .font(.footnote)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine3")
         }
     }
 
@@ -301,33 +348,37 @@ struct FirstRunChecklistView364A: View {
         return Button {
             onOpenRow(row)
         } label: {
-            HStack(spacing: 10) {
-                ChecklistThumbnail364A(
-                    urlString: preview?.imageUrl,
-                    sfSymbol: preview?.sfSymbol ?? "checkmark",
-                    accentHex: preview?.accentHex ?? "#005CC2",
-                    size: 34
-                )
-                .opacity(isRowLit ? 1.0 : 0.42)
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .center, spacing: 8) {
+                            ChecklistThumbnail364A(
+                                urlString: preview?.imageUrl,
+                                sfSymbol: preview?.sfSymbol ?? "checkmark",
+                                accentHex: preview?.accentHex ?? "#005CC2",
+                                size: 30
+                            )
+                            .opacity(isRowLit ? 1.0 : 0.42)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isRowLit ? DS.textPrimary : DS.textSecondaryReadable)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.84)
-                        .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                        .layoutPriority(1)
+                            Spacer(minLength: 6)
 
-                    HStack(spacing: 6) {
+                            rowStatusIcon(isDone: isDone, enabled: isRowLit)
+                        }
+
+                        Text(row.title)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(isRowLit ? DS.textPrimary : DS.textSecondaryReadable)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+
                         if let note = mutedNote ?? preview?.subtitle, !note.isEmpty {
                             Text(note)
                                 .font(.caption)
                                 .foregroundStyle(isRowLit && row == .syncDevices ? DS.blueReadable : DS.textSecondaryReadable)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.84)
-                                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+
                         if let badgePillText {
                             Text(badgePillText)
                                 .font(.caption2.weight(.bold).monospacedDigit())
@@ -338,19 +389,92 @@ struct FirstRunChecklistView364A: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
+                } else {
+                    HStack(alignment: dynamicTypeSize >= .xLarge ? .top : .center, spacing: 10) {
+                        ChecklistThumbnail364A(
+                            urlString: preview?.imageUrl,
+                            sfSymbol: preview?.sfSymbol ?? "checkmark",
+                            accentHex: preview?.accentHex ?? "#005CC2",
+                            size: 34
+                        )
+                        .opacity(isRowLit ? 1.0 : 0.42)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isRowLit ? DS.textPrimary : DS.textSecondaryReadable)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .layoutPriority(1)
+
+                            rowSubtitleAndBadge(
+                                note: mutedNote ?? preview?.subtitle,
+                                badgePillText: badgePillText,
+                                isSyncHighlighted: isRowLit && row == .syncDevices
+                            )
+                        }
+
+                        Spacer(minLength: 6)
+
+                        rowStatusIcon(isDone: isDone, enabled: isRowLit)
+                    }
                 }
-
-                Spacer(minLength: 6)
-
-                rowStatusIcon(isDone: isDone, enabled: isRowLit)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 12)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(isDone ? "Completed" : "Not started")
         .accessibilityIdentifier(row.accessibilityIdentifier)
+    }
+
+    @ViewBuilder
+    private func rowSubtitleAndBadge(
+        note: String?,
+        badgePillText: String?,
+        isSyncHighlighted: Bool
+    ) -> some View {
+        let noteColor = isSyncHighlighted ? DS.blueReadable : DS.textSecondaryReadable
+        if let badgePillText {
+            let badgePill = Text(badgePillText)
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(DS.blueReadable)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(DS.blueReadable.opacity(colorScheme == .dark ? 0.18 : 0.10), in: Capsule())
+                .fixedSize(horizontal: true, vertical: false)
+
+            if let note, !note.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(noteColor)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        badgePill
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(noteColor)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        badgePill
+                    }
+                }
+            } else {
+                badgePill
+            }
+        } else if let note, !note.isEmpty {
+            Text(note)
+                .font(.caption)
+                .foregroundStyle(noteColor)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
@@ -359,10 +483,12 @@ struct FirstRunChecklistView364A: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(DS.greenReadable)
+                .accessibilityHidden(true)
         } else {
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(enabled ? DS.textSecondaryReadable : DS.textMuted)
+                .accessibilityHidden(true)
         }
     }
 
@@ -373,16 +499,19 @@ struct FirstRunChecklistView364A: View {
                 Text("Go to Discover \u{2192}")
                     .font(.headline)
                     .foregroundStyle(solidButtonForeground)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 12)
+                    .padding(.vertical, dynamicTypeSize > .large ? 10 : 0)
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Go to Discover")
+            .accessibilityIdentifier("checklist364A.goToDiscoverButton")
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .accessibilityIdentifier("checklist364A.goToDiscoverButton")
+            .checklistReadableColumn364A(alignment: .center, maxWidth: columnMaxWidth)
         }
         .background(DS.surface)
     }
@@ -401,12 +530,14 @@ struct MyStuffChecklistBanner364A: View {
     var body: some View {
         if state.showsInMyStuff {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
+                HStack(alignment: dynamicTypeSize >= .xLarge ? .top : .center, spacing: 8) {
                     Text("Getting started \u{00B7} \(state.progressText)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(DS.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityLabel("Getting started, \(state.progressText)")
                     Spacer(minLength: 4)
                     Button {
                         state.dismissedFromMyStuff = true
@@ -417,6 +548,7 @@ struct MyStuffChecklistBanner364A: View {
                             .foregroundStyle(DS.textSecondaryReadable)
                             .frame(width: 28, height: 28)
                             .background(DS.trackBg, in: Circle())
+                            .accessibilityHidden(true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Dismiss checklist")
@@ -430,26 +562,29 @@ struct MyStuffChecklistBanner364A: View {
                         Button {
                             onOpenRow(row)
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(alignment: dynamicTypeSize >= .xLarge ? .firstTextBaseline : .center, spacing: 8) {
                                 Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(isDone ? DS.greenReadable : (lit ? DS.blueReadable : DS.textMuted))
+                                    .foregroundStyle(isDone ? DS.greenReadable : (lit ? DS.blueReadable : DS.textSecondaryReadable))
+                                    .accessibilityHidden(true)
                                 Text(row.title)
                                     .font(.footnote.weight(isDone ? .medium : .semibold))
-                                    .foregroundStyle(isDone ? DS.textSecondaryReadable : (lit ? DS.textPrimary : DS.textMuted))
-                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                                    .minimumScaleFactor(0.84)
+                                    .foregroundStyle(isDone ? DS.textSecondaryReadable : (lit ? DS.textPrimary : DS.textSecondaryReadable))
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 4)
                                 if !isDone {
                                     Image(systemName: "chevron.right")
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(DS.textSecondaryReadable)
+                                        .accessibilityHidden(true)
                                 }
                             }
                             .padding(.vertical, 4)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(isDone ? "Completed" : "Not started")
                         .accessibilityIdentifier("checklist364A.myStuffRow.\(row.rawValue)")
                     }
                 }
@@ -458,6 +593,7 @@ struct MyStuffChecklistBanner364A: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(DS.border, lineWidth: 1))
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("checklist364A.myStuffBanner")
         }
     }
@@ -537,6 +673,7 @@ struct FirstRunLookupStepView364A: View {
                         Image(systemName: "magnifyingglass")
                             .font(.subheadline)
                             .foregroundStyle(DS.textSecondaryReadable)
+                            .accessibilityHidden(true)
                         TextField("Search anything", text: $query)
                             .textFieldStyle(.plain)
                             .submitLabel(.search)
@@ -548,6 +685,7 @@ struct FirstRunLookupStepView364A: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.subheadline)
                                     .foregroundStyle(DS.textSecondaryReadable)
+                                    .accessibilityHidden(true)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Clear search")
@@ -585,11 +723,13 @@ struct FirstRunLookupStepView364A: View {
                                                 .foregroundStyle(DS.textPrimary)
                                                 .multilineTextAlignment(.leading)
                                                 .fixedSize(horizontal: false, vertical: true)
+                                                .accessibilityLabel(ex.percent.map { "\(ex.title) \(spokenProbabilityText("\($0)%"))" } ?? ex.title)
                                         }
                                         Spacer(minLength: 8)
                                         Image(systemName: "chevron.right")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(DS.textSecondaryReadable)
+                                            .accessibilityHidden(true)
                                     }
                                     .padding(10)
                                     .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -657,6 +797,7 @@ struct FirstRunLookupStepView364A: View {
                     }
                 }
                 .padding(16)
+                .checklistReadableColumn364A()
             }
         }
         .background(DS.surface)
@@ -743,6 +884,7 @@ struct FirstRunLookupStepView364A: View {
                 .font(.headline.weight(.bold).monospacedDigit())
                 .foregroundStyle(DS.blueReadable)
                 .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(spokenProbabilityText("\(row.percent)%"))
         }
     }
 }
@@ -758,6 +900,26 @@ struct FirstRunFollowStepView364A: View {
     @Environment(\.followManager295A) private var followManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var trimmedQuery: String {
+        vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func followPill(picked: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: picked ? "checkmark" : "plus")
+                .font(.caption2.weight(.bold))
+                .accessibilityHidden(true)
+            Text(picked ? "Following" : "Follow")
+                .font(.caption.weight(.bold))
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .foregroundStyle(picked ? solidButtonForeground : DS.blueReadable)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(picked ? DS.textPrimary : DS.trackBg, in: Capsule())
+    }
 
     private var solidButtonForeground: Color {
         colorScheme == .dark ? Color(hex: "#0F172A") : .white
@@ -810,12 +972,14 @@ struct FirstRunFollowStepView364A: View {
                                         Image(systemName: "xmark")
                                             .font(.caption2.weight(.bold))
                                             .foregroundStyle(solidButtonForeground.opacity(0.8))
+                                            .accessibilityHidden(true)
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(DS.textPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(picked.chipDisplayText)")
                             }
                         }
                     }
@@ -824,6 +988,7 @@ struct FirstRunFollowStepView364A: View {
                         Image(systemName: "magnifyingglass")
                             .font(.subheadline)
                             .foregroundStyle(DS.textSecondaryReadable)
+                            .accessibilityHidden(true)
                         TextField("Type a city, school, team, or topic", text: $vm.searchQuery, axis: .vertical)
                             .textFieldStyle(.plain)
                             .lineLimit(1...3)
@@ -865,12 +1030,37 @@ struct FirstRunFollowStepView364A: View {
                     if vm.isSearching && picturedSuggestions.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("Finding teams and subjects\u{2026}")
-                                .font(.subheadline)
-                                .foregroundStyle(DS.textSecondaryReadable)
+                            Text(
+                                vm.isSlowSearch
+                                    ? "Still looking for \u{201C}\(trimmedQuery)\u{201D}\u{2026}"
+                                    : "Finding teams and subjects\u{2026}"
+                            )
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 16)
+                        .accessibilityIdentifier("checklist364A.follow.loadingState")
+                    } else if !vm.isSearching && picturedSuggestions.isEmpty && trimmedQuery.count >= 2 && vm.searchCompletedOnce {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Nothing found for \u{201C}\(trimmedQuery)\u{201D}")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Nothing to follow came back for that search. Try a team, city, school, or another topic.")
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        .accessibilityIdentifier("checklist364A.follow.emptyState")
                     } else if !picturedSuggestions.isEmpty {
                         VStack(spacing: 0) {
                             ForEach(Array(picturedSuggestions.enumerated()), id: \.element.id) { idx, item in
@@ -878,41 +1068,49 @@ struct FirstRunFollowStepView364A: View {
                                 Button {
                                     vm.toggleSuggestion(item, followManager: followManager)
                                 } label: {
-                                    HStack(spacing: 10) {
-                                        ChecklistThumbnail364A(
-                                            urlString: item.logoUrl,
-                                            sfSymbol: FirstRunCard212A.sfSymbol(forCategory: item.affinityCategory ?? item.sportOrCategoryLabel, isSports: item.sportKey != nil),
-                                            accentHex: item.primaryColorHex ?? "#005CC2",
-                                            size: 32
-                                        )
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.name)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(DS.textPrimary)
-                                                .multilineTextAlignment(.leading)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                            Text(item.rowSubtitleText)
-                                                .font(.caption)
-                                                .foregroundStyle(DS.textSecondaryReadable)
-                                                .fixedSize(horizontal: false, vertical: true)
+                                    let thumbnail = ChecklistThumbnail364A(
+                                        urlString: item.logoUrl,
+                                        sfSymbol: FirstRunCard212A.sfSymbol(forCategory: item.affinityCategory ?? item.sportOrCategoryLabel, isSports: item.sportKey != nil),
+                                        accentHex: item.primaryColorHex ?? "#005CC2",
+                                        size: 32
+                                    )
+                                    let textColumn = VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text(item.rowSubtitleText)
+                                            .font(.caption)
+                                            .foregroundStyle(DS.textSecondaryReadable)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Group {
+                                        if dynamicTypeSize.isAccessibilitySize {
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                HStack(alignment: .top, spacing: 10) {
+                                                    thumbnail
+                                                    textColumn
+                                                    Spacer(minLength: 0)
+                                                }
+                                                followPill(picked: picked)
+                                            }
+                                        } else {
+                                            HStack(spacing: 10) {
+                                                thumbnail
+                                                textColumn
+                                                Spacer(minLength: 8)
+                                                followPill(picked: picked)
+                                            }
                                         }
-                                        Spacer(minLength: 8)
-                                        HStack(spacing: 4) {
-                                            Image(systemName: picked ? "checkmark" : "plus")
-                                                .font(.caption2.weight(.bold))
-                                            Text(picked ? "Following" : "Follow")
-                                                .font(.caption.weight(.bold))
-                                        }
-                                        .foregroundStyle(picked ? solidButtonForeground : DS.blueReadable)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(picked ? DS.textPrimary : DS.trackBg, in: Capsule())
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 10)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(picked ? .isSelected : [])
                                 if idx < picturedSuggestions.count - 1 {
                                     Divider().padding(.leading, 54)
                                 }
@@ -923,6 +1121,7 @@ struct FirstRunFollowStepView364A: View {
                     }
                 }
                 .padding(16)
+                .checklistReadableColumn364A()
             }
 
             Divider()
@@ -936,9 +1135,13 @@ struct FirstRunFollowStepView364A: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .checklistReadableColumn364A(alignment: .center)
             .background(DS.surface)
         }
         .background(DS.surface)
+        .onAppear {
+            vm.syncFollowedSubjects(followManager.subjects)
+        }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
@@ -998,12 +1201,14 @@ struct FirstRunFollowStepView364A: View {
                 Image(systemName: selected ? "checkmark" : "plus")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(selected ? solidButtonForeground : DS.blueReadable)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(selected ? DS.textPrimary : DS.trackBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -1088,6 +1293,8 @@ struct FirstRunExploreSetsStepView364A: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("\(selected ? "Unpick" : "Pick") \(choice.machineryCard.title)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
 
                                 MachineryDiscoverEntryCardView(
                                     card: choice.machineryCard,
@@ -1105,6 +1312,7 @@ struct FirstRunExploreSetsStepView364A: View {
                     }
                 }
                 .padding(16)
+                .checklistReadableColumn364A()
             }
 
             Divider()
@@ -1118,6 +1326,7 @@ struct FirstRunExploreSetsStepView364A: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .checklistReadableColumn364A(alignment: .center)
             .background(DS.surface)
         }
         .background(DS.surface)
@@ -1166,6 +1375,7 @@ struct FirstRunSignInStepView364A: View {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(DS.greenReadable)
+                                    .accessibilityHidden(true)
                                 Text("Signed in and syncing across your devices")
                                     .font(.headline.weight(.bold))
                                     .foregroundStyle(DS.textPrimary)
@@ -1193,6 +1403,7 @@ struct FirstRunSignInStepView364A: View {
                     }
                 }
                 .padding(16)
+                .checklistReadableColumn364A()
             }
         }
         .background(DS.surface)
@@ -1202,10 +1413,41 @@ struct FirstRunSignInStepView364A: View {
     }
 }
 
-struct FirstRunAlertsStepView364A: View {
-    static let bigMoveThresholdPoints = 15
+/// #14188: Matches `AlertTriggerKind` (`backend/app/services/apns_alert.py`) 1-to-1 so the
+/// first-run `"Get a heads-up"` sheet never promises an alert the server does not send.
+nonisolated enum FirstRunAlertTrigger364A: String, CaseIterable, Identifiable, Sendable {
+    case start = "start"
+    case closeLate = "close_late"
+    case final = "final"
 
-    var previewMover: FirstRunTonightCard364A? = nil
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .start: return "sportscourt.fill"
+        case .closeLate: return "flame.fill"
+        case .final: return "checkmark.seal.fill"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .start: return "Starting now"
+        case .closeLate: return "Close late"
+        case .final: return "Final score"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .start: return "When a game you pin tips off or kicks off."
+        case .closeLate: return "When a pinned game is close in the final period."
+        case .final: return "The result when a pinned game ends."
+        }
+    }
+}
+
+struct FirstRunAlertsStepView364A: View {
     var previewUpcomingGame: FirstRunTonightCard364A? = nil
     var alertsAlreadyOn: Bool = false
     var isBusy: Bool = false
@@ -1225,36 +1467,24 @@ struct FirstRunAlertsStepView364A: View {
         Color(hex: MyStuffTeamTextColour.probabilityHex("#D97706", colorScheme: colorScheme))
     }
 
-    private var qualifyingBigMover: FirstRunTonightCard364A? {
-        guard let mover = previewMover,
-              let pts = mover.deltaPoints,
-              abs(pts) >= Self.bigMoveThresholdPoints,
-              mover.deltaText != nil else {
-            return nil
-        }
-        return mover
-    }
-
-    private var displayedExampleCard: FirstRunTonightCard364A? {
-        qualifyingBigMover ?? previewUpcomingGame
-    }
-
     private var exampleTitle: String {
-        displayedExampleCard?.title ?? "Pistons at Magic"
+        previewUpcomingGame?.title ?? "Pistons at Magic"
     }
 
     private var exampleBody: String {
-        if let mover = qualifyingBigMover, let shift = mover.deltaText {
-            let subject = mover.subjectLabel.isEmpty ? mover.title : mover.subjectLabel
-            let capitalizedShift = shift.prefix(1).uppercased() + shift.dropFirst()
-            return "\(capitalizedShift) \u{00B7} \(subject) now \(mover.percent)%"
-        }
         if let game = previewUpcomingGame {
             let subject = game.subjectLabel.isEmpty ? game.title : game.subjectLabel
-            let timing = game.startTimeText.map { "Tipoff \($0)" } ?? "Starting soon"
-            return "\(timing) \u{00B7} \(subject) \(game.percent)%"
+            return "Starting now \u{00B7} \(subject) \(game.percent)%"
         }
-        return "Up 33 points since pregame \u{00B7} San Francisco now 60%"
+        return "Starting now \u{00B7} Magic 58%"
+    }
+
+    private func featureTint(for trigger: FirstRunAlertTrigger364A) -> Color {
+        switch trigger {
+        case .start: return DS.greenReadable
+        case .closeLate: return amberAccent
+        case .final: return DS.blueReadable
+        }
     }
 
     var body: some View {
@@ -1271,12 +1501,12 @@ struct FirstRunAlertsStepView364A: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Show, do not describe: lock-screen style heads-up preview (Fix b & c: zero lab words, explicit window + subject)
+                    // Show, do not describe: lock-screen style heads-up preview for a pinned game (`Starting now`).
                     HStack(spacing: 12) {
                         ChecklistThumbnail364A(
-                            urlString: displayedExampleCard?.imageUrl,
-                            sfSymbol: qualifyingBigMover != nil ? "bell.badge.fill" : "sportscourt.fill",
-                            accentHex: qualifyingBigMover != nil ? "#D97706" : "#047857",
+                            urlString: previewUpcomingGame?.imageUrl,
+                            sfSymbol: "sportscourt.fill",
+                            accentHex: "#047857",
                             size: 40
                         )
                         VStack(alignment: .leading, spacing: 2) {
@@ -1309,19 +1539,17 @@ struct FirstRunAlertsStepView364A: View {
                     )
 
                     VStack(alignment: .leading, spacing: 0) {
-                        headsUpFeatureRow(
-                            symbol: "sportscourt.fill",
-                            tint: DS.greenReadable,
-                            title: "Game starts",
-                            subtitle: "Tipoff and kickoff for teams you follow."
-                        )
-                        Divider().padding(.leading, 48)
-                        headsUpFeatureRow(
-                            symbol: "chart.line.uptrend.xyaxis",
-                            tint: amberAccent,
-                            title: "Big moves",
-                            subtitle: "Swings of 15 points or more."
-                        )
+                        ForEach(Array(FirstRunAlertTrigger364A.allCases.enumerated()), id: \.element.id) { idx, trigger in
+                            if idx > 0 {
+                                Divider().padding(.leading, 48)
+                            }
+                            headsUpFeatureRow(
+                                symbol: trigger.symbol,
+                                tint: featureTint(for: trigger),
+                                title: trigger.title,
+                                subtitle: trigger.subtitle
+                            )
+                        }
                     }
                     .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
@@ -1329,7 +1557,7 @@ struct FirstRunAlertsStepView364A: View {
                             .stroke(DS.border, lineWidth: 1)
                     )
 
-                    Text("We\u{2019}ll ask before any alert. Offered again when you follow a team with a game coming.")
+                    Text("For games you pin. We\u{2019}ll ask before any alert. Offered once more, the first time you follow or pin something.")
                         .font(.footnote)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1373,6 +1601,7 @@ struct FirstRunAlertsStepView364A: View {
                     .padding(.top, 4)
                 }
                 .padding(16)
+                .checklistReadableColumn364A()
             }
         }
         .background(DS.surface)
@@ -1388,6 +1617,7 @@ struct FirstRunAlertsStepView364A: View {
                 .foregroundStyle(tint)
                 .frame(width: 28, height: 28)
                 .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -1400,6 +1630,7 @@ struct FirstRunAlertsStepView364A: View {
             Spacer(minLength: 4)
         }
         .padding(12)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -1414,13 +1645,16 @@ struct FirstRunLeaveToDiscoverPreview364A: View {
                 Text("Discover")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 Image(systemName: "magnifyingglass")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DS.textSecondaryReadable)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .checklistReadableColumn364A()
 
             Divider()
 
@@ -1436,9 +1670,11 @@ struct FirstRunLeaveToDiscoverPreview364A: View {
                     }
                 }
                 .padding(16)
+                .checklistReadableColumn364A()
             }
         }
         .background(DS.surface)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("checklist364A.discoverDefaultLanding")
     }
 }
@@ -1449,36 +1685,69 @@ private struct StepTopBar364A: View {
     var onBack: () -> Void = {}
     let onAction: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.left")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DS.blueReadable)
-                    .frame(width: 28, height: 28, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back")
-            Text(title)
-                .font(.headline.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-            Spacer(minLength: 8)
-            if let actionTitle {
-                Button(actionTitle, action: onAction)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 32)
-                    .background(DS.cardBg, in: Capsule())
-                    .overlay(Capsule().stroke(DS.border, lineWidth: 1))
-                    .buttonStyle(.plain)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        backButton
+                        Spacer(minLength: 8)
+                        actionButton
+                    }
+                    titleText
+                }
+            } else {
+                HStack(alignment: dynamicTypeSize >= .xLarge ? .top : .center, spacing: 8) {
+                    backButton
+                    titleText
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    actionButton
+                }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .checklistReadableColumn364A()
+    }
+
+    private var backButton: some View {
+        Button(action: onBack) {
+            Image(systemName: "chevron.left")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.blueReadable)
+                .frame(width: 28, height: 28, alignment: .leading)
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back")
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.headline.weight(.bold))
+            .foregroundStyle(DS.textPrimary)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private var actionButton: some View {
+        if let actionTitle {
+            Button(actionTitle, action: onAction)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .background(DS.cardBg, in: Capsule())
+                .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+        }
     }
 }
 

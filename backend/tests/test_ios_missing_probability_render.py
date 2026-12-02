@@ -20,12 +20,32 @@ correct (geometry and booleans).  A guard that scanned raw bytes would fail on
 the prose describing it — and, worse, could be silenced by deleting a comment.
 """
 
+from collections import Counter
 import pathlib
 import re
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-VIEW = REPO / "ios/Bain Luck/Bain Luck/Components/RelatedFuturesView.swift"
-FORMATTING = REPO / "ios/Bain Luck/Bain Luck/Utilities/FormattingUtilities.swift"
+APP_ROOT = REPO / "ios/Bain Luck/Bain Luck"
+WIDGET_ROOT = REPO / "ios/Bain Luck/BainLuckWidget"
+WATCH_ROOT = REPO / "ios/Bain Luck/BainLuckWatch Watch App"
+SHARED_WIDGET_ROOT = APP_ROOT / "Widgets10875"
+APP_CLIP_ROOT = REPO / "ios/Bain Luck/BainLuckClip"
+EXT_PROB_FORMAT = APP_ROOT / "Utilities/ExternalSurfaceProbabilityFormat.swift"
+PBXPROJ = REPO / "ios/Bain Luck/Bain Luck.xcodeproj/project.pbxproj"
+
+EXTERNAL_TARGET_DIRS: tuple[pathlib.Path, ...] = (
+    WIDGET_ROOT,
+    WATCH_ROOT,
+    SHARED_WIDGET_ROOT,
+    APP_CLIP_ROOT,
+)
+
+EXTERNAL_EXTRA_FILES: tuple[pathlib.Path, ...] = (
+    APP_ROOT / "Utilities/GameActivitySnapshot.swift",
+    APP_ROOT / "Utilities/GameActivitySnapshot+Event.swift",
+)
+VIEW = APP_ROOT / "Components/RelatedFuturesView.swift"
+FORMATTING = APP_ROOT / "Utilities/FormattingUtilities.swift"
 
 # The seven text sites converted by UX-P217, each pinned INDIVIDUALLY.
 #
@@ -52,12 +72,12 @@ CONVERTED_SITES = [
     (
         "team-futures bar percent, 11pt monospaced",
         "Text(formatProbabilityOrDash(future.probability))\n"
-        "                                    .font(.system(size: 11, weight: .black, design: .monospaced))",
+        "                                    .font(.system(size: caption11Size12312, weight: .black, design: .monospaced))",
     ),
     (
         "28pt team-colour hero",
         "Text(formatProbabilityOrDash(future.probability))\n"
-        "                                .font(.system(size: 28, weight: .bold, design: .rounded))",
+        "                                .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))",
     ),
     (
         "title3 row",
@@ -67,7 +87,7 @@ CONVERTED_SITES = [
     (
         "GameCell 13pt percent",
         "Text(formatProbabilityOrDash(future.probability))\n"
-        "                                .font(.system(size: 13, weight: .bold, design: .rounded))",
+        "                                .font(.system(size: cellProb13Size12312, weight: .bold, design: .rounded))",
     ),
     (
         "StatGauge dial percent",
@@ -78,40 +98,276 @@ CONVERTED_SITES = [
 EXPECTED_ORDASH_SITES = 7
 
 # The two percent renders that are correctly guarded by `if let` and must STAY
-# hand-rolled — converting them would change their layout, since they render
-# nothing at all when the price is absent.
+# inside `if let` (never converted to `formatProbabilityOrDash`, never given a
+# `?? 0` default) because they render nothing when the price is absent. They
+# were updated from hand-rolled `Int(prob * 100)` / `Int((prob * 100).rounded())`
+# (which floored 0.6% to "0%" or rounded it to "1%") to `formatProbability(prob)`
+# so sub-1% probabilities print "<1%" inside those same `if let` blocks.
 GUARDED_PERCENT_RENDERS = [
-    'Text("\\(Int(prob * 100))%")',
-    'Text("\\(Int((prob * 100).rounded()))%")',
+    (
+        "if let prob = future.probability {\n"
+        "                                Text(formatProbability(prob))\n"
+        "                                    .font(.system(size: lineTextSize12312, weight: .semibold))"
+    ),
+    (
+        "if let prob = outcome.probability {\n"
+        "                                    Text(formatProbability(prob))\n"
+        "                                        .font(.caption)\n"
+        "                                        .fontWeight(.bold)"
+    ),
 ]
 
 
 def _strip_comments(src: str) -> str:
-    """Drop `//` comments without touching `//` inside a string literal.
+    """Drop `//` and `/* ... */` comments without touching string literals.
 
-    The file contains an ESPN headshot URL, so a naive split on `//` would
-    truncate a real line of code.
+    Handles ESPN/asset `https://` URLs inside string literals and string
+    interpolations containing nested quotes so comment stripping never truncates
+    real Swift code or lets a prose comment hide/satisfy a scanner assertion.
     """
-    out = []
-    for line in src.splitlines():
-        in_string = False
-        escaped = False
-        cut = len(line)
-        for i, ch in enumerate(line):
-            if escaped:
-                escaped = False
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    block_depth = 0
+    in_line_comment = False
+    # Track string mode alongside paren nesting so `"...\("inner")..."` exits
+    # the outer string only at matching interpolation depth.
+    string_paren_depths: list[int] = []
+    triple_string = False
+    paren_depth = 0
+
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1 : i + 2]
+
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+                out.append(ch)
+            i += 1
+            continue
+
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append(ch)
+                i += 1
+            continue
+
+        if string_paren_depths and paren_depth == string_paren_depths[-1]:
+            if ch == "\\" and nxt == "(":
+                out.append("\\(")
+                paren_depth += 1
+                i += 2
                 continue
-            if ch == "\\":
-                escaped = True
+            if ch == "\\" and i + 1 < n:
+                out.append(src[i : i + 2])
+                i += 2
                 continue
-            if ch == '"':
-                in_string = not in_string
+            if triple_string and src[i : i + 3] == '"""':
+                out.append('"""')
+                string_paren_depths.pop()
+                triple_string = False
+                i += 3
                 continue
-            if not in_string and ch == "/" and line[i + 1 : i + 2] == "/":
-                cut = i
-                break
-        out.append(line[:cut])
-    return "\n".join(out)
+            if not triple_string and ch == '"':
+                out.append('"')
+                string_paren_depths.pop()
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            i += 2
+            continue
+        if src[i : i + 3] == '"""':
+            out.append('"""')
+            string_paren_depths.append(paren_depth)
+            triple_string = True
+            i += 3
+            continue
+        if ch == '"':
+            out.append('"')
+            string_paren_depths.append(paren_depth)
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _extract_string_literals(code: str) -> list[tuple[int, str]]:
+    """Extract every Swift string literal `(line_number, raw_literal)` from comment-free code.
+
+    Handles `\"\"\"...\"\"\"` multi-line strings, `\"...\"` single-line strings,
+    and nested quotes inside `\\(...)` interpolations.
+    """
+    literals: list[tuple[int, str]] = []
+    n = len(code)
+    i = 0
+
+    while i < n:
+        ch = code[i]
+        if code[i : i + 3] == '"""' or ch == '"':
+            triple = code[i : i + 3] == '"""'
+            start = i
+            i += 3 if triple else 1
+            paren_depth = 0
+            string_paren_depths = [0]
+
+            while i < n:
+                c = code[i]
+                if string_paren_depths and paren_depth == string_paren_depths[-1]:
+                    if c == "\\" and code[i + 1 : i + 2] == "(":
+                        paren_depth += 1
+                        i += 2
+                        continue
+                    if c == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if triple and len(string_paren_depths) == 1 and code[i : i + 3] == '"""':
+                        i += 3
+                        string_paren_depths.pop()
+                        break
+                    if (not triple or len(string_paren_depths) > 1) and c == '"':
+                        i += 1
+                        string_paren_depths.pop()
+                        if not string_paren_depths:
+                            break
+                        continue
+                    i += 1
+                    continue
+
+                if code[i : i + 3] == '"""':
+                    string_paren_depths.append(paren_depth)
+                    i += 3
+                    continue
+                if ch == '"' and c == '"':
+                    string_paren_depths.append(paren_depth)
+                    i += 1
+                    continue
+                if c == '"':
+                    string_paren_depths.append(paren_depth)
+                    i += 1
+                    continue
+                if c == "(":
+                    paren_depth += 1
+                elif c == ")" and paren_depth > 0:
+                    paren_depth -= 1
+                i += 1
+
+            line_no = code[:start].count("\n") + 1
+            literals.append((line_no, code[start:i]))
+            continue
+        i += 1
+
+    return literals
+
+
+HAND_ROLLED_PERCENT_IN_STRING_RE = re.compile(
+    r"(?:\bInt\b|\bround)\s*\([^;]*?\*\s*100(?:\.0)?\b"
+)
+
+
+def _find_hand_rolled_percent_strings(src: str) -> list[tuple[int, str]]:
+    """Return `(line, normalized_literal)` for ANY Swift string computing a percent via `* 100`."""
+    code = _strip_comments(src)
+    hits: list[tuple[int, str]] = []
+    for line_no, literal in _extract_string_literals(code):
+        if "%" in literal and HAND_ROLLED_PERCENT_IN_STRING_RE.search(literal):
+            hits.append((line_no, " ".join(literal.split())))
+    return hits
+
+
+# Exact non-probability exceptions under `ios/Bain Luck/Bain Luck/`.
+# Keyed by `(rel_path, normalized_string_literal) -> expected_count` so no whole
+# file is exempted and zero market-probability formatters/strings are allow-listed.
+NON_PROBABILITY_HAND_ROLLED_STRING_ALLOWLIST: dict[tuple[str, str], int] = {
+    # 10 chart Y-axis scale ticks (`0%`..`100%` scale marks, never outcome probabilities;
+    # verified `OddsChartView.axisLabel(for:)` only renders Y-axis ticks via `RacingWinPodiumAdapter10868`).
+    (
+        "Components/EventAtlasGolfTournament11666.swift",
+        '"\\(Int((d * 100).rounded()))%"',
+    ): 2,
+    (
+        "Components/MLBFinalCards11284.swift",
+        '"\\(Int((v * 100).rounded()))%"',
+    ): 1,
+    (
+        "Components/MLBFinalCards11284.swift",
+        '"\\(Int((chance * 100).rounded()))%"',
+    ): 1,
+    (
+        "Components/NBAEventCards9483.swift",
+        '"\\(Int((chance * 100).rounded()))%"',
+    ): 1,
+    (
+        "Components/NFLEventCards9483.swift",
+        '"\\(Int((chance * 100).rounded()))%"',
+    ): 1,
+    (
+        "Components/OddsChartView.swift",
+        '"\\(Int((value * 100).rounded()))%"',
+    ): 1,
+    (
+        "Components/PlayerMilestoneProfileView.swift",
+        '"\\(Int((chance * 100).rounded()))%"',
+    ): 1,
+    (
+        "Components/RaceChartView.swift",
+        '"\\(Int((value * 100).rounded()))%"',
+    ): 1,
+    (
+        "Utilities/RaceChart.swift",
+        '"\\(Int(($0 * 100).rounded()))%"',
+    ): 1,
+    # Signed 24h delta badge (`MovementBadge`, gated by `abs(m) >= 0.01`, point move not chance).
+    (
+        "Views/DiscoverView.swift",
+        '"\\(abs(Int((m * 100).rounded())))%"',
+    ): 1,
+    # User prediction hit-rate accuracy ratios (`correct / total` legitimately spans 0%..100%).
+    (
+        "Views/MyStuffView.swift",
+        '"\\(Int(stats.accuracy * 100))%"',
+    ): 1,
+    (
+        "Views/PredictionStatsView.swift",
+        '"\\(Int(stats.accuracy * 100))%"',
+    ): 1,
+    (
+        "Views/PredictionStatsView.swift",
+        '"\\(Int(data.accuracy * 100))%"',
+    ): 1,
+    # Dev-only source blend weight diagnostic string (`mark.dev?.weights`, gated by dev overlay).
+    (
+        "Components/SourceMarkView12581.swift",
+        '"\\(src.name) \\(Int((w * 100).rounded()))%"',
+    ): 1,
+    # Raw 3-way bookmaker overround sum diagnostic (sum of 3 legs, e.g. 104%, not a single chance).
+    (
+        "Components/EventAtlasSoccerCards11666.swift",
+        '"Raw 3-way sum \\(Int(($0 * 100.0).rounded()))%"',
+    ): 1,
+}
 
 
 def _view_code() -> str:
@@ -166,9 +422,9 @@ class TestNoTextRenderInventsAProbability:
 
     def test_the_two_guarded_renders_stay_hand_rolled(self):
         """The other half of CERT-550's compensating move: it satisfied the
-        count by converting an `if let` site. Those must NOT be converted —
-        they render nothing when the price is absent, which is a different and
-        equally correct answer, and converting them changes their layout."""
+        count by converting an `if let` site. Those must stay inside `if let`
+        with `formatProbability(prob)` (no `formatProbabilityOrDash`, no `?? 0`
+        default) — they render nothing when absent while printing `<1%` under 1%."""
         code = _view_code()
         for snippet in GUARDED_PERCENT_RENDERS:
             assert snippet in code, (
@@ -210,6 +466,65 @@ class TestTheGuardCanActuallyFail:
         assert '"https://x/y"' in stripped, "a URL is not a comment"
         assert "tail" not in stripped
 
+    def test_planted_hand_rolled_percent_in_text_is_detected(self):
+        """Scanning `ios/Bain Luck/Bain Luck/` must catch floor, rounded, helper, and string mutants."""
+        mutants = [
+            'if let prob = future.probability {\n    Text("\\(Int(prob * 100))%")\n}',
+            'Text("\\(Int((prob * 100).rounded()))%")',
+            'Text(\n    "\\(Int((prob * 100.0).rounded()))%"\n)',
+            'Text("Based on \\(Int(round(prob * 100)))% chance")',
+            'Text("\\(label ?? "fallback"): \\(Int(prob * 100))%")',
+            'private func formatPct(_ p: Double) -> String {\n    "\\(Int(round(p * 100)))%"\n}',
+            'let text = "\\(leader.name): \\(Int(prob * 100))%"',
+            'return "\\(Int((p * 100.0).rounded()))%"',
+        ]
+        for mutant in mutants:
+            assert _find_hand_rolled_percent_strings(mutant), f"missed mutant: {mutant!r}"
+
+        safe = [
+            '// "\\(Int(prob * 100))%"\nText(formatProbability(prob))',
+            '/* Text("\\(Int((prob * 100).rounded()))%") */\nlet s = formatProbabilityOrDash(prob)',
+        ]
+        for snippet in safe:
+            assert _find_hand_rolled_percent_strings(snippet) == [], (
+                f"false positive on {snippet!r}"
+            )
+
+
+class TestNoViewHandRollsProbabilityPercent:
+    """Class-level guard (#13892 follow-up): no string anywhere in `ios/Bain Luck/Bain Luck/`
+    (inside or outside `Text(...)`) may build a probability percent via `* 100` with `Int(` or `round(`."""
+
+    def test_no_view_hand_rolls_a_probability_percent(self):
+        found_counts: Counter[tuple[str, str]] = Counter()
+        unexpected: list[str] = []
+
+        for path in sorted(APP_ROOT.rglob("*.swift")):
+            rel = path.relative_to(APP_ROOT).as_posix()
+            for line_no, norm_literal in _find_hand_rolled_percent_strings(path.read_text()):
+                key = (rel, norm_literal)
+                found_counts[key] += 1
+                expected = NON_PROBABILITY_HAND_ROLLED_STRING_ALLOWLIST.get(key, 0)
+                if found_counts[key] > expected:
+                    unexpected.append(f"{rel}:{line_no}: {norm_literal}")
+
+        assert unexpected == [], (
+            "App string hand-rolls a percent using `* 100`; route probability "
+            "formatting through `formatProbability(...)`, `formatProbabilityOrDash(...)`, "
+            "or `DiscoverRoundupCardModel.probabilityText(...)` so 0.1%..0.99% reads `<1%`: "
+            f"{unexpected}"
+        )
+
+        drift = {
+            key: (expected, found_counts[key])
+            for key, expected in NON_PROBABILITY_HAND_ROLLED_STRING_ALLOWLIST.items()
+            if found_counts[key] != expected
+        }
+        assert drift == {}, (
+            "Non-probability allow-list entries drifted from source counts: "
+            f"{drift}"
+        )
+
 
 class TestTheFormatterItself:
     """The Swift unit tests own the behaviour; this pins that it exists at all,
@@ -240,3 +555,233 @@ class TestGuardedSitesWereNotDisturbed:
         code = _view_code()
         assert code.count("if let prob = future.probability") == 5
         assert code.count("if let prob = outcome.probability") == 1
+
+
+FORMATTED_PERCENT_RE = re.compile(r"\.formatted\s*\(\s*\.percent\b")
+EXTREME_PERCENT_LITERAL_RE = re.compile(r'(?<!\d)(?:0|100)%')
+DIRECT_PERCENT_INTERPOLATION_RE = re.compile(r"\\\([^)]+\)\s*%")
+LEGACY_MISSING_PROBABILITY_PHRASES: tuple[str, ...] = (
+    "No chance to show",
+    "no chance to show",
+    "Win probability unavailable",
+    "Probability unavailable",
+    "win chance unavailable",
+    "Win chance unavailable",
+    "Waiting for odds",
+)
+
+
+def _find_raw_formatted_percent_calls(src: str) -> list[tuple[int, str]]:
+    """Return `(line, line_text)` for any code call to `.formatted(.percent...)` outside comments."""
+    code = _strip_comments(src)
+    hits: list[tuple[int, str]] = []
+    for line_no, line in enumerate(code.splitlines(), start=1):
+        if FORMATTED_PERCENT_RE.search(line):
+            hits.append((line_no, line.strip()))
+    return hits
+
+
+def _find_legacy_missing_probability_strings(src: str) -> list[tuple[int, str]]:
+    """Return `(line, normalized_literal)` for legacy missing-probability wording outside comments."""
+    code = _strip_comments(src)
+    hits: list[tuple[int, str]] = []
+    for line_no, literal in _extract_string_literals(code):
+        if any(phrase in literal for phrase in LEGACY_MISSING_PROBABILITY_PHRASES):
+            hits.append((line_no, " ".join(literal.split())))
+    return hits
+
+
+def _find_extreme_percent_literals(src: str) -> list[tuple[int, str]]:
+    """Return `(line, normalized_literal)` for hardcoded `0%` / `100%` strings outside comments."""
+    code = _strip_comments(src)
+    hits: list[tuple[int, str]] = []
+    for line_no, literal in _extract_string_literals(code):
+        if EXTREME_PERCENT_LITERAL_RE.search(literal):
+            hits.append((line_no, " ".join(literal.split())))
+    return hits
+
+
+def _find_direct_percent_interpolation(src: str) -> list[tuple[int, str]]:
+    """Return `(line, normalized_literal)` for ANY string interpolating `\\(...)%` outside comments."""
+    code = _strip_comments(src)
+    hits: list[tuple[int, str]] = []
+    for line_no, literal in _extract_string_literals(code):
+        if DIRECT_PERCENT_INTERPOLATION_RE.search(literal):
+            hits.append((line_no, " ".join(literal.split())))
+    return hits
+
+
+class TestExternalAppleSurfacesUseUnifiedProbabilityRule:
+    """Item 7 guard: every Apple surface outside the main app (Home/Lock Screen widgets,
+    Live Activities, Apple Watch app & complications, shared widget/App Clip layer)
+    must route probabilities and missing copy through `ExternalSurfaceProbabilityFormat`."""
+
+    def test_planted_external_probability_mutants_are_caught(self):
+        hand_rolled_mutants = [
+            'Text("\\(game.homeProb)%")',
+            'Text("\\(Int((prob * 100).rounded()))%")',
+            'let s = "\\(Int(round(p * 100)))%"',
+        ]
+        for mutant in hand_rolled_mutants:
+            assert (
+                _find_hand_rolled_percent_strings(mutant)
+                or _find_direct_percent_interpolation(mutant)
+            ), f"missed hand-rolled mutant: {mutant!r}"
+
+        formatted_percent_mutants = [
+            '(Double(homePercent) / 100).formatted(.percent.precision(.fractionLength(0)))',
+            'value.formatted(.percent)',
+        ]
+        for mutant in formatted_percent_mutants:
+            assert _find_raw_formatted_percent_calls(mutant), (
+                f"missed formatted(.percent) mutant: {mutant!r}"
+            )
+
+        legacy_missing_mutants = [
+            'Text("No chance to show")',
+            'return "Win probability unavailable"',
+            'return "Probability unavailable"',
+            'Text("\\(game.homeTeam) win chance unavailable")',
+            'case .noLiveOdds: return "Waiting for odds"',
+            'Text("0%")',
+            'Text("100%")',
+        ]
+        for mutant in legacy_missing_mutants:
+            assert (
+                _find_legacy_missing_probability_strings(mutant)
+                or _find_extreme_percent_literals(mutant)
+            ), f"missed legacy missing/extreme mutant: {mutant!r}"
+
+        safe_snippets = [
+            '// Text("\\(game.homeProb)%") (Double(x)/100).formatted(.percent) "Waiting for odds" "0%"',
+            'Text(ExternalSurfaceProbabilityFormat.missingProbabilityText)',
+            'let label = "No recent probability"',
+            'let preStart = "No probability yet"',
+            'let pct = ExternalSurfaceProbabilityFormat.openWholePercent(p)',
+        ]
+        for safe in safe_snippets:
+            assert _find_hand_rolled_percent_strings(safe) == []
+            assert _find_direct_percent_interpolation(safe) == []
+            assert _find_raw_formatted_percent_calls(safe) == []
+            assert _find_legacy_missing_probability_strings(safe) == []
+            assert _find_extreme_percent_literals(safe) == []
+
+        # Planted Item 3 regression mutants: dropping the pre-start check on an external
+        # surface or swapping `"No probability yet"` back to `"No recent probability"`.
+        unwired_small_widget = (
+            'Text(reading.phase == .noResult ? "No result reported" : '
+            'ExternalSurfaceProbabilityFormat.missingProbabilityText)'
+        )
+        assert "reading.unavailableProbabilityText" not in unwired_small_widget
+
+        unwired_live_activity = (
+            'var missingProbabilityText: String { ExternalSurfaceProbabilityFormat.missingProbabilityText }'
+        )
+        assert "snapshot.lifecycle != .scheduled" not in unwired_live_activity
+
+        unwired_watch_reason = 'case .noLiveOdds: return ExternalSurfaceProbabilityFormat.missingProbabilityText'
+        assert "noProbabilityYet" not in unwired_watch_reason
+
+    def test_external_targets_use_unified_probability_format_and_no_legacy_strings(self):
+        swift_files: list[pathlib.Path] = list(EXTERNAL_EXTRA_FILES)
+        for root in EXTERNAL_TARGET_DIRS:
+            if root.exists():
+                swift_files.extend(sorted(root.rglob("*.swift")))
+
+        hand_rolled_hits: list[str] = []
+        direct_interpolation_hits: list[str] = []
+        formatted_percent_hits: list[str] = []
+        legacy_missing_hits: list[str] = []
+        extreme_literal_hits: list[str] = []
+
+        for path in swift_files:
+            rel = path.relative_to(REPO).as_posix()
+            text = path.read_text()
+            for line_no, norm_literal in _find_hand_rolled_percent_strings(text):
+                hand_rolled_hits.append(f"{rel}:{line_no}: {norm_literal}")
+            for line_no, norm_literal in _find_direct_percent_interpolation(text):
+                direct_interpolation_hits.append(f"{rel}:{line_no}: {norm_literal}")
+            for line_no, code_line in _find_raw_formatted_percent_calls(text):
+                formatted_percent_hits.append(f"{rel}:{line_no}: {code_line}")
+            for line_no, norm_literal in _find_legacy_missing_probability_strings(text):
+                legacy_missing_hits.append(f"{rel}:{line_no}: {norm_literal}")
+            for line_no, norm_literal in _find_extreme_percent_literals(text):
+                extreme_literal_hits.append(f"{rel}:{line_no}: {norm_literal}")
+
+        assert hand_rolled_hits == [], f"Hand-rolled *100 percent string(s): {hand_rolled_hits}"
+        assert direct_interpolation_hits == [], (
+            f"Direct \\(...)% string interpolation bypasses `<1%`/`>99%`: {direct_interpolation_hits}"
+        )
+        assert formatted_percent_hits == [], (
+            f"Raw .formatted(.percent) call(s) bypass `<1%`/`>99%`: {formatted_percent_hits}"
+        )
+        assert legacy_missing_hits == [], (
+            f"Legacy unavailable copy found outside unified `No recent probability`: {legacy_missing_hits}"
+        )
+        assert extreme_literal_hits == [], (
+            f"Hardcoded 0%/100% literal found in external target: {extreme_literal_hits}"
+        )
+
+    def test_shared_external_formatter_and_target_wiring(self):
+        assert EXT_PROB_FORMAT.exists(), f"missing {EXT_PROB_FORMAT}"
+        fmt_src = EXT_PROB_FORMAT.read_text()
+        assert 'static let missingProbabilityText = "No recent probability"' in fmt_src
+        assert 'static let noProbabilityYetText = "No probability yet"' in fmt_src
+        assert "static func missingProbabilityText(hasStarted: Bool" in fmt_src
+        assert "probability < 0.01" in fmt_src
+        assert 'return "<1%"' in fmt_src
+        assert "probability > 0.99" in fmt_src
+        assert 'return ">99%"' in fmt_src
+
+        pbx_src = PBXPROJ.read_text()
+        for block_id in (
+            "A707F8062FA91A3700A4D63C",  # BainLuckWatch Watch App
+            "A7C0000000000000000000DF",  # BainLuckComplication
+            "A7C0000000000000000000B1",  # BainLuckWidget
+        ):
+            assert block_id in pbx_src
+            segment = pbx_src.split(block_id, 1)[1].split(");", 1)[0]
+            assert "Utilities/ExternalSurfaceProbabilityFormat.swift" in segment, (
+                f"{block_id} missing Utilities/ExternalSurfaceProbabilityFormat.swift"
+            )
+
+    def test_prestart_missing_probability_wiring_on_all_external_surfaces(self):
+        saved_reading = (SHARED_WIDGET_ROOT / "SavedWidgetReading10875.swift").read_text()
+        assert "var unavailableProbabilityText: String" in saved_reading
+        assert "hasNotStartedWithoutNumber: !hasStarted && !hadPriorNumber" in saved_reading
+
+        saved_widget = (WIDGET_ROOT / "SavedItemWidget10875.swift").read_text()
+        assert saved_widget.count("reading.unavailableProbabilityText") == 3
+        assert "No result recorded" not in saved_widget
+        saved_looks = (WIDGET_ROOT / "SavedWidgetLooks12466.swift").read_text()
+        assert "model.reading.unavailableProbabilityText" in saved_looks
+        assert "No result recorded" not in saved_looks
+
+        lock_matchup = (WIDGET_ROOT / "SavedLockScreenMatchup13432.swift").read_text()
+        assert "ExternalSurfaceProbabilityFormat.missingProbabilityText(\n            hasStarted: hasStarted,\n            hadPriorNumber: hadPriorNumber" in lock_matchup
+        assert lock_matchup.count("missingProbabilityText: missingText") == 2
+
+        live_activity = (WIDGET_ROOT / "GameLiveActivity.swift").read_text()
+        assert "var missingProbabilityText: String {" in live_activity
+        assert "let hasStarted = snapshot.lifecycle != .scheduled" in live_activity
+        assert "Text(reading.missingProbabilityText)" in live_activity
+
+        watch_models = (WATCH_ROOT / "WatchSelectedGameModels.swift").read_text()
+        assert "func hasStarted(at now: Date = Date()) -> Bool" in watch_models
+        assert "var hadPriorProbability: Bool" in watch_models
+        assert "func missingProbabilityText(at now: Date = Date()) -> String" in watch_models
+
+        watch_hero = (WATCH_ROOT / "WatchMatchupGamePageHero297A.swift").read_text()
+        assert "game.missingProbabilityText(at: now)" in watch_hero
+        watch_selected = (WATCH_ROOT / "WatchSelectedGameView.swift").read_text()
+        assert "game.missingProbabilityText()" in watch_selected
+        assert "game.missingProbabilityText(at: now)" in watch_selected
+
+        watch_comp_snap = (WATCH_ROOT / "WatchComplicationSnapshot.swift").read_text()
+        assert 'case noProbabilityYet = "no_probability_yet"' in watch_comp_snap
+        assert "case .noProbabilityYet: return ExternalSurfaceProbabilityFormat.noProbabilityYetText" in watch_comp_snap
+        assert "ExternalSurfaceProbabilityFormat.missingProbabilityText(hasStarted: started)" in watch_comp_snap
+        watch_comp_pub = (WATCH_ROOT / "WatchComplicationPublisher.swift").read_text()
+        assert ".noProbabilityYet : .noLiveOdds" in watch_comp_pub
+
+

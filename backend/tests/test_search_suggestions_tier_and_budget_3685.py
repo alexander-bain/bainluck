@@ -37,6 +37,7 @@ import pytest
 
 from app.routes import events as events_routes
 from app.routes.events import _MAX_SUGGESTIONS, _SUGGESTION_SECTION_BUDGETS
+from app.utils.futures_market_snapshot import DATED_BASIS_METADATA_KEY
 from app.utils.highlights import LEAGUE_TIERS, get_league_tier, tier_12_sport_keys
 
 pytestmark = pytest.mark.asyncio
@@ -337,11 +338,18 @@ class TestTheRowTheUserGets:
         assert len(queries) == _MAX_SUGGESTIONS
 
         # ---- arm B: all four timely sections actually contribute ------------
+        observed_at = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
         mover = SimpleNamespace(
+            id=900,
             name="Denver",
             market_id=900,
+            current_probability=0.36,
             probability_change_24h=0.06,
-            market=SimpleNamespace(name="NBA Championship Winner", event=None),
+            market=SimpleNamespace(
+                name="NBA Championship Winner",
+                event=None,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"900": [0.30, observed_at]}},
+            ),
         )
         upset = SimpleNamespace(
             id=70,

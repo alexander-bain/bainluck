@@ -1,0 +1,258 @@
+#if canImport(UIKit)
+import SwiftUI
+import UIKit
+import Vision
+import XCTest
+@testable import Bain_Luck
+
+/// Decision 530: A (#14221) — Settings → Your Interests spells out all four
+/// choices ("Love it", "Big moments", "If wild", "Nah") and replaces the grey
+/// subtitle with one dark sentence:
+/// "More or less of each on Discover. Nothing is hidden."
+///
+/// Done-when #3: pins the exact words and captures 390pt Simulator sheets in
+/// Light and Dark at default (.large) and largest accessibility (.accessibility5)
+/// text sizes with Vision OCR proving no cutoff or hyphen-break.
+@MainActor
+final class InterestsWording530A14221Tests: XCTestCase {
+
+    func testCopyAndSpelledOutChoicesMatchDecision530A() {
+        XCTAssertEqual(
+            PreferencesView.interestsExplanationCopy14221,
+            "More or less of each on Discover. Nothing is hidden."
+        )
+        XCTAssertEqual(
+            AffinityLevel.allCases.map(\.label),
+            ["Love it", "Big moments", "If wild", "Nah"]
+        )
+    }
+
+    private func samplePrefs() throws -> PreferencesResponse {
+        let json = """
+        {
+          "home_location": null,
+          "sport_affinities": {
+            "nfl": 1.0,
+            "college_football": 0.3,
+            "nba": 0.1,
+            "college_basketball": 0.0,
+            "entertainment": 1.0
+          },
+          "onboarding_completed": true,
+          "favorites": [],
+          "push_preferences": {
+            "daily_challenge": true,
+            "big_moves": true,
+            "morning_digest": false
+          }
+        }
+        """
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        return try dec.decode(PreferencesResponse.self, from: Data(json.utf8))
+    }
+
+    private func uiCategory(for size: DynamicTypeSize) -> UIContentSizeCategory {
+        switch size {
+        case .accessibility5: .accessibilityExtraExtraExtraLarge
+        default: .large
+        }
+    }
+
+    private func renderTallPreferences(
+        prefs: PreferencesResponse,
+        scheme: ColorScheme,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> UIImage {
+        let auth = AuthManager(restoreOnInit: false)
+        let width: CGFloat = 390
+        let height: CGFloat = dynamicTypeSize.isAccessibilitySize ? 2_200 : 1_500
+        let uiStyle: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+
+        let view = NavigationStack {
+            PreferencesView(loadedPrefsForTest: prefs)
+                .environmentObject(auth)
+        }
+        .environment(\.colorScheme, scheme)
+        .environment(\.horizontalSizeClass, .compact)
+
+        let host = hostForMeasurement(view, at: dynamicTypeSize)
+        host.safeAreaRegions = []
+        host.additionalSafeAreaInsets = .zero
+        host.overrideUserInterfaceStyle = uiStyle
+        host.traitOverrides.horizontalSizeClass = .compact
+        host.view.traitOverrides.preferredContentSizeCategory = uiCategory(for: dynamicTypeSize)
+        host.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: host.view.frame)
+        }
+        window.frame = host.view.frame
+        window.overrideUserInterfaceStyle = uiStyle
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let deadline = Date().addingTimeInterval(0.30)
+        repeat {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.015))
+        } while Date() < deadline
+
+        host.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        window.frame = host.view.frame
+        host.view.layoutIfNeeded()
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(bounds: host.view.bounds, format: fmt).image { ctx in
+            let bg: UIColor = scheme == .dark ? .black : .systemGroupedBackground
+            bg.setFill()
+            ctx.fill(host.view.bounds)
+            if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                host.view.layer.render(in: ctx.cgContext)
+            }
+        }
+    }
+
+    private func cropAroundYourInterests(_ full: UIImage, dynamicTypeSize: DynamicTypeSize) throws -> UIImage {
+        let cg = try XCTUnwrap(full.cgImage)
+        let sliceHeight = 900
+        let stride = 780
+        var headerTopPx: Int?
+        var y = 0
+        while y < cg.height && headerTopPx == nil {
+            let h = min(sliceHeight, cg.height - y)
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: h)
+            guard let band = cg.cropping(to: rect) else { break }
+            var hitY: Int?
+            let request = VNRecognizeTextRequest { req, _ in
+                let observations = (req.results as? [VNRecognizedTextObservation]) ?? []
+                for obs in observations {
+                    if let text = obs.topCandidates(1).first?.string,
+                       text.localizedCaseInsensitiveContains("Your Interests") {
+                        // Vision boundingBox origin is bottom-left normalized in the band.
+                        let bandTopPx = y + Int((1.0 - obs.boundingBox.maxY) * CGFloat(h))
+                        hitY = bandTopPx
+                        break
+                    }
+                }
+            }
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: band, options: [:]).perform([request])
+            if let hitY {
+                headerTopPx = max(0, hitY - 28)
+            }
+            if y + sliceHeight >= cg.height { break }
+            y += stride
+        }
+
+        let startY = headerTopPx ?? 0
+        let cropHeightPx = min(cg.height - startY, dynamicTypeSize.isAccessibilitySize ? 1_960 : 1_680)
+        let cropped = try XCTUnwrap(
+            cg.cropping(to: CGRect(x: 0, y: startY, width: cg.width, height: cropHeightPx))
+        )
+        return UIImage(cgImage: cropped, scale: full.scale, orientation: .up)
+    }
+
+    private func recognizeStrings(in cgImage: CGImage) throws -> [String] {
+        var output: [String] = []
+        let sliceHeight = 900
+        let stride = 780
+        var y = 0
+        while y < cgImage.height {
+            let h = min(sliceHeight, cgImage.height - y)
+            let rect = CGRect(x: 0, y: y, width: cgImage.width, height: h)
+            guard let band = cgImage.cropping(to: rect) else { break }
+            let request = VNRecognizeTextRequest { req, _ in
+                let observations = (req.results as? [VNRecognizedTextObservation]) ?? []
+                output.append(contentsOf: observations.compactMap { $0.topCandidates(1).first?.string })
+            }
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: band, options: [:]).perform([request])
+            if y + sliceHeight >= cgImage.height { break }
+            y += stride
+        }
+        return output
+    }
+
+    func testYourInterestsRenderedSheets390LightDarkDefaultAndAX5() throws {
+        let prefs = try samplePrefs()
+        let outDirPath = ProcessInfo.processInfo.environment["CAPTURE_14221_DIR"]
+        if let outDirPath, !outDirPath.isEmpty {
+            try FileManager.default.createDirectory(atPath: outDirPath, withIntermediateDirectories: true)
+        }
+
+        let variants: [(filename: String, scheme: ColorScheme, dt: DynamicTypeSize)] = [
+            ("light-large.png", .light, .large),
+            ("dark-large.png", .dark, .large),
+            ("light-ax5.png", .light, .accessibility5),
+            ("dark-ax5.png", .dark, .accessibility5),
+        ]
+
+        for variant in variants {
+            let full = renderTallPreferences(
+                prefs: prefs,
+                scheme: variant.scheme,
+                dynamicTypeSize: variant.dt
+            )
+            let img = try cropAroundYourInterests(full, dynamicTypeSize: variant.dt)
+            let cg = try XCTUnwrap(img.cgImage)
+            let recognized = try recognizeStrings(in: cg)
+                .joined(separator: " ")
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+
+            for needle in [
+                "Your Interests",
+                "More or less of each on Discover",
+                "Nothing is hidden",
+                "Love it",
+                "Big moments",
+                "If wild",
+                "Nah",
+                "College",
+                "Football",
+            ] {
+                XCTAssertTrue(
+                    recognized.localizedCaseInsensitiveContains(needle),
+                    "\(variant.filename) missing '\(needle)': \(recognized)"
+                )
+            }
+            if variant.dt == .large {
+                XCTAssertTrue(
+                    recognized.localizedCaseInsensitiveContains("Basketball"),
+                    "\(variant.filename) missing 'Basketball': \(recognized)"
+                )
+            }
+
+            for forbidden in [
+                "More or less of a whole category",
+                "Col-",
+                "Basket-",
+                "Foot-",
+                "…",
+            ] {
+                XCTAssertFalse(
+                    recognized.localizedCaseInsensitiveContains(forbidden),
+                    "\(variant.filename) unexpectedly contained '\(forbidden)': \(recognized)"
+                )
+            }
+
+            if let outDirPath, !outDirPath.isEmpty, let png = img.pngData() {
+                let url = URL(fileURLWithPath: outDirPath).appendingPathComponent(variant.filename)
+                try png.write(to: url)
+            }
+        }
+    }
+}
+#endif

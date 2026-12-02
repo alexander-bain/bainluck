@@ -63,6 +63,16 @@ from app.utils.ranking_eval import (
     slate_row_dict,
 )
 from app.utils.ranking_slate_capture import snapshot_ranking_slate
+from app.utils.unified_labeling import (
+    LABEL_SURFACES,
+    SURFACE_TO_DB_MAP,
+    build_batch_payload,
+    decode_label_grade,
+    get_batch_spec,
+    get_mixed_batch_items,
+    list_batches_payload,
+    summarize_batch_rows,
+)
 
 router = APIRouter(prefix="/admin/ranking", tags=["admin-ranking-eval"])
 
@@ -528,6 +538,8 @@ def latest_grades(rows) -> list[dict]:
             if r.surface == "pair"
             else _DB_TO_GAME_NUGGET_GRADE.get(raw_grade, raw_grade)
             if r.surface == SURFACE_GAME_NUGGETS
+            else decode_label_grade(r.surface, raw_grade)
+            if r.surface in LABEL_SURFACES
             else raw_grade
         )
         latest[(r.slate_id, r.grader, r.item_key)] = {
@@ -572,9 +584,14 @@ async def get_grades(
     stmt = select(RankingGrade).where(
         RankingGrade.graded_at >= now - timedelta(days=days),
         RankingGrade.surface != SURFACE_PAIR,
+        # #11937: 100 frozen size-pair picks live on /size-pairs-picks, never /grades.
+        RankingGrade.surface != SURFACE_SIZE_PAIRS,
+        RankingGrade.surface != SURFACE_SIZE_PAIRS_UNDONE,
         # 227-A point 6: a whole-screen look is not a card grade either (/screen-grades).
         RankingGrade.surface != SURFACE_SCREENS,
         RankingGrade.surface != SURFACE_SCREENS_UNDONE,
+        # #11996 (506: A): unified phone labeling rows stay on /label/* and never mix into /grade card tallies.
+        RankingGrade.surface.notin_(LABEL_SURFACES),
     )
     if slate_id:
         stmt = stmt.where(RankingGrade.slate_id == slate_id)
@@ -1698,6 +1715,405 @@ async def get_pair_picks(
     return {"slate_id": slate_id, "surface": SURFACE_PAIR, "picks": picks}
 
 
+# ── #11937: 100 frozen blind size-pairs ("which of these two is bigger?") ──
+
+SURFACE_SIZE_PAIRS = "size_pairs"
+SURFACE_SIZE_PAIRS_UNDONE = "size_pairs_undone"
+SIZE_PAIRS_PATH = Path(__file__).resolve().parents[1] / "data" / "size_pairs_v1.json"
+DEFAULT_SIZE_PAIRS_SLATE_ID = "size-pairs-v1"
+SIZE_PAIR_CHOICES = ("left", "right", "same")
+SIZE_PAIR_PASS_THRESHOLD = 90
+SIZE_PAIR_SAME_TOLERANCE = 10.0
+# Lossless 1-to-1 bijection into RankingGrade.grade's CHECK constraint
+# ('shareable', 'interesting', 'neither') so zero migrations are needed.
+_SIZE_PAIR_TO_DB_GRADE: dict[str, str] = {
+    "a": "shareable",
+    "same": "interesting",
+    "b": "neither",
+}
+_DB_TO_SIZE_PAIR_PICK: dict[str, str] = {v: k for k, v in _SIZE_PAIR_TO_DB_GRADE.items()}
+_CATCHALL_SPORT_LABELS: dict[str, str] = {
+    "basketball": "Basketball",
+    "americanfootball": "Football",
+    "icehockey": "Hockey",
+    "baseball": "Baseball",
+    "soccer": "Soccer",
+    "tennis": "Tennis",
+    "golf": "Golf",
+    "mma": "MMA",
+    "boxing": "Boxing",
+    "esports": "Esports",
+    "handball": "Handball",
+    "cricket": "Cricket",
+    "rugby": "Rugby",
+}
+
+
+def _size_ts_key(dt: datetime | None) -> float:
+    if dt is None:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def load_size_pairs(path: Path | None = None) -> dict[str, Any]:
+    """Load the frozen size-pairs slate (100 blind pairs across games, teams, markets)."""
+    try:
+        data = json.loads((path or SIZE_PAIRS_PATH).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def size_pair_a_on_left(slate_id: str, pair_id: str) -> bool:
+    """Deterministic server-only left/right coin flip per slate + pair id."""
+    digest = hmac.new(_side_key(), f"size|{slate_id}|{pair_id}".encode(), hashlib.sha256).digest()
+    return digest[0] % 2 == 0
+
+
+def _blind_size_subtitle(item: Mapping[str, Any]) -> str:
+    """Catch-all keys (e.g. basketball_other) print only the sport name so mis-tags never bias the pick."""
+    meta = item.get("meta") if isinstance(item.get("meta"), Mapping) else {}
+    signals = item.get("signals") if isinstance(item.get("signals"), Mapping) else {}
+    sport_key = str(signals.get("sport_key") or meta.get("sport_key") or "").strip().lower()
+    if sport_key.endswith("_other"):
+        prefix = sport_key.removesuffix("_other")
+        return _CATCHALL_SPORT_LABELS.get(prefix, prefix.replace("_", " ").title())
+    return str(item.get("subtitle") or "")
+
+
+def _blind_size_item(item: Mapping[str, Any]) -> dict[str, str]:
+    """Return only human-readable title/subtitle; never size scores, signals, or keys."""
+    return {
+        "title": str(item.get("title") or ""),
+        "subtitle": _blind_size_subtitle(item),
+    }
+
+
+def _active_grader_from_request(request: Request) -> str | None:
+    raw = request.headers.get("X-Grader-Name")
+    if not raw:
+        return None
+    cleaned = " ".join(urllib.parse.unquote(raw).split())
+    return cleaned or None
+
+
+@router.get("/size-pairs")
+async def get_size_pairs(
+    request: Request,
+    slate: str = Query(DEFAULT_SIZE_PAIRS_SLATE_ID, max_length=64),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return the frozen blind pairs without scores/signals, plus already-graded ids for X-Grader-Name."""
+    _check_admin_secret(secret, request=request)
+    data = load_size_pairs()
+    pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
+    if not data or data.get("slate_id") != slate or not pairs:
+        raise HTTPException(status_code=404, detail=f"no size-pairs slate {slate!r}")
+
+    graded_ids: list[str] = []
+    last_graded_id: str | None = None
+    grader = _active_grader_from_request(request)
+    if grader:
+        rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_SIZE_PAIRS,
+                    RankingGrade.slate_id == slate,
+                    func.lower(RankingGrade.grader) == grader.lower(),
+                )
+            )
+        ).scalars().all()
+        seen_ids: set[str] = set()
+        for r in sorted(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0)):
+            pid = str(r.item_key).removeprefix("size-pair:")
+            if pid not in seen_ids:
+                seen_ids.add(pid)
+                graded_ids.append(pid)
+            last_graded_id = pid
+
+    blind_pairs: list[dict[str, Any]] = []
+    for p in pairs:
+        pid = str(p.get("id") or "")
+        a_item = p.get("a") or {}
+        b_item = p.get("b") or {}
+        left_item, right_item = (
+            (a_item, b_item) if size_pair_a_on_left(slate, pid) else (b_item, a_item)
+        )
+        blind_pairs.append(
+            {
+                "id": pid,
+                "index": int(p.get("index") or len(blind_pairs) + 1),
+                "kind": str(p.get("kind") or "game"),
+                "left": _blind_size_item(left_item),
+                "right": _blind_size_item(right_item),
+            }
+        )
+
+    return {
+        "slate_id": slate,
+        "surface": SURFACE_SIZE_PAIRS,
+        "pass_threshold": int(data.get("pass_threshold") or SIZE_PAIR_PASS_THRESHOLD),
+        "total_pairs": len(blind_pairs),
+        "graded_ids": graded_ids,
+        "last_graded_id": last_graded_id,
+        "pairs": blind_pairs,
+    }
+
+
+class SizePairPickIn(BaseModel):
+    slate_id: str = Field(..., min_length=1, max_length=64)
+    pair_id: str = Field(..., min_length=1, max_length=64)
+    grader: str = Field(..., min_length=1, max_length=40)
+    choice: str
+
+
+class SizePairUndoIn(BaseModel):
+    slate_id: str = Field(..., min_length=1, max_length=64)
+    pair_id: str = Field(..., min_length=1, max_length=64)
+    grader: str = Field(..., min_length=1, max_length=40)
+
+
+@router.post("/size-pairs-picks")
+async def post_size_pair_pick(
+    body: SizePairPickIn,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Save a grader's blind size comparison choice into RankingGrade without migrations."""
+    _check_admin_secret(secret, request=request)
+    if body.choice not in SIZE_PAIR_CHOICES:
+        raise HTTPException(status_code=422, detail=f"choice must be one of {SIZE_PAIR_CHOICES}")
+    grader = " ".join(body.grader.split())
+    if not grader:
+        raise HTTPException(status_code=422, detail="grader needs a name")
+
+    data = load_size_pairs()
+    pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
+    if not data or data.get("slate_id") != body.slate_id:
+        raise HTTPException(status_code=404, detail=f"no size-pairs slate {body.slate_id!r}")
+    pair = next((p for p in pairs if str(p.get("id")) == body.pair_id), None)
+    if pair is None:
+        raise HTTPException(status_code=404, detail="no such pair for this slate")
+
+    item_key = f"size-pair:{body.pair_id}"
+    earlier = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_SIZE_PAIRS,
+                RankingGrade.slate_id == body.slate_id,
+                RankingGrade.item_key == item_key,
+                func.lower(RankingGrade.grader) == grader.lower(),
+            )
+        )
+    ).scalars().all()
+    if earlier:
+        raise HTTPException(status_code=409, detail="already picked")
+
+    if body.choice == "same":
+        meaning = "same"
+    else:
+        left_is_a = size_pair_a_on_left(body.slate_id, body.pair_id)
+        meaning = "a" if (body.choice == "left") == left_is_a else "b"
+
+    db.add(
+        RankingGrade(
+            slate_id=body.slate_id,
+            surface=SURFACE_SIZE_PAIRS,
+            grader=grader,
+            expert=True,
+            position=int(pair.get("index") or 1),
+            item_key=item_key,
+            grade=_SIZE_PAIR_TO_DB_GRADE[meaning],
+            note=None,
+        )
+    )
+    await db.commit()
+    return {"status": "ok", "pair_id": body.pair_id}
+
+
+@router.post("/size-pairs-picks/undo")
+async def undo_last_size_pair_pick(
+    body: SizePairUndoIn,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Soft-retract only the grader's single most recent active size-pair pick."""
+    _check_admin_secret(secret, request=request)
+    grader = " ".join(body.grader.split())
+    if not grader:
+        raise HTTPException(status_code=422, detail="grader needs a name")
+    data = load_size_pairs()
+    pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
+    if not data or data.get("slate_id") != body.slate_id:
+        raise HTTPException(status_code=404, detail=f"no size-pairs slate {body.slate_id!r}")
+    if not any(str(p.get("id")) == body.pair_id for p in pairs):
+        raise HTTPException(status_code=404, detail="no such pair for this slate")
+
+    rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_SIZE_PAIRS,
+                RankingGrade.slate_id == body.slate_id,
+                func.lower(RankingGrade.grader) == grader.lower(),
+            )
+        )
+    ).scalars().all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="no pick to undo")
+    latest = max(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0))
+    if latest.item_key != f"size-pair:{body.pair_id}":
+        raise HTTPException(
+            status_code=409,
+            detail="only the last pick can be undone; earlier picks stand",
+        )
+    latest.surface = SURFACE_SIZE_PAIRS_UNDONE
+    await db.commit()
+    return {"status": "undone", "pair_id": body.pair_id}
+
+
+def _score_size_pair_pick(meaning: str, a_score: float, b_score: float) -> tuple[str, bool, float]:
+    """Score one blind pick: 'same' agrees within SIZE_PAIR_SAME_TOLERANCE points."""
+    gap = round(abs(a_score - b_score), 1)
+    expected = "a" if a_score > b_score else ("b" if b_score > a_score else "same")
+    if meaning == "same":
+        return expected, abs(a_score - b_score) <= SIZE_PAIR_SAME_TOLERANCE, gap
+    return expected, meaning == expected, gap
+
+
+def _pick_label(code: str, a_title: str, b_title: str) -> str:
+    if code == "a":
+        return a_title
+    if code == "b":
+        return b_title
+    return "About the same"
+
+
+@router.get("/size-pairs-picks")
+async def get_size_pair_picks(
+    request: Request,
+    slate_id: str = Query(DEFAULT_SIZE_PAIRS_SLATE_ID, max_length=64),
+    grader: str | None = Query(None, max_length=40),
+    days: int = Query(30, ge=1, le=90),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Score saved blind size picks against frozen v1 how_big_is_this() scores."""
+    _check_admin_secret(secret, request=request)
+    data = load_size_pairs()
+    pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
+    if not data or data.get("slate_id") != slate_id or not pairs:
+        raise HTTPException(status_code=404, detail=f"no size-pairs slate {slate_id!r}")
+    pass_threshold = int(data.get("pass_threshold") or SIZE_PAIR_PASS_THRESHOLD)
+    pairs_by_id = {str(p["id"]): p for p in pairs}
+
+    now = datetime.now(timezone.utc)
+    stmt = select(RankingGrade).where(
+        RankingGrade.surface == SURFACE_SIZE_PAIRS,
+        RankingGrade.slate_id == slate_id,
+        RankingGrade.graded_at >= now - timedelta(days=days),
+    )
+    clean_grader = " ".join(grader.split()) if grader else ""
+    if clean_grader:
+        stmt = stmt.where(func.lower(RankingGrade.grader) == clean_grader.lower())
+    rows = (await db.execute(stmt)).scalars().all()
+
+    first: dict[tuple[str, str], RankingGrade] = {}
+    for r in sorted(rows, key=lambda r: (_size_ts_key(r.graded_at), r.id or 0)):
+        first.setdefault((str(r.grader).lower(), str(r.item_key)), r)
+
+    picks_out: list[dict[str, Any]] = []
+    by_grader: dict[str, dict[str, Any]] = {}
+    by_kind: dict[str, dict[str, int]] = {}
+    agree_count = 0
+    same_count = 0
+
+    for r in first.values():
+        pid = str(r.item_key).removeprefix("size-pair:")
+        pair = pairs_by_id.get(pid)
+        if not pair:
+            continue
+        meaning = _DB_TO_SIZE_PAIR_PICK.get(str(r.grade), str(r.grade))
+        a_item = pair.get("a") or {}
+        b_item = pair.get("b") or {}
+        a_title = str(a_item.get("title") or "")
+        b_title = str(b_item.get("title") or "")
+        a_score = float(a_item.get("size_score") or 0.0)
+        b_score = float(b_item.get("size_score") or 0.0)
+        expected, agrees, score_gap = _score_size_pair_pick(meaning, a_score, b_score)
+        if agrees:
+            agree_count += 1
+        if meaning == "same":
+            same_count += 1
+
+        kind = str(pair.get("kind") or "game")
+        k_bucket = by_kind.setdefault(kind, {"graded": 0, "agree": 0})
+        k_bucket["graded"] += 1
+        if agrees:
+            k_bucket["agree"] += 1
+
+        g_name = str(r.grader)
+        g_bucket = by_grader.setdefault(
+            g_name,
+            {"graded_count": 0, "agree_count": 0, "disagree_count": 0, "same_count": 0, "passes": False},
+        )
+        g_bucket["graded_count"] += 1
+        if agrees:
+            g_bucket["agree_count"] += 1
+        else:
+            g_bucket["disagree_count"] += 1
+        if meaning == "same":
+            g_bucket["same_count"] += 1
+        g_bucket["passes"] = g_bucket["agree_count"] >= pass_threshold
+
+        picks_out.append(
+            {
+                "pair_id": pid,
+                "index": int(pair.get("index") or r.position),
+                "kind": kind,
+                "grader": g_name,
+                "pick": meaning,
+                "expected": expected,
+                "picked_title": _pick_label(meaning, a_title, b_title),
+                "expected_title": _pick_label(expected, a_title, b_title),
+                "agrees": agrees,
+                "a_title": a_title,
+                "b_title": b_title,
+                "a_score": a_score,
+                "b_score": b_score,
+                "score_gap": score_gap,
+                "graded_at": r.graded_at.isoformat() if r.graded_at else None,
+            }
+        )
+
+    graded_count = len(picks_out)
+    sorted_picks = sorted(picks_out, key=lambda p: (p["index"], p["grader"]))
+    disagreements = [p for p in sorted_picks if not p["agrees"]]
+    return {
+        "slate_id": slate_id,
+        "surface": SURFACE_SIZE_PAIRS,
+        "total_pairs": len(pairs),
+        "pass_threshold": pass_threshold,
+        "same_tolerance": SIZE_PAIR_SAME_TOLERANCE,
+        "picks": sorted_picks,
+        "disagreements": disagreements,
+        "summary": {
+            "graded_count": graded_count,
+            "agree_count": agree_count,
+            "disagree_count": graded_count - agree_count,
+            "same_count": same_count,
+            "agreement_pct": round(agree_count * 100.0 / graded_count, 1) if graded_count else 0.0,
+            "passes": agree_count >= pass_threshold,
+            "by_kind": by_kind,
+            "by_grader": by_grader,
+        },
+    }
+
+
 # ── 227-A point 6: Alex's eye on ten sampled phone screens a week ────────────
 #
 # A week's ten screens are 390 px phone pictures of public pages, sampled and
@@ -2259,7 +2675,7 @@ async def get_game_nuggets_deck(
                         select(Event)
                         .options(selectinload(Event.sport))
                         .where(
-                            Event.status.in_(["live", "in_progress", "scheduled", "completed"]),
+                            Event.status.in_(["live", "in_progress", "scheduled"]),
                             Event.commence_time >= now - timedelta(hours=6),
                             Event.commence_time <= now + timedelta(days=5),
                         )
@@ -2590,4 +3006,204 @@ async def get_game_nugget_grades(
         "surface": SURFACE_GAME_NUGGETS,
         **summary,
     }
+
+
+@router.get("/scout-deck")
+async def get_scout_morning_deck(
+    request: Request,
+    date: str | None = Query(None, max_length=10),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return the blind equal-mix morning scout deck (sealed key kept in Redis only, #13102)."""
+    from app.utils.scout_morning_deck import DATE_PARAM_RE, build_scout_morning_deck
+
+    _check_admin_secret(secret, request=request)
+    if date is not None and not DATE_PARAM_RE.match(date.strip()):
+        raise HTTPException(status_code=422, detail="date must match YYYY-MM-DD")
+    clean_date = date.strip() if date is not None else None
+    return await build_scout_morning_deck(db, deck_date=clean_date)
+
+
+@router.get("/size-report")
+async def get_ranking_size_report(
+    request: Request,
+    limit: int = Query(20, ge=1, le=100),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return top/bottom game and team ``how_big_is_this`` size scores (#11937)."""
+    from app.utils.size_score import build_size_report
+
+    _check_admin_secret(secret, request=request)
+    return await build_size_report(db, limit=limit)
+
+
+def _clean_label_grader(raw: str | None) -> str:
+    return " ".join(str(raw or "").split())[:40]
+
+
+def _resolve_label_grader(request: Request, grader: str | None = None) -> str:
+    raw = (
+        grader
+        if isinstance(grader, str)
+        else urllib.parse.unquote(request.headers.get("X-Grader-Name") or "")
+    )
+    return _clean_label_grader(raw)
+
+
+class UnifiedLabelAnswerIn(BaseModel):
+    batch_id: str = Field(..., min_length=1, max_length=64)
+    grader: str = Field(..., min_length=1, max_length=40)
+    expert: bool = False
+    position: int = Field(..., ge=1, le=500)
+    item_key: str = Field(..., min_length=1, max_length=120)
+    answer: str = Field(..., min_length=1, max_length=32)
+    note: str | None = Field(None, max_length=300)
+
+
+@router.get("/label/batches")
+async def list_unified_label_batches(
+    request: Request,
+    grader: str | None = Query(None, max_length=40),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """List the three 506: A question-kind batches and this grader's counts (#11996)."""
+    _check_admin_secret(secret, request=request)
+    clean_grader = _resolve_label_grader(request, grader)
+    completed: dict[tuple[str, str], set[str]] = {}
+    if clean_grader:
+        rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface.in_(LABEL_SURFACES),
+                    RankingGrade.grader == clean_grader,
+                )
+            )
+        ).scalars().all()
+        for r in rows:
+            completed.setdefault((str(r.surface), str(r.slate_id)), set()).add(str(r.item_key))
+    return {
+        "grader": clean_grader or None,
+        "batches": list_batches_payload(completed),
+    }
+
+
+@router.get("/label/batch/{batch_id}")
+async def get_unified_label_batch(
+    batch_id: str,
+    request: Request,
+    grader: str | None = Query(None, max_length=40),
+    include_completed: bool = Query(False),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return instructions, 5 worked examples, and check-mixed cards for one 506: A batch."""
+    _check_admin_secret(secret, request=request)
+    spec = get_batch_spec(batch_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no such labeling batch")
+
+    clean_grader = _resolve_label_grader(request, grader)
+    completed_keys: set[str] = set()
+    if clean_grader:
+        rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == spec["surface"],
+                    RankingGrade.slate_id == batch_id,
+                    RankingGrade.grader == clean_grader,
+                )
+            )
+        ).scalars().all()
+        completed_keys = {str(r.item_key) for r in rows}
+
+    return build_batch_payload(
+        batch_id,
+        completed_keys=completed_keys,
+        include_completed=include_completed is True,
+    )
+
+
+@router.post("/label/answers")
+async def post_unified_label_answer(
+    body: UnifiedLabelAnswerIn,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Save one unified 506: A labeling answer to existing ``ranking_grades`` storage (#11996)."""
+    _check_admin_secret(secret, request=request)
+    spec = get_batch_spec(body.batch_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no such labeling batch")
+
+    grader = _clean_label_grader(body.grader)
+    if not grader:
+        raise HTTPException(status_code=422, detail="grader needs a name")
+
+    answer = body.answer.strip().lower()
+    surface = spec["surface"]
+    grade_map = SURFACE_TO_DB_MAP[surface]
+    if answer not in grade_map:
+        raise HTTPException(status_code=422, detail=f"answer must be one of {tuple(grade_map.keys())}")
+
+    mixed = get_mixed_batch_items(body.batch_id)
+    by_key = {item["item_key"]: item for item in mixed}
+    item = by_key.get(body.item_key)
+    if item is None or item["position"] != body.position:
+        raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
+
+    db.add(
+        RankingGrade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=bool(body.expert),
+            position=body.position,
+            item_key=body.item_key,
+            grade=grade_map[answer],
+            note=(body.note or "").strip() or None,
+        )
+    )
+    await db.commit()
+    return {
+        "status": "ok",
+        "batch_id": body.batch_id,
+        "surface": surface,
+        "item_key": body.item_key,
+        "position": body.position,
+        "answer": answer,
+        "grader": grader,
+        "expert": bool(body.expert),
+    }
+
+
+@router.get("/label/summary")
+async def get_unified_label_summary(
+    request: Request,
+    batch_id: str = Query(..., min_length=1, max_length=64),
+    grader: str | None = Query(None, max_length=40),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
+    _check_admin_secret(secret, request=request)
+    spec = get_batch_spec(batch_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no such labeling batch")
+
+    clean_grader = _resolve_label_grader(request, grader)
+    rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == spec["surface"],
+                RankingGrade.slate_id == batch_id,
+            )
+        )
+    ).scalars().all()
+    decoded = latest_grades(rows)
+    return summarize_batch_rows(batch_id, decoded, grader=clean_grader or None)
+
 

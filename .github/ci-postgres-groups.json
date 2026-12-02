@@ -242,7 +242,10 @@
     "#12612 calibration real-Postgres contracts",
     "#13606 history since_start SQL pushdown plans and oracle equivalence (real Postgres)",
     "#13573 team futures Q1 rewrite equivalence (real Postgres)",
-    "#12818 search untraded 60-row window guard (real Postgres)"
+    "#12818 search untraded 60-row window guard (real Postgres)",
+    "#13426 golf blended timeline SQL pushdown and index plans (real Postgres)",
+    "#14002 single-outcome futures history parity and extrema (real Postgres)",
+    "#14164 exact-copy futures snapshot dedup (real Postgres)"
   ],
   "shared-suffix": [
     "#10024 'dodgers world series' reaches the World Series board, not No results (real Postgres)",

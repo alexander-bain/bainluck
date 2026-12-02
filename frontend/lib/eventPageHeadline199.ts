@@ -59,6 +59,10 @@ import { teamShortNames } from "@/lib/teamShortName";
 import type { EventDetailResponse } from "@/lib/types";
 import {
   HEADLINE_STYLE_199,
+  NO_PROBABILITY_YET_250A,
+  NO_RECENT_PROBABILITY_250A,
+  isUnavailableProbabilityCellText250A,
+  resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
   type HeadlineColumnSpec199,
@@ -67,10 +71,15 @@ import {
   type HeadlineModel199,
   type HeadlinePhase199,
   type HeadlineRowRole199,
+  type WithheldAwayEventInput250A,
 } from "@/lib/headlineModel199";
 
 export {
   HEADLINE_STYLE_199,
+  NO_PROBABILITY_YET_250A,
+  NO_RECENT_PROBABILITY_250A,
+  isUnavailableProbabilityCellText250A,
+  resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
   type HeadlineColumnSpec199,
@@ -79,6 +88,7 @@ export {
   type HeadlineModel199,
   type HeadlinePhase199,
   type HeadlineRowRole199,
+  type WithheldAwayEventInput250A,
 };
 
 export const NO_LIVE_SCORE_TOURNAMENT_LINE_250A = "No live score for this tournament.";
@@ -560,7 +570,9 @@ function formatPregameStart199(
 ): string | null {
   if (
     pregameStateLabel &&
-    (pregameStateLabel === "Started" || pregameStateLabel.startsWith("Resumes"))
+    (pregameStateLabel === "Started" ||
+      pregameStateLabel === "Starting soon" ||
+      pregameStateLabel.startsWith("Resumes"))
   ) {
     return pregameStateLabel;
   }
@@ -842,6 +854,8 @@ export interface ResolveEventPageHeadline199Input {
   venueVoided: boolean;
   venueSettledSentence: string | null;
   stoppageLabel: string | null;
+  sourceStoppageLabel?: string | null;
+  silentWithinLive?: boolean;
   startClock: "clock" | "tbd" | "pending";
   pregameStateLabel?: string | null;
   liveClockLabel: string | null;
@@ -901,16 +915,19 @@ export function resolveEventPageHeadline199(
   const awayAbbr = event.away_team_data?.abbreviation ?? null;
   const homeAbbr = event.home_team_data?.abbreviation ?? null;
 
+  const hasSourceStoppage = Boolean(input.sourceStoppageLabel);
+  const silentWithinLive = Boolean(input.silentWithinLive);
   const isNoResultEnded =
     !input.isFinished &&
+    !silentWithinLive &&
     (input.venueVoided ||
       input.venueSettledSentence !== null ||
-      (input.isSuspended && event.status !== "suspended"));
+      (input.isSuspended && !input.stoppageLabel && !hasSourceStoppage));
 
   const phase: HeadlinePhase199 =
     input.isFinished || isNoResultEnded
       ? "after"
-      : input.effectivelyLive || input.isLive || input.isSuspended
+      : silentWithinLive || input.effectivelyLive || input.isLive || input.isSuspended
         ? "during"
         : "before";
 
@@ -1096,6 +1113,8 @@ export function resolveEventPageHeadline199(
           homeShare: input.homeProb,
           pregameAwayMarker: null,
         };
+      } else if (sportPricesADraw(event.sport) && homeChance !== "") {
+        awayChance = resolveWithheldAwayCellLabel250A(event, "before", nowMs);
       }
     }
 
@@ -1161,24 +1180,31 @@ export function resolveEventPageHeadline199(
 
   // ── PHASE 2: DURING (`Score · Proj. · Now` + bar + single grey line) ─────
   if (phase === "during") {
-    const isLiveActive = input.effectivelyLive;
+    const isLiveActive = silentWithinLive || input.effectivelyLive;
     const liveBadgeText = isLiveActive
-      ? normalizeLiveBadgeClock199({ event, liveClockLabel: input.liveClockLabel })
+      ? silentWithinLive
+        ? "LIVE"
+        : input.sourceStoppageLabel ||
+          normalizeLiveBadgeClock199({ event, liveClockLabel: input.liveClockLabel })
       : null;
     const plainMetaText = isLiveActive
       ? null
       : input.stoppageLabel
         ? `${leagueLabel} · ${sanitizeBannedWords199(input.stoppageLabel)}`
-        : event.status === "suspended"
-          ? `${leagueLabel} · Suspended`
+        : input.sourceStoppageLabel
+          ? `${leagueLabel} · ${input.sourceStoppageLabel}`
           : `${leagueLabel} · Ended · no result reported`;
 
     const isTennis = isTennisSport199(event.sport);
     const isScoreless = isMMASport199(event.sport) || isBoxingSport199(event.sport);
-    const scoreUnavailable = isLiveActive && event.score_source_unavailable === true;
+    const scoreUnavailable =
+      silentWithinLive || (isLiveActive && event.score_source_unavailable === true);
     const omitsScoreColumn = isScoreless || scoreUnavailable;
-    const noLiveScoreNotice = resolveScoreUnavailableNotice250A(event, isLiveActive);
-    const hasProjCol = carriesProjectedScoreColumn199(event.sport) && !scoreUnavailable;
+    const noLiveScoreNotice = silentWithinLive
+      ? null
+      : resolveScoreUnavailableNotice250A(event, isLiveActive);
+    const hasProjCol =
+      !silentWithinLive && carriesProjectedScoreColumn199(event.sport) && !scoreUnavailable;
     const hasValidScore =
       !scoreUnavailable &&
       input.heroScorePairPresent &&
@@ -1504,6 +1530,9 @@ export function resolveEventPageHeadline199(
         };
       } else if (awayWithheld && homeNow === "" && input.tenthsOptIn) {
         homeNow = formatSingleLiveTenths(input.homeProb) ?? "";
+      }
+      if (awayWithheld && homeNow !== "" && awayNow === "") {
+        awayNow = resolveWithheldAwayCellLabel250A(event, "during", nowMs);
       }
     }
 

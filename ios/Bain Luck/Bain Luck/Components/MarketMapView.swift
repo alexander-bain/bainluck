@@ -87,6 +87,16 @@ struct MarketMapView: View {
     /// card title. Closed is the default: the card draws the lines the game is
     /// poised on (or the result decided) and one tap reaches the rest.
     @State private var expandedLadders: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var ladderLabelColumnWidth: CGFloat = MarketMapLadderLayout.labelColumnWidth
+    @ScaledMetric(relativeTo: .caption) private var ladderPercentFontSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var ladderValueColumnWidth: CGFloat = MarketMapLadderLayout.valueColumnWidth
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
     /// `-launch_expand_sections` (LaunchRig) starts every ladder open for the
     /// camera, which cannot tap "All N lines". Off for every reader.
     private static let rigOpensLadders = LaunchRig.expandsCollapsedSections()
@@ -1454,7 +1464,7 @@ struct MarketMapView: View {
             // #10830 — the full ladder is one tap away, never a second page.
             if hasMoreLines {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                         if ladderOpen { expandedLadders.remove(title) }
                         else { expandedLadders.insert(title) }
                     }
@@ -1532,9 +1542,18 @@ struct MarketMapView: View {
                 // The axis row now carries one label for zero and this draws
                 // only the rule itself.
                 if let zeroPct = zeroPosition {
+                    if differentiateWithoutColor && drawsDistribution {
+                        HStack(spacing: 0) {
+                            DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                                .frame(width: max(0, geo.size.width * zeroPct / 100.0))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(height: 36)
+                        .clipShape(Capsule())
+                    }
                     Rectangle()
-                        .fill(Color.secondary.opacity(0.3))
-                        .frame(width: 2)
+                        .fill(differentiateWithoutColor ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.3))
+                        .frame(width: differentiateWithoutColor ? 2.5 : 2)
                         .offset(x: geo.size.width * zeroPct / 100.0 - 1)
                         .frame(height: 40)
                         .offset(y: -5)
@@ -1634,45 +1653,80 @@ struct MarketMapView: View {
         }
     }
 
+    /// Settled ladder verdict mark (`✓`, `✗`, `PUSH`) font, matched to `.caption`
+    /// so the mark matches row labels and scales with Dynamic Type.
+    static let ladderVerdictFont = Font.caption.weight(.bold)
+
     private func ladderView(entries: [LadderRow]) -> some View {
-        VStack(spacing: 5) {
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        return VStack(spacing: isAccessibility ? 10 : 5) {
             ForEach(entries.indices, id: \.self) { i in
                 let entry = entries[i]
-                HStack(spacing: MarketMapLadderLayout.rowSpacing) {
-                    // Label with team color dot for visual association.
-                    MarketMapLadderLabel(text: entry.label, color: entry.color)
-                        .frame(width: MarketMapLadderLayout.labelColumnWidth, alignment: .leading)
-                    GeometryReader { geo in
-                        Capsule()
-                            .fill(Color.secondary.opacity(0.08))
-                            .overlay(alignment: .leading) {
-                                // #10830 — no price, no bar: the track alone.
-                                if let price = entry.prob {
-                                    Capsule()
-                                        .fill(entry.color.opacity(0.55))
-                                        .frame(width: max(2, geo.size.width * min(price, 1.0)))
-                                }
-                            }
-                    }
-                    .frame(height: 16)
-                    // #3823 — the BAR is left exactly as it was on purpose. It
-                    // already draws the step (0.99 above the final, 0.01 below),
-                    // so it was never the thing making a false claim; the number
-                    // beside it was, by stating a settlement price in a forecast's
-                    // tense.
-                    Group {
-                        if let result = entry.result {
-                            Text(MarketMapRail.totalLadderResultLabel(result))
-                                .foregroundStyle(Self.ladderResultColor(result))
-                        } else {
-                            // #9392 — `>99%` like the hero, not `100%`.
-                            Text(MarketMapRail.rungPercentText(entry.prob))
+                if isAccessibility {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: MarketMapLadderLayout.rowSpacing) {
+                            MarketMapLadderLabel(
+                                text: entry.label,
+                                color: entry.color,
+                                wrapsAtAccessibilitySize: true
+                            )
+                            Spacer(minLength: 8)
+                            ladderValueLabel(entry)
                         }
+                        ladderBar(entry)
+                            .frame(height: 16)
                     }
-                    .font(.system(size: 10, weight: .black, design: .monospaced))
-                    .frame(width: MarketMapLadderLayout.valueColumnWidth, alignment: .trailing)
+                } else {
+                    HStack(spacing: MarketMapLadderLayout.rowSpacing) {
+                        // Label with team color dot for visual association.
+                        MarketMapLadderLabel(text: entry.label, color: entry.color)
+                            .frame(width: ladderLabelColumnWidth, alignment: .leading)
+                        ladderBar(entry)
+                            .frame(height: 16)
+                        ladderValueLabel(entry)
+                    }
                 }
             }
+        }
+    }
+
+    private func ladderBar(_ entry: LadderRow) -> some View {
+        GeometryReader { geo in
+            Capsule()
+                .fill(Color.secondary.opacity(0.08))
+                .overlay(alignment: .leading) {
+                    // #10830 — no price, no bar: the track alone.
+                    if let price = entry.prob {
+                        Capsule()
+                            .fill(entry.color.opacity(0.55))
+                            .frame(width: max(2, geo.size.width * min(price, 1.0)))
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func ladderValueLabel(_ entry: LadderRow) -> some View {
+        // #3823 — the BAR is left exactly as it was on purpose. It
+        // already draws the step (0.99 above the final, 0.01 below),
+        // so it was never the thing making a false claim; the number
+        // beside it was, by stating a settlement price in a forecast's
+        // tense.
+        if let result = entry.result {
+            Text(MarketMapRail.totalLadderResultLabel(result))
+                .font(Self.ladderVerdictFont)
+                .foregroundStyle(Self.ladderResultColor(result))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: ladderValueColumnWidth, alignment: .trailing)
+                .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
+        } else {
+            // #9392 — `>99%` like the hero, not `100%`.
+            Text(MarketMapRail.rungPercentText(entry.prob))
+                .font(.system(size: ladderPercentFontSize, weight: .black, design: .monospaced))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: ladderValueColumnWidth, alignment: .trailing)
         }
     }
 

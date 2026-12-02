@@ -20,10 +20,10 @@ signal goes bad:
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import sentry_sdk
-from sqlalchemy import text as sa_text
+from sqlalchemy import or_, select, text as sa_text
 
 logger = logging.getLogger(__name__)
 
@@ -1104,6 +1104,62 @@ def _run_vacuum_block_watchdog(signals: dict, rc=None) -> dict:
     return result
 
 
+async def _run_nba_kalshi_pregame_watchdog(now: datetime) -> dict:
+    """Find recent NBA tip-offs with no linked, pre-tip Kalshi prop reading."""
+    from app.models import Event, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome, Sport
+    from app.services.kalshi_api import OPEN_NBA_PLAYER_SERIES
+    from app.tasks.base import get_task_session
+
+    has_pregame_lines = (
+        select(FuturesOddsSnapshot.id)
+        .select_from(FuturesMarket)
+        .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
+        .join(FuturesOddsSnapshot, FuturesOddsSnapshot.outcome_id == FuturesOutcome.id)
+        .where(
+            FuturesMarket.event_id == Event.id,
+            FuturesMarket.source == "kalshi",
+            FuturesMarket.created_at < Event.commence_time,
+            or_(
+                *(
+                    FuturesMarket.external_id.like(f"{series}-%")
+                    for series in OPEN_NBA_PLAYER_SERIES
+                )
+            ),
+            FuturesOddsSnapshot.bookmaker == "kalshi",
+            FuturesOddsSnapshot.captured_at < Event.commence_time,
+            FuturesOddsSnapshot.probability > 0,
+            FuturesOddsSnapshot.probability < 1,
+        )
+        .exists()
+    )
+    games = (
+        select(Event.id, has_pregame_lines)
+        .join(Sport, Sport.id == Event.sport_id)
+        .where(
+            Sport.key == "basketball_nba",
+            Event.status.in_(("scheduled", "live", "completed", "closed")),
+            Event.commence_time > now - timedelta(hours=2),
+            Event.commence_time <= now,
+        )
+        .order_by(Event.id)
+    )
+    async with get_task_session(statement_timeout_ms=2_000) as session:
+        rows = (await session.execute(games)).all()
+
+    missing = [event_id for event_id, has_lines in rows if not has_lines]
+    if missing:
+        _alert(
+            "nba_player_lines_missing",
+            "kalshi",
+            f"NBA games reached tip-off without a pregame Kalshi player line: {missing}",
+        )
+    return {
+        "status": "red" if missing else "ok" if rows else "no_games",
+        "games_checked": len(rows),
+        "missing_event_ids": missing,
+    }
+
+
 async def _run_freshness_watchdog():
     """Combined entry: creation-freshness (async DB) + phase-heartbeat (Redis)."""
     creation = await _run_creation_freshness_watchdog()
@@ -1129,12 +1185,19 @@ async def _run_freshness_watchdog():
     except Exception:
         logger.exception("watchdog: vacuum-block check raised")
         vacuum_block = {"status": "unavailable", "alerted": False, "reason": "raised"}
+    now = datetime.now(timezone.utc)
+    try:
+        nba_pregame = await _run_nba_kalshi_pregame_watchdog(now)
+    except Exception:
+        logger.exception("watchdog: NBA pregame check raised")
+        nba_pregame = {"status": "unavailable", "reason": "raised"}
     summary = {
         "creation": creation,
         "phase_heartbeat": phase,
         "bookmaker_curve": bookmaker_curve,
         "vacuum_block": vacuum_block,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "nba_kalshi_pregame": nba_pregame,
+        "generated_at": now.isoformat(),
     }
     # Persist the latest result so the admin dashboard / health surface can show
     # per-source creates-freshness + any stuck phase without its own DB query.

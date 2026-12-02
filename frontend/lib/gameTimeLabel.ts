@@ -670,6 +670,61 @@ export function authorityStoppageLabel(
   return AUTHORITY_STOPPAGE_WORDS[authorityPeriod.trim().toLowerCase()] ?? null;
 }
 
+/**
+ * #14177 (Decision 520: A + Fable call 67) — source-reported resumable play
+ * stoppages that read "Paused" on a card under "Live Now".
+ *
+ * Kept as one lowercase/trimmed lookup table here alongside `AUTHORITY_STOPPAGE_WORDS`
+ * so live play periods ("2nd Half", "Top 5th", "Q3") can never match and trigger "Paused".
+ */
+const AUTHORITY_PAUSED_WORDS = new Set([
+  "suspended",
+  "play suspended",
+  "suspended - weather",
+  "suspended - rain",
+  "suspended - darkness",
+  "interrupted",
+]);
+
+/**
+ * #14177 (Fable call 67 inside 520: A) — source-reported in-play delays and
+ * Test-cricket close-of-day ("Stumps") that keep printing the source's own word
+ * rather than collapsing to "Paused".
+ */
+const AUTHORITY_DELAY_WORDS: Record<string, string> = {
+  "rain delay": "Rain Delay",
+  "weather delay": "Weather Delay",
+  "lightning delay": "Lightning Delay",
+  delayed: "Delayed",
+  stumps: "Stumps",
+};
+
+export function authorityPausedLabel(
+  authorityPeriod: string | null | undefined,
+): string | null {
+  if (typeof authorityPeriod !== "string") return null;
+  const key = authorityPeriod.trim().toLowerCase();
+  return AUTHORITY_PAUSED_WORDS.has(key) ? "Paused" : null;
+}
+
+export function authorityDelayLabel(
+  authorityPeriod: string | null | undefined,
+): string | null {
+  if (typeof authorityPeriod !== "string") return null;
+  return AUTHORITY_DELAY_WORDS[authorityPeriod.trim().toLowerCase()] ?? null;
+}
+
+/**
+ * #14177 — any resumable stoppage reported by the score source: `"Paused"`
+ * for the suspended/interrupted family, or the canonical source delay/"Stumps"
+ * word. Returns `null` for silent rows, called-off games, and normal live periods.
+ */
+export function authoritySourceStoppageLabel(
+  authorityPeriod: string | null | undefined,
+): string | null {
+  return authorityPausedLabel(authorityPeriod) ?? authorityDelayLabel(authorityPeriod);
+}
+
 /** The believable half of ESPN's live clock. Empty string means "say nothing". */
 export interface TrustedLiveClock {
   period: string;
@@ -769,6 +824,8 @@ export function trustedLiveClock(
   sportKey?: string | null,
 ): TrustedLiveClock {
   if (isPregameStatusDetail(period)) return { period: "", gameClock: "" };
+  const sourceStoppage = authoritySourceStoppageLabel(period);
+  if (sourceStoppage) return { period: sourceStoppage, gameClock: "" };
   // Rule 4, taken BEFORE the two string rules — not for speed, but because it
   // answers a different question. Rules 1-3 ask "is this clock string
   // trustworthy?"; this asks "is there a clock at all?", and where the answer

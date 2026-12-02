@@ -113,6 +113,63 @@ nonisolated struct NBALadderCard9483: Equatable, Identifiable {
 
     var title: String { family == .total ? "Scoring expectations" : "Winning margin" }
 
+    /// 501: A — true when a finished game's ladder has no pregame chance on any line,
+    /// so it collapses to one result line without an empty chart.
+    var isFinishedWithoutPregame: Bool {
+        phase == .after && !points.contains(where: { $0.chance != nil })
+    }
+
+    struct FinishedResultSummary: Equatable {
+        let text: String
+        let accessibilityLabel: String
+    }
+
+    /// Singularizes ladder units for a `1` final total (`1 run`, `1 game`, `1 goal`, `1 point`).
+    static func unitWord(for value: Double, unit: String) -> String {
+        guard value == 1 else { return unit }
+        switch unit {
+        case "goals": return "goal"
+        case "runs": return "run"
+        case "games": return "game"
+        case "points": return "point"
+        default: return unit
+        }
+    }
+
+    /// One-line result for a finished ladder with no pregame chance on any line.
+    var finishedResultSummary: FinishedResultSummary? {
+        guard isFinishedWithoutPregame else { return nil }
+        let actualText: String? = actual.map { value in
+            if family == .margin { return words(value) }
+            let word = Self.unitWord(for: value, unit: unit)
+            return "\(Self.number(value)) \(word)"
+        }
+        if let index = defaultIndex, points.indices.contains(index) {
+            let point = points[index]
+            if let result = point.result {
+                let mark = result ? "✓" : "✗"
+                let spoken = result ? "happened" : "did not happen"
+                if let actualText {
+                    return FinishedResultSummary(
+                        text: "Final: \(actualText) · \(mark) \(point.label)",
+                        accessibilityLabel: "Final: \(actualText), \(point.label) \(spoken)"
+                    )
+                }
+                return FinishedResultSummary(
+                    text: "\(mark) \(point.label)",
+                    accessibilityLabel: "\(point.label) \(spoken)"
+                )
+            }
+        }
+        if let actualText {
+            return FinishedResultSummary(
+                text: "Final: \(actualText)",
+                accessibilityLabel: "Final: \(actualText)"
+            )
+        }
+        return FinishedResultSummary(text: "Finished", accessibilityLabel: "Finished")
+    }
+
     /// What the card calls the drawn number, by phase.
     var caption: String {
         let what = family == .total ? "finishing above each line" : "winning by more than each margin"

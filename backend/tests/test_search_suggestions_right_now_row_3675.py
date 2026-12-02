@@ -43,6 +43,7 @@ from app.routes.events import (
     _suggestion_entity_name,
     _suggestion_is_prop_text,
 )
+from app.utils.futures_market_snapshot import DATED_BASIS_METADATA_KEY
 
 # --------------------------------------------------------------------------
 # the production rows
@@ -55,11 +56,21 @@ _CS_FIXTURE = (
 
 
 def _outcome(name, *, market_id, market_name, change, event=None):
+    observed_at = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
     return SimpleNamespace(
+        id=market_id,
         name=name,
         market_id=market_id,
+        current_probability=(1 + change) / 2,
         probability_change_24h=change,
-        market=SimpleNamespace(id=market_id, name=market_name, event=event),
+        market=SimpleNamespace(
+            id=market_id,
+            name=market_name,
+            event=event,
+            market_metadata={
+                DATED_BASIS_METADATA_KEY: {str(market_id): [(1 - change) / 2, observed_at]},
+            },
+        ),
     )
 
 

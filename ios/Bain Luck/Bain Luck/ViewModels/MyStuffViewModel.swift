@@ -116,7 +116,10 @@ final class MyStuffViewModel: ObservableObject {
     /// screen. The one place that shows is a bug report saying "my match is
     /// gone", which is a harder thing to notice than a wrong badge.
     var liveNow: [FeedItem] {
-        items.filter { EventState.section(of: $0.event) == .live }
+        items.filter {
+            !EventState.isAgedOutSuspendedWithoutResult(of: $0.event)
+                && EventState.section(of: $0.event) == .live
+        }
     }
 
     /// True when the live bucket is holding a match nobody is watching, so the
@@ -194,6 +197,11 @@ final class MyStuffViewModel: ObservableObject {
     /// prove refresh is armed right after the required publish, even while the
     /// optional futures request is still hung.
     @Published private(set) var refreshArmed = false
+    private var hasPins = false
+
+    func setHasPins(_ value: Bool) {
+        hasPins = value
+    }
 
     /// True only while live auto-refresh is actively running and healthy (#13634).
     var liveOddsRefreshRunning: Bool {
@@ -526,7 +534,8 @@ final class MyStuffViewModel: ObservableObject {
                 // is not visible from here; report it as unknown rather than guessing.
                 cacheOutcome: "unknown",
                 cacheAgeSeconds: -1,
-                outcomeClass: outcome
+                outcomeClass: outcome,
+                hasPins: hasPins
             )
         )
     }

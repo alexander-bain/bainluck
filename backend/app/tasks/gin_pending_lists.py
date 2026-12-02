@@ -112,8 +112,6 @@ SEARCH_TRIGRAM_INDEXES: tuple[str, ...] = (
     "ix_futures_name_trgm",
     "ix_events_home_trgm",
     "ix_events_away_trgm",
-    "ix_events_home_team_name_trgm",
-    "ix_events_away_team_name_trgm",
     "ix_teams_name_trgm",
 )
 
@@ -168,8 +166,6 @@ EVENTS_GIN_INDEXES: tuple[str, ...] = (
     "ix_events_event_tags",
     "ix_events_home_trgm",
     "ix_events_away_trgm",
-    "ix_events_home_team_name_trgm",
-    "ix_events_away_team_name_trgm",
 )
 
 #: What the `background` pass visits while the events beat is on: the rest of the

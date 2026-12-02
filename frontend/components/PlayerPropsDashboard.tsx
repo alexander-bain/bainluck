@@ -2,7 +2,13 @@
 
 import { useMemo, useState } from "react";
 import type { GameMarketsResponse } from "@/lib/api";
-import { isGraded, propVerdictLabel, SETTLED_NO_GRADE_LABEL } from "@/lib/propGrade";
+import {
+  isGraded,
+  propMarkAriaLabel,
+  propVerdictLabel,
+  propVerdictMark,
+  SETTLED_NO_GRADE_LABEL,
+} from "@/lib/propGrade";
 import {
   groupPlayerProps,
   type PlayerData,
@@ -133,10 +139,14 @@ function StatBox({
                 client adjudicating (ruling 003). */}
             {hitBool != null && (
               <span
-                className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded"
-                style={didHit ? { background: `${accent}22`, color: accent } : { background: "rgba(239,68,68,0.15)", color: "#EF4444" }}
+                className={`inline-flex items-center gap-1 text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded ${
+                  didHit
+                    ? "text-accent-brand bg-accent-brand/15"
+                    : "text-accent-danger bg-accent-danger/15"
+                }`}
               >
-                {propVerdictLabel(didHit)}
+                <span aria-hidden="true">{propVerdictMark(didHit)}</span>
+                <span>{propVerdictLabel(didHit)}</span>
               </span>
             )}
             {allHitLine != null ? (
@@ -168,19 +178,21 @@ function StatBox({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="flex items-center gap-1.5">
               <span
-                className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded"
-                style={{ background: `${accent}22`, color: accent }}
+                role="img"
+                aria-label={propMarkAriaLabel(true)}
+                className="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-brand bg-accent-brand/15"
               >
-                {propVerdictLabel(true)}
+                {propVerdictMark(true)}
               </span>
               <span className="text-xs text-text-muted font-mono tabular-nums">{split.cleared}+</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span
-                className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded"
-                style={{ background: "rgba(239,68,68,0.15)", color: "#EF4444" }}
+                role="img"
+                aria-label={propMarkAriaLabel(false)}
+                className="text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded text-accent-danger bg-accent-danger/15"
               >
-                {propVerdictLabel(false)}
+                {propVerdictMark(false)}
               </span>
               <span className="text-xs text-text-muted font-mono tabular-nums">{split.missed}+</span>
             </span>
@@ -224,7 +236,7 @@ function StatBox({
             <div className="text-xs text-text-muted">so far</div>
           </div>
         ) : (
-          <div className="text-[10px] text-text-muted mb-1.5">chance of hitting</div>
+          <div className="text-[10px] text-text-muted mb-1.5">chance of at least</div>
         )}
         <div className="space-y-1 mt-0.5">
           {stat.rungs.map((r) => {

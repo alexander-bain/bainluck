@@ -102,8 +102,8 @@ describe("the settled tray card", () => {
     const card = html.split("Matthew Stafford")[1]?.split('data-settled-ladder="split"')[1] ?? "";
     expect(html).toContain('data-settled-ladder="split"');
     expect(card).toMatch(/>2<\/div>/);
-    expect(card).toMatch(/HIT<\/span><span[^>]*>2\+/);
-    expect(card).toMatch(/MISS<\/span><span[^>]*>2\.5\+/);
+    expect(card).toMatch(/aria-label="happened"[^>]*>✓<\/span><span[^>]*>2\+/);
+    expect(card).toMatch(/aria-label="did not happen"[^>]*>✗<\/span><span[^>]*>2\.5\+/);
     expect(html.split("Matthew Stafford")[1]?.split("Bo Nix")[0]).not.toContain("grading unavailable");
   });
 });

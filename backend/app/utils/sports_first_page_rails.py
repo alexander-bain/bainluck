@@ -90,7 +90,7 @@ against the same key function. See that function's docstring for the finding.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,7 @@ __all__ = [
     "FINISHED_RAIL_FIRST_PAGE_CAP",
     "FINISHED_STATUSES",
     "FUTURES_FIRST_PAGE_CAP",
+    "SCHEDULED_TIPOFF_GRACE",
     "cap_futures_on_games_led_first_page",
     "client_deletes_finished_card",
     "finished_card_max_age_hours",
@@ -108,6 +109,16 @@ __all__ = [
     "cap_repeated_finished_rails",
     "swap_client_deleted_finished_off_first_page",
 ]
+
+#: #14086 — how long after its listed ``commence_time`` a ``scheduled`` game
+#: stays on Sports & Discover while waiting for its source's first live reading
+#: (NBA tips routinely land 7–12 min past listed start). Bounded strictly under
+#: 30 minutes (25 min): once 25 minutes pass without turning ``live``, the row
+#: leaves the feed candidate pool and Discover's imminent/tonight's-games sets so
+#: a postponed or never-started fixture never stays all night (it stays
+#: reachable on ``/events/{id}`` and league rails, and re-enters immediately if
+#: it turns ``live``).
+SCHEDULED_TIPOFF_GRACE = timedelta(minutes=25)
 
 #: The age, in hours since the game ENDED (:func:`finished_event_age_anchor`,
 #: #4776), past which the WEB CLIENT deletes a finished game before it paints.

@@ -231,6 +231,8 @@ class TestBeatScheduleCompleteness:
     EXPECTED_ENTRIES = {
         "activitykit-runtime",
         "activitykit-start-push",
+        "game-alerts-push",
+        "purge-expired-appclip-devices",
         "probe-live-tennis-scores",
         "poll-odds-adaptive",
         "poll-mlb-pregame",
@@ -284,7 +286,7 @@ class TestBeatScheduleCompleteness:
         "heartbeat",
         "collapse-odds-snapshots-daily",
         "collapse-winprob-snapshots-daily",
-        "collapse-futures-snapshots-daily",
+        # Decision 68 (#14185): `collapse-futures-snapshots-daily` stays off until charts read `valid_until`.
         "sync-rosters-nba",
         "sync-rosters-nfl",
         "sync-rosters-nhl",
@@ -577,6 +579,15 @@ class TestBeatScheduleCompleteness:
         # #13241 — periodic ESPN standings record refresh for college basketball
         # teams (existing rows by verified espn_id only, never creates teams).
         "sync-espn-standings-records",
+        # #13606 Part 1 — periodic finished-game `/history` chart durable materialization.
+        "materialize-finished-event-charts",
+        # #12619 (443: A) — daily PT freeze & 30-day /guess group-board retention sweep.
+        "guess-daily-maintenance",
+        # #12221 / Decision 386: A — nightly uncovered-family Kit container
+        # page preview builder (Redis preview only, never auto-published).
+        "propose-uncovered-containers-nightly",
+        # #13102 — 09:25 UTC (1:25 AM PST) loud missing-scout watchdog on `heavy`.
+        "discover-fun-scout-watchdog-daily",
     }
 
     def test_no_missing_entries(self):

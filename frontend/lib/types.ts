@@ -235,6 +235,7 @@ export interface Event {
   bookmaker_odds?: BookmakerOddsDetail[];
   highlight?: Highlight;
   opening_odds?: OpeningOdds;
+  prematch_odds?: FeedEventData["prematch_odds"];
   /**
    * #11296 — on a settled row only: each sportsbook's last projected pair
    * before the scheduled start (`/api/events/{id}` and search serve it), or the
@@ -1735,6 +1736,8 @@ export interface OnboardingSubmission {
   rival_teams: { team_id: number }[];
   sport_affinities: Record<string, number>;
   raw_inputs: Record<string, unknown>;
+  /** Full-replace opt-in set only by the website wizard after loading saved state (#13779). */
+  replace?: boolean;
 }
 
 // Unified Feed types
@@ -1961,6 +1964,8 @@ export interface FeedFuturesData {
    * null for an undatable stamp rather than inventing "just now".
    */
   price_observed_at?: string | null;
+  /** The full screened field lacks enough price coverage to name a leader. */
+  field_price_coverage_incomplete?: boolean;
   top_outcomes: FeedFuturesOutcome[];
   /** #11995: whole percentages were allocated over the complete one-winner field. */
   full_field_rendered?: boolean;
@@ -2354,6 +2359,7 @@ export interface FeedRoundupContract {
   paired_metric_set?: import("@/lib/discover/visualForms").PairedMetricSet | null;
   machinery_card?: import("@/components/collections/MachinerySectionRenderer").MachineryCardContract | null;
   rows: FeedRoundupRow[];
+  unpriced_outcomes?: import("@/lib/collections").MachineryOutcomeVisual[];
 }
 
 // #9925: where a theme card's "View collection" goes. `name` is the

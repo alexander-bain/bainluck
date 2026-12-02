@@ -76,7 +76,10 @@ nonisolated func futuresDetailHeroOutcome(_ market: FuturesMarketDetail) -> Futu
        lead.probability != nil {
         return lead
     }
-    return market.outcomes.max(by: { ($0.probability ?? 0) < ($1.probability ?? 0) })
+    let eligible = market.status == "resolved"
+        ? market.outcomes
+        : market.outcomes.filter { $0.probability != nil }
+    return eligible.max(by: { ($0.probability ?? 0) < ($1.probability ?? 0) })
 }
 
 /// The share sentence for this page.
@@ -111,6 +114,7 @@ struct FuturesDetailView: View {
     private let marketId: Int
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var pageVisible = false
     @StateObject private var viewModel: FuturesDetailViewModel
     @State private var sortField: FuturesSortField = .probability
@@ -428,6 +432,7 @@ struct FuturesDetailView: View {
                         .minimumScaleFactor(0.76)
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                        .accessibilityLabel(spokenProbabilityText("\(percentNumber(prob * 100, renderedPercent: heroPercent))%"))
 
                     detailMovementBadge(leader.probabilityChange24h)
                         .padding(.bottom, 8)
@@ -436,7 +441,6 @@ struct FuturesDetailView: View {
                 Text(leader.name)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(3)
                     .minimumScaleFactor(0.92)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -454,7 +458,6 @@ struct FuturesDetailView: View {
             Text(market.name)
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.white)
-                .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Share button
@@ -750,13 +753,21 @@ struct FuturesDetailView: View {
         // Decided over the SERVED field, not `sorted` — re-sorting the table must
         // move rows without repricing them (#8097).
         let percents = futuresDetailRenderedPercents(market.outcomes)
-        let displayed = showAllOutcomes ? sorted : Array(sorted.prefix(25))
-        let hasMore = sorted.count > 25
+        let folded = market.status == "resolved" ? [] : sorted.filter { outcome in
+            let value = FuturesDetailRowValue.of(
+                outcome, marketStatus: market.status, marketSource: market.source
+            )
+            return outcome.isOut != true && value == .none
+        }
+        let foldedIds = Set(folded.map(\.id))
+        let listed = sorted.filter { !foldedIds.contains($0.id) }
+        let displayed = showAllOutcomes ? listed : Array(listed.prefix(25))
+        let hasMore = listed.count > 25
         let availableSortFields: [FuturesSortField] = isNumerical
             ? [.value, .probability, .change, .name]
             : [.probability, .change, .name]
         let showsRank = !(isNumerical && activeSortField == .value)
-        let modalLeaderId = isNumerical ? futuresDetailHeroOutcome(market)?.id : sorted.first?.id
+        let modalLeaderId = isNumerical ? futuresDetailHeroOutcome(market)?.id : listed.first?.id
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -768,8 +779,8 @@ struct FuturesDetailView: View {
                     .foregroundStyle(DS.textPrimary)
                 Spacer()
                 if hasMore {
-                    Button(showAllOutcomes ? "Show less" : "Show all \(sorted.count)") {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                    Button(showAllOutcomes ? "Show less" : "Show all \(listed.count)") {
+                        ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                             showAllOutcomes.toggle()
                         }
                     }
@@ -806,11 +817,11 @@ struct FuturesDetailView: View {
 
             if hasMore && !showAllOutcomes {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                         showAllOutcomes = true
                     }
                 } label: {
-                    Text("Show \(sorted.count - 25) more outcomes")
+                    Text("Show \(listed.count - 25) more outcomes")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(DS.textSecondary)
                         .frame(maxWidth: .infinity)
@@ -821,6 +832,8 @@ struct FuturesDetailView: View {
                         .stroke(DS.border, lineWidth: 1)
                 )
             }
+
+            NoRecentProbabilityOutcomes(names: folded.map(\.name), hasListedOutcomes: !listed.isEmpty)
         }
         .padding(16)
         .background(DS.cardBg)
@@ -989,6 +1002,7 @@ struct FuturesDetailView: View {
                                     Text("from \(formatProbability(opening))")
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(DS.textMuted)
+                                        .accessibilityLabel("from \(spokenProbabilityText(formatProbability(opening)))")
                                 }
                             }
                         }
@@ -1017,6 +1031,7 @@ struct FuturesDetailView: View {
                         Text(formatProbability(prob, renderedPercent: percent))
                             .font(.system(size: 18, weight: .semibold, design: .monospaced))
                             .foregroundStyle(DS.probColor(probPct))
+                            .accessibilityLabel(spokenProbabilityText(formatProbability(prob, renderedPercent: percent)))
                     }
                 case .resultUnknown(let lastRecorded):
                     // #698: settled, result not known. No Won/Lost, no tint.
@@ -1028,6 +1043,7 @@ struct FuturesDetailView: View {
                             Text("Last recorded \(formatProbability(lastRecorded, renderedPercent: percent))")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(DS.textMuted)
+                                .accessibilityLabel("Last recorded \(spokenProbabilityText(formatProbability(lastRecorded, renderedPercent: percent)))")
                         }
                     }
                     .multilineTextAlignment(.trailing)

@@ -10,6 +10,40 @@ import SwiftUI
 //
 // Zero model-written text in 1.0.8.
 
+/// #13770 part 2: Keep My Stuff rows readable on iPad without stretching full screen width.
+nonisolated enum MyStuffLandingLayout13770 {
+    static let singleColumnMaxWidth: CGFloat = 560
+    static let multiColumnMaxWidth: CGFloat = 880
+    static let cardSpacing: CGFloat = 12
+    static let twoColumnMinimumWidth: CGFloat = 700
+
+    static func columnCount(
+        availableWidth: CGFloat,
+        itemCount: Int,
+        isAccessibilitySize: Bool
+    ) -> Int {
+        guard !isAccessibilitySize,
+              itemCount >= 2,
+              availableWidth >= twoColumnMinimumWidth else {
+            return 1
+        }
+        return 2
+    }
+
+    static func containerMaxWidth(
+        availableWidth: CGFloat,
+        hasMultiItemSection: Bool,
+        isAccessibilitySize: Bool
+    ) -> CGFloat {
+        let cols = columnCount(
+            availableWidth: availableWidth,
+            itemCount: hasMultiItemSection ? 2 : 1,
+            isAccessibilitySize: isAccessibilitySize
+        )
+        return cols >= 2 ? multiColumnMaxWidth : singleColumnMaxWidth
+    }
+}
+
 struct MyStuffLandingView295A: View {
     @ObservedObject var landingVM: MyStuffLandingViewModel295A
     @Binding var path: NavigationPath
@@ -18,6 +52,7 @@ struct MyStuffLandingView295A: View {
     let onRefresh: () async -> Void
     var onRetryTeamFutures: (() async -> Void)? = nil
     var showsEarnedSignIn212A: Bool = false
+    var isWaitingForSessionOrFeed14107: Bool = false
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
@@ -26,6 +61,54 @@ struct MyStuffLandingView295A: View {
     @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var pinManager: PinManager
     @Environment(\.colorScheme) private var colorScheme
+
+    static func disambiguatedChipLabel(
+        for subject: FollowedSubject295A,
+        in subjects: [FollowedSubject295A]
+    ) -> String {
+        let normalizedName = subject.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matchesCount = subjects.reduce(into: 0) { count, item in
+            if item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedName {
+                count += 1
+            }
+        }
+        guard matchesCount > 1 else { return subject.name }
+
+        let tag: String? = {
+            switch subject.kind {
+            case .team:
+                if let key = subject.sportKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+                    let label = sportCategoryDisplayName(key)
+                    if !label.isEmpty { return label }
+                }
+                return "Team"
+            case .league:
+                if let key = subject.sportKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+                    let label = sportCategoryDisplayName(key)
+                    if !label.isEmpty { return label }
+                }
+                return "League"
+            case .set:
+                switch subject.setKind ?? .container {
+                case .golfTournament: return "Golf"
+                case .tournament: return "Tournament"
+                case .concept: return "Spotlight"
+                case .container: return "Collection"
+                }
+            case .subject:
+                if let cat = subject.affinityCategory?.trimmingCharacters(in: .whitespacesAndNewlines), !cat.isEmpty {
+                    return cat.capitalized
+                }
+                return "Topic"
+            }
+        }()
+
+        guard let tag, !tag.isEmpty else { return subject.name }
+        if normalizedName.contains(tag.lowercased()) {
+            return subject.name
+        }
+        return "\(subject.name) · \(tag)"
+    }
 
     var body: some View {
         MyStuffLandingBody295A(
@@ -38,6 +121,7 @@ struct MyStuffLandingView295A: View {
             onRefresh: onRefresh,
             onRetryTeamFutures: onRetryTeamFutures,
             showsEarnedSignIn212A: showsEarnedSignIn212A,
+            isWaitingForSessionOrFeed14107: isWaitingForSessionOrFeed14107,
             onAppleSignIn212A: onAppleSignIn212A,
             onGoogleSignIn212A: onGoogleSignIn212A,
             showsChecklistBanner364A: showsChecklistBanner364A,
@@ -56,14 +140,38 @@ private struct MyStuffLandingBody295A: View {
     let onRefresh: () async -> Void
     let onRetryTeamFutures: (() async -> Void)?
     var showsEarnedSignIn212A: Bool = false
+    var isWaitingForSessionOrFeed14107: Bool = false
     var onAppleSignIn212A: () -> Void = {}
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
     var onOpenChecklistRow364A: (FirstRunChecklistRowID364A) -> Void = { _ in }
 
     @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
+    @State private var measuredWidth: CGFloat = 0
     @Environment(\.firstRunChecklistStore364A) private var checklistStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var effectiveCanvasWidth: CGFloat {
+        if measuredWidth > 0 { return measuredWidth }
+        return horizontalSizeClass == .regular ? 834 : 390
+    }
+
+    private var hasAnyMultiItemSection: Bool {
+        landingVM.liveEvents.count >= 2
+            || (landingVM.nextEvents.count + landingVM.nextMarkets.count) >= 2
+            || landingVM.movedEntries.count >= 2
+            || landingVM.discoverItems.count >= 2
+    }
+
+    private var containerMaxWidth: CGFloat {
+        MyStuffLandingLayout13770.containerMaxWidth(
+            availableWidth: effectiveCanvasWidth,
+            hasMultiItemSection: hasAnyMultiItemSection,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+    }
 
     private var cardSurface: Color {
         colorScheme == .dark ? Color.cardBackground : DS.cardBg
@@ -74,9 +182,19 @@ private struct MyStuffLandingBody295A: View {
     }
 
     private var liveSectionTitle: String {
-        let hasSuspended = landingVM.liveEvents.contains { EventState.isSuspended($0.event.status) }
-        return hasSuspended ? EventState.liveSectionTitle(hasSuspended: true) : "Live now"
+        EventState.liveSectionTitle(hasSuspended: false)
     }
+
+    private var isShowingInitialLoadingPlaceholder: Bool {
+        (landingVM.loading || isWaitingForSessionOrFeed14107)
+            && landingVM.liveEvents.isEmpty
+            && landingVM.nextEvents.isEmpty
+            && landingVM.nextMarkets.isEmpty
+            && landingVM.movedEntries.isEmpty
+            && landingVM.discoverItems.isEmpty
+    }
+
+    @ScaledMetric(relativeTo: .caption) private var sectionIconSize12312: CGFloat = 11
 
     var body: some View {
         let checklistBinding = Binding<FirstRunChecklistState364A>(
@@ -95,15 +213,8 @@ private struct MyStuffLandingBody295A: View {
                 }
                 followingAndPinsStrip
 
-                if landingVM.loading
-                    && landingVM.liveEvents.isEmpty
-                    && landingVM.nextEvents.isEmpty
-                    && landingVM.nextMarkets.isEmpty
-                    && landingVM.movedEntries.isEmpty
-                    && landingVM.discoverItems.isEmpty {
-                    ProgressView("Loading your stuff")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
+                if isShowingInitialLoadingPlaceholder {
+                    reservedInitialLoadingPlaceholder
                 } else if landingVM.hydratingRemainingCount > 0 {
                     HStack(spacing: 8) {
                         ProgressView()
@@ -116,7 +227,7 @@ private struct MyStuffLandingBody295A: View {
                     .accessibilityIdentifier("myStuff295A.hydratingInline")
                 }
 
-                if landingVM.loadFailed && !landingVM.loading {
+                if landingVM.loadFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107 {
                     HStack(spacing: 12) {
                         Image(systemName: "wifi.exclamationmark")
                             .font(.subheadline.weight(.semibold))
@@ -153,7 +264,7 @@ private struct MyStuffLandingBody295A: View {
                     .noteReviewPromptTrouble12304()
                 }
 
-                if !landingVM.loadFailed && landingVM.teamFuturesFailed && !landingVM.loading {
+                if !landingVM.loadFailed && landingVM.teamFuturesFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107 {
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.subheadline.weight(.semibold))
@@ -206,32 +317,35 @@ private struct MyStuffLandingBody295A: View {
 
                 // 1. Live now
                 if !landingVM.liveEvents.isEmpty {
-                    sectionBlock(
+                    sectionMasonryBlock(
                         title: liveSectionTitle,
                         systemImage: "circle.fill",
                         tint: .red,
                         count: landingVM.liveEvents.count,
-                        identifier: "myStuff295A.section.liveNow"
-                    ) {
-                        ForEach(landingVM.liveEvents, id: \.event.id) { pair in
-                            eventCardButton(pair.event, awayVerified: pair.awayVerified)
-                        }
+                        identifier: "myStuff295A.section.liveNow",
+                        items: landingVM.liveEvents.map(\.self)
+                    ) { pair in
+                        eventCardButton(pair.event, awayVerified: pair.awayVerified)
                     }
                 }
 
                 // 2. Next for you
-                if !landingVM.nextEvents.isEmpty || !landingVM.nextMarkets.isEmpty {
-                    sectionBlock(
+                let nextEntries: [NextSectionEntry13770] =
+                    landingVM.nextEvents.map { .event($0.event, awayVerified: $0.awayVerified) }
+                    + landingVM.nextMarkets.map { .market($0) }
+                if !nextEntries.isEmpty {
+                    sectionMasonryBlock(
                         title: "Next for you",
                         systemImage: "calendar",
                         tint: .blue,
-                        count: landingVM.nextEvents.count + landingVM.nextMarkets.count,
-                        identifier: "myStuff295A.section.nextForYou"
-                    ) {
-                        ForEach(landingVM.nextEvents, id: \.event.id) { pair in
-                            eventCardButton(pair.event, awayVerified: pair.awayVerified)
-                        }
-                        ForEach(landingVM.nextMarkets) { market in
+                        count: nextEntries.count,
+                        identifier: "myStuff295A.section.nextForYou",
+                        items: nextEntries
+                    ) { entry in
+                        switch entry {
+                        case .event(let event, let awayVerified):
+                            eventCardButton(event, awayVerified: awayVerified)
+                        case .market(let market):
                             marketCardButton(market)
                         }
                     }
@@ -239,16 +353,15 @@ private struct MyStuffLandingBody295A: View {
 
                 // 3. Moved since your last visit
                 if !landingVM.movedEntries.isEmpty {
-                    sectionBlock(
+                    sectionMasonryBlock(
                         title: "Moved since your last visit",
                         systemImage: "arrow.up.right.circle.fill",
                         tint: colorScheme == .dark ? DS.emerald : DS.greenReadable,
                         count: landingVM.movedEntries.count,
-                        identifier: "myStuff295A.section.moved"
-                    ) {
-                        ForEach(landingVM.movedEntries) { entry in
-                            movedEntryCard(entry)
-                        }
+                        identifier: "myStuff295A.section.moved",
+                        items: landingVM.movedEntries
+                    ) { entry in
+                        movedEntryCard(entry)
                     }
                 }
 
@@ -261,20 +374,38 @@ private struct MyStuffLandingBody295A: View {
                         count: nil,
                         identifier: "myStuff295A.section.fromDiscover"
                     ) {
-                        ForEach(landingVM.discoverItems) { item in
+                        masonryCards(items: landingVM.discoverItems) { item in
                             discoverPreviewCard(item)
                         }
 
                         Button(action: onOpenDiscover) {
-                            HStack(spacing: 8) {
-                                Text("See all on Discover")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer(minLength: 8)
-                                Image(systemName: "arrow.right")
-                                    .font(.subheadline.weight(.semibold))
+                            Group {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Spacer()
+                                            Image(systemName: "arrow.right")
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                        Text("See all on Discover")
+                                            .font(.subheadline.weight(.semibold))
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Text("See all on Discover")
+                                            .font(.subheadline.weight(.semibold))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                }
                             }
                             .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                             .padding(.horizontal, 16)
+                            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : (dynamicTypeSize >= .xLarge ? 10 : 0))
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                             .overlay(
@@ -283,20 +414,40 @@ private struct MyStuffLandingBody295A: View {
                             )
                             .contentShape(Rectangle())
                         }
+                        .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("myStuff295A.openAllDiscover")
                     }
-                } else {
+                } else if !isShowingInitialLoadingPlaceholder {
                     Button(action: onOpenDiscover) {
-                        HStack(spacing: 8) {
-                            Label("See all on Discover", systemImage: "safari")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer(minLength: 8)
-                            Image(systemName: "arrow.right")
-                                .font(.subheadline.weight(.semibold))
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "safari")
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    Text("See all on Discover")
+                                        .font(.subheadline.weight(.semibold))
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                HStack(spacing: 8) {
+                                    Label("See all on Discover", systemImage: "safari")
+                                        .font(.subheadline.weight(.semibold))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "arrow.right")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
                         }
                         .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                         .padding(.horizontal, 16)
+                        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 14 : (dynamicTypeSize >= .xLarge ? 10 : 0))
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                         .overlay(
@@ -304,16 +455,23 @@ private struct MyStuffLandingBody295A: View {
                                 .stroke(cardBorder, lineWidth: 1)
                         )
                     }
+                    .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("myStuff295A.openAllDiscover")
                 }
 
-                if showsEarnedSignIn212A && !earnedSignInDismissed && (!followManager.subjects.isEmpty || !pinManager.savedPins.isEmpty) {
+                if showsEarnedSignIn212A
+                    && !earnedSignInDismissed
+                    && !isShowingInitialLoadingPlaceholder
+                    && !isWaitingForSessionOrFeed14107
+                    && !landingVM.loading
+                    && (!displayedFollowedSubjects.isEmpty || !pinManager.savedPins.isEmpty) {
                     EarnedSignInCard212A(
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
                         onDismissLocalOnly: { earnedSignInDismissed = true }
                     )
+                    .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
                 }
 
                 NavigationLink(value: Route.about) {
@@ -331,14 +489,22 @@ private struct MyStuffLandingBody295A: View {
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(cardBorder, lineWidth: 1))
                 }
+                .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 48)
-            .frame(maxWidth: 760)
+            .frame(maxWidth: containerMaxWidth)
             .frame(maxWidth: .infinity)
         }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { measuredWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, w in measuredWidth = w }
+            }
+        )
         .background(colorScheme == .dark ? Color.groupedBackground : DS.surface)
         .refreshable {
             await onRefresh()
@@ -347,77 +513,156 @@ private struct MyStuffLandingBody295A: View {
 
     // MARK: - Top Following + Pins Strip
 
+    private var displayedFollowedSubjects: [FollowedSubject295A] {
+        followManager.subjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+    }
+
     @ViewBuilder
     private var followingAndPinsStrip: some View {
-        if !followManager.subjects.isEmpty || !pinManager.savedPins.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(followManager.subjects) { subject in
-                        Button {
-                            path.append(subject.route)
-                        } label: {
-                            HStack(spacing: 6) {
-                                if subject.kind == .team {
-                                    TeamLogoView(
-                                        url: subject.logoUrl,
-                                        teamName: subject.name,
-                                        color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor)),
-                                        size: 18,
-                                        sportKey: subject.sportKey
-                                    )
-                                } else if subject.kind == .subject {
-                                    ChecklistThumbnail364A(
-                                        urlString: subject.logoUrl,
-                                        sfSymbol: FirstRunCard212A.sfSymbol(
-                                            forCategory: subject.affinityCategory ?? subject.slug,
-                                            isSports: false
-                                        ),
-                                        accentHex: subject.primaryColor ?? "#005CC2",
-                                        size: 18
-                                    )
-                                } else {
-                                    Image(systemName: subject.kind == .league ? "trophy.fill" : "square.stack.3d.up.fill")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(subject.name)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
-                            .background(Capsule().fill(cardSurface))
-                            .overlay(Capsule().stroke(cardBorder, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if !pinManager.savedPins.isEmpty {
-                        Button(action: onManagePins) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "bookmark.fill")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.orange)
-                                Text("\(pinManager.savedPins.count) pinned")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
-                            .background(Capsule().fill(cardSurface))
-                            .overlay(Capsule().stroke(cardBorder, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("myStuffManagePins")
+        if !displayedFollowedSubjects.isEmpty || !pinManager.savedPins.isEmpty {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    followingAndPinsStripItems(fullWidthWrapping: true)
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        followingAndPinsStripItems(fullWidthWrapping: false)
                     }
                 }
             }
         }
     }
 
+    @ViewBuilder
+    private func followingAndPinsStripItems(fullWidthWrapping: Bool) -> some View {
+        ForEach(displayedFollowedSubjects) { subject in
+            Button {
+                path.append(subject.route)
+            } label: {
+                HStack(alignment: fullWidthWrapping ? .firstTextBaseline : .center, spacing: 6) {
+                    if subject.kind == .team {
+                        TeamLogoView(
+                            url: subject.logoUrl,
+                            teamName: subject.name,
+                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor)),
+                            size: 18,
+                            sportKey: subject.sportKey
+                        )
+                    } else if subject.kind == .subject {
+                        ChecklistThumbnail364A(
+                            urlString: subject.logoUrl,
+                            sfSymbol: FirstRunCard212A.sfSymbol(
+                                forCategory: subject.affinityCategory ?? subject.slug,
+                                isSports: false
+                            ),
+                            accentHex: subject.primaryColor ?? "#005CC2",
+                            size: 18
+                        )
+                    } else {
+                        Image(systemName: subject.kind == .league ? "trophy.fill" : "square.stack.3d.up.fill")
+                            .font(.system(size: sectionIconSize12312, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(MyStuffLandingView295A.disambiguatedChipLabel(for: subject, in: displayedFollowedSubjects))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(fullWidthWrapping ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, fullWidthWrapping ? 8 : 0)
+                .frame(maxWidth: fullWidthWrapping ? .infinity : nil, minHeight: 36, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: fullWidthWrapping ? 16 : 18).fill(cardSurface))
+                .overlay(RoundedRectangle(cornerRadius: fullWidthWrapping ? 16 : 18).stroke(cardBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+        }
+
+        if !pinManager.savedPins.isEmpty {
+            Button(action: onManagePins) {
+                HStack(spacing: 5) {
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: sectionIconSize12312, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    Text("\(pinManager.savedPins.count) pinned")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(fullWidthWrapping ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, fullWidthWrapping ? 8 : 0)
+                .frame(maxWidth: fullWidthWrapping ? .infinity : nil, minHeight: 36, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: fullWidthWrapping ? 16 : 18).fill(cardSurface))
+                .overlay(RoundedRectangle(cornerRadius: fullWidthWrapping ? 16 : 18).stroke(cardBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("myStuffManagePins")
+        }
+    }
+
     // MARK: - Section Wrapper
+
+    private enum NextSectionEntry13770 {
+        case event(FeedEventData, awayVerified: Bool)
+        case market(MyStuffMarketItem295A)
+    }
+
+    private func sectionMasonryBlock<Item, RowContent: View>(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        count: Int?,
+        identifier: String,
+        items: [Item],
+        @ViewBuilder rowContent: @escaping (Item) -> RowContent
+    ) -> some View {
+        sectionBlock(
+            title: title,
+            systemImage: systemImage,
+            tint: tint,
+            count: count,
+            identifier: identifier
+        ) {
+            masonryCards(items: items, rowContent: rowContent)
+        }
+    }
+
+    @ViewBuilder
+    private func masonryCards<Item, RowContent: View>(
+        items: [Item],
+        @ViewBuilder rowContent: @escaping (Item) -> RowContent
+    ) -> some View {
+        let cols = MyStuffLandingLayout13770.columnCount(
+            availableWidth: effectiveCanvasWidth,
+            itemCount: items.count,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+        if cols >= 2 {
+            let columns = DiscoverMasonry.columns(cardCount: items.count, columnCount: cols)
+            HStack(alignment: .top, spacing: MyStuffLandingLayout13770.cardSpacing) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { _, indices in
+                    VStack(spacing: MyStuffLandingLayout13770.cardSpacing) {
+                        ForEach(indices, id: \.self) { idx in
+                            rowContent(items[idx])
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    rowContent(item)
+                        .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
     private func sectionBlock<Content: View>(
         title: String,
@@ -430,7 +675,7 @@ private struct MyStuffLandingBody295A: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: sectionIconSize12312, weight: .bold))
                     .foregroundStyle(tint)
                 Text(title)
                     .font(.subheadline.weight(.bold))
@@ -487,30 +732,31 @@ private struct MyStuffLandingBody295A: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                HStack(alignment: .center, spacing: 10) {
-                    if market.logoUrl != nil || market.subjectName != nil {
-                        TeamLogoView(
-                            url: market.logoUrl,
-                            teamName: market.subjectName ?? market.outcomeLabel,
-                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
-                            size: 28
-                        )
+                if dynamicTypeSize >= .xxxLarge {
+                    HStack(alignment: .top, spacing: 10) {
+                        if market.logoUrl != nil || market.subjectName != nil {
+                            TeamLogoView(
+                                url: market.logoUrl,
+                                teamName: market.subjectName ?? market.outcomeLabel,
+                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
+                                size: 28
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(market.outcomeLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(market.marketTitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(market.outcomeLabel)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(market.marketTitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(formatProbability(market.probability))
                             .font(.title3.weight(.bold).monospacedDigit())
                             .foregroundStyle(
@@ -531,9 +777,60 @@ private struct MyStuffLandingBody295A: View {
                         ) {
                             mark.buttonStyle(.borderless)
                         }
-                    }
 
-                    PinButton(type: "future", id: market.marketId, compact: true)
+                        Spacer(minLength: 4)
+
+                        PinButton(type: "future", id: market.marketId, compact: true)
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 10) {
+                        if market.logoUrl != nil || market.subjectName != nil {
+                            TeamLogoView(
+                                url: market.logoUrl,
+                                teamName: market.subjectName ?? market.outcomeLabel,
+                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
+                                size: 28
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(market.outcomeLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(market.marketTitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        HStack(spacing: 4) {
+                            Text(formatProbability(market.probability))
+                                .font(.title3.weight(.bold).monospacedDigit())
+                                .foregroundStyle(
+                                    market.primaryColor != nil
+                                        ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor))
+                                        : .primary
+                                )
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+
+                            if let mark = SourceMarkButton(
+                                market.sourceMark,
+                                number: market.probability,
+                                subject: market.outcomeLabel,
+                                subtitle: market.marketTitle,
+                                numberSize: 16,
+                                compactRow: true
+                            ) {
+                                mark.buttonStyle(.borderless)
+                            }
+                        }
+
+                        PinButton(type: "future", id: market.marketId, compact: true)
+                    }
                 }
             }
             .padding(.horizontal, 14)
@@ -575,6 +872,44 @@ private struct MyStuffLandingBody295A: View {
         case .market(let market):
             marketCardButton(market, movementBanner: entry.movementSummary)
         }
+    }
+
+    @ViewBuilder
+    private var reservedInitialLoadingPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Loading your stuff")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 22)
+
+            ForEach(0..<2, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.secondary.opacity(0.14))
+                        .frame(width: 140, height: 14)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.secondary.opacity(0.10))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 18)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.secondary.opacity(0.08))
+                        .frame(width: 200, height: 14)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+                .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("myStuff295A.reservedLoadingPlaceholder")
     }
 
     @ViewBuilder

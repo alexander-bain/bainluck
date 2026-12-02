@@ -35,6 +35,7 @@ struct PlayerPropsCardView: View {
     /// draw in the reader's text style, so their figure columns grow with it,
     /// and accessibility sizes put each row's track under its words.
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var figureColumn: CGFloat = 40
     /// #12581 — the type sizes of the two numbers a source mark follows, so the
     /// ring stays 0.7 of its number at every text size.
@@ -333,17 +334,21 @@ struct PlayerPropsCardView: View {
                 if !allPlayerCards.isEmpty {
                     // Team filter — full width. #12578: away first, the page
                     // title's order ("NE vs DET" → All / Patriots / Lions).
-                    HStack(spacing: 0) {
-                        filterButton("All", value: "all")
-                            .frame(maxWidth: .infinity)
-                        filterButton(awayAbbr, value: "away")
-                            .frame(maxWidth: .infinity)
-                        filterButton(homeAbbr, value: "home")
-                            .frame(maxWidth: .infinity)
+                    if typeSize >= .xLarge {
+                        VStack(spacing: 4) {
+                            teamFilterButtons
+                        }
+                        .padding(2)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        HStack(spacing: 0) {
+                            teamFilterButtons
+                        }
+                        .padding(2)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
-                    .padding(2)
-                    .background(Color.secondary.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
 
                     // #10830 — every ladder, browsable by stat family in a
                     // bounded window (web #10809). Alex 10/10: the Stat
@@ -377,17 +382,31 @@ struct PlayerPropsCardView: View {
     /// a word-sized 11pt pill inside a full-width frame drawn OUTSIDE the
     /// button, so a tap beside the word landed on nothing. The frame, the
     /// 44pt height and the content shape are now all inside the label.
+    @ViewBuilder
+    private var teamFilterButtons: some View {
+        filterButton("All", value: "all")
+            .frame(maxWidth: .infinity)
+        filterButton(awayAbbr, value: "away")
+            .frame(maxWidth: .infinity)
+        filterButton(homeAbbr, value: "home")
+            .frame(maxWidth: .infinity)
+    }
+
     private func filterButton(_ label: String, value: String) -> some View {
         let isActive = teamFilter == value
         return Button {
-            withAnimation(.easeInOut(duration: 0.15)) { teamFilter = value }
+            ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) { teamFilter = value }
+            AnalyticsService.trackGamePageAction(actionKind: "filter", section: "props", sport: sportKey)
         } label: {
             Text(label)
                 .font(.subheadline.weight(isActive ? .semibold : .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .lineLimit(typeSize >= .xLarge ? nil : 1)
+                .minimumScaleFactor(typeSize >= .xLarge ? 1.0 : 0.85)
+                .multilineTextAlignment(typeSize >= .xLarge ? .center : .leading)
+                .fixedSize(horizontal: false, vertical: typeSize >= .xLarge)
                 .foregroundStyle(isActive ? .white : .secondary)
                 .padding(.horizontal, 10)
+                .padding(.vertical, typeSize >= .xLarge ? 8 : 0)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(isActive ? Color.blue : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -422,7 +441,7 @@ struct PlayerPropsCardView: View {
                 }
                 Spacer(minLength: 8)
                 if let target {
-                    Text("\(PlayerPropsPricing.displayPercent(target.rung.probability))%")
+                    Text(Self.propPercentText(target.rung.probability, settled: isDone && target.rung.hit != nil))
                         .font(.title3.weight(.bold))
                         .monospacedDigit()
                 }
@@ -452,10 +471,13 @@ struct PlayerPropsCardView: View {
                         color: item.card.color,
                         stat: spokenStat(item))
                 }
-                HStack(alignment: .center, spacing: 8) {
+                let ruleRowLayout = typeSize >= .xLarge
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+                ruleRowLayout {
                     targetRow(item, chosen: target?.index)
                     if item.protectedRule {
-                        participationRuleButton(item, compact: true)
+                        participationRuleButton(item, compact: typeSize < .xLarge)
                     }
                 }
             } else {
@@ -587,7 +609,7 @@ struct PlayerPropsCardView: View {
 
     private func targetChip(_ rung: Rung, isSelected: Bool, item: PropItem) -> some View {
         let label = PlayerPropsFamily.targetLabel(rung.threshold)
-        let percent = PlayerPropsPricing.displayPercent(rung.probability)
+        let percent = Self.propPercentText(rung.probability, settled: isDone && rung.hit != nil)
         return Button {
             guard rung.priced else { return }
             selectedTargets[item.group.id] = rung.threshold
@@ -622,7 +644,7 @@ struct PlayerPropsCardView: View {
         .disabled(!rung.priced)
         .accessibilityIdentifier("props-target")
         .accessibilityLabel(rung.priced
-            ? "\(label) \(spokenStat(item)), \(percent)%"
+            ? "\(label) \(spokenStat(item)), \(percent)"
             : "\(label) \(spokenStat(item)), not priced")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -668,8 +690,9 @@ struct PlayerPropsCardView: View {
             Label(compact ? "Rule" : PlayerPropsFamily.participationRuleTitle, systemImage: "info.circle")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.blue)
-                .lineLimit(1)
-                .fixedSize()
+                .lineLimit(typeSize >= .xLarge ? nil : 1)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: typeSize < .xLarge, vertical: true)
                 .padding(.horizontal, compact ? 6 : 0)
                 .padding(.trailing, compact ? 0 : 12)
                 .frame(minWidth: 44, minHeight: 44, alignment: compact ? .center : .leading)
@@ -767,13 +790,19 @@ struct PlayerPropsCardView: View {
             }
             if hiddenCount > 0 {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    let willExpand = !isOpen
+                    ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                         if isOpen {
                             expandedFields.remove(field.id)
                         } else {
                             expandedFields.insert(field.id)
                         }
                     }
+                    AnalyticsService.trackGamePageAction(
+                        actionKind: willExpand ? "expand" : "collapse",
+                        section: "props",
+                        sport: sportKey
+                    )
                 } label: {
                     Text(isOpen ? "Show less" : "+\(hiddenCount) more")
                         .font(.footnote.weight(.semibold))
@@ -822,7 +851,7 @@ struct PlayerPropsCardView: View {
                         .foregroundStyle(led ? .green : .secondary)
                 }
 
-                Text("\(PlayerPropsPricing.displayPercent(candidate.probability))%")
+                Text(Self.propPercentText(candidate.probability, settled: graded))
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
@@ -881,7 +910,10 @@ struct PlayerPropsCardView: View {
             : []
 
         return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            let unpricedHeaderLayout = typeSize >= .xLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 4))
+            unpricedHeaderLayout {
                 // #11285 — the reader's caption style; wraps rather than clips.
                 Text(displayStat(group, card: card).uppercased())
                     .font(.caption.weight(.bold))
@@ -889,13 +921,15 @@ struct PlayerPropsCardView: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
                 if isDone, let final = group.finalValue {
-                    Spacer(minLength: 2)
+                    if typeSize < .xLarge {
+                        Spacer(minLength: 2)
+                    }
                     Text("Final \(Self.formatStatValue(final))")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .lineLimit(typeSize >= .xLarge ? nil : 1)
+                        .fixedSize(horizontal: typeSize < .xLarge, vertical: typeSize >= .xLarge)
                         .layoutPriority(1)
                 }
             }
@@ -918,9 +952,10 @@ struct PlayerPropsCardView: View {
                 .fixedSize()
                 .frame(minWidth: figureColumn, alignment: .trailing)
 
-            Image(systemName: isHit ? "checkmark" : "minus")
+            Image(systemName: Self.rungVerdictSystemName(isHit: isHit))
                 .font(.caption.weight(.bold))
                 .foregroundStyle(isHit ? .green : .secondary)
+                .accessibilityLabel(isHit ? "happened" : "did not happen")
 
             Spacer(minLength: 0)
         }
@@ -962,8 +997,12 @@ struct PlayerPropsCardView: View {
             .fixedSize()
             .frame(minWidth: figureColumn, alignment: .trailing)
         // #5137 — through the same rounding the flat-ladder rule reads, so a
-        // ladder judged flat is exactly a ladder printing one repeated number.
-        let percent = Text("\(PlayerPropsPricing.displayPercent(rung.probability))%")
+        // ladder judged flat is exactly a ladder printing one repeated number,
+        // while open bounds follow formatProbability (<1% / >99%).
+        let rungDisplay = (isDone && verdict.hit != nil && (rung.probability <= 0 || rung.probability >= 1))
+            ? "\(PlayerPropsPricing.displayPercent(rung.probability))%"
+            : formatProbability(rung.probability, renderedPercent: PlayerPropsPricing.displayPercent(rung.probability))
+        let percent = Text(rungDisplay)
             .font(.subheadline.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(.primary)
@@ -971,9 +1010,10 @@ struct PlayerPropsCardView: View {
             .frame(minWidth: figureColumn, alignment: .trailing)
         let mark = Group {
             if isDone, verdict.hit != nil {
-                Image(systemName: isHit ? "checkmark" : "minus")
+                Image(systemName: Self.rungVerdictSystemName(isHit: isHit))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(isHit ? .green : .secondary)
+                    .accessibilityLabel(isHit ? "happened" : "did not happen")
             }
         }
         // #12581 — the same quiet ring after every rung's number, as served.
@@ -1012,7 +1052,7 @@ struct PlayerPropsCardView: View {
         .frame(height: 8)
 
         return Group {
-            if typeSize.isAccessibilitySize {
+            if typeSize >= .xLarge {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         threshold
@@ -1077,6 +1117,12 @@ struct PlayerPropsCardView: View {
     ///
     /// Live and scheduled payloads carry neither key, so the box-score path is
     /// untouched for in-progress games.
+    /// Rulings 488 & 489: A — a finished player-prop rung draws a check when it
+    /// happened and a cross when it did not, never a minus.
+    static func rungVerdictSystemName(isHit: Bool) -> String {
+        isHit ? "checkmark" : "xmark"
+    }
+
     static func rungVerdict(
         servedActual: Double?,
         servedHit: Bool?,
@@ -1154,5 +1200,17 @@ struct PlayerPropsCardView: View {
             }
         }
         return nil
+    }
+
+    /// Formats a prop probability using the central `<1%` / `>99%` rule for live and open
+    /// markets while preserving exact `0%` / `100%` settled terminal outcomes when graded.
+    static func propPercentText(_ probability: Double, settled: Bool) -> String {
+        if settled && (probability <= 0 || probability >= 1) {
+            return "\(PlayerPropsPricing.displayPercent(probability))%"
+        }
+        return formatProbability(
+            probability,
+            renderedPercent: PlayerPropsPricing.displayPercent(probability)
+        )
     }
 }

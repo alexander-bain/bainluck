@@ -21,6 +21,7 @@ import SwiftUI
 /// data was there the whole time — `/api/golf/tournaments/biltmore-championship-asheville`
 /// answered 200 with 132 golfers while the phone was printing an error.
 struct GolfTournamentView: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     let slug: String
     let displayName: String
 
@@ -69,13 +70,10 @@ struct GolfTournamentView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .set(slug: slug, setKind: .golfTournament, name: displayName),
-                    pageContextId: "golf-tournament:\(slug)",
-                    compact: true
-                )
-            }
+            FollowToolbarItem295A(
+                subject: .set(slug: slug, setKind: .golfTournament, name: displayName),
+                pageContextId: "golf-tournament:\(slug)"
+            )
         }
         .task {
             await vm.load()
@@ -217,7 +215,7 @@ struct GolfTournamentView: View {
             // control so the reader knows what they are asking for.
             if presentation.field.count > GolfTournamentPresentation.initiallyShown {
                 Button {
-                    withAnimation { showingWholeField.toggle() }
+                    ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { showingWholeField.toggle() }
                 } label: {
                     Text(showingWholeField
                          ? "Show less"

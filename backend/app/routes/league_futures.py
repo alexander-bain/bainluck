@@ -113,8 +113,8 @@ LEAGUE_PRIMARY_TTL = 300
 #: the missing revalidation — the actual defect — in place.
 LEAGUE_STALE_TTL = 86400
 
-# Cache-only stamp for game rails built after #12824 removed the opening fallback.
-_GAME_PRICE_POLICY = "no_opening_as_current"
+# Cache-only stamp for game rails built after #14198 added `prematch_odds` to rails.
+_GAME_PRICE_POLICY = "prematch_odds_on_rails_v1"
 
 #: How old a mirror carrying GAME ROWS may be and still be served (#3389).
 #:
@@ -506,7 +506,13 @@ RESULTS_LOOKBACK_DAYS = 14
 
 #: Rail sizes. Both are counted caps (spec §4) — the payload carries the totals, so
 #: a cap is never a silent truncation.
-UPCOMING_GAMES_LIMIT = 8
+#:
+#: `#14201` (Call 78): raised `UPCOMING_GAMES_LIMIT` from 8 to 24 (preserving
+#: `UPCOMING_TWIN_FOLD_HEADROOM = UPCOMING_GAMES_LIMIT`) so full NBA/NHL nights
+#: keep tomorrow's upcoming games in the rail without changing SQL query count
+#: (measured real PostgreSQL `build_league`: 24.93ms vs 26.54ms NBA, 26.99ms vs
+#: 24.70ms NHL; 24/25 SQL statements unchanged).
+UPCOMING_GAMES_LIMIT = 24
 RESULTS_LIMIT = 8
 
 #: How many extra upcoming rows to fetch so the twin fold can collapse without
@@ -1649,6 +1655,33 @@ async def _attach_venue_settlement(
     from app.utils.venue_settlement_reader import attach_venue_settlement
 
     await attach_venue_settlement(db, events, briefs, now)
+
+
+async def _attach_settled_prematch_odds(
+    db: AsyncSession,
+    events: Sequence[Event],
+    briefs: list[dict],
+    folded_card_map: dict,
+    absorbed_ids: dict[int, list[int]],
+) -> None:
+    """Attach the settled pregame reading (with served ``*_rendered_percent``) to rail cards (#14198).
+
+    Uses the shared :func:`attach_settled_prematch_odds` helper so finished and
+    suspended cards on ``/api/leagues/{sport_key}`` serve the exact same ladder
+    winner and rounded percentages as ``/api/events/{id}`` and ``/api/events``.
+    """
+    from app.utils.card_projected_pair import card_projection_read_timeout_ms
+    from app.utils.settled_prematch_batch import attach_settled_prematch_odds
+
+    await attach_settled_prematch_odds(
+        db,
+        list(events),
+        briefs,
+        folded_card_map,
+        absorbed_ids=absorbed_ids,
+        timeout_ms=card_projection_read_timeout_ms(None),
+        surface="league page",
+    )
 
 
 async def _attach_card_projected_pairs(
@@ -3993,6 +4026,27 @@ async def build_league(sport_key: str, db: AsyncSession) -> dict:
                 logger.exception(
                     "league page: venue-settlement attach failed; rails keep "
                     "their current sentence"
+                )
+            try:
+                _prematch_absorbed_ids = {
+                    eid: list(read.absorbed_ids)
+                    for eid, read in _unified_rails.by_id.items()
+                    if read.absorbed_ids
+                }
+                await asyncio.wait_for(
+                    _attach_settled_prematch_odds(
+                        db,
+                        [*_g_events, *_r_events, *_u_events],
+                        _settlement_rows,
+                        _unified_rails.folded_card_map,
+                        _prematch_absorbed_ids,
+                    ),
+                    timeout=10,
+                )
+            except Exception:  # noqa: BLE001 — gotcha #42: never fail the league page
+                logger.exception(
+                    "league page: settled prematch odds attach failed; cards fall back "
+                    "to opening_odds"
                 )
 
         # ── #11295: the projected final the game's own page already serves ──

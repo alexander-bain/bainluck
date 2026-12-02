@@ -79,6 +79,7 @@ _UNIT_PAIRS: tuple[tuple[str, str], ...] = (
     ("completed", "total"),
     ("done", "total"),
     ("chunks_done", "chunks_total"),
+    ("events_scanned", "events_matched"),
 )
 
 #: Error collections a task uses to report per-item damage. Only consulted on a
@@ -118,6 +119,36 @@ class TaskVerdict:
         return self.verdict in NOT_GREEN and (
             self.authoritative or self.verdict != UNKNOWN
         )
+
+
+class TaskFailedVerdictError(RuntimeError):
+    """Raised when an enforced task returned a ``failed`` verdict instead of throwing.
+
+    Celery and Sentry treat any clean task return as ``succeeded``. Calling
+    :func:`raise_if_failed_verdict` after ``_tracked_run`` preserves the
+    recorded failure summary in Redis while letting Celery/alerting observe the
+    failure instead of reporting ``succeeded`` with ``'terminal': 'failed'``.
+    """
+
+    def __init__(
+        self, task_name: str, verdict: TaskVerdict, summary: Any = None
+    ) -> None:
+        self.task_name = task_name
+        self.verdict = verdict
+        self.summary = summary
+        detail = f"{task_name} returned a failed verdict ({verdict.reason})"
+        errors = summary.get("errors") if isinstance(summary, dict) else None
+        if isinstance(errors, (list, tuple)) and errors:
+            detail = f"{detail}: {str(errors[0])[:200]}"
+        super().__init__(detail)
+
+
+def raise_if_failed_verdict(task_name: str, summary: Any) -> TaskVerdict:
+    """Return the verdict for ``summary``, raising if it resolved to ``failed``."""
+    verdict = verdict_for(task_name, summary)
+    if verdict.verdict == FAILED:
+        raise TaskFailedVerdictError(task_name, verdict, summary)
+    return verdict
 
 
 _LEGACY = TaskVerdict(UNKNOWN, "no_terminal_fields", authoritative=False)
@@ -660,6 +691,19 @@ ENFORCED_TASKS = frozenset({
     # was unreadable or filing failed. A run that returned without posting
     # must not read GREEN.
     "grouping_sentinel",               # terminal + report.action + filing
+    # #14164: nightly snapshot collapse (`collapse_snapshots:{table}`), enrolled
+    # with explicit terminals and structured `collapse_snapshots_alert` logging
+    # so a timed-out or failing pass is loud instead of silent.
+    "collapse_snapshots:odds",
+    "collapse_snapshots:winprob",
+    "collapse_snapshots:futures",
+    # #14183 row 1: movement retirement, dated-basis banking, and movers warm.
+    "update_max_movement",             # terminal + retire_deferred + movers_warm
+    # #13081: Live Activity push-to-start sweep (`deliver_activitykit_starts`).
+    # Enrolled so a pass whose pre-cut candidate pool exceeds MAX_EVENTS_PER_BEAT
+    # (`events_scanned < events_matched`, `terminal: "partial"`) is loud via both
+    # the `_UNIT_PAIRS` check and explicit `terminal` rather than reading GREEN.
+    "deliver_activitykit_starts",
 })
 
 

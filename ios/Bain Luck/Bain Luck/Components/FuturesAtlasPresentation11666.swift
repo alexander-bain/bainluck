@@ -108,6 +108,11 @@ enum FuturesAtlasPresentation11666 {
             return false
         }
 
+        var hasNoRecentProbability: Bool {
+            if case .noRecentProbability = self { return true }
+            return false
+        }
+
         var rawProbabilityValue: Double? {
             if case .chance(_, _, let prob, _, _, _) = self { return prob }
             return nil
@@ -144,16 +149,16 @@ enum FuturesAtlasPresentation11666 {
     struct DetailsSheetModel: Equatable {
         let outcomeName: String
         let marketTitle: String
-        let openingChanceValue: String
-        let openingChanceNote: String
+        let openingChanceValue: String?
+        let openingChanceNote: String?
         let currentOrSettlementLabel: String
         let currentOrSettlementValue: String
-        let currentOrSettlementNote: String
-        let scheduledResolutionValue: String
-        let scheduledResolutionNote: String
+        let currentOrSettlementNote: String?
+        let scheduledResolutionValue: String?
+        let scheduledResolutionNote: String?
         let attributionSummary: String?
         let attributionChips: [String]
-        let settlementRules: String
+        let settlementRules: String?
     }
 
     // MARK: - Body & Attribution Models (F2 & F4)
@@ -167,6 +172,14 @@ enum FuturesAtlasPresentation11666 {
         let primaryRows: [ContenderRow]
         let allRows: [ContenderRow]
         let remainingCount: Int
+
+        var listedRows: [ContenderRow] {
+            allRows.filter { !$0.displayValue.hasNoRecentProbability }
+        }
+
+        var foldedNames: [String] {
+            allRows.filter { $0.displayValue.hasNoRecentProbability }.map(\.name)
+        }
     }
 
     struct AttributionModel: Equatable {
@@ -255,7 +268,7 @@ enum FuturesAtlasPresentation11666 {
         )
         let selectedRow = selectedOutcome.flatMap { outcome in
             allRows.first(where: { $0.id == outcome.id })
-        } ?? allRows.first
+        }
 
         let header = buildHeader(
             market: market,
@@ -436,7 +449,7 @@ enum FuturesAtlasPresentation11666 {
 
         return orderedOutcomes.enumerated().map { index, outcome in
             let openingText = FuturesReadableOpening8313.of(outcome).map { opening in
-                "Opening chance \(formatWholePercent(opening * 100))%"
+                "Opening chance \(DiscoverRoundupCardModel.probabilityText(probability: opening, renderedPercent: nil))"
             }
             let threshold = parseThresholdValue(from: outcome.name)
                 ?? NumericalMarketScaleOrder228.parseLabelKey(outcome.name)?.primary
@@ -491,7 +504,10 @@ enum FuturesAtlasPresentation11666 {
             // read more than 30 minutes ago keeps its number and shows `"As of 1:29 PM"`
             // (never `"checked"`, never `"stale"`, and never hidden by an age cutoff).
             let pct = renderedPercent ?? Int((prob * 1000 / 10).rounded())
-            let formatted = "\(percentNumber(prob * 100, renderedPercent: renderedPercent))%"
+            let formatted = DiscoverRoundupCardModel.probabilityText(
+                probability: prob,
+                renderedPercent: renderedPercent
+            )
             let moveText = outcome.probabilityChange24h.flatMap { futuresHeroMoveText($0) }
             let isUp = outcome.probabilityChange24h.map { $0 > 0 }
             let asOfText = outcomeAsOfText(outcome, now: now, timeZone: timeZone)
@@ -528,7 +544,7 @@ enum FuturesAtlasPresentation11666 {
            let winner = market.outcomes.first(where: { $0.id == winnerRow.id }) {
             return winner
         }
-        return futuresDetailHeroOutcome(market) ?? market.outcomes.first
+        return futuresDetailHeroOutcome(market)
     }
 
     nonisolated private static func buildHeader(
@@ -660,7 +676,7 @@ enum FuturesAtlasPresentation11666 {
                 domainContext: domainContext,
                 sectionTitle: "Threshold profile",
                 sliceCaption: nil,
-                subtitleBadge: "Each threshold is priced on its own · do not add to 100%",
+                subtitleBadge: "Each threshold has its own probability · do not add to 100%",
                 primaryRows: allRows,
                 allRows: allRows,
                 remainingCount: 0
@@ -701,16 +717,13 @@ enum FuturesAtlasPresentation11666 {
         timeZone: TimeZone
     ) -> DetailsSheetModel {
         let outcomeName = selectedOutcome?.name ?? market.name
-        let openingValue: String
-        if let selectedOutcome, let opening = FuturesReadableOpening8313.of(selectedOutcome) {
-            openingValue = "\(formatWholePercent(opening * 100))%"
-        } else {
-            openingValue = "Not supplied"
-        }
+        let openingValue: String? = selectedOutcome
+            .flatMap(FuturesReadableOpening8313.of)
+            .map { DiscoverRoundupCardModel.probabilityText(probability: $0, renderedPercent: nil) }
 
         let currentLabel: String
         let currentValue: String
-        let currentNote: String
+        let currentNote: String?
         if header.isResolved {
             currentLabel = "Settlement"
             currentValue = header.primaryDisplay.primaryLabel
@@ -721,30 +734,25 @@ enum FuturesAtlasPresentation11666 {
             currentNote = selectedOutcome
                 .flatMap(outcomeObservationDate)
                 .map { formatAsOf($0, relativeTo: now, timeZone: timeZone) }
-                ?? "Observation time not supplied."
         }
 
-        let resolutionValue = CalendarDeadline.format(market.resolutionDate, style: .monthDayYear) ?? "Not supplied"
+        let resolutionValue = CalendarDeadline.format(market.resolutionDate, style: .monthDayYear)
         let attributionSummary = SourceLabels.attribution(for: market.bookmakers ?? [])
             ?? header.sourcePill
         let attributionChips = SourceLabels.sportsbookChips(for: market.bookmakers ?? [])
-        let rules: String
-        if let desc = market.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-            rules = desc
-        } else {
-            rules = "Full venue rules are not supplied in this payload."
-        }
+        let trimmedRules = market.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rules = (trimmedRules?.isEmpty == false) ? trimmedRules : nil
 
         return DetailsSheetModel(
             outcomeName: outcomeName,
             marketTitle: market.name,
             openingChanceValue: openingValue,
-            openingChanceNote: "Opening observation time not supplied. This is not a pre-event pin.",
+            openingChanceNote: nil,
             currentOrSettlementLabel: currentLabel,
             currentOrSettlementValue: currentValue,
             currentOrSettlementNote: currentNote,
             scheduledResolutionValue: resolutionValue,
-            scheduledResolutionNote: "Schedule only; does not establish settlement.",
+            scheduledResolutionNote: nil,
             attributionSummary: attributionSummary,
             attributionChips: attributionChips,
             settlementRules: rules
@@ -840,17 +848,18 @@ enum FuturesAtlasPresentation11666 {
     }
 
     nonisolated static func firstScreenHeadlineRows192A(for body: BodyModel) -> [ContenderRow] {
+        let listedRows = body.listedRows
         switch body.shape {
         case .twoWayDuel:
-            return Array(body.allRows.prefix(2))
+            return Array(listedRows.prefix(2))
         case .singleLegPredicate:
-            return Array(body.allRows.prefix(1))
+            return Array(listedRows.prefix(1))
         case .mutuallyExclusiveField, .participationField:
-            return Array(body.allRows.prefix(firstScreenHeadlineLimit192A))
+            return Array(listedRows.prefix(firstScreenHeadlineLimit192A))
         case .quantityLadder:
-            guard body.allRows.count > firstScreenHeadlineLimit192A else { return body.allRows }
+            guard listedRows.count > firstScreenHeadlineLimit192A else { return listedRows }
             let pickedIds = Set(
-                body.allRows.enumerated().sorted { lhs, rhs in
+                listedRows.enumerated().sorted { lhs, rhs in
                     let lp = lhs.element.displayValue.rawProbabilityValue
                     let rp = rhs.element.displayValue.rawProbabilityValue
                     switch (lp, rp) {
@@ -868,11 +877,11 @@ enum FuturesAtlasPresentation11666 {
                 .prefix(firstScreenHeadlineLimit192A)
                 .map(\.element.id)
             )
-            return body.allRows.filter { pickedIds.contains($0.id) }
+            return listedRows.filter { pickedIds.contains($0.id) }
         case .numericalScale:
-            guard body.allRows.count > firstScreenHeadlineLimit192A else { return body.allRows }
+            guard listedRows.count > firstScreenHeadlineLimit192A else { return listedRows }
             let pickedIds = Set(
-                body.allRows.enumerated().sorted { lhs, rhs in
+                listedRows.enumerated().sorted { lhs, rhs in
                     let lp = lhs.element.displayValue.rawProbabilityValue ?? -1
                     let rp = rhs.element.displayValue.rawProbabilityValue ?? -1
                     if abs(lp - rp) > 1e-9 { return lp > rp }
@@ -881,7 +890,7 @@ enum FuturesAtlasPresentation11666 {
                 .prefix(firstScreenHeadlineLimit192A)
                 .map(\.element.id)
             )
-            return body.allRows.filter { pickedIds.contains($0.id) }
+            return listedRows.filter { pickedIds.contains($0.id) }
         }
     }
 
@@ -890,7 +899,8 @@ enum FuturesAtlasPresentation11666 {
         body: BodyModel
     ) -> String? {
         let headlineRows = firstScreenHeadlineRows192A(for: body)
-        guard body.allRows.count > headlineRows.count else { return nil }
+        let listedCount = body.listedRows.count
+        guard listedCount > headlineRows.count else { return nil }
         let noun: String
         if isPropMarket192A(market) {
             noun = "props"
@@ -907,7 +917,7 @@ enum FuturesAtlasPresentation11666 {
                 noun = "outcomes"
             }
         }
-        return "All \(body.allRows.count) \(noun) ›"
+        return "All \(listedCount) \(noun) ›"
     }
 
     nonisolated static func chartCardTitle192A(
@@ -937,17 +947,13 @@ enum FuturesAtlasPresentation11666 {
         case .participationField:
             return "Independent chances · time range in full chart"
         case .quantityLadder:
-            return "Each threshold priced on its own"
+            return "Each threshold has its own probability"
         case .twoWayDuel, .mutuallyExclusiveField, .numericalScale, .singleLegPredicate:
             return "Past 7 days · time range in full chart"
         }
     }
 
     // MARK: - Formatting Helpers
-
-    nonisolated private static func formatWholePercent(_ pct: Double) -> Int {
-        Int(pct.rounded())
-    }
 
     nonisolated private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -1001,7 +1007,8 @@ struct FuturesAtlasPageView11666: View {
                 isNumericallyOrdered: presentation.body.shape.isNumericallyOrdered,
                 timelineOutcomes: effectiveTimelineOutcomes,
                 onOpenDetails: { showDetailsSheet = true },
-                onOpenFullField: { showFullFieldSheet = true }
+                onOpenFullField: { showFullFieldSheet = true },
+                foldedNames: presentation.body.foldedNames
             )
             .contextualTipHero10876(type: "future", id: marketId, scrollSpace: FuturesDetailView.scrollSpace)
 
@@ -1111,6 +1118,7 @@ struct FuturesAtlasHeadlineCard192A: View {
     var timelineOutcomes: [TimelineOutcomeMeta]? = nil
     let onOpenDetails: () -> Void
     let onOpenFullField: () -> Void
+    var foldedNames: [String] = []
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -1208,7 +1216,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                 .accessibilityLabel("Market and provenance details")
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize > .large {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(header.marketTitle)
                         .font(.headline.weight(.bold))
@@ -1229,7 +1237,6 @@ struct FuturesAtlasHeadlineCard192A: View {
                     Text(header.marketTitle)
                         .font(.headline.weight(.bold))
                         .foregroundStyle(DS.textPrimary)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
                     if let allFieldLabel {
@@ -1255,6 +1262,8 @@ struct FuturesAtlasHeadlineCard192A: View {
                 }
             }
             .padding(.top, 2)
+
+            NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !headlineRows.isEmpty)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -1282,7 +1291,7 @@ struct FuturesAtlasHeadlineCard192A: View {
         let logoURL = timelineMeta?.logoSmall
         let servedAbbreviation = timelineMeta?.abbreviation
 
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     contenderMark(
@@ -1406,7 +1415,7 @@ struct FuturesAtlasHeaderCardView11666: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(header.eyebrow.uppercased())
                         .font(.caption2.weight(.semibold))
@@ -1482,7 +1491,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(header.primaryDisplay.primaryLabel)
@@ -1595,7 +1604,7 @@ struct FuturesAtlasHeaderCardView11666: View {
             Divider()
                 .overlay(DS.border)
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     if let recorded = header.recordedAtText {
                         Text(recorded)
@@ -1708,7 +1717,7 @@ struct FuturesAtlasBodyCardView11666: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(bodyModel.sectionTitle)
                         .font(.subheadline.weight(.semibold))
@@ -1809,7 +1818,7 @@ struct FuturesAtlasBodyCardView11666: View {
             let right = rows[1]
 
             VStack(alignment: .leading, spacing: 10) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 10) {
                         duelSideCard(left, isLeading: true)
                         duelSideCard(right, isLeading: false)
@@ -1912,7 +1921,7 @@ struct FuturesAtlasBodyCardView11666: View {
             onSelectOutcome(row.id)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             if showRank && row.displayValue != .out {
@@ -2065,21 +2074,25 @@ struct FuturesAtlasDetailsSheetView11666: View {
                             .foregroundStyle(DS.textSecondary)
                     }
 
-                    detailRow(
-                        title: "Opening chance",
-                        value: details.openingChanceValue,
-                        note: details.openingChanceNote
-                    )
+                    if let opening = details.openingChanceValue {
+                        detailRow(
+                            title: "Opening chance",
+                            value: opening,
+                            note: details.openingChanceNote
+                        )
+                    }
                     detailRow(
                         title: details.currentOrSettlementLabel,
                         value: details.currentOrSettlementValue,
                         note: details.currentOrSettlementNote
                     )
-                    detailRow(
-                        title: "Scheduled resolution",
-                        value: details.scheduledResolutionValue,
-                        note: details.scheduledResolutionNote
-                    )
+                    if let resolution = details.scheduledResolutionValue {
+                        detailRow(
+                            title: "Scheduled resolution",
+                            value: resolution,
+                            note: details.scheduledResolutionNote
+                        )
+                    }
 
                     if let attribution = details.attributionSummary {
                         detailRow(
@@ -2089,11 +2102,13 @@ struct FuturesAtlasDetailsSheetView11666: View {
                         )
                     }
 
-                    detailRow(
-                        title: "Settlement rules",
-                        value: details.settlementRules,
-                        note: nil
-                    )
+                    if let rules = details.settlementRules {
+                        detailRow(
+                            title: "Settlement rules",
+                            value: rules,
+                            note: nil
+                        )
+                    }
                 }
                 .padding(16)
             }
@@ -2155,6 +2170,9 @@ struct FuturesAtlasFullFieldSheetView11666: View {
     }
 
     var body: some View {
+        let matches = filteredRows
+        let listed = matches.filter { !$0.displayValue.hasNoRecentProbability }
+        let foldedNames = matches.filter { $0.displayValue.hasNoRecentProbability }.map(\.name)
         NavigationStack {
             List {
                 Section {
@@ -2175,8 +2193,8 @@ struct FuturesAtlasFullFieldSheetView11666: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
                 }
-                Section("All outcomes · \(filteredRows.count)") {
-                    ForEach(filteredRows) { row in
+                Section("Outcomes · \(listed.count)") {
+                    ForEach(listed) { row in
                         Button {
                             onSelectOutcome(row.id)
                         } label: {
@@ -2214,6 +2232,7 @@ struct FuturesAtlasFullFieldSheetView11666: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !listed.isEmpty)
                 }
             }
             .searchable(text: $searchText, prompt: "Search outcomes")
@@ -2226,6 +2245,39 @@ struct FuturesAtlasFullFieldSheetView11666: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+struct NoRecentProbabilityOutcomes: View {
+    let names: [String]
+    let hasListedOutcomes: Bool
+    @State private var isExpanded = false
+
+    var summary: String {
+        guard hasListedOutcomes else { return EventAtlasStates11666.noRecentPrice }
+        let others = names.count == 1 ? "1 other" : "\(names.count) others"
+        return "\(others): no recent probability"
+    }
+
+    var body: some View {
+        if !names.isEmpty {
+            DisclosureGroup(isExpanded: $isExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                        Text(name)
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textPrimary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
+            } label: {
+                Text(summary)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondary)
+            }
+            .accessibilityIdentifier("futures-no-recent-probability")
         }
     }
 }

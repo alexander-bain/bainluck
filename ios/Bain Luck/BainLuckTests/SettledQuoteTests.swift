@@ -60,7 +60,7 @@ final class SettledQuoteTests: XCTestCase {
         // and the game-markets endpoint simply does not serialize it. Claiming
         // "grading unavailable" would be a false statement, and claiming a
         // winner would be a fabricated one.
-        for verdict in ["HIT", "MISS", "PUSH", "WON", "LOST", "grading unavailable"] {
+        for verdict in ["HIT", "MISS", "PUSH", "TIE", "WON", "LOST", "grading unavailable"] {
             XCTAssertFalse(
                 SettledQuote.prefix.contains(verdict) || SettledQuote.sectionNote.contains(verdict),
                 "the settled-quote words must not carry the verdict \(verdict)"

@@ -10,6 +10,7 @@ Periodically scans futures_markets from Kalshi and Polymarket to:
 Runs after Kalshi (:45) and Polymarket (:15) polling to pick up fresh data.
 """
 
+import json
 import logging
 import os
 import re
@@ -361,6 +362,12 @@ _PASS1_YIELD_AT_SECONDS_REMAINING = (
 # selection, so no ordering can starve the tail.
 _SETTLED_SWEEP_MAX = 5000
 _SETTLED_SWEEP_MIN_SECONDS_REMAINING = 600
+# #14141 (Cut #4): run the full unlinked-resolved sweep every 6h and bound
+# intervening 15-minute runs to `ix_futures_markets_settled_at` with a 2h overlap.
+_SETTLED_SWEEP_STATE_KEY = "bainluck:settled_sweep:state"
+_SETTLED_SWEEP_FULL_INTERVAL_S = 6 * 3600
+_SETTLED_SWEEP_OVERLAP_S = 2 * 3600
+_SETTLED_SWEEP_STATE_TTL_S = 8 * 3600
 
 
 def _new_receipt(market, phase: str, now: datetime) -> MatchReceipt:
@@ -3531,7 +3538,12 @@ async def _delete_departing_market_snapshots(
             or_(stamped.in_(ids), stamped.is_(None)),
         )
     )
-    return result.rowcount or 0
+    deleted_count = result.rowcount or 0
+    if deleted_count > 0:
+        from app.services.finished_event_history import invalidate_finished_event_history
+
+        await invalidate_finished_event_history(session, [event_id])
+    return deleted_count
 
 
 async def _cleanup_orphaned_blend_sources(session, time_remaining_fn=None, limit: int = 2000) -> int:
@@ -4007,7 +4019,78 @@ async def _abandon_attempt(
             pass
 
 
-async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -> int:
+def _parse_sweep_timestamp(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _normalize_sweep_now(now: datetime) -> datetime:
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now
+
+
+def _read_settled_sweep_state(
+    now: datetime, redis_client: Any = None,
+) -> Optional[dict[str, datetime]]:
+    """Return validated full-sweep & watermark timestamps, else None (run full)."""
+    try:
+        if redis_client is None:
+            from app.tasks.redis_state import get_redis_client
+
+            redis_client = get_redis_client()
+        raw = redis_client.get(_SETTLED_SWEEP_STATE_KEY)
+        if not raw:
+            return None
+        payload = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+        last_full = _parse_sweep_timestamp(payload.get("last_full_sweep_at"))
+        watermark = _parse_sweep_timestamp(payload.get("watermark"))
+        if last_full is None or watermark is None:
+            return None
+        now_utc = _normalize_sweep_now(now)
+        full_age_s = (now_utc - last_full).total_seconds()
+        mark_age_s = (now_utc - watermark).total_seconds()
+        if not (-60.0 <= full_age_s <= _SETTLED_SWEEP_FULL_INTERVAL_S):
+            return None
+        if not (-60.0 <= mark_age_s <= _SETTLED_SWEEP_FULL_INTERVAL_S):
+            return None
+        return {"last_full_sweep_at": last_full, "watermark": watermark}
+    except Exception as exc:
+        logger.debug("Settled sweep state read skipped (%s); running full sweep", exc)
+        return None
+
+
+def _write_settled_sweep_state(
+    state: Optional[dict[str, datetime]], redis_client: Any = None,
+) -> None:
+    """Persist or clear settled sweep state in Redis; never raise into caller."""
+    try:
+        if redis_client is None:
+            from app.tasks.redis_state import get_redis_client
+
+            redis_client = get_redis_client()
+        if state is None:
+            redis_client.delete(_SETTLED_SWEEP_STATE_KEY)
+            return
+        payload = json.dumps({
+            "last_full_sweep_at": state["last_full_sweep_at"].isoformat(),
+            "watermark": state["watermark"].isoformat(),
+        })
+        redis_client.setex(_SETTLED_SWEEP_STATE_KEY, _SETTLED_SWEEP_STATE_TTL_S, payload)
+    except Exception as exc:
+        logger.debug("Settled sweep state write skipped (%s)", exc)
+
+
+async def _settled_sweep(
+    session, stats: dict, now: datetime, _time_remaining, *, redis_client: Any = None,
+) -> int:
     """Receipt the markets that left the matcher's population by SETTLING (#2798).
 
     THE ONE PASS THAT ATTEMPTS NOTHING. Every other pass writes a receipt as the
@@ -4033,6 +4116,12 @@ async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -
     For the rest, ``GET /api/admin/match-receipts`` already reads settledness off
     ``futures_markets`` and publishes ``still_linkable`` / ``settled`` per reason.
 
+    TWO-TIER WATERMARK (#14141 Cut #4): between 6-hour full safety sweeps,
+    bounds the selection with ``FuturesMarket.settled_at >= watermark - 2h`` so
+    PostgreSQL walks ``ix_futures_markets_settled_at`` instead of scanning the
+    entire 460k-row unlinked resolved tail every 15 minutes. Full sweeps still
+    catch legacy ``settled_at IS NULL`` rows and any backlog hitting ``_SETTLED_SWEEP_MAX``.
+
     Returns rows stamped. Bounded by ``_SETTLED_SWEEP_MAX`` and by a time floor,
     because the record must never cost the thing it records.
     """
@@ -4048,28 +4137,50 @@ async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -
         stats["funnel"]["settled_sweep_skipped_budget"] = True
         return 0
 
+    now_utc = _normalize_sweep_now(now)
+    state = _read_settled_sweep_state(now_utc, redis_client=redis_client)
+    clauses = [
+        FuturesMarket.event_id.is_(None),
+        FuturesMarket.status == "resolved",
+        # Spelled out rather than IS DISTINCT FROM: the reason is NULL on
+        # every `linked` and `unlinked` receipt, and those markets settle
+        # too — a bare `<>` would silently skip all of them.
+        or_(
+            MarketMatchReceipt.reject_reason.is_(None),
+            MarketMatchReceipt.reject_reason != _receipts.REJECT_SETTLED,
+        ),
+    ]
+    if state is not None:
+        stats["funnel"]["settled_sweep_mode"] = "incremental"
+        settled_since = state["watermark"] - timedelta(seconds=_SETTLED_SWEEP_OVERLAP_S)
+        clauses.append(FuturesMarket.settled_at >= settled_since)
+    else:
+        stats["funnel"]["settled_sweep_mode"] = "full"
+
     rows = (await session.execute(
         select(
             FuturesMarket.id, FuturesMarket.source,
             FuturesMarket.external_id, FuturesMarket.name,
         )
         .join(MarketMatchReceipt, MarketMatchReceipt.market_id == FuturesMarket.id)
-        .where(
-            FuturesMarket.event_id.is_(None),
-            FuturesMarket.status == "resolved",
-            # Spelled out rather than IS DISTINCT FROM: the reason is NULL on
-            # every `linked` and `unlinked` receipt, and those markets settle
-            # too — a bare `<>` would silently skip all of them.
-            or_(
-                MarketMatchReceipt.reject_reason.is_(None),
-                MarketMatchReceipt.reject_reason != _receipts.REJECT_SETTLED,
-            ),
-        )
+        .where(*clauses)
         .order_by(MarketMatchReceipt.last_attempted_at.desc())
         .limit(_SETTLED_SWEEP_MAX)
     )).all()
 
+    next_state = (
+        None
+        if len(rows) >= _SETTLED_SWEEP_MAX
+        else {
+            "last_full_sweep_at": (
+                state["last_full_sweep_at"] if state is not None else now_utc
+            ),
+            "watermark": now_utc,
+        }
+    )
+
     if not rows:
+        _write_settled_sweep_state(next_state, redis_client=redis_client)
         return 0
 
     receipts = [
@@ -4082,8 +4193,10 @@ async def _settled_sweep(session, stats: dict, now: datetime, _time_remaining) -
         session, receipts, stats, _receipts.PHASE_SETTLED_SWEEP,
     )
     stats["funnel"]["settled_receipted"] += len(receipts)
+    _write_settled_sweep_state(next_state, redis_client=redis_client)
     logger.info(
-        "Settled sweep: %d market(s) recorded as settled and out of the scan",
+        "Settled sweep (%s): %d market(s) recorded as settled and out of the scan",
+        stats["funnel"]["settled_sweep_mode"],
         len(receipts),
     )
     return len(receipts)
@@ -8019,6 +8132,8 @@ async def _phase2_persist_group_reading(
             home_win_probability=round(home_prob, 4),
             away_win_probability=round(away_prob, 4),
             draw_probability=None if draw_prob is None else round(draw_prob, 4),
+            is_completed=bool(getattr(anchor, "event_has_result", False)),
+            commence_time=getattr(anchor, "event_commence_time", None),
             game_state={
                 # `reading.market`, NOT the group's primary. The primary is only
                 # the row picked to iterate once per (event, source); since the
@@ -10784,6 +10899,7 @@ async def _lookup_existing_wbb_orientation(
     Prefers non-synthetic (Odds API / ESPN schedule-backed) rows over market-born
     rows so an already-correct schedule row always dictates orientation.
     """
+    from app.models.models import Event, Sport
     from app.utils.name_normalization import names_match as _names_match
 
     window_start = commence_time - timedelta(hours=36)
@@ -11508,44 +11624,49 @@ async def _write_live_polymarket_child(
     return True
 
 
-def _clear_outcome_price(outcome, now) -> bool:
+def _clear_outcome_price(outcome, now, *, ask_ceiling: float | None = None) -> bool:
     """Take the price off one leg, or decline to. The shared body of the two
     clears below; it owns the CONDITIONS and the writes, never the reason.
 
-    Split out for #5896's third-writer refusal. Two callers now clear a leg on
-    this poller for two different reasons — the venue withdrew the contract
-    (#4356) and the venue answered it before our row says kick-off (#5896) —
-    and those reasons must keep separate counters (see the stats block: a fact
-    about the listing and a fact about the settlement are not one number). The
-    conditions, though, are identical and must stay identical, so they live in
-    ONE function rather than being restated per reason. Returns whether the
-    price was actually taken off, so each caller increments only on a real
-    write and an already-clear leg is never double-counted.
+    The callers record a withdrawal (#4356), an early settlement (#5896) or
+    an explicit ask ceiling (#11995). Each keeps its own counter. This
+    function applies the shared grade and calibration guards and reports
+    whether the row changed.
 
     * ``is_winner is not True`` — never un-price a graded row (gotcha #21).
     * ``calibration_probability is None`` — never wipe a captured closing line,
       which is calibration's evidence.
-    * ``current_probability is not None`` — idempotent, so a leg cleared once is
-      not restamped every two minutes. ``last_updated`` is a freshness gate
-      other code reads (``routes/playoffs.py`` drops a stale outcome from the
-      grid), so a restamp is not free.
+    * Change the row only when a price is withdrawn or the ask ceiling changes.
+      ``last_updated`` is a freshness gate other readers use.
 
     Deliberately does NOT stamp ``price_changed_at``: no write in this file
     stamps it, and setting it on withdrawals alone would make the column mean
     one thing for a price that moved here and another for a price that went
     away here. That gap is pre-existing and is not this repair's to close.
     """
-    if outcome.current_probability is None:
-        return False
     if outcome.is_winner is True:
         return False
     if outcome.calibration_probability is not None:
         return False
+    if ask_ceiling is None:
+        if outcome.current_probability is None:
+            return False
+    else:
+        if outcome.resolution_source is not None:
+            return False
+        previous_ask = outcome.current_yes_ask
+        if (
+            outcome.current_probability is None
+            and outcome.current_yes_bid == 0
+            and previous_ask is not None
+            and float(previous_ask) == ask_ceiling
+        ):
+            return False
 
     outcome.current_probability = None
     outcome.current_american_odds = None
-    outcome.current_yes_bid = None
-    outcome.current_yes_ask = None
+    outcome.current_yes_bid = 0 if ask_ceiling is not None else None
+    outcome.current_yes_ask = ask_ceiling
     # A 24h delta describing a price that no longer exists is not a delta.
     # Same finding as the sibling clear's #2024 consumer audit.
     outcome.probability_change_24h = None
@@ -12539,6 +12660,7 @@ async def _poll_live_prediction_market_prices():
             # took this leg back": two writers that disagreed about which legs
             # are real is the whole defect CERT-2384 blocked on.
             from app.tasks.kalshi import _is_withdrawn_leg, _kalshi_yes_probability
+            from app.utils.kalshi_empty_book import ask_with_zero_bid
 
             # #5896, and the same rule one line up: ONE definition of "the
             # venue has answered this contract" and ONE of "our row says it has
@@ -12697,6 +12819,15 @@ async def _poll_live_prediction_market_prices():
                             if not withdrawn:
                                 if prob is None:
                                     stats["kalshi_books_unreadable"] += 1
+                                    ask_ceiling = ask_with_zero_bid(yes_bid, yes_ask)
+                                    if ask_ceiling is not None:
+                                        outcome = pop.outcome_lookup.get((market_id, km.ticker or ""))
+                                        if outcome is not None and _clear_outcome_price(
+                                            outcome, now, ask_ceiling=ask_ceiling
+                                        ):
+                                            stats["kalshi_ask_ceilings_recorded"] = (
+                                                stats.get("kalshi_ask_ceilings_recorded", 0) + 1
+                                            )
                                     continue
 
                                 if prob <= 0 or prob >= 1:
@@ -13269,6 +13400,8 @@ async def _poll_live_prediction_market_prices():
                         if (event.status or "").lower() == "live"
                         else None
                     ),
+                    is_completed=(getattr(event, "status", None) in ("completed", "closed")),
+                    commence_time=getattr(event, "commence_time", None),
                 )
 
                 if is_new:
@@ -13764,6 +13897,13 @@ async def _backfill_polymarket_win_prob_history(
                 )
                 session.add(snapshot)
                 stats["snapshots_created"] += 1
+
+            if stats["snapshots_created"] > 0:
+                from app.services.finished_event_history import (
+                    invalidate_finished_event_history,
+                )
+
+                await invalidate_finished_event_history(session, [event_id])
 
             await session.commit()
 

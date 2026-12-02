@@ -1,0 +1,9 @@
+{
+  "as_of": "2026-11-28",
+  "profiled_markets": 959,
+  "checked_markets": 1000,
+  "writer_cost_usd": 0.44973,
+  "all_in_cost_usd": 0.927143,
+  "all_in_cost_cents": 93,
+  "source_id": "cu-coverage-first-1000"
+}

@@ -416,11 +416,22 @@ enum EventAtlasFootballCards11666 {
     static func milestoneVerdictBadgeText(_ verdict: Verdict) -> String {
         switch verdict {
         case .won:
-            return "✓ HIT"
+            return "✓ Happened"
         case .lost:
-            return "✗ MISS"
+            return "✗ Did not happen"
         case .unconfirmed:
             return "Result not confirmed"
+        }
+    }
+
+    static func milestoneVerdictAccessibilityLabel(_ verdict: Verdict) -> String {
+        switch verdict {
+        case .won:
+            return "happened"
+        case .lost:
+            return "did not happen"
+        case .unconfirmed:
+            return "result not confirmed"
         }
     }
 
@@ -1275,7 +1286,7 @@ enum EventAtlasFootballCards11666 {
             items.append(.init(glyph: .verticalBar, label: card.phase == .after ? "Actual final" : "Actual so far"))
         }
         if card.phase == .after {
-            items.append(.init(glyph: .hitMissVerdict, label: "✓ HIT / ✗ MISS"))
+            items.append(.init(glyph: .hitMissVerdict, label: "✓ Happened / ✗ Did not happen"))
         }
         return items
     }
@@ -1539,7 +1550,7 @@ struct EventAtlasFootballPeriodWinnersCardView11666: View {
         switch side {
         case .away: return awayColor
         case .home: return homeColor
-        case .tie: return .secondary
+        case .tie: return DS.textSecondaryReadable
         }
     }
 
@@ -1604,7 +1615,7 @@ struct EventAtlasFootballPeriodWinnersCardView11666: View {
                 if let verdict = leg.verdict {
                     Text(EventAtlasFootballCards11666.verdictBadgeText(verdict))
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(verdict == .won ? tint : .secondary)
+                        .foregroundStyle(verdict == .won ? tint : DS.textSecondaryReadable)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
@@ -1771,7 +1782,9 @@ struct EventAtlasFootballPairedMilestonesCardView11666: View {
                 if let verdict = slot.verdict {
                     Text(EventAtlasFootballCards11666.milestoneVerdictBadgeText(verdict))
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(verdict == .won ? tint : .secondary)
+                        .foregroundStyle(verdict == .won ? tint : DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(EventAtlasFootballCards11666.milestoneVerdictAccessibilityLabel(verdict))
                 }
             } else {
                 Text("Probability unavailable")

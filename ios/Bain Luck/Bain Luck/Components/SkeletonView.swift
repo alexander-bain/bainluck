@@ -7,26 +7,32 @@ struct ShimmerModifier: ViewModifier {
     /// darker bars back toward the row colour.
     static let sweepOpacity: Double = 0.25
 
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @State private var phase: CGFloat = -1
 
     func body(content: Content) -> some View {
-        content
-            .overlay(
-                GeometryReader { geo in
-                    LinearGradient(
-                        colors: [.clear, .white.opacity(Self.sweepOpacity), .clear],
-                        startPoint: .init(x: phase - 0.3, y: phase - 0.3),
-                        endPoint: .init(x: phase + 0.3, y: phase + 0.3)
-                    )
-                    .frame(width: geo.size.width, height: geo.size.height)
+        let reduceMotion = ReduceMotionSupport.isReduced(accessibilityReduceMotion)
+        if reduceMotion {
+            content
+        } else {
+            content
+                .overlay(
+                    GeometryReader { geo in
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(Self.sweepOpacity), .clear],
+                            startPoint: .init(x: phase - 0.3, y: phase - 0.3),
+                            endPoint: .init(x: phase + 0.3, y: phase + 0.3)
+                        )
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    }
+                    .clipped()
+                )
+                .onAppear {
+                    ReduceMotionSupport.withMotion(ReduceMotionSupport.shimmerAnimation(reduceMotion: reduceMotion), reduceMotion: reduceMotion) {
+                        phase = 2
+                    }
                 }
-                .clipped()
-            )
-            .onAppear {
-                withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) {
-                    phase = 2
-                }
-            }
+        }
     }
 }
 

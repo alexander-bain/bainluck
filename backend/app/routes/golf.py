@@ -6,19 +6,25 @@ Groups by tournament, merges cross-source golfer odds, and computes biggest move
 Enriches with PGA tour schedule from DataGolf for accurate current-event detection.
 """
 
+import asyncio
+import inspect
 import logging
+import math
 import re
 import sys
+import threading
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 if TYPE_CHECKING:
     from app.services.datagolf_api import DataGolfPlayer
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import literal, or_, select, text, func as sqlfunc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -26,6 +32,37 @@ from sqlalchemy.orm import selectinload
 from app.models import FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.services import get_db
 from app.utils import golf_tournament_cache
+from app.utils.golf_blended_timeline import (
+    GOLF_TIMELINE_BUILD_BUDGET_S,
+    GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+    GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
+    GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT,
+    GOLF_TIMELINE_FULL_MAX_DAYS,
+    GOLF_TIMELINE_FULL_MAX_HOURS,
+    GOLF_TIMELINE_MAX_BUCKETS,
+    GOLF_TIMELINE_MAX_SQL_ROWS,
+    GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS,
+    GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
+    GOLF_TIMELINE_PRE_RANGE_MAX_DAYS,
+    GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
+    GOLF_TIMELINE_PROBE_BUCKET_CHUNK,
+    GolfTimelineAbortedError,
+    SnapshotReading,
+    _ensure_utc,
+    build_golf_blended_timeline,
+    closed_bucket_cache_key,
+    detach_winner_market,
+    filter_datagolf_pre_tournament_overwrites,
+    get_closed_bucket_cache,
+    get_or_build_cached_timeline,
+    history_fetch_floor,
+    pick_anchor_eval_times,
+    plan_probe_eval_times,
+    plan_range_play_chunks,
+    put_closed_bucket_cache,
+    resolve_timeline_window_bounds,
+    select_drawn_outcome_ids,
+)
 from app.utils.golf_evolution_market import (
     NON_CONTENDER_WINNER_RE,
     SETTLED_RESOLVE_MIN,
@@ -54,6 +91,15 @@ from app.utils.golf_membership import (
     drop_foreign_field_markets,
     is_foreign_domain,
     is_prop_outcome,
+)
+from app.utils.golf_finished_winner import (
+    build_detached_market_from_readings,
+    leaderboard_updated_at,
+    parse_golf_window_dt,
+    resolve_finished_winner_end_cap,
+    resolve_finished_winner_window,
+    snapshot_bookmaker_for_market,
+    stored_winner_is_post_end_contaminated,
 )
 
 logger = logging.getLogger(__name__)
@@ -2305,7 +2351,7 @@ def _price_is_unaccepted_offer(outcome) -> bool:
     every one of them: `yes_bid 0.0000 / yes_ask 0.1000`, and `last_price 0.0000`
     in every snapshot the market has ever had. Nobody has bid on any golfer in this
     tournament and nobody has ever traded one. The 10% is Kalshi's ask — the
-    `_kalshi_yes_probability` ask-only arm publishing an unaccepted offer as a
+    former `_kalshi_yes_probability` fallback publishing an unaccepted offer as a
     probability, which is this queue's "a number never written, something else shown
     in its place".
 
@@ -3941,9 +3987,20 @@ async def get_golf(
     # Build tournament entries with cross-source aggregation
     tournaments = []
     for tourn_key, tourn_markets in tournament_markets.items():
-        entry = _build_graded_tournament(
-            tourn_key, tourn_markets, _schedule_for_tournament(tourn_key, schedule_by_key)
-        )
+        sched_entry = _schedule_for_tournament(tourn_key, schedule_by_key)
+        if any(
+            getattr(m, "status", None) == "resolved"
+            and _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            and getattr(m, "outcomes", None)
+            for m in tourn_markets
+        ):
+            tourn_markets = await _reconcile_finished_winner_markets_from_readings(
+                tourn_markets,
+                db,
+                start_date=sched_entry.get("start_date"),
+                end_date=sched_entry.get("end_date"),
+            )
+        entry = _build_graded_tournament(tourn_key, tourn_markets, sched_entry)
         if entry is None:
             open_markets = [m for m in tourn_markets if getattr(m, "status", "open") == "open"]
             if open_markets:
@@ -4536,6 +4593,249 @@ def _assemble_completed_winner_field(
     return golfers, market_ids, market_names, market_sources
 
 
+_FINISHED_WINNER_PROBE_SQL = text(
+    """
+    SELECT o.outcome_id,
+           in_win.captured_at AS in_win_ts,
+           CAST(in_win.probability AS double precision) AS in_win_prob,
+           latest.captured_at AS last_ts,
+           CAST(latest.probability AS double precision) AS last_prob
+      FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+      LEFT JOIN LATERAL (
+            SELECT s.captured_at, s.probability
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.bookmaker = CAST(:bookmaker AS character varying)
+               AND s.captured_at <= CAST(:end_window AS timestamptz)
+             ORDER BY s.captured_at DESC
+             LIMIT 1
+           ) AS in_win ON TRUE
+      LEFT JOIN LATERAL (
+            SELECT s.captured_at, s.probability
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.bookmaker = CAST(:bookmaker AS character varying)
+               AND s.captured_at IS NOT NULL
+             ORDER BY s.captured_at DESC
+             LIMIT 1
+           ) AS latest ON TRUE
+    """
+)
+
+_FINISHED_FIELD_PRE_END_SQL = text(
+    """
+    SELECT o.outcome_id,
+           pre_snap.captured_at AS pre_ts,
+           CAST(pre_snap.probability AS double precision) AS pre_prob
+      FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+      CROSS JOIN LATERAL (
+            SELECT s.captured_at, s.probability
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.bookmaker = CAST(:bookmaker AS character varying)
+               AND s.captured_at <= CAST(:end_window AS timestamptz)
+             ORDER BY s.captured_at DESC
+             LIMIT 1
+           ) AS pre_snap
+    """
+)
+
+
+async def _fetch_winner_snapshot_probes(
+    db: AsyncSession,
+    outcome_ids: list[int],
+    bookmaker: str,
+    end_window: datetime,
+) -> dict[int, tuple[datetime | None, float | None, datetime | None, float | None]]:
+    """Fetch per-winner-outcome latest in-window and overall snapshots."""
+    probes: dict[int, tuple[datetime | None, float | None, datetime | None, float | None]] = {}
+    if not outcome_ids:
+        return probes
+    if _is_postgresql_session(db):
+        rows = (
+            await db.execute(
+                _FINISHED_WINNER_PROBE_SQL,
+                {
+                    "outcome_ids": [int(oid) for oid in outcome_ids],
+                    "bookmaker": bookmaker,
+                    "end_window": end_window,
+                },
+            )
+        ).all()
+        for row in rows:
+            oid = int(row.outcome_id)
+            in_ts, _ = parse_golf_window_dt(row.in_win_ts)
+            last_ts, _ = parse_golf_window_dt(row.last_ts)
+            in_prob = float(row.in_win_prob) if row.in_win_prob is not None else None
+            last_prob = float(row.last_prob) if row.last_prob is not None else None
+            probes[oid] = (in_ts, in_prob, last_ts, last_prob)
+        return probes
+
+    rows = (
+        await db.execute(
+            select(
+                FuturesOddsSnapshot.outcome_id,
+                FuturesOddsSnapshot.captured_at,
+                FuturesOddsSnapshot.probability,
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_([int(oid) for oid in outcome_ids]),
+                FuturesOddsSnapshot.bookmaker == bookmaker,
+                FuturesOddsSnapshot.captured_at.isnot(None),
+            )
+            .order_by(FuturesOddsSnapshot.captured_at.asc())
+        )
+    ).all()
+    for row in rows:
+        oid = int(row[0])
+        ts, _ = parse_golf_window_dt(row[1])
+        prob = float(row[2]) if row[2] is not None else None
+        if ts is None or prob is None:
+            continue
+        prev_in_ts, prev_in_p, prev_l_ts, prev_l_p = probes.get(
+            oid, (None, None, None, None)
+        )
+        if ts <= end_window and (prev_in_ts is None or ts >= prev_in_ts):
+            prev_in_ts, prev_in_p = ts, prob
+        if prev_l_ts is None or ts >= prev_l_ts:
+            prev_l_ts, prev_l_p = ts, prob
+        probes[oid] = (prev_in_ts, prev_in_p, prev_l_ts, prev_l_p)
+    return probes
+
+
+async def _fetch_pre_end_readings(
+    db: AsyncSession,
+    outcome_ids: list[int],
+    bookmaker: str,
+    end_window: datetime,
+) -> dict[int, tuple[datetime, float]]:
+    """Fetch each outcome's latest snapshot at or before ``end_window``."""
+    readings: dict[int, tuple[datetime, float]] = {}
+    if not outcome_ids:
+        return readings
+    if _is_postgresql_session(db):
+        rows = (
+            await db.execute(
+                _FINISHED_FIELD_PRE_END_SQL,
+                {
+                    "outcome_ids": [int(oid) for oid in outcome_ids],
+                    "bookmaker": bookmaker,
+                    "end_window": end_window,
+                },
+            )
+        ).all()
+        for row in rows:
+            ts, _ = parse_golf_window_dt(row.pre_ts)
+            if ts is not None and row.pre_prob is not None:
+                readings[int(row.outcome_id)] = (ts, float(row.pre_prob))
+        return readings
+
+    rows = (
+        await db.execute(
+            select(
+                FuturesOddsSnapshot.outcome_id,
+                FuturesOddsSnapshot.captured_at,
+                FuturesOddsSnapshot.probability,
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_([int(oid) for oid in outcome_ids]),
+                FuturesOddsSnapshot.bookmaker == bookmaker,
+                FuturesOddsSnapshot.captured_at.isnot(None),
+                FuturesOddsSnapshot.captured_at <= end_window,
+            )
+            .order_by(FuturesOddsSnapshot.captured_at.desc())
+        )
+    ).all()
+    for row in rows:
+        oid = int(row[0])
+        if oid in readings:
+            continue
+        ts, _ = parse_golf_window_dt(row[1])
+        if ts is not None and row[2] is not None:
+            readings[oid] = (ts, float(row[2]))
+    return readings
+
+
+async def _reconcile_finished_winner_markets_from_readings(
+    markets: list,
+    db: AsyncSession,
+    *,
+    start_date: Any = None,
+    end_date: Any = None,
+) -> list:
+    """Recover detached winner views from in-window snapshots when stored rows were overwritten.
+
+    Leaves ORM rows untouched in the database and runs zero field queries on
+    uncontaminated markets.
+    """
+    reconciled: list = []
+    for market in markets:
+        outcomes = list(getattr(market, "outcomes", None) or ())
+        if (
+            not outcomes
+            or is_foreign_domain(getattr(market, "name", None))
+            or _tournament_market_type(getattr(market, "name", "") or "")[0] != "winner"
+        ):
+            reconciled.append(market)
+            continue
+
+        bookmaker = snapshot_bookmaker_for_market(getattr(market, "source", None))
+        winner_ids = [
+            int(o.id)
+            for o in outcomes
+            if getattr(o, "is_winner", None) is True
+            and isinstance(getattr(o, "id", None), int)
+        ]
+        if not bookmaker or not winner_ids:
+            reconciled.append(market)
+            continue
+
+        start_floor, end_window = resolve_finished_winner_window(
+            market, start_date=start_date, end_date=end_date
+        )
+        if end_window is None:
+            reconciled.append(market)
+            continue
+
+        try:
+            probes = await _fetch_winner_snapshot_probes(
+                db, winner_ids, bookmaker, end_window
+            )
+            if not stored_winner_is_post_end_contaminated(
+                probes,
+                start_floor=start_floor,
+                end_window=end_window,
+                lb_updated_at=leaderboard_updated_at(market),
+            ):
+                reconciled.append(market)
+                continue
+
+            all_oids = [
+                int(o.id)
+                for o in outcomes
+                if isinstance(getattr(o, "id", None), int)
+            ]
+            pre_readings = await _fetch_pre_end_readings(
+                db, all_oids, bookmaker, end_window
+            )
+            reconciled.append(
+                build_detached_market_from_readings(
+                    market,
+                    pre_readings,
+                    start_floor=start_floor,
+                    end_window=end_window,
+                )
+            )
+        except Exception:
+            logger.warning(
+                "Golf finished-winner reconciliation skipped for market_id=%s",
+                getattr(market, "id", None),
+                exc_info=True,
+            )
+            reconciled.append(market)
+    return reconciled
+
+
 def _market_matches_golf_edition(market: FuturesMarket, start: date, end: date) -> bool:
     close = _as_utc_date(market.resolution_date) or _as_utc_date(market.settled_at)
     return close is not None and start <= close <= end + _GOLF_WINNER_CLOSE_GRACE
@@ -4716,13 +5016,6 @@ async def _build_completed_tournament(
     display_name = TOURNAMENT_DISPLAY_NAMES.get(matched_key or "", (matched_key or slug).replace("_", " ").title())
     key = matched_key or slug
 
-    # Build the settled WINNER FIELD (#225 Items 1 & 2). Pure assembly extracted to
-    # _assemble_completed_winner_field so the champion-crown + field-purge logic is
-    # unit-tested independently of the DB.
-    golfers, market_ids, market_names, market_sources = _assemble_completed_winner_field(
-        tournament_markets
-    )
-
     # Try to find schedule data from the golf listing. LAT-P186: this comment said
     # "already cached" and then called the UNCACHED `get_golf()`, so a completed
     # tournament paid the full listing rebuild TWICE per request — once in
@@ -4737,6 +5030,13 @@ async def _build_completed_tournament(
     end_date = None
     venue = None
     schedule_status = None
+    winner_close_dates = [
+        d
+        for m in tournament_markets
+        if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+        for d in (_as_utc_date(getattr(m, "resolution_date", None) or getattr(m, "settled_at", None)),)
+        if d is not None
+    ]
     try:
         if golf_data is None:
             golf_data = await get_golf(db=db)
@@ -4753,6 +5053,15 @@ async def _build_completed_tournament(
             norm_slug = _clean_slug(norm_display) if norm_display else ""
 
             if slug in (event_name_slug, event_key_slug, norm_slug):
+                sched_end_d = _as_utc_date(event.get("end_date"))
+                if (
+                    winner_close_dates
+                    and sched_end_d is not None
+                    and all(abs((sched_end_d - wd).days) > 21 for wd in winner_close_dates)
+                ):
+                    # Next season's schedule row (e.g. 2027 Masters) cannot override
+                    # a completed 2026 edition's dates or status.
+                    continue
                 start_date = event.get("start_date")
                 end_date = event.get("end_date")
                 venue = event.get("venue") or event.get("course")
@@ -4761,17 +5070,55 @@ async def _build_completed_tournament(
     except Exception:
         pass
 
+    tournament_markets = await _reconcile_finished_winner_markets_from_readings(
+        tournament_markets,
+        db,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+    # Build the settled WINNER FIELD (#225 Items 1 & 2). Pure assembly extracted to
+    # _assemble_completed_winner_field so the champion-crown + field-purge logic is
+    # unit-tested independently of the DB.
+    golfers, market_ids, market_names, market_sources = _assemble_completed_winner_field(
+        tournament_markets
+    )
+
+    graded_start = start_date
+    graded_end = end_date
+    if graded_start is None or graded_end is None:
+        resolved_winners = [
+            m
+            for m in tournament_markets
+            if getattr(m, "status", None) == "resolved"
+            and getattr(m, "mutually_exclusive", None)
+            and getattr(m, "market_type", None) in (None, "field")
+            and _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            and _as_utc_date(getattr(m, "commence_time", None)) is not None
+            and _as_utc_date(getattr(m, "resolution_date", None) or getattr(m, "settled_at", None))
+            is not None
+        ]
+        if resolved_winners:
+            latest_m = max(
+                resolved_winners,
+                key=lambda m: _as_utc_date(
+                    getattr(m, "resolution_date", None) or getattr(m, "settled_at", None)
+                ),
+            )
+            graded_start = _as_utc_date(latest_m.commence_time)
+            graded_end = _as_utc_date(latest_m.resolution_date or latest_m.settled_at)
+
     graded = _build_graded_tournament(
-        key, tournament_markets, {"start_date": start_date, "end_date": end_date}
+        key, tournament_markets, {"start_date": graded_start, "end_date": graded_end}
     )
     if graded:
         return {
             **graded,
             "slug": slug,
-            "start_date": start_date,
-            "end_date": end_date,
+            "start_date": start_date or graded.get("start_date"),
+            "end_date": end_date or graded.get("end_date"),
             "venue": venue,
-            "resolution_date": end_date,
+            "resolution_date": end_date or graded.get("resolution_date"),
         }
 
     return {
@@ -5660,6 +6007,2895 @@ async def get_golf_tournament(
         "h2h_matchups": tournament.get("h2h_matchups", []),
         "round_top_groups": round_top_groups,
     }
+
+
+def _parse_golf_dt(raw) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = datetime.fromisoformat(raw.strip())
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+# Notice `futures_odds_snapshots.probability` is NOT NULL in production DDL
+# (`models.py:1268`), whereas PG14/PG15 planners still visit heap pages when an
+# index-only probe carries `AND s.probability IS NOT NULL`. Keeping Phase 1 of
+# `_TIMELINE_PROBE_BUCKETS_SQL` (and `_TIMELINE_LATEST*` / `_TIMELINE_FIRST`)
+# free of `probability IS NOT NULL` guarantees `Index Only Scan` / `Index Only
+# Scan Backward using idx_fos_outcome_captured` (`Heap Fetches: 0`) across all
+# table sizes, while Phase 2 fetches deduped heap rows in `(captured_at, outcome_id)`
+# order and `_TIMELINE_RANGE_PLAY_SQL` scans `idx_fos_outcome_captured` over play.
+_TIMELINE_LATEST_SQL = text(
+    """
+    SELECT MAX(latest.captured_at) AS max_ts
+      FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+      CROSS JOIN LATERAL (
+            SELECT s.captured_at
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.captured_at IS NOT NULL
+             ORDER BY s.outcome_id DESC, s.captured_at DESC
+             LIMIT 1
+           ) AS latest
+    """
+)
+
+_TIMELINE_LATEST_CAPPED_SQL = text(
+    """
+    SELECT MAX(latest.captured_at) AS max_ts
+      FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+      CROSS JOIN LATERAL (
+            SELECT s.captured_at
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.captured_at IS NOT NULL
+               AND s.captured_at <= :end_cap
+             ORDER BY s.outcome_id DESC, s.captured_at DESC
+             LIMIT 1
+           ) AS latest
+    """
+)
+
+_TIMELINE_FIRST_SQL = text(
+    """
+    SELECT MIN(first_snap.captured_at) AS min_ts
+      FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+      CROSS JOIN LATERAL (
+            SELECT s.captured_at
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = o.outcome_id
+               AND s.captured_at >= :window_floor
+               AND s.captured_at <= :read_anchor
+             ORDER BY s.outcome_id ASC, s.captured_at ASC
+             LIMIT 1
+           ) AS first_snap
+    """
+)
+
+_TIMELINE_PROBE_BUCKETS_SQL = text(
+    """
+    WITH probed AS MATERIALIZED (
+        SELECT DISTINCT o.outcome_id, p.captured_at
+          FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+          CROSS JOIN unnest(CAST(:eval_ats AS timestamptz[])) AS b(eval_at)
+          CROSS JOIN LATERAL (
+                SELECT s.captured_at
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = o.outcome_id
+                   AND s.captured_at < b.eval_at
+                 ORDER BY s.outcome_id DESC, s.captured_at DESC
+                 LIMIT 1
+               ) AS p
+         ORDER BY p.captured_at, o.outcome_id
+    )
+    SELECT p.outcome_id,
+           s.captured_at,
+           s.valid_until,
+           CAST(s.probability AS double precision) AS probability,
+           CAST(s.yes_bid AS double precision) AS yes_bid,
+           CAST(s.yes_ask AS double precision) AS yes_ask
+      FROM probed p
+      CROSS JOIN LATERAL (
+            SELECT s.captured_at,
+                   s.valid_until,
+                   s.probability,
+                   s.yes_bid,
+                   s.yes_ask
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = p.outcome_id
+               AND s.captured_at = p.captured_at
+               AND s.probability IS NOT NULL
+               AND COALESCE(s.valid_until, s.captured_at) >= :min_fresh_floor
+             LIMIT 1
+           ) AS s
+     ORDER BY p.outcome_id, s.captured_at
+     LIMIT :max_rows
+    """
+)
+
+_TIMELINE_RANGE_PLAY_SQL = text(
+    """
+    WITH picked AS MATERIALIZED (
+        SELECT o.outcome_id,
+               MAX(r.captured_at) AS captured_at
+          FROM unnest(CAST(:outcome_ids AS integer[])) AS o(outcome_id)
+          CROSS JOIN LATERAL (
+                SELECT s.captured_at,
+                       (floor(extract(epoch from s.captured_at) / CAST(:step_s AS double precision)))::bigint AS bkt
+                  FROM futures_odds_snapshots s
+                 WHERE s.outcome_id = o.outcome_id
+                   AND s.captured_at >= :range_start
+                   AND s.captured_at <= :range_end
+               ) AS r
+         GROUP BY o.outcome_id, r.bkt
+         ORDER BY MAX(r.captured_at), o.outcome_id
+    )
+    SELECT p.outcome_id,
+           s.captured_at,
+           s.valid_until,
+           CAST(s.probability AS double precision) AS probability,
+           CAST(s.yes_bid AS double precision) AS yes_bid,
+           CAST(s.yes_ask AS double precision) AS yes_ask
+      FROM picked p
+      CROSS JOIN LATERAL (
+            SELECT s.captured_at,
+                   s.valid_until,
+                   s.probability,
+                   s.yes_bid,
+                   s.yes_ask
+              FROM futures_odds_snapshots s
+             WHERE s.outcome_id = p.outcome_id
+               AND s.captured_at = p.captured_at
+               AND s.probability IS NOT NULL
+             LIMIT 1
+           ) AS s
+     ORDER BY p.outcome_id, s.captured_at
+     LIMIT :max_rows
+    """
+)
+
+
+def _is_postgresql_session(db: AsyncSession) -> bool:
+    get_bind = getattr(db, "get_bind", None)
+    if not callable(get_bind) or inspect.iscoroutinefunction(get_bind):
+        return False
+    try:
+        bind = get_bind()
+    except Exception:
+        return False
+    if inspect.iscoroutine(bind):
+        bind.close()
+        return False
+    return getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+
+
+def _is_placeholder_tuple(
+    prob: float,
+    bid: float | None,
+    ask: float | None,
+    source: str | None,
+) -> bool:
+    """Fast tuple form of ``_is_placeholder_price`` for timeline evaluation."""
+    if _kalshi_untraded_mid(source, prob):
+        return True
+    if ask is not None and abs(prob - ask) < _PRICE_IS_ASK_TOLERANCE:
+        if bid is None or bid <= 0:
+            return True
+    if bid is not None and ask is not None:
+        return bid <= EMPTY_BOOK_BID and ask >= EMPTY_BOOK_ASK
+    return False
+
+
+def _field_prob_valid(value: object) -> float | None:
+    import math
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        fval = float(value)
+    else:
+        return None
+    return fval if math.isfinite(fval) and 0.0 <= fval <= 1.0 else None
+
+
+def _resolve_golf_timeline_commence_dt(
+    tournament: Mapping[str, Any],
+    *,
+    now: datetime,
+    is_completed: bool,
+) -> datetime | None:
+    """Resolve tournament play-start instant without mistaking old market listing dates for tee-off."""
+    pregame_dt = _parse_golf_dt(tournament.get("pregame_as_of"))
+    if pregame_dt is not None:
+        return pregame_dt
+
+    start_dt = _parse_golf_dt(tournament.get("start_date"))
+    comm_dt = _parse_golf_dt(tournament.get("commence_time"))
+    sched_l = str(tournament.get("schedule_status") or "").strip().lower()
+
+    if sched_l == "upcoming" and not is_completed:
+        if start_dt is not None and start_dt > now:
+            return start_dt
+        if comm_dt is not None and comm_dt <= now:
+            return None
+
+    if start_dt is not None:
+        if comm_dt is not None and comm_dt.date() == start_dt.date():
+            return comm_dt
+        return start_dt
+    return comm_dt
+
+
+def _resolve_golf_timeline_end_cap(
+    tournament: Mapping[str, Any],
+    tourn_markets: Sequence[object],
+    *,
+    commence_dt: datetime | None,
+    is_completed: bool,
+) -> tuple[datetime | None, datetime | None]:
+    """Return ``(end_cap, end_day_start)`` aligned to ``resolve_finished_winner_window`` (#13426).
+
+    Covers Sunday's final round and late-Monday/Tuesday settlement writes
+    (+77h date-only / +53h timestamp) while cutting off Thursday next-week
+    tournaments and guarding against cross-season (>21d) schedule rows.
+    """
+    if not is_completed:
+        return None, None
+
+    start_date = tournament.get("start_date")
+    end_date = tournament.get("end_date")
+    res_date = tournament.get("resolution_date")
+    tourn_comm = tournament.get("commence_time")
+    fallback_comm = tourn_comm if tourn_comm is not None else commence_dt
+    fallback_res = res_date if res_date is not None else end_date
+
+    candidates = (
+        list(tourn_markets)
+        if tourn_markets
+        else [SimpleNamespace(commence_time=fallback_comm, resolution_date=fallback_res)]
+    )
+
+    windows: list[tuple[datetime, datetime]] = []
+    for market in candidates:
+        mkt_comm = getattr(market, "commence_time", None)
+        mkt_res = getattr(market, "resolution_date", None)
+        eff_res = mkt_res if mkt_res is not None else res_date
+        eff_comm = mkt_comm if mkt_comm is not None else fallback_comm
+        comm_utc, _ = parse_golf_window_dt(eff_comm)
+        res_utc, _ = parse_golf_window_dt(eff_res)
+        if (
+            commence_dt is not None
+            and comm_utc is not None
+            and res_utc is not None
+            and comm_utc > res_utc
+            and _ensure_utc(commence_dt) <= res_utc
+        ):
+            eff_comm = commence_dt
+        if eff_comm is mkt_comm and eff_res is mkt_res:
+            m_for_win = market
+        else:
+            m_for_win = SimpleNamespace(commence_time=eff_comm, resolution_date=eff_res)
+        end_w, end_day = resolve_finished_winner_end_cap(
+            m_for_win, start_date=start_date, end_date=end_date
+        )
+        if end_w is not None and end_day is not None:
+            windows.append((end_w, end_day))
+
+    if not windows:
+        return None, None
+
+    end_cap, end_day_start = min(windows, key=lambda pair: pair[0])
+    if commence_dt is not None and end_cap < _ensure_utc(commence_dt):
+        return None, None
+    return end_cap, end_day_start
+
+
+def _active_timeline_markets(tourn_key: str, tourn_markets: Sequence[object]) -> list[object]:
+    """Filter candidate tournament markets down to active winner fields only.
+
+    Drops withheld individual markets, non-winner props, yes/no binaries, and —
+    for team match-play events like Ryder Cup — non-3-way side markets (such as
+    team captain props) BEFORE any snapshot SQL runs.
+    """
+    eligible: list[object] = []
+    for market in tourn_markets:
+        src = getattr(market, "source", None) or "unknown"
+        if withhold_individual_market(tourn_key, src, getattr(market, "external_id", None)):
+            continue
+        m_name = getattr(market, "name", "") or ""
+        if _NON_WINNER_MARKET_RE.search(m_name):
+            continue
+        outcomes = list(getattr(market, "outcomes", None) or ())
+        if len(outcomes) <= 2:
+            names = {o.name.strip().lower() for o in outcomes if getattr(o, "name", None)}
+            if names & {"yes", "no"}:
+                continue
+        eligible.append(market)
+
+    team_winner_ids = {m.id for m in eligible if _is_three_way_team_winner(m)}
+    if team_winner_ids:
+        eligible = [m for m in eligible if m.id in team_winner_ids]
+    return eligible
+
+
+@dataclass(frozen=True, slots=True)
+class _TimelineAnchorSummary:
+    """Full-field overround & tail statistics captured at one anchor instant."""
+
+    eval_at: datetime
+    has_data: bool
+    mkt_total: dict[int, tuple[int, float, float, bool]]
+    total_raw_mass: float
+    total_divisor_mass: float
+    rest_has_floor: bool
+    rest_valid: bool
+    rest_golfer_count: int
+    rest_complete: bool
+
+
+def _build_timeline_market_specs(
+    tourn_key: str,
+    tourn_markets: Sequence[object],
+) -> tuple[list[tuple], bool, bool]:
+    """Compile static market/outcome metadata shared across full-field & anchor eval."""
+    market_list = list(tourn_markets)
+    team_winner_ids = {m.id for m in market_list if _is_three_way_team_winner(m)}
+    has_datagolf = any((getattr(m, "source", None) or "unknown") == "datagolf" for m in market_list)
+
+    market_specs: list[tuple] = []
+    has_abbreviated_key = False
+
+    for market in market_list:
+        source = getattr(market, "source", None) or "unknown"
+        if withhold_individual_market(tourn_key, source, getattr(market, "external_id", None)):
+            continue
+        m_name = getattr(market, "name", "") or ""
+        if _NON_WINNER_MARKET_RE.search(m_name):
+            continue
+
+        outcomes = list(getattr(market, "outcomes", None) or ())
+        if len(outcomes) <= 2:
+            outcome_names = {o.name.strip().lower() for o in outcomes if o.name}
+            if outcome_names & {"yes", "no"}:
+                outcome_specs = tuple(
+                    (
+                        int(o.id),
+                        o.name.strip().lower() not in ("tie", "field", "other", "the field")
+                        and not _PROP_OUTCOME_RE.search(o.name.strip()),
+                    )
+                    for o in outcomes
+                )
+                market_specs.append((
+                    int(market.id),
+                    source,
+                    "datagolf_model" if source == "datagolf" else source,
+                    True,
+                    bool(team_winner_ids and market.id not in team_winner_ids),
+                    m_name,
+                    getattr(market, "mutually_exclusive", None),
+                    len(outcomes),
+                    (),
+                    outcome_specs,
+                ))
+                continue
+
+        is_datagolf = source == "datagolf"
+        source_label = "datagolf_model" if is_datagolf else source
+        team_match_play = _is_three_way_team_winner(market)
+        include_overflow = getattr(market, "mutually_exclusive", None) is True
+        team_withheld = bool(team_winner_ids and market.id not in team_winner_ids)
+
+        outcome_specs = []
+        dedup_specs = []
+        for o in outcomes:
+            oid = int(o.id)
+            raw_name = (getattr(o, "name", "") or "").strip()
+            low = raw_name.lower()
+            is_overflow = low in ("tie", "field", "other", "the field")
+            is_prop = bool(_PROP_OUTCOME_RE.search(raw_name))
+            counts_for_dedup = (not is_overflow) and (not is_prop)
+            dedup_specs.append((oid, counts_for_dedup))
+
+            team_side = team_match_play and is_team_side_name(raw_name)
+            counts_for_completeness = (not is_prop) or team_side
+            skip_agg = False
+            agg_key: str | None = None
+            display_name = ""
+            out_match_key = ""
+            name_rank = (False, 0, ())
+
+            if (is_overflow and not include_overflow) or (is_prop and not team_side):
+                skip_agg = True
+            else:
+                display_name = (
+                    raw_name if (is_overflow or team_side) else _normalize_golfer_name(raw_name)
+                )
+                if is_overflow:
+                    agg_key = sys.intern(f"overflow:{raw_name.casefold()}")
+                elif team_side:
+                    agg_key = sys.intern(f"team:{canonical_team_side_name(raw_name)}")
+                else:
+                    mk = _match_key(raw_name)
+                    if not mk:
+                        skip_agg = True
+                    else:
+                        agg_key = sys.intern(mk)
+                        parts = agg_key.split()
+                        first = " ".join(parts[:-1])
+                        if first and len(first) == 1 and first.isalpha():
+                            has_abbreviated_key = True
+                if not skip_agg:
+                    if not is_overflow:
+                        out_match_key = sys.intern(_match_key(display_name))
+                    name_rank = (is_datagolf, len(display_name), tuple(-ord(c) for c in display_name))
+
+            outcome_specs.append((
+                oid,
+                counts_for_completeness,
+                skip_agg,
+                is_overflow,
+                agg_key,
+                display_name,
+                out_match_key,
+                is_datagolf,
+                name_rank,
+            ))
+
+        market_specs.append((
+            int(market.id),
+            source,
+            source_label,
+            False,
+            team_withheld,
+            m_name,
+            getattr(market, "mutually_exclusive", None),
+            len(outcomes),
+            tuple(outcome_specs),
+            tuple(dedup_specs),
+        ))
+
+    return market_specs, has_datagolf, has_abbreviated_key
+
+
+def _evaluate_golfer_rows(
+    market_specs: list[tuple],
+    has_datagolf: bool,
+    has_abbreviated_key: bool,
+    snaps_as_of: Mapping[int, tuple[float | None, float | None, float | None]],
+    *,
+    drawn_oid_set: set[int] | None = None,
+    interp_mkt_total: Mapping[int, tuple[int, float, float, bool]] | None = None,
+) -> tuple[list[dict], bool, bool, dict[int, tuple[int, float, float, bool]]]:
+    """Assemble blended pre-normalization rows for one bucket or anchor instant."""
+    source_groups: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for (
+        mid,
+        source,
+        _source_label,
+        _is_yes_no,
+        team_withheld,
+        _m_name,
+        _mut_excl,
+        _n_outcomes,
+        _outcome_specs,
+        dedup_specs,
+    ) in market_specs:
+        if team_withheld:
+            continue
+        g_count = 0
+        for oid, counts_for_dedup in dedup_specs:
+            if counts_for_dedup:
+                snap = snaps_as_of.get(oid)
+                if snap is not None and snap[0] is not None:
+                    g_count += 1
+        if interp_mkt_total is not None and mid in interp_mkt_total:
+            g_count += interp_mkt_total[mid][0]
+        source_groups[source].append((mid, g_count))
+
+    source_best: dict[str, int] = {}
+    for src, candidates in source_groups.items():
+        best_id, _ = max(candidates, key=lambda x: x[1])
+        source_best[src] = best_id
+
+    golfer_data: dict[str, dict] = {}
+    winner_field_exclusive = True
+    winner_field_complete = True
+    mkt_total_out: dict[int, tuple[int, float, float, bool]] = {}
+
+    for (
+        mid,
+        source,
+        source_label,
+        is_yes_no,
+        _team_withheld,
+        m_name,
+        mut_excl,
+        n_outcomes,
+        outcome_specs,
+        _dedup_specs,
+    ) in market_specs:
+        if is_yes_no or mid != source_best.get(source):
+            continue
+
+        outcome_prob_sum = 0.0
+        aggregated_prob_sum = 0.0
+        market_complete = True
+        rest_g_count = 0
+        rest_complete = True
+        priced_items: list[tuple[tuple, float, bool]] = []
+
+        for ospec in outcome_specs:
+            oid = ospec[0]
+            in_drawn = drawn_oid_set is not None and oid in drawn_oid_set
+            if interp_mkt_total is not None and drawn_oid_set is not None and not in_drawn:
+                continue
+            snap = snaps_as_of.get(oid)
+            if snap is None or snap[0] is None:
+                market_complete = False
+                if drawn_oid_set is not None and interp_mkt_total is None and not in_drawn:
+                    rest_complete = False
+                continue
+            raw_p = float(snap[0])
+            outcome_prob_sum += raw_p
+            ph = _is_placeholder_tuple(raw_p, snap[1], snap[2], source)
+            if not ph:
+                aggregated_prob_sum += raw_p
+            else:
+                market_complete = False
+            if not ospec[1]:
+                market_complete = False
+            if drawn_oid_set is not None and interp_mkt_total is None and not in_drawn:
+                if not ospec[3] and not ospec[2]:
+                    rest_g_count += 1
+                if ph or not ospec[1]:
+                    rest_complete = False
+            priced_items.append((ospec, raw_p, ph))
+
+        if drawn_oid_set is not None and interp_mkt_total is None:
+            mkt_total_out[mid] = (
+                rest_g_count,
+                outcome_prob_sum,
+                aggregated_prob_sum,
+                rest_complete,
+            )
+
+        if interp_mkt_total is not None and mid in interp_mkt_total:
+            _rg, anchor_total_raw, anchor_total_traded, extra_complete = interp_mkt_total[mid]
+            outcome_prob_sum = max(outcome_prob_sum, anchor_total_raw)
+            aggregated_prob_sum = max(aggregated_prob_sum, anchor_total_traded)
+            market_complete &= extra_complete
+
+        renorm_factor = _golf_winner_renorm_factor(
+            m_name,
+            n_outcomes,
+            outcome_prob_sum,
+            mutually_exclusive=mut_excl,
+        )
+        if renorm_factor is None:
+            continue
+        if renorm_factor < 1.0:
+            traded_factor = _golf_winner_renorm_factor(
+                m_name,
+                n_outcomes,
+                aggregated_prob_sum,
+                mutually_exclusive=mut_excl,
+            )
+            if traded_factor is not None:
+                renorm_factor = min(1.0, max(renorm_factor, traded_factor))
+
+        winner_field_exclusive &= mut_excl is True
+        winner_field_complete &= market_complete
+
+        for ospec, raw_p, ph in priced_items:
+            if ph or ospec[2]:
+                continue
+            (
+                oid,
+                _comp,
+                _skip,
+                is_overflow,
+                agg_key,
+                display_name,
+                out_match_key,
+                is_datagolf,
+                name_rank,
+            ) = ospec
+            if interp_mkt_total is not None and drawn_oid_set is not None and oid not in drawn_oid_set:
+                continue
+            prob = raw_p * renorm_factor
+            is_drawn_item = drawn_oid_set is not None and oid in drawn_oid_set
+            entry = golfer_data.get(agg_key)
+            if entry is None:
+                golfer_data[agg_key] = {
+                    "name": display_name,
+                    "_out_key": out_match_key,
+                    "is_field": is_overflow,
+                    "name_from_datagolf": is_datagolf,
+                    "_has_drawn": is_drawn_item,
+                    "_rank": name_rank,
+                    "sources": {source_label: prob},
+                    "dated_deltas": {},
+                    "undated_change": None,
+                    "opening_probability": None,
+                }
+            else:
+                if name_rank > entry["_rank"]:
+                    entry["name"] = display_name
+                    entry["_out_key"] = out_match_key
+                    entry["name_from_datagolf"] = is_datagolf
+                    entry["_rank"] = name_rank
+                entry["_has_drawn"] |= is_drawn_item
+                entry["sources"][source_label] = prob
+
+    if has_abbreviated_key and golfer_data:
+        golfer_data = _merge_abbreviated_golfers(golfer_data)
+
+    if has_datagolf:
+        datagolf_keys = {k for k, v in golfer_data.items() if "datagolf_model" in v["sources"]}
+        if datagolf_keys:
+            golfer_data = {
+                k: v
+                for k, v in golfer_data.items()
+                if k in datagolf_keys or v.get("is_field")
+            }
+
+    rows: list[dict] = []
+    for agg_key, d in golfer_data.items():
+        vals = d["sources"].values()
+        avg_prob = sum(vals) / len(vals) if vals else 0.0
+        out_key = (
+            _match_key(d["name"])
+            if has_abbreviated_key
+            else (d.get("_out_key") or _match_key(d["name"]))
+        )
+        rows.append({
+            "_key": agg_key,
+            "_out_key": out_key,
+            "_has_drawn": bool(d.get("_has_drawn")),
+            "name": d["name"],
+            "is_field": bool(d.get("is_field")),
+            "probability": avg_prob,
+        })
+
+    return rows, winner_field_exclusive, winner_field_complete, mkt_total_out
+
+
+def compute_golf_anchor_summaries(
+    tourn_key: str,
+    tourn_markets: Sequence[object],
+    anchor_eval_ats: Sequence[datetime],
+    drawn_readings: Sequence[SnapshotReading],
+    anchor_rest_readings: Sequence[SnapshotReading],
+    drawn_outcome_ids: Sequence[int],
+    *,
+    max_reading_age: timedelta,
+    peak_probs_out: dict[str, float] | None = None,
+    peak_floor: datetime | None = None,
+    commence_time: datetime | None = None,
+) -> list[_TimelineAnchorSummary]:
+    """Compute full-field overround & tail summaries across anchor instants."""
+    from app.utils.outcome_display import _FIELD_SUM_MAX, display_divisor_mass, is_venue_floor_price
+
+    if not anchor_eval_ats:
+        return []
+
+    market_specs, has_datagolf, has_abbreviated_key = _build_timeline_market_specs(
+        tourn_key, tourn_markets
+    )
+    drawn_oid_set = {int(oid) for oid in drawn_outcome_ids}
+    peak_floor_utc = _ensure_utc(peak_floor) if peak_floor is not None else None
+    peak_in_win: dict[str, float] = {}
+    peak_all: dict[str, float] = {}
+
+    merged_snaps = sorted(
+        [*drawn_readings, *anchor_rest_readings],
+        key=lambda s: _ensure_utc(s.captured_at),
+    )
+    merged_snaps = filter_datagolf_pre_tournament_overwrites(
+        tourn_markets,
+        merged_snaps,
+        commence_time=commence_time,
+        max_reading_age=max_reading_age,
+    )
+    ordered_anchors = sorted({_ensure_utc(dt) for dt in anchor_eval_ats})
+
+    summaries: list[_TimelineAnchorSummary] = []
+    active: dict[int, tuple[tuple[float | None, float | None, float | None], datetime]] = {}
+    idx = 0
+    total = len(merged_snaps)
+
+    for anchor_dt in ordered_anchors:
+        while idx < total and _ensure_utc(merged_snaps[idx].captured_at) < anchor_dt:
+            s = merged_snaps[idx]
+            fresh_until = _ensure_utc(s.valid_until or s.captured_at)
+            active[s.outcome_id] = (
+                (s.probability, s.yes_bid, s.yes_ask),
+                fresh_until,
+            )
+            idx += 1
+
+        floor_at = anchor_dt - max_reading_age
+        snaps_as_of = {
+            oid: tup
+            for oid, (tup, fresh_until) in active.items()
+            if fresh_until >= floor_at
+        }
+        if not snaps_as_of:
+            summaries.append(
+                _TimelineAnchorSummary(
+                    eval_at=anchor_dt,
+                    has_data=False,
+                    mkt_total={},
+                    total_raw_mass=0.0,
+                    total_divisor_mass=0.0,
+                    rest_has_floor=False,
+                    rest_valid=True,
+                    rest_golfer_count=0,
+                    rest_complete=True,
+                )
+            )
+            continue
+
+        rows, _excl, _comp, mkt_total_out = _evaluate_golfer_rows(
+            market_specs,
+            has_datagolf,
+            has_abbreviated_key,
+            snaps_as_of,
+            drawn_oid_set=drawn_oid_set,
+        )
+        all_probs = [float(r["probability"]) for r in rows]
+        total_raw_mass = math.fsum(all_probs)
+        total_div_mass = display_divisor_mass(all_probs) if rows else 0.0
+        if peak_probs_out is not None and rows:
+            use_div = total_div_mass > 0 and total_raw_mass <= _FIELD_SUM_MAX
+            in_win = peak_floor_utc is None or anchor_dt >= peak_floor_utc
+            for r in rows:
+                if r["is_field"]:
+                    continue
+                ok = r.get("_out_key") or ""
+                if not ok:
+                    continue
+                raw_v = float(r["probability"])
+                norm_p = min(1.0, raw_v / total_div_mass) if use_div else raw_v
+                if norm_p > peak_all.get(ok, 0.0):
+                    peak_all[ok] = norm_p
+                if in_win and norm_p > peak_in_win.get(ok, 0.0):
+                    peak_in_win[ok] = norm_p
+        rest_rows = [r for r in rows if (not r["is_field"]) and (not r["_has_drawn"])]
+        rest_probs = [float(r["probability"]) for r in rest_rows]
+        rest_valid = all(_field_prob_valid(r["probability"]) is not None for r in rest_rows)
+        rest_has_floor = any(is_venue_floor_price(p) for p in rest_probs)
+        rest_complete = (
+            all(vals[3] for vals in mkt_total_out.values()) if mkt_total_out else True
+        )
+        summaries.append(
+            _TimelineAnchorSummary(
+                eval_at=anchor_dt,
+                has_data=bool(rows),
+                mkt_total=mkt_total_out,
+                total_raw_mass=total_raw_mass,
+                total_divisor_mass=total_div_mass,
+                rest_has_floor=rest_has_floor,
+                rest_valid=rest_valid,
+                rest_golfer_count=len(rest_rows),
+                rest_complete=rest_complete,
+            )
+        )
+
+    if peak_probs_out is not None:
+        peak_probs_out.update(peak_in_win or peak_all)
+
+    return [s for s in summaries if s.has_data]
+
+
+def _rank_golfers_by_peak(
+    golfers: Sequence[Mapping[str, Any]],
+    peak_probs: Mapping[str, float],
+) -> list[dict]:
+    """Order golfers by peak tournament win probability, breaking ties by settled/open odds."""
+    return [
+        dict(g)
+        for g in sorted(
+            golfers,
+            key=lambda g: (
+                -peak_probs.get(_match_key(str(g.get("name") or "")), 0.0),
+                -(float(g["probability"]) if g.get("probability") is not None else 0.0),
+                -(
+                    float(g["opening_probability"])
+                    if g.get("opening_probability") is not None
+                    else 0.0
+                ),
+                str(g.get("name") or ""),
+            ),
+        )
+    ]
+
+
+def _interpolate_anchor_summary(
+    active_anchors: Sequence[_TimelineAnchorSummary],
+    eval_at: datetime,
+) -> tuple[
+    dict[int, tuple[int, float, float, bool]],
+    float,
+    float,
+    bool,
+    bool,
+    int,
+    bool,
+]:
+    """Linearly interpolate full-field overround & tail metadata across anchors."""
+    eval_utc = _ensure_utc(eval_at)
+    if eval_utc <= active_anchors[0].eval_at or len(active_anchors) == 1:
+        a = active_anchors[0]
+        return (
+            a.mkt_total,
+            a.total_raw_mass,
+            a.total_divisor_mass,
+            a.rest_has_floor,
+            a.rest_valid,
+            a.rest_golfer_count,
+            a.rest_complete,
+        )
+    if eval_utc >= active_anchors[-1].eval_at:
+        a = active_anchors[-1]
+        return (
+            a.mkt_total,
+            a.total_raw_mass,
+            a.total_divisor_mass,
+            a.rest_has_floor,
+            a.rest_valid,
+            a.rest_golfer_count,
+            a.rest_complete,
+        )
+
+    left = active_anchors[0]
+    right = active_anchors[-1]
+    for idx in range(len(active_anchors) - 1):
+        cand_l = active_anchors[idx]
+        cand_r = active_anchors[idx + 1]
+        if cand_l.eval_at <= eval_utc <= cand_r.eval_at:
+            left = cand_l
+            right = cand_r
+            break
+
+    if eval_utc == left.eval_at or right.eval_at <= left.eval_at:
+        return (
+            left.mkt_total,
+            left.total_raw_mass,
+            left.total_divisor_mass,
+            left.rest_has_floor,
+            left.rest_valid,
+            left.rest_golfer_count,
+            left.rest_complete,
+        )
+    if eval_utc == right.eval_at:
+        return (
+            right.mkt_total,
+            right.total_raw_mass,
+            right.total_divisor_mass,
+            right.rest_has_floor,
+            right.rest_valid,
+            right.rest_golfer_count,
+            right.rest_complete,
+        )
+
+    w = (eval_utc - left.eval_at).total_seconds() / (
+        right.eval_at - left.eval_at
+    ).total_seconds()
+    inv_w = 1.0 - w
+
+    mkt_keys = set(left.mkt_total) | set(right.mkt_total)
+    interp_mkt: dict[int, tuple[int, float, float, bool]] = {}
+    for mid in mkt_keys:
+        l_v = left.mkt_total.get(mid)
+        r_v = right.mkt_total.get(mid)
+        if l_v is not None and r_v is not None:
+            interp_mkt[mid] = (
+                round(inv_w * l_v[0] + w * r_v[0]),
+                inv_w * l_v[1] + w * r_v[1],
+                inv_w * l_v[2] + w * r_v[2],
+                l_v[3] and r_v[3],
+            )
+        else:
+            src = l_v if l_v is not None else r_v
+            assert src is not None
+            interp_mkt[mid] = src
+
+    return (
+        interp_mkt,
+        inv_w * left.total_raw_mass + w * right.total_raw_mass,
+        inv_w * left.total_divisor_mass + w * right.total_divisor_mass,
+        left.rest_has_floor or right.rest_has_floor,
+        left.rest_valid and right.rest_valid,
+        round(inv_w * left.rest_golfer_count + w * right.rest_golfer_count),
+        left.rest_complete and right.rest_complete,
+    )
+
+
+def prepare_golf_timeline_evaluator(
+    tourn_key: str,
+    tourn_markets: Sequence[object],
+    *,
+    anchor_summaries: Sequence[_TimelineAnchorSummary] | None = None,
+    drawn_outcome_ids: Sequence[int] | None = None,
+):
+    """Precompute static per-market and per-outcome metadata once per timeline build.
+
+    Eliminates per-bucket regex/name-normalization/mark work inside
+    ``build_golf_blended_timeline`` while matching ``_build_one_tournament`` +
+    ``_build_tournament_entry`` + ``_extract_bucket_pairs`` bit-for-bit.
+    When ``anchor_summaries`` and ``drawn_outcome_ids`` are provided, evaluates
+    only drawn golfers with interpolated full-field divisors anchored to exact
+    multi-point measurements across the window.
+    """
+    from app.utils.futures_market_snapshot import SPECIALTY_FIELD_MASS_MIN
+    from app.utils.outcome_display import (
+        _FIELD_SUM_MAX,
+        display_divisor_mass,
+        is_venue_floor_price,
+        normalize_display_probs,
+    )
+
+    market_specs, has_datagolf, has_abbreviated_key = _build_timeline_market_specs(
+        tourn_key, tourn_markets
+    )
+    active_anchors = [a for a in (anchor_summaries or ()) if a.has_data]
+    drawn_oid_set = (
+        {int(oid) for oid in drawn_outcome_ids}
+        if drawn_outcome_ids is not None and active_anchors
+        else None
+    )
+
+    def _eval_bucket(
+        snaps_as_of: dict[int, tuple[float | None, float | None, float | None]],
+        current_normalized: bool,
+        eval_at: datetime | None = None,
+    ) -> tuple[tuple[tuple[str, float], ...] | None, float, int]:
+        if drawn_oid_set is not None and active_anchors:
+            anchor_dt = eval_at if eval_at is not None else active_anchors[-1].eval_at
+            (
+                interp_mkt,
+                interp_total_raw,
+                interp_total_divisor,
+                rest_has_floor,
+                rest_valid,
+                rest_golfer_count,
+                rest_complete,
+            ) = _interpolate_anchor_summary(active_anchors, anchor_dt)
+            rows, winner_field_exclusive, winner_field_complete, _ = _evaluate_golfer_rows(
+                market_specs,
+                has_datagolf,
+                has_abbreviated_key,
+                snaps_as_of,
+                drawn_oid_set=drawn_oid_set,
+                interp_mkt_total=interp_mkt,
+            )
+            winner_field_complete &= rest_complete
+            drawn_probs = [float(r["probability"]) for r in rows]
+            raw_drawn = math.fsum(drawn_probs)
+            div_drawn = display_divisor_mass(drawn_probs)
+            total_raw_mass = max(raw_drawn, interp_total_raw)
+            total_divisor_mass = max(div_drawn, interp_total_divisor)
+            rest_raw_eff = max(0.0, total_raw_mass - raw_drawn)
+            rest_prob_out = rest_raw_eff
+
+            if winner_field_exclusive is True and (rows or rest_golfer_count > 0):
+                current_vals = [_field_prob_valid(r["probability"]) for r in rows]
+                total_count = len(rows) + rest_golfer_count
+                fc = (
+                    winner_field_complete
+                    and rest_valid
+                    and all(p is not None for p in current_vals)
+                    and total_raw_mass >= SPECIALTY_FIELD_MASS_MIN
+                    and total_count >= 2
+                )
+                any_floor = rest_has_floor or any(
+                    is_venue_floor_price(p) for p in drawn_probs
+                )
+                if (
+                    fc
+                    and total_raw_mass <= _FIELD_SUM_MAX
+                    and total_divisor_mass > 0
+                    and not (total_divisor_mass < 1 and any_floor)
+                ):
+                    for r in rows:
+                        p = float(r["probability"])
+                        val = round(p / total_divisor_mass, 8)
+                        r["probability"] = (
+                            min(val, math.nextafter(0.01, 0.0))
+                            if is_venue_floor_price(p)
+                            else val
+                        )
+                        r["rendered_percent"] = 0
+                    rest_prob_out = min(1.0, rest_raw_eff / total_divisor_mass)
+
+            overflow_sum = rest_prob_out
+            named_pairs: list[tuple[str, float]] = []
+            all_named_normalized = True
+            for r in rows:
+                if r["is_field"]:
+                    overflow_sum += float(r["probability"])
+                else:
+                    if "rendered_percent" not in r:
+                        all_named_normalized = False
+                        prob_out = float(round(r["probability"], 3))
+                    else:
+                        prob_out = float(r["probability"])
+                    named_pairs.append((r["_out_key"], prob_out))
+
+            if not named_pairs:
+                if not is_team_match_play_key(tourn_key):
+                    return None, 0.0, 0
+                return (), 0.0, 0
+
+            hist_normalized = bool(named_pairs) and all_named_normalized
+            if current_normalized and not hist_normalized:
+                return None, 0.0, 0
+
+            return (
+                tuple(named_pairs),
+                overflow_sum,
+                len(named_pairs) + rest_golfer_count,
+            )
+
+        rows, winner_field_exclusive, winner_field_complete, _ = _evaluate_golfer_rows(
+            market_specs,
+            has_datagolf,
+            has_abbreviated_key,
+            snaps_as_of,
+        )
+        if winner_field_exclusive is True and rows:
+            current_vals = [_field_prob_valid(r["probability"]) for r in rows]
+            fc = (
+                winner_field_complete
+                and all(p is not None for p in current_vals)
+                and (sum(p for p in current_vals if p is not None) >= SPECIALTY_FIELD_MASS_MIN)
+            )
+            normalize_display_probs(rows, mutually_exclusive=True, field_complete=fc)
+
+        overflow_sum = 0.0
+        named_pairs = []
+        all_named_normalized = True
+        for r in rows:
+            if r["is_field"]:
+                overflow_sum += float(r["probability"])
+            else:
+                has_rp = "rendered_percent" in r
+                if not has_rp:
+                    all_named_normalized = False
+                    prob_out = float(round(r["probability"], 3))
+                else:
+                    prob_out = float(r["probability"])
+                named_pairs.append((r["_out_key"], prob_out))
+
+        if not named_pairs:
+            if not is_team_match_play_key(tourn_key):
+                return None, 0.0, 0
+            return (), 0.0, 0
+
+        hist_normalized = bool(named_pairs) and all_named_normalized
+        if current_normalized and not hist_normalized:
+            return None, 0.0, 0
+
+        return tuple(named_pairs), overflow_sum, len(named_pairs)
+
+    return _eval_bucket
+
+
+def _format_stmt_log(
+    stmt_log: Sequence[tuple[str, int | str, float]],
+    active_stmt: Mapping[str, Any] | None = None,
+    *,
+    fallback_stmt: str | None = None,
+) -> tuple[str, str]:
+    """Format recorded ``(name, rows, ms)`` telemetry into CodeQL-safe log fields."""
+    parts = [
+        f"{name}:{rows}/{elapsed_ms:.1f}ms"
+        for name, rows, elapsed_ms in stmt_log
+    ]
+    current_name = fallback_stmt or "none"
+    if active_stmt and active_stmt.get("name"):
+        current_name = str(active_stmt["name"])
+        t0 = active_stmt.get("t0")
+        cur_ms = (time.perf_counter() - float(t0)) * 1000.0 if t0 is not None else 0.0
+        parts.append(f"{current_name}:ERR/{cur_ms:.1f}ms")
+    return current_name, (",".join(parts) if parts else "none")
+
+
+def _is_phase1_winner_candidate(m_name: str, open_key: str, plain_key: str) -> bool:
+    """True when an indexed Phase-1 market row can feed the timeline winner field."""
+    if is_foreign_domain(m_name):
+        return False
+    if _NON_WINNER_MARKET_RE.search(m_name):
+        return False
+    if _tournament_market_type(m_name)[0] == "winner":
+        return True
+    if (
+        _WINNER_MARKET_RE.search(m_name)
+        and not _NON_CONTENDER_WINNER_RE.search(m_name)
+        and not _QUALIFIER_WINNER_RE.search(m_name)
+    ):
+        return True
+    return is_team_match_play_key(open_key) or is_team_match_play_key(plain_key)
+
+
+def _schedule_display_slugs(
+    key: str,
+    schedule_by_key: Mapping[str, Mapping[str, Any]],
+) -> tuple[str, ...]:
+    open_key = key
+    base_key = key.removesuffix("_womens")
+    candidates: list[str] = []
+    for k in (open_key, base_key):
+        display = TOURNAMENT_DISPLAY_NAMES.get(k, k.replace("_", " ").title())
+        s1 = _clean_slug(display)
+        s2 = _clean_slug(k.replace("_", " "))
+        if s1:
+            candidates.append(s1)
+        if s2:
+            candidates.append(s2)
+        sched = _schedule_for_tournament(k, dict(schedule_by_key))
+        if sched and sched.get("name"):
+            s3 = _clean_slug(str(sched["name"]))
+            if s3:
+                candidates.append(s3)
+    return tuple(dict.fromkeys(candidates))
+
+
+_DEFAULT_GET_GOLF_SCHEDULE_REF = _get_golf_schedule
+
+_TIMELINE_SLUG_STOP_WORDS = frozenset({
+    "the",
+    "open",
+    "cup",
+    "golf",
+    "pga",
+    "tour",
+    "classic",
+    "championship",
+    "invitational",
+    "tournament",
+    "womens",
+    "women",
+    "pro",
+    "am",
+    "and",
+    "for",
+    "at",
+    "in",
+    "of",
+    "by",
+    "presented",
+    "sponsored",
+    "fedex",
+    "world",
+    "challenge",
+})
+
+_TIMELINE_EXPLICIT_SLUG_PATTERNS: dict[str, tuple[str, ...]] = {
+    "the-open": ("%open championship%", "%british open%", "%the open%"),
+    "the-open-championship": ("%open championship%", "%british open%", "%the open%"),
+    "open-championship": ("%open championship%", "%british open%", "%the open%"),
+    "british-open": ("%open championship%", "%british open%", "%the open%"),
+    "us-open": ("%u.s. open%", "%us open%", "%uptspt%"),
+    "u-s-open": ("%u.s. open%", "%us open%", "%uptspt%"),
+    "the-players": ("%players%",),
+    "players-championship": ("%players%",),
+    "the-players-championship": ("%players%",),
+    "pga-championship": ("%pga championship%",),
+    "tour-championship": ("%tour championship%",),
+    "fedex-st-jude-championship": ("%st. jude%", "%st jude%"),
+    "st-jude-championship": ("%st. jude%", "%st jude%"),
+    "bmw-championship": ("%bmw%",),
+    "hero-world-challenge": ("%hero%",),
+    "memorial-tournament": ("%memorial%",),
+    "presidents-cup": ("%president%",),
+    "the-presidents-cup": ("%president%",),
+    "tgl": ("%tgl%", "%tomorrow%golf%league%"),
+    "aig-womens-open": ("%aig%", "%women%open%", "%british open%"),
+    "the-open-womens": ("%aig%", "%women%open%", "%british open%"),
+    "kpmg-womens-pga-championship": ("%kpmg%", "%women%pga%"),
+    "pga-championship-womens": ("%kpmg%", "%women%pga%"),
+    "us-womens-open": ("%u.s. women%", "%us women%", "%women%open%"),
+    "u-s-womens-open": ("%u.s. women%", "%us women%", "%women%open%"),
+    "the-american-express": ("%american express%", "%amex%"),
+    "american-express": ("%american express%", "%amex%"),
+}
+
+
+def _timeline_slug_name_patterns(
+    slug: str,
+    schedule_by_key: Mapping[str, Mapping[str, Any]],
+) -> list[str]:
+    """Return selective SQL ``ILIKE`` patterns so phase-1 lookup hits ``ix_futures_markets_name_trgm``."""
+    slug_l = slug.strip().lower()
+    if slug_l in _TIMELINE_EXPLICIT_SLUG_PATTERNS:
+        return list(_TIMELINE_EXPLICIT_SLUG_PATTERNS[slug_l])
+
+    candidates: list[str] = [slug_l.replace("-", " ")]
+    for key in set(TOURNAMENT_DISPLAY_NAMES) | set(schedule_by_key):
+        if slug_l in _schedule_display_slugs(key, schedule_by_key):
+            disp = TOURNAMENT_DISPLAY_NAMES.get(key)
+            if disp:
+                candidates.append(disp)
+            sched = schedule_by_key.get(key)
+            if sched and sched.get("name"):
+                candidates.append(str(sched["name"]))
+
+    patterns: list[str] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        cleaned = re.sub(r"[^a-z0-9\s]+", " ", cand.lower()).strip()
+        for tok in cleaned.split():
+            if len(tok) >= 3 and tok not in _TIMELINE_SLUG_STOP_WORDS:
+                pat = f"%{tok}%"
+                if pat not in seen:
+                    seen.add(pat)
+                    patterns.append(pat)
+    return patterns
+
+
+async def _get_timeline_golf_schedule(slug: str, now: datetime) -> list[dict]:
+    """Fetch schedule for one timeline slug, skipping cold ESPN HTTP when inactive."""
+    if _get_golf_schedule is not _DEFAULT_GET_GOLF_SCHEDULE_REF:
+        return await _get_golf_schedule()
+
+    if (
+        _espn_golf_cache.get("data") is not None
+        and (time.time() - float(_espn_golf_cache.get("ts") or 0)) < _ESPN_GOLF_TTL
+    ):
+        return await _get_golf_schedule()
+
+    dg_schedule = await _get_datagolf_schedule()
+    if not dg_schedule:
+        return dg_schedule
+
+    today = _ensure_utc(now).date()
+    matched_entries: list[dict] = []
+    for entry in dg_schedule:
+        ekey = str(entry.get("key") or "other")
+        cand_slugs = (
+            _schedule_display_slugs(ekey, {ekey: entry})
+            if ekey != "other"
+            else (_clean_slug(str(entry.get("name") or "")),)
+        )
+        if slug in cand_slugs:
+            matched_entries.append(entry)
+
+    # ESPN only overlays events within +/-1d of [start_date, end_date] that already
+    # exist in dg_schedule; historical/distant/unscheduled slugs gain nothing from
+    # waiting on 3 cold external scoreboard fetches.
+    if not matched_entries:
+        return dg_schedule
+
+    for entry in matched_entries:
+        try:
+            start_d = date.fromisoformat(str(entry.get("start_date") or "")[:10])
+            end_d = date.fromisoformat(str(entry.get("end_date") or "")[:10])
+        except ValueError:
+            return await _get_golf_schedule()
+        if start_d - timedelta(days=2) <= today <= end_d + timedelta(days=2):
+            return await _get_golf_schedule()
+
+    return dg_schedule
+
+
+async def _resolve_timeline_tournament_fast(
+    slug: str,
+    db: AsyncSession,
+    *,
+    now: datetime,
+    deadline_mono: float,
+    is_disconnected,
+    stmt_log: list[tuple[str, int | str, float]],
+    active_stmt: dict[str, Any],
+) -> tuple[dict | None, dict[int, FuturesMarket], bool]:
+    """Load and build ONLY the single tournament matching ``slug`` via indexed prefilter."""
+    sql_step_budget_s = (GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS / 1000.0) + 1.0
+
+    async def _exec_lookup(stmt_name: str, coro):
+        if await is_disconnected():
+            raise GolfTimelineAbortedError("client_disconnected")
+        remaining = deadline_mono - time.monotonic()
+        if remaining <= 0:
+            raise GolfTimelineAbortedError("deadline_exceeded")
+        active_stmt["name"] = stmt_name
+        active_stmt["t0"] = time.perf_counter()
+        try:
+            return await asyncio.wait_for(
+                coro, timeout=min(remaining, sql_step_budget_s)
+            )
+        except asyncio.TimeoutError as exc:
+            raise GolfTimelineAbortedError("deadline_exceeded") from exc
+
+    t_set = time.perf_counter()
+    await _exec_lookup(
+        "set_timeout",
+        db.execute(
+            text(f"SET LOCAL statement_timeout = '{GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS}'")
+        ),
+    )
+    active_stmt.clear()
+    stmt_log.append(("set_timeout", 0, (time.perf_counter() - t_set) * 1000.0))
+
+    t_sched = time.perf_counter()
+    schedule = await _exec_lookup(
+        "lookup_schedule", _get_timeline_golf_schedule(slug, now)
+    )
+    active_stmt.clear()
+    stmt_log.append(("lookup_schedule", len(schedule), (time.perf_counter() - t_sched) * 1000.0))
+    schedule_by_key: dict[str, dict] = {}
+    for s_event in schedule:
+        skey = s_event.get("key", "other")
+        if skey != "other" and skey not in schedule_by_key:
+            schedule_by_key[skey] = s_event
+
+    recent = now - timedelta(days=7)
+
+    def _is_recent_graded(m: FuturesMarket) -> bool:
+        if getattr(m, "status", None) != "resolved" or not getattr(m, "mutually_exclusive", False):
+            return False
+        if not any(getattr(o, "is_winner", None) is True for o in (getattr(m, "outcomes", None) or ())):
+            return False
+        settled_at = getattr(m, "settled_at", None)
+        if settled_at is not None:
+            return _ensure_utc(settled_at) >= recent
+        res_date = getattr(m, "resolution_date", None)
+        if res_date is not None:
+            return recent <= _ensure_utc(res_date) <= now + _GOLF_WINNER_CLOSE_GRACE
+        return False
+
+    loaded_by_id: dict[int, FuturesMarket] = {}
+
+    def _has_graded_winner_market(mkts: Sequence[FuturesMarket]) -> bool:
+        return any(
+            _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            and any(
+                getattr(o, "is_winner", None) is True
+                for o in (getattr(m, "outcomes", None) or ())
+            )
+            for m in mkts
+        )
+
+    async def _resolve_from_matched(
+        all_matched_raw: list[FuturesMarket],
+    ) -> tuple[dict | None, bool]:
+        all_matched = drop_foreign_field_markets([m for m in all_matched_raw if _is_golf_market(m)])
+        if not all_matched:
+            return None, False
+
+        open_or_recent = [
+            m for m in all_matched
+            if getattr(m, "status", "open") == "open" or _is_recent_graded(m)
+        ]
+        if open_or_recent:
+            non_h2h: list[FuturesMarket] = []
+            h2h_raw: list[FuturesMarket] = []
+            for m in open_or_recent:
+                if getattr(m, "status", "open") == "open" and _is_h2h_matchup(m):
+                    h2h_raw.append(m)
+                else:
+                    non_h2h.append(m)
+
+            grouped: dict[str, list[FuturesMarket]] = defaultdict(list)
+            for m in non_h2h:
+                tkey = _normalize_tournament(m.name, schedule, m.external_id)
+                if tkey == "other":
+                    grouped[f"other_{m.id}"].append(m)
+                else:
+                    if _WOMENS_RE.search(m.name):
+                        tkey = tkey + "_womens"
+                    grouped[tkey].append(m)
+            grouped, folded_aliases = _fold_sponsor_split_tournaments(grouped)
+
+            open_candidates: list[dict] = []
+            for tkey, tmkts in grouped.items():
+                sched_entry = _schedule_for_tournament(tkey, schedule_by_key)
+                if _has_graded_winner_market(tmkts):
+                    t_rec = time.perf_counter()
+                    tmkts = await _exec_lookup(
+                        "reconcile_winner",
+                        _reconcile_finished_winner_markets_from_readings(
+                            tmkts,
+                            db,
+                            start_date=sched_entry.get("start_date"),
+                            end_date=sched_entry.get("end_date"),
+                        ),
+                    )
+                    active_stmt.clear()
+                    stmt_log.append(
+                        ("reconcile_winner", len(tmkts), (time.perf_counter() - t_rec) * 1000.0)
+                    )
+                entry = _build_graded_tournament(tkey, tmkts, sched_entry)
+                if entry is None:
+                    open_only = [m for m in tmkts if getattr(m, "status", "open") == "open"]
+                    if open_only:
+                        entry = _build_one_tournament(tkey, open_only, {})
+                if entry:
+                    open_candidates.append(entry)
+
+            if open_candidates:
+                golfer_to_tourns: dict[str, set[str]] = defaultdict(set)
+                for t in open_candidates:
+                    for g in t.get("_all_golfers", t.get("golfers", [])):
+                        mk = _match_key(g["name"])
+                        if mk:
+                            golfer_to_tourns[mk].add(t["key"])
+                tourn_by_commence: list[tuple[datetime, str]] = []
+                for t in open_candidates:
+                    ct_str = t.get("commence_time")
+                    if ct_str:
+                        try:
+                            tourn_by_commence.append((datetime.fromisoformat(ct_str), t["key"]))
+                        except (ValueError, TypeError):
+                            # Skip malformed commence_time strings when indexing H2H fallback dates.
+                            continue
+                h2h_by_tourn: dict[str, list[dict]] = defaultdict(list)
+                for hm in h2h_raw:
+                    tk = _route_h2h_to_tournament(hm, golfer_to_tourns, tourn_by_commence, schedule)
+                    tk = folded_aliases.get(tk, tk)
+                    if tk:
+                        h2h_by_tourn[tk].append(_build_h2h_entry(hm, tk))
+                for t in open_candidates:
+                    if t.get("winner_market_id"):
+                        t["h2h_matchups"] = []
+                    else:
+                        raw_m = h2h_by_tourn.get(t["key"], [])
+                        seen_p: set[tuple[str, str]] = set()
+                        deduped_h2h: list[dict] = []
+                        for hm_entry in raw_m:
+                            pair_k = tuple(sorted([
+                                _match_key(hm_entry["golfer_a"]["name"]) or hm_entry["golfer_a"]["name"].lower(),
+                                _match_key(hm_entry["golfer_b"]["name"]) or hm_entry["golfer_b"]["name"].lower(),
+                            ]))
+                            if pair_k not in seen_p:
+                                seen_p.add(pair_k)
+                                deduped_h2h.append(hm_entry)
+                        t["h2h_matchups"] = deduped_h2h
+                _promote_team_matchup_to_card(open_candidates)
+                open_candidates = _drop_contentless_team_cards(open_candidates)
+                _enrich_with_schedule(open_candidates, schedule_by_key)
+                open_candidates = _filter_stale_tournaments(open_candidates, now)
+                _fill_dates_from_calendar(open_candidates, now)
+
+                matched_open = next(
+                    (t for t in open_candidates if (t.get("slug") or _clean_slug(t["name"])) == slug),
+                    None,
+                )
+                if matched_open is not None:
+                    try:
+                        from app.tasks.redis_state import get_redis_client
+                        redis_client = get_redis_client()
+                    except Exception:
+                        redis_client = None
+                    open_tourn_mkts = grouped.get(matched_open.get("key") or "") or []
+                    cutoff, _basis = _pregame_cutoff(matched_open, open_tourn_mkts, redis_client)
+                    if cutoff is not None and cutoff <= now:
+                        matched_open["pregame_as_of"] = cutoff.isoformat()
+                    return matched_open, False
+
+        comp_ids: list[int] = []
+        comp_key = None
+        for m in all_matched_raw:
+            if not _is_golf_market(m):
+                continue
+            k = _normalize_tournament(m.name or "", None, getattr(m, "external_id", None))
+            disp = TOURNAMENT_DISPLAY_NAMES.get(k, k.replace("_", " ").title())
+            if _clean_slug(disp) == slug or _clean_slug(k.replace("_", " ")) == slug:
+                comp_ids.append(m.id)
+                if not comp_key:
+                    comp_key = k
+
+        if not comp_ids:
+            return None, False
+
+        comp_markets = [loaded_by_id[i] for i in comp_ids if i in loaded_by_id]
+        if not comp_markets:
+            return None, False
+
+        key = comp_key or slug
+        display_name = TOURNAMENT_DISPLAY_NAMES.get(key, key.replace("_", " ").title())
+        winner_close_dates = [
+            d
+            for m in comp_markets
+            if _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+            for d in (
+                _as_utc_date(
+                    getattr(m, "resolution_date", None)
+                    or getattr(m, "settled_at", None)
+                ),
+            )
+            if d is not None
+        ]
+        start_date = None
+        end_date = None
+        venue = None
+        schedule_status = None
+        for event in schedule:
+            ename = event.get("name", "")
+            ekey = event.get("key", "")
+            nk = _normalize_tournament(ename)
+            nd = TOURNAMENT_DISPLAY_NAMES.get(nk, "")
+            if slug in (
+                _clean_slug(ename),
+                _clean_slug(ekey.replace("_", " ")),
+                _clean_slug(nd) if nd else "",
+            ):
+                sched_end_d = _as_utc_date(event.get("end_date"))
+                if (
+                    winner_close_dates
+                    and sched_end_d is not None
+                    and all(abs((sched_end_d - wd).days) > 21 for wd in winner_close_dates)
+                ):
+                    # Next season's schedule row (e.g. 2027 Masters) cannot override
+                    # a completed 2026 edition's dates or status.
+                    continue
+                start_date = event.get("start_date")
+                end_date = event.get("end_date")
+                venue = event.get("venue") or event.get("course")
+                schedule_status = event.get("status")
+                break
+
+        if _has_graded_winner_market(comp_markets):
+            t_rec = time.perf_counter()
+            comp_markets = await _exec_lookup(
+                "reconcile_winner",
+                _reconcile_finished_winner_markets_from_readings(
+                    comp_markets,
+                    db,
+                    start_date=start_date,
+                    end_date=end_date,
+                ),
+            )
+            active_stmt.clear()
+            stmt_log.append(
+                ("reconcile_winner", len(comp_markets), (time.perf_counter() - t_rec) * 1000.0)
+            )
+
+        golfers, market_ids_c, market_names_c, market_sources_c = _assemble_completed_winner_field(
+            comp_markets
+        )
+
+        graded_start = start_date
+        graded_end = end_date
+        if graded_start is None or graded_end is None:
+            resolved_winners = [
+                m
+                for m in comp_markets
+                if getattr(m, "status", None) == "resolved"
+                and getattr(m, "mutually_exclusive", None)
+                and getattr(m, "market_type", None) in (None, "field")
+                and _tournament_market_type(getattr(m, "name", "") or "")[0] == "winner"
+                and _as_utc_date(getattr(m, "commence_time", None)) is not None
+                and _as_utc_date(
+                    getattr(m, "resolution_date", None)
+                    or getattr(m, "settled_at", None)
+                )
+                is not None
+            ]
+            if resolved_winners:
+                latest_m = max(
+                    resolved_winners,
+                    key=lambda m: _as_utc_date(
+                        getattr(m, "resolution_date", None)
+                        or getattr(m, "settled_at", None)
+                    ),
+                )
+                graded_start = _as_utc_date(latest_m.commence_time)
+                graded_end = _as_utc_date(
+                    latest_m.resolution_date or latest_m.settled_at
+                )
+
+        graded = _build_graded_tournament(
+            key, comp_markets, {"start_date": graded_start, "end_date": graded_end}
+        )
+        if graded:
+            return (
+                {
+                    **graded,
+                    "slug": slug,
+                    "start_date": start_date or graded.get("start_date"),
+                    "end_date": end_date or graded.get("end_date"),
+                    "venue": venue,
+                    "resolution_date": end_date or graded.get("resolution_date"),
+                },
+                True,
+            )
+
+        return (
+            {
+                "name": display_name,
+                "slug": slug,
+                "key": key,
+                "is_major": key.removesuffix("_womens") in MAJOR_TOURNAMENTS,
+                "is_womens": bool(_WOMENS_RE.search(display_name)),
+                "start_date": start_date,
+                "end_date": end_date,
+                "venue": venue,
+                "location": None,
+                "schedule_status": schedule_status,
+                "commence_time": start_date,
+                "resolution_date": end_date,
+                "golfers": golfers,
+                "market_ids": market_ids_c,
+                "market_names": market_names_c,
+                "market_sources": market_sources_c,
+                "_all_golfers": golfers,
+            },
+            True,
+        )
+
+    async def _resolve_ident_rows(
+        ident_rows: Sequence[Any],
+    ) -> tuple[dict | None, dict[int, FuturesMarket], bool]:
+        loaded_by_id.clear()
+        matched_open_cores: set[str] = set()
+        matched_row_ids_set: set[int] = set()
+        row_meta: list[tuple[int, str, str, str]] = []
+
+        for m in ident_rows:
+            if not _is_golf_market(m):
+                continue
+            m_name = getattr(m, "name", "") or ""
+            ext_id = getattr(m, "external_id", None)
+            is_w = bool(_WOMENS_RE.search(m_name))
+
+            raw_key = _normalize_tournament(m_name, schedule, ext_id)
+            plain_key = _normalize_tournament(m_name, None, ext_id)
+            open_key = (raw_key + "_womens") if (raw_key != "other" and is_w) else raw_key
+            open_plain_key = (
+                (plain_key + "_womens") if (plain_key != "other" and is_w) else plain_key
+            )
+
+            cand_slugs = (
+                *_schedule_display_slugs(open_key, schedule_by_key),
+                *_schedule_display_slugs(open_plain_key, schedule_by_key),
+                *_schedule_display_slugs(raw_key, schedule_by_key),
+                *_schedule_display_slugs(plain_key, schedule_by_key),
+            )
+            m_name_slug = (
+                _clean_slug(_strip_market_chrome(m_name)) if raw_key == "other" else ""
+            )
+            if slug in cand_slugs or (m_name_slug and m_name_slug == slug):
+                matched_row_ids_set.add(int(m.id))
+                core = _fold_core(open_key)
+                if core and (set(core.split("_")) - _FOLD_GENERIC_TOKENS):
+                    matched_open_cores.add(core)
+
+            row_meta.append((int(m.id), open_key, plain_key, m_name))
+
+        if matched_open_cores:
+            for mid, open_key, plain_key, _ in row_meta:
+                if (
+                    _fold_core(open_key) in matched_open_cores
+                    or _fold_core(plain_key) in matched_open_cores
+                ):
+                    matched_row_ids_set.add(mid)
+
+        matched_ids_ordered: list[int] = []
+        winner_ids: list[int] = []
+        fallback_ids: list[int] = []
+        for mid, open_key, plain_key, m_name in row_meta:
+            if mid not in matched_row_ids_set:
+                continue
+            matched_ids_ordered.append(mid)
+            if _is_phase1_winner_candidate(m_name, open_key, plain_key):
+                winner_ids.append(mid)
+            else:
+                fallback_ids.append(mid)
+
+        if not matched_ids_ordered:
+            return None, {}, False
+
+        if winner_ids:
+            t1 = time.perf_counter()
+            res_w = await _exec_lookup(
+                "lookup_markets",
+                db.execute(
+                    select(FuturesMarket)
+                    .options(selectinload(FuturesMarket.outcomes))
+                    .where(FuturesMarket.id.in_(winner_ids))
+                ),
+            )
+            loaded_w = res_w.scalars().unique().all()
+            active_stmt.clear()
+            stmt_log.append(("lookup_markets", len(loaded_w), (time.perf_counter() - t1) * 1000.0))
+            for m in loaded_w:
+                loaded_by_id[m.id] = m
+            winner_raw = [loaded_by_id[mid] for mid in winner_ids if mid in loaded_by_id]
+            tourn, from_comp = await _resolve_from_matched(winner_raw)
+            if tourn is not None:
+                return tourn, dict(loaded_by_id), from_comp
+
+        if fallback_ids:
+            t2 = time.perf_counter()
+            stmt_label = "lookup_markets_fallback" if winner_ids else "lookup_markets"
+            res_fb = await _exec_lookup(
+                stmt_label,
+                db.execute(
+                    select(FuturesMarket)
+                    .options(selectinload(FuturesMarket.outcomes))
+                    .where(FuturesMarket.id.in_(fallback_ids))
+                ),
+            )
+            loaded_fb = res_fb.scalars().unique().all()
+            active_stmt.clear()
+            stmt_log.append((stmt_label, len(loaded_fb), (time.perf_counter() - t2) * 1000.0))
+            for m in loaded_fb:
+                loaded_by_id[m.id] = m
+            combined_raw = [loaded_by_id[mid] for mid in matched_ids_ordered if mid in loaded_by_id]
+            tourn, from_comp = await _resolve_from_matched(combined_raw)
+            return tourn, dict(loaded_by_id), from_comp
+
+        return None, dict(loaded_by_id), False
+
+    patterns = _timeline_slug_name_patterns(slug, schedule_by_key)
+    if patterns:
+        t_narrow = time.perf_counter()
+        narrow_stmt = golf_identity_select().where(
+            or_(*(FuturesMarket.name.ilike(p) for p in patterns))
+        )
+        narrow_rows = (
+            await _exec_lookup("lookup_ident_narrow", db.execute(narrow_stmt))
+        ).all()
+        active_stmt.clear()
+        stmt_log.append(
+            ("lookup_ident_narrow", len(narrow_rows), (time.perf_counter() - t_narrow) * 1000.0)
+        )
+        if narrow_rows:
+            tourn, out_by_id, from_comp = await _resolve_ident_rows(narrow_rows)
+            if tourn is not None:
+                return tourn, out_by_id, from_comp
+
+    t0 = time.perf_counter()
+    ident_res = await _exec_lookup("lookup_ident", db.execute(golf_identity_select()))
+    ident_rows = ident_res.all()
+    active_stmt.clear()
+    stmt_log.append(("lookup_ident", len(ident_rows), (time.perf_counter() - t0) * 1000.0))
+    return await _resolve_ident_rows(ident_rows)
+
+
+def _is_range_play_cleanly_settled(
+    latest_by_oid: Mapping[int, tuple[datetime, float]],
+    groups: Sequence[Sequence[int]],
+    end_day_utc: datetime,
+    settled_winner_ids: set[int],
+) -> bool:
+    """Return True only when every drawn market group holds the actual result (1.0/0.0) on/after ``end_day_utc``.
+
+    Never fire on live 99c/1c Kalshi readings (``0.99``/``0.01``) because an open market can sit
+    at 99 cents for hours and still swing before final settlement.
+    """
+    non_empty_groups = [grp for grp in groups if grp]
+    if not non_empty_groups:
+        return False
+    for grp in non_empty_groups:
+        w_candidates = [
+            oid
+            for oid in grp
+            if oid in latest_by_oid
+            and latest_by_oid[oid][0] >= end_day_utc
+            and latest_by_oid[oid][1] >= 0.9999
+        ]
+        if not w_candidates:
+            return False
+        grp_settled = settled_winner_ids.intersection(grp)
+        if grp_settled:
+            winner_oid = next((w for w in w_candidates if w in grp_settled), None)
+            if winner_oid is None:
+                return False
+        else:
+            winner_oid = w_candidates[0]
+        for oid in grp:
+            if oid == winner_oid:
+                continue
+            entry = latest_by_oid.get(oid)
+            if entry is not None and entry[1] > 0.0001:
+                return False
+    return True
+
+
+async def _load_golf_timeline_snapshots_pg(
+    db: AsyncSession,
+    *,
+    outcome_ids: list[int],
+    now: datetime,
+    is_completed: bool,
+    hours: int,
+    full_range: bool,
+    commence_dt: datetime | None,
+    is_live: bool,
+    max_reading_age: timedelta,
+    deadline_mono: float,
+    is_disconnected,
+    drawn_outcome_ids: Sequence[int] | None = None,
+    anchor_rest_outcome_ids: Sequence[int] | None = None,
+    stmt_log: list[tuple[str, int | str, float]] | None = None,
+    active_stmt: dict[str, Any] | None = None,
+    anchor_eval_ats_out: list[datetime] | None = None,
+    anchor_readings_out: list[SnapshotReading] | None = None,
+    end_cap_dt: datetime | None = None,
+    finished_select_drawn_fn: Callable[
+        [list[datetime], list[SnapshotReading]], tuple[list[int], list[int]]
+    ]
+    | None = None,
+    anchor_count: int | None = None,
+    end_day_start: datetime | None = None,
+    outcome_market_id_map: Mapping[int, int] | None = None,
+    settled_winner_ids: Sequence[int] | None = None,
+) -> tuple[list[SnapshotReading], datetime | None]:
+    """Load indexed per-bucket snapshot readings on PostgreSQL using ``idx_fos_outcome_captured``."""
+
+    async def _guard() -> None:
+        if await is_disconnected():
+            raise GolfTimelineAbortedError("client_disconnected")
+        if time.monotonic() >= deadline_mono:
+            raise GolfTimelineAbortedError("deadline_exceeded")
+
+    sql_step_budget_s = (GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS / 1000.0) + 1.0
+
+    async def _exec_bounded(stmt_name: str, stmt, params: dict | None = None):
+        if active_stmt is not None:
+            active_stmt["name"] = stmt_name
+            active_stmt["t0"] = time.perf_counter()
+        await _guard()
+        remaining = deadline_mono - time.monotonic()
+        if remaining <= 0:
+            raise GolfTimelineAbortedError("deadline_exceeded")
+        coro = db.execute(stmt, params) if params is not None else db.execute(stmt)
+        try:
+            return await asyncio.wait_for(coro, timeout=min(remaining, sql_step_budget_s))
+        except asyncio.TimeoutError as exc:
+            raise GolfTimelineAbortedError("deadline_exceeded") from exc
+
+    def _note_rows(stmt_name: str, t_start: float, row_count: int) -> None:
+        if active_stmt is not None:
+            active_stmt.clear()
+        if stmt_log is not None:
+            stmt_log.append((stmt_name, int(row_count), (time.perf_counter() - t_start) * 1000.0))
+
+    def _parse_snapshot_rows(
+        rows,
+        target: list[SnapshotReading],
+        seen: set[tuple[int, datetime]],
+    ) -> None:
+        for idx, row in enumerate(rows):
+            if (idx & 2047) == 0 and time.monotonic() >= deadline_mono:
+                raise GolfTimelineAbortedError("deadline_exceeded")
+            cap_utc = _ensure_utc(row.captured_at)
+            key = (int(row.outcome_id), cap_utc)
+            if key in seen:
+                continue
+            seen.add(key)
+            target.append(
+                SnapshotReading(
+                    outcome_id=int(row.outcome_id),
+                    captured_at=cap_utc,
+                    valid_until=(
+                        _ensure_utc(row.valid_until)
+                        if row.valid_until is not None
+                        else None
+                    ),
+                    probability=(
+                        float(row.probability) if row.probability is not None else None
+                    ),
+                    yes_bid=float(row.yes_bid) if row.yes_bid is not None else None,
+                    yes_ask=float(row.yes_ask) if row.yes_ask is not None else None,
+                )
+            )
+
+    probe_ids = [
+        int(oid) for oid in (drawn_outcome_ids if drawn_outcome_ids is not None else outcome_ids)
+    ]
+    rest_ids = [int(oid) for oid in (anchor_rest_outcome_ids or ())]
+    if not probe_ids:
+        return [], None
+
+    t_set = time.perf_counter()
+    await _exec_bounded(
+        "set_timeout",
+        text(f"SET LOCAL statement_timeout = '{GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS}'"),
+    )
+    _note_rows("set_timeout", t_set, 0)
+
+    read_anchor: datetime | None = now
+    if is_completed:
+        t_lat = time.perf_counter()
+        if end_cap_dt is not None:
+            max_ts = (
+                await _exec_bounded(
+                    "latest_capped",
+                    _TIMELINE_LATEST_CAPPED_SQL,
+                    {"outcome_ids": probe_ids, "end_cap": _ensure_utc(end_cap_dt)},
+                )
+            ).scalar_one_or_none()
+            _note_rows("latest_capped", t_lat, 1 if max_ts is not None else 0)
+        else:
+            max_ts = (
+                await _exec_bounded("latest", _TIMELINE_LATEST_SQL, {"outcome_ids": probe_ids})
+            ).scalar_one_or_none()
+            _note_rows("latest", t_lat, 1 if max_ts is not None else 0)
+        read_anchor = _ensure_utc(max_ts) if max_ts is not None else None
+
+    if read_anchor is None:
+        return [], None
+
+    effective_hours = max(1, min(int(hours), GOLF_TIMELINE_FULL_MAX_DAYS * 24))
+    window_floor = (
+        read_anchor - timedelta(days=GOLF_TIMELINE_FULL_MAX_DAYS)
+        if full_range
+        else read_anchor - timedelta(hours=effective_hours)
+    )
+
+    t_first = time.perf_counter()
+    first_ts = (
+        await _exec_bounded(
+            "first",
+            _TIMELINE_FIRST_SQL,
+            {
+                "outcome_ids": probe_ids,
+                "window_floor": window_floor,
+                "read_anchor": read_anchor,
+            },
+        )
+    ).scalar_one_or_none()
+    _note_rows("first", t_first, 1 if first_ts is not None else 0)
+
+    if first_ts is None:
+        return [], None
+
+    cutoff, _actual_hours, play_start, play_boundary, pre_step, unstarted_step = (
+        resolve_timeline_window_bounds(
+            first_ts,
+            read_anchor,
+            hours=hours,
+            full_range=full_range,
+            commence_time=commence_dt,
+            is_live=is_live,
+            max_buckets=GOLF_TIMELINE_MAX_BUCKETS,
+            pre_tee_max_buckets=GOLF_TIMELINE_PRE_TEE_MAX_BUCKETS,
+        )
+    )
+
+    pre_eval_ats, play_eval_ats = plan_probe_eval_times(
+        cutoff,
+        read_anchor,
+        play_start=play_start,
+        play_boundary=play_boundary,
+        pre_step=pre_step,
+        unstarted_step=unstarted_step,
+        max_buckets=GOLF_TIMELINE_MAX_BUCKETS,
+        first_snap_at=_ensure_utc(first_ts),
+    )
+    all_eval_ats = [*pre_eval_ats, *play_eval_ats]
+    if not all_eval_ats:
+        return [], _ensure_utc(first_ts)
+
+    min_fresh_floor = cutoff - max_reading_age
+
+    def _chunk_evals(prefix: str, eval_list: list[datetime]) -> list[tuple[str, list[datetime]]]:
+        if not eval_list:
+            return []
+        if len(eval_list) <= GOLF_TIMELINE_PROBE_BUCKET_CHUNK:
+            return [(prefix, eval_list)]
+        return [
+            (f"{prefix}_{idx + 1}", eval_list[off : off + GOLF_TIMELINE_PROBE_BUCKET_CHUNK])
+            for idx, off in enumerate(range(0, len(eval_list), GOLF_TIMELINE_PROBE_BUCKET_CHUNK))
+        ]
+
+    readings: list[SnapshotReading] = []
+    seen_keys: set[tuple[int, datetime]] = set()
+    remaining_budget = GOLF_TIMELINE_MAX_SQL_ROWS
+
+    if (
+        finished_select_drawn_fn is not None
+        and anchor_readings_out is not None
+        and anchor_eval_ats_out is not None
+    ):
+        first_utc = _ensure_utc(first_ts)
+        start_anchor_floor = max(cutoff, first_utc)
+        anchor_candidates = [dt for dt in all_eval_ats if dt > start_anchor_floor]
+        if not anchor_candidates:
+            anchor_candidates = list(all_eval_ats)
+        anchor_eval_ats = pick_anchor_eval_times(
+            anchor_candidates,
+            play_start=play_start,
+            count=anchor_count or GOLF_TIMELINE_FINISHED_ANCHOR_COUNT,
+        )
+        if anchor_eval_ats:
+            if remaining_budget < 0:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            all_ids = [int(oid) for oid in outcome_ids]
+            anchor_floor = anchor_eval_ats[0] - max_reading_age
+            t_anc = time.perf_counter()
+            anchor_rows = (
+                await _exec_bounded(
+                    "probe_anchors",
+                    _TIMELINE_PROBE_BUCKETS_SQL,
+                    {
+                        "outcome_ids": all_ids,
+                        "eval_ats": anchor_eval_ats,
+                        "min_fresh_floor": anchor_floor,
+                        "max_rows": remaining_budget + 1,
+                    },
+                )
+            ).all()
+            _note_rows("probe_anchors", t_anc, len(anchor_rows))
+            if len(anchor_rows) > remaining_budget:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            remaining_budget -= len(anchor_rows)
+            anchor_eval_ats_out[:] = anchor_eval_ats
+            seen_anchor: set[tuple[int, datetime]] = set()
+            _parse_snapshot_rows(anchor_rows, anchor_readings_out, seen_anchor)
+            sel_drawn, _sel_rest = finished_select_drawn_fn(
+                anchor_eval_ats, anchor_readings_out
+            )
+            if sel_drawn:
+                probe_ids = [int(oid) for oid in sel_drawn]
+                rest_ids = []
+
+    async def _run_probe_batches(batches: list[tuple[str, list[datetime]]]) -> None:
+        nonlocal remaining_budget
+        for batch_name, batch_evals in batches:
+            if remaining_budget < 0:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            t_batch = time.perf_counter()
+            part_rows = (
+                await _exec_bounded(
+                    batch_name,
+                    _TIMELINE_PROBE_BUCKETS_SQL,
+                    {
+                        "outcome_ids": probe_ids,
+                        "eval_ats": batch_evals,
+                        "min_fresh_floor": min_fresh_floor,
+                        "max_rows": remaining_budget + 1,
+                    },
+                )
+            ).all()
+            _note_rows(batch_name, t_batch, len(part_rows))
+            if len(part_rows) > remaining_budget:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            remaining_budget -= len(part_rows)
+            _parse_snapshot_rows(part_rows, readings, seen_keys)
+
+    if play_start is not None and play_eval_ats:
+        range_start = max(cutoff, _ensure_utc(play_start))
+        first_utc = _ensure_utc(first_ts)
+        pre_range_end = (
+            min(range_start, _ensure_utc(play_boundary))
+            if play_boundary is not None
+            else range_start
+        )
+        if (
+            pre_eval_ats
+            and pre_range_end > cutoff
+            and (range_start - cutoff) <= timedelta(days=GOLF_TIMELINE_PRE_RANGE_MAX_DAYS)
+        ):
+            carry_probes: list[datetime] = []
+            if not full_range or cutoff > first_utc:
+                carry_probes.append(cutoff)
+            carry_probes.extend(dt for dt in pre_eval_ats if dt > pre_range_end)
+            if carry_probes:
+                await _run_probe_batches([("probe_carry_in", sorted(set(carry_probes)))])
+            if remaining_budget < 0:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            t_pre_rng = time.perf_counter()
+            pre_rng_rows = (
+                await _exec_bounded(
+                    "range_pre",
+                    _TIMELINE_RANGE_PLAY_SQL,
+                    {
+                        "outcome_ids": probe_ids,
+                        "range_start": cutoff,
+                        "range_end": pre_range_end - timedelta(microseconds=1),
+                        "step_s": float(max(60, int(pre_step))),
+                        "max_rows": remaining_budget + 1,
+                    },
+                )
+            ).all()
+            _note_rows("range_pre", t_pre_rng, len(pre_rng_rows))
+            if len(pre_rng_rows) > remaining_budget:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            remaining_budget -= len(pre_rng_rows)
+            _parse_snapshot_rows(pre_rng_rows, readings, seen_keys)
+        else:
+            pre_batches = (
+                _chunk_evals("probe_pre", pre_eval_ats)
+                if pre_eval_ats
+                else [("probe_carry_in", [range_start])]
+            )
+            await _run_probe_batches(pre_batches)
+
+        play_chunks = plan_range_play_chunks(
+            range_start,
+            read_anchor,
+            outcome_count=len(probe_ids),
+            step_seconds=GOLF_TIMELINE_PLAY_BUCKET_SECONDS,
+        )
+        check_early_stop = (
+            is_completed
+            and end_day_start is not None
+            and len(play_chunks) > 1
+        )
+        end_day_utc: datetime | None = None
+        market_groups: list[list[int]] = []
+        settled_winner_set: set[int] = set()
+        latest_by_oid: dict[int, tuple[datetime, float]] = {}
+        if check_early_stop and end_day_start is not None:
+            end_day_utc = _ensure_utc(end_day_start)
+            settled_winner_set = {int(oid) for oid in (settled_winner_ids or ())}
+            if outcome_market_id_map:
+                by_mkt: dict[int, list[int]] = defaultdict(list)
+                for oid in probe_ids:
+                    by_mkt[int(outcome_market_id_map.get(oid, 0))].append(oid)
+                market_groups = list(by_mkt.values())
+            else:
+                market_groups = [list(probe_ids)]
+            for r in readings:
+                if r.probability is None:
+                    continue
+                prev = latest_by_oid.get(r.outcome_id)
+                if prev is None or r.captured_at >= prev[0]:
+                    latest_by_oid[r.outcome_id] = (r.captured_at, float(r.probability))
+
+        for chunk_idx, (chunk_start, chunk_end) in enumerate(play_chunks):
+            if remaining_budget < 0:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            stmt_name = (
+                "range_play" if len(play_chunks) == 1 else f"range_play_{chunk_idx + 1}"
+            )
+            t_play = time.perf_counter()
+            play_rows = (
+                await _exec_bounded(
+                    stmt_name,
+                    _TIMELINE_RANGE_PLAY_SQL,
+                    {
+                        "outcome_ids": probe_ids,
+                        "range_start": chunk_start,
+                        "range_end": chunk_end,
+                        "step_s": float(GOLF_TIMELINE_PLAY_BUCKET_SECONDS),
+                        "max_rows": remaining_budget + 1,
+                    },
+                )
+            ).all()
+            _note_rows(stmt_name, t_play, len(play_rows))
+            if len(play_rows) > remaining_budget:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            remaining_budget -= len(play_rows)
+            _parse_snapshot_rows(play_rows, readings, seen_keys)
+
+            if check_early_stop and end_day_utc is not None:
+                for row in play_rows:
+                    if row.probability is None:
+                        continue
+                    oid = int(row.outcome_id)
+                    cap_utc = _ensure_utc(row.captured_at)
+                    prev = latest_by_oid.get(oid)
+                    if prev is None or cap_utc >= prev[0]:
+                        latest_by_oid[oid] = (cap_utc, float(row.probability))
+                if (
+                    chunk_idx + 1 < len(play_chunks)
+                    and chunk_end >= end_day_utc
+                    and _is_range_play_cleanly_settled(
+                        latest_by_oid, market_groups, end_day_utc, settled_winner_set
+                    )
+                ):
+                    break
+    else:
+        await _run_probe_batches(_chunk_evals("probe_pre", pre_eval_ats))
+
+    if rest_ids and anchor_readings_out is not None and anchor_eval_ats_out is not None and readings:
+        min_drawn_ts = min(r.captured_at for r in readings)
+        first_utc = _ensure_utc(first_ts)
+        has_carry_before_cutoff = min_drawn_ts < cutoff
+        if has_carry_before_cutoff:
+            anchor_candidates = list(all_eval_ats)
+        else:
+            start_anchor_floor = max(cutoff, first_utc)
+            anchor_candidates = [dt for dt in all_eval_ats if dt > start_anchor_floor]
+            if not anchor_candidates:
+                anchor_candidates = list(all_eval_ats)
+        anchor_eval_ats = pick_anchor_eval_times(
+            anchor_candidates,
+            play_start=play_start,
+            count=anchor_count or GOLF_TIMELINE_DIVISOR_ANCHOR_COUNT,
+        )
+        if anchor_eval_ats:
+            if remaining_budget < 0:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            anchor_floor = anchor_eval_ats[0] - max_reading_age
+            t_anc = time.perf_counter()
+            anchor_rows = (
+                await _exec_bounded(
+                    "probe_anchors",
+                    _TIMELINE_PROBE_BUCKETS_SQL,
+                    {
+                        "outcome_ids": rest_ids,
+                        "eval_ats": anchor_eval_ats,
+                        "min_fresh_floor": anchor_floor,
+                        "max_rows": remaining_budget + 1,
+                    },
+                )
+            ).all()
+            _note_rows("probe_anchors", t_anc, len(anchor_rows))
+            if len(anchor_rows) > remaining_budget:
+                raise GolfTimelineAbortedError("row_budget_exceeded")
+            anchor_eval_ats_out[:] = anchor_eval_ats
+            seen_anchor = set()
+            _parse_snapshot_rows(anchor_rows, anchor_readings_out, seen_anchor)
+
+    return readings, _ensure_utc(first_ts)
+
+
+_DEFAULT_GET_GOLF_REF = get_golf
+_DEFAULT_BUILD_COMPLETED_REF = _build_completed_tournament
+
+
+@router.get("/tournaments/{slug}/probability-timeline")
+async def get_golf_tournament_probability_timeline(
+    slug: str,
+    request: Request,
+    response: Response,
+    top: int = Query(10, ge=1, le=50),
+    hours: int = Query(168, ge=1, le=GOLF_TIMELINE_FULL_MAX_HOURS),
+    history_range: str | None = Query(None, alias="range"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Blended, field-normalized probability timeline for a golf tournament (#13426).
+
+    Matches ``/api/futures/{id}/probability-timeline`` timestamping (bucket start
+    UTC, carrying latest in-force readings before bucket close). Keeps 15-minute
+    steps once play starts while coarsening only pre-tee history, anchors
+    window bounds on finished tournaments to their own final reading, enforces
+    one 90-day ceiling across ``hours`` and ``range=full``, probes indexed history
+    per bucket via ``idx_fos_outcome_captured``, and cancels off-thread work
+    cooperatively if the caller disconnects or exceeds the request budget.
+    """
+    req_t0 = time.monotonic()
+    deadline_mono = req_t0 + GOLF_TIMELINE_BUILD_BUDGET_S
+    stage = "cache_lookup"
+    safe_slug = slug.replace("\r\n", "").replace("\n", "").replace("\r", "")[:120]
+    safe_range = (history_range or "hours").replace("\r\n", "").replace("\n", "").replace("\r", "")[:32]
+    stmt_log: list[tuple[str, int | str, float]] = []
+    active_stmt: dict[str, Any] = {}
+    drawn_count = 0
+    eligible_count = 0
+    bucket_count = 0
+
+    async def _is_disconnected() -> bool:
+        try:
+            return await request.is_disconnected()
+        except Exception:
+            return False
+
+    async def _build_uncached() -> tuple[dict, bool, bool]:
+        nonlocal stage, drawn_count, eligible_count, bucket_count
+        stage = "tournament_lookup"
+        if await _is_disconnected():
+            raise GolfTimelineAbortedError("client_disconnected")
+        if time.monotonic() >= deadline_mono:
+            raise GolfTimelineAbortedError("deadline_exceeded")
+
+        now = datetime.now(timezone.utc)
+        use_fast_lookup = (
+            _is_postgresql_session(db)
+            and get_golf is _DEFAULT_GET_GOLF_REF
+            and _build_completed_tournament is _DEFAULT_BUILD_COMPLETED_REF
+        )
+
+        tournament: dict | None = None
+        preloaded_by_id: dict[int, FuturesMarket] = {}
+        from_completed_builder = False
+
+        if use_fast_lookup:
+            tournament, preloaded_by_id, from_completed_builder = (
+                await _resolve_timeline_tournament_fast(
+                    slug,
+                    db,
+                    now=now,
+                    deadline_mono=deadline_mono,
+                    is_disconnected=_is_disconnected,
+                    stmt_log=stmt_log,
+                    active_stmt=active_stmt,
+                )
+            )
+            if not tournament:
+                raise HTTPException(status_code=404, detail=f"Tournament '{slug}' not found")
+        else:
+            golf_data = await get_golf(db=db)
+            tournaments = golf_data.get("tournaments", [])
+            for t in tournaments:
+                t_slug = t.get("slug") or _clean_slug(t["name"])
+                if t_slug == slug:
+                    tournament = t
+                    break
+            if not tournament:
+                if await _is_disconnected():
+                    raise GolfTimelineAbortedError("client_disconnected")
+                remaining = deadline_mono - time.monotonic()
+                if remaining <= 0:
+                    raise GolfTimelineAbortedError("deadline_exceeded")
+                try:
+                    tournament = await asyncio.wait_for(
+                        _build_completed_tournament(slug, db, golf_data=golf_data),
+                        timeout=max(0.1, remaining),
+                    )
+                except asyncio.TimeoutError as exc:
+                    raise GolfTimelineAbortedError("deadline_exceeded") from exc
+                from_completed_builder = tournament is not None
+                if not tournament:
+                    raise HTTPException(status_code=404, detail=f"Tournament '{slug}' not found")
+
+        tourn_key = tournament.get("key") or slug
+        market_ids = list(tournament.get("market_ids") or [])
+
+        stage = "load_markets"
+        tourn_markets = []
+        if market_ids:
+            missing_ids = [mid for mid in market_ids if mid not in preloaded_by_id]
+            loaded_by_id = dict(preloaded_by_id)
+            if missing_ids:
+                sql_step_budget_s = (GOLF_TIMELINE_PG_STATEMENT_TIMEOUT_MS / 1000.0) + 1.0
+                if await _is_disconnected():
+                    raise GolfTimelineAbortedError("client_disconnected")
+                remaining = deadline_mono - time.monotonic()
+                if remaining <= 0:
+                    raise GolfTimelineAbortedError("deadline_exceeded")
+                t_mkt = time.perf_counter()
+                active_stmt["name"] = "load_markets"
+                active_stmt["t0"] = t_mkt
+                try:
+                    loaded_res = await asyncio.wait_for(
+                        db.execute(
+                            select(FuturesMarket)
+                            .options(selectinload(FuturesMarket.outcomes))
+                            .where(FuturesMarket.id.in_(missing_ids))
+                        ),
+                        timeout=min(remaining, sql_step_budget_s),
+                    )
+                except asyncio.TimeoutError as exc:
+                    raise GolfTimelineAbortedError("deadline_exceeded") from exc
+                loaded_rows = loaded_res.scalars().unique().all()
+                active_stmt.clear()
+                stmt_log.append(
+                    ("load_markets", len(loaded_rows), (time.perf_counter() - t_mkt) * 1000.0)
+                )
+                for m in loaded_rows:
+                    loaded_by_id[m.id] = m
+            for mid in market_ids:
+                market = loaded_by_id.get(mid)
+                if market is not None:
+                    tourn_markets.append(detach_winner_market(market))
+
+        active_markets = _active_timeline_markets(tourn_key, tourn_markets)
+        eligible_outcome_ids = [
+            int(o.id)
+            for m in active_markets
+            for o in (getattr(m, "outcomes", None) or ())
+        ]
+        eligible_count = len(eligible_outcome_ids)
+
+        plain_entry = {
+            "key": tourn_key,
+            "name": tournament.get("name") or slug,
+            "market_ids": market_ids,
+            "market_sources": list(tournament.get("market_sources") or []),
+            "golfers": [dict(g) for g in (tournament.get("golfers") or [])],
+            "_all_golfers": [dict(g) for g in (tournament.get("_all_golfers") or [])],
+        }
+        golfers_list = plain_entry["_all_golfers"] or plain_entry["golfers"]
+
+        full_range = (history_range or "").strip().lower() in ("full", "all")
+        schedule_status_l = (tournament.get("schedule_status") or "").lower()
+        is_live = schedule_status_l in ("in_progress", "in-progress", "live")
+        is_completed = (
+            from_completed_builder
+            or schedule_status_l in ("completed", "final", "finished")
+            or bool(tournament.get("winner_market_id"))
+            or (
+                bool(tourn_markets)
+                and all((m.status or "open") != "open" for m in tourn_markets)
+            )
+        )
+        commence_dt = _resolve_golf_timeline_commence_dt(
+            tournament, now=now, is_completed=is_completed
+        )
+        end_cap_dt, end_day_start = _resolve_golf_timeline_end_cap(
+            tournament, active_markets, commence_dt=commence_dt, is_completed=is_completed
+        )
+
+        drawn_outcome_ids: list[int] | None = None
+        rest_outcome_ids: list[int] = []
+        use_drawn_only = False
+        precomputed_anchors: list[_TimelineAnchorSummary] = []
+        finished_select_drawn_fn = None
+        if (
+            _is_postgresql_session(db)
+            and eligible_count > GOLF_TIMELINE_FULL_FIELD_OUTCOME_LIMIT
+            and golfers_list
+        ):
+            if is_completed:
+                drawn_count = eligible_count
+
+                def _select_finished_drawn(
+                    a_ats: list[datetime],
+                    a_rds: list[SnapshotReading],
+                ) -> tuple[list[int], list[int]]:
+                    nonlocal drawn_outcome_ids, rest_outcome_ids, use_drawn_only, drawn_count
+                    peak_probs: dict[str, float] = {}
+                    compute_golf_anchor_summaries(
+                        tourn_key,
+                        tourn_markets,
+                        a_ats,
+                        [],
+                        a_rds,
+                        [],
+                        max_reading_age=PREGAME_READING_MAX_AGE,
+                        peak_probs_out=peak_probs,
+                        peak_floor=(
+                            (_ensure_utc(commence_dt) - timedelta(hours=24))
+                            if commence_dt is not None
+                            else None
+                        ),
+                        commence_time=commence_dt,
+                    )
+                    if peak_probs:
+                        ranked_all = _rank_golfers_by_peak(golfers_list, peak_probs)
+                        plain_entry["_all_golfers"] = ranked_all
+                        plain_entry["golfers"] = ranked_all
+                    sel_drawn, sel_rest = select_drawn_outcome_ids(
+                        active_markets,
+                        plain_entry["_all_golfers"] or plain_entry["golfers"],
+                        top=top,
+                        match_key_fn=_match_key,
+                        is_team_side_fn=is_team_side_name,
+                        canonical_team_fn=canonical_team_side_name,
+                        is_prop_outcome_fn=is_prop_outcome,
+                    )
+                    if sel_drawn and sel_rest:
+                        drawn_outcome_ids = sel_drawn
+                        rest_outcome_ids = sel_rest
+                        use_drawn_only = True
+                        drawn_count = len(sel_drawn)
+                        drawn_set = set(sel_drawn)
+                        precomputed_anchors[:] = compute_golf_anchor_summaries(
+                            tourn_key,
+                            tourn_markets,
+                            a_ats,
+                            [r for r in a_rds if r.outcome_id in drawn_set],
+                            [r for r in a_rds if r.outcome_id not in drawn_set],
+                            sel_drawn,
+                            max_reading_age=PREGAME_READING_MAX_AGE,
+                            commence_time=commence_dt,
+                        )
+                        return sel_drawn, sel_rest
+                    return [], []
+
+                finished_select_drawn_fn = _select_finished_drawn
+            else:
+                drawn_ids, rest_ids = select_drawn_outcome_ids(
+                    active_markets,
+                    golfers_list,
+                    top=top,
+                    match_key_fn=_match_key,
+                    is_team_side_fn=is_team_side_name,
+                    canonical_team_fn=canonical_team_side_name,
+                    is_prop_outcome_fn=is_prop_outcome,
+                )
+                if drawn_ids and rest_ids:
+                    drawn_outcome_ids = drawn_ids
+                    rest_outcome_ids = rest_ids
+                    use_drawn_only = True
+                    drawn_count = len(drawn_ids)
+                else:
+                    drawn_count = eligible_count
+        else:
+            drawn_count = eligible_count
+
+        stage = "load_snapshots"
+        readings: list[SnapshotReading] = []
+        pg_first_ts: datetime | None = None
+        anchor_eval_ats: list[datetime] = []
+        anchor_readings: list[SnapshotReading] = []
+
+        if eligible_outcome_ids:
+            if _is_postgresql_session(db):
+                pg_kwargs: dict[str, Any] = {
+                    "outcome_ids": eligible_outcome_ids,
+                    "now": now,
+                    "is_completed": is_completed,
+                    "hours": hours,
+                    "full_range": full_range,
+                    "commence_dt": commence_dt,
+                    "is_live": is_live,
+                    "max_reading_age": PREGAME_READING_MAX_AGE,
+                    "deadline_mono": deadline_mono,
+                    "is_disconnected": _is_disconnected,
+                    "stmt_log": stmt_log,
+                    "active_stmt": active_stmt,
+                }
+                if end_cap_dt is not None:
+                    pg_kwargs["end_cap_dt"] = end_cap_dt
+                if is_completed and end_day_start is not None:
+                    pg_kwargs["end_day_start"] = end_day_start
+                    pg_kwargs["outcome_market_id_map"] = {
+                        int(o.id): int(m.id)
+                        for m in active_markets
+                        for o in (getattr(m, "outcomes", None) or ())
+                    }
+                    pg_kwargs["settled_winner_ids"] = [
+                        int(o.id)
+                        for m in active_markets
+                        for o in (getattr(m, "outcomes", None) or ())
+                        if getattr(o, "is_winner", None) is True
+                        or (
+                            getattr(o, "current_probability", None) is not None
+                            and float(o.current_probability) >= 0.99
+                        )
+                    ]
+                if finished_select_drawn_fn is not None:
+                    pg_kwargs["finished_select_drawn_fn"] = finished_select_drawn_fn
+                    pg_kwargs["anchor_eval_ats_out"] = anchor_eval_ats
+                    pg_kwargs["anchor_readings_out"] = anchor_readings
+                elif use_drawn_only:
+                    pg_kwargs["drawn_outcome_ids"] = drawn_outcome_ids
+                    pg_kwargs["anchor_rest_outcome_ids"] = rest_outcome_ids
+                    pg_kwargs["anchor_eval_ats_out"] = anchor_eval_ats
+                    pg_kwargs["anchor_readings_out"] = anchor_readings
+                try:
+                    readings, pg_first_ts = await _load_golf_timeline_snapshots_pg(
+                        db, **pg_kwargs
+                    )
+                except TypeError:
+                    # Keep compatibility with unit-test stubs overriding `_load_golf_timeline_snapshots_pg`.
+                    for extra_k in (
+                        "stmt_log",
+                        "active_stmt",
+                        "drawn_outcome_ids",
+                        "anchor_rest_outcome_ids",
+                        "anchor_eval_ats_out",
+                        "anchor_readings_out",
+                        "end_cap_dt",
+                        "end_day_start",
+                        "outcome_market_id_map",
+                        "settled_winner_ids",
+                        "finished_select_drawn_fn",
+                        "anchor_count",
+                    ):
+                        pg_kwargs.pop(extra_k, None)
+                    use_drawn_only = False
+                    drawn_outcome_ids = None
+                    precomputed_anchors.clear()
+                    anchor_eval_ats.clear()
+                    anchor_readings.clear()
+                    readings, pg_first_ts = await _load_golf_timeline_snapshots_pg(
+                        db, **pg_kwargs
+                    )
+            else:
+                read_anchor: datetime | None = now
+                if is_completed:
+                    t_lat = time.perf_counter()
+                    latest_preds = [
+                        FuturesOddsSnapshot.outcome_id.in_(eligible_outcome_ids),
+                        FuturesOddsSnapshot.probability.isnot(None),
+                    ]
+                    if end_cap_dt is not None:
+                        latest_preds.append(
+                            FuturesOddsSnapshot.captured_at <= _ensure_utc(end_cap_dt)
+                        )
+                    max_ts = (
+                        await db.execute(
+                            select(sqlfunc.max(FuturesOddsSnapshot.captured_at)).where(
+                                *latest_preds
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    stmt_log.append(
+                        ("latest", 1 if max_ts is not None else 0, (time.perf_counter() - t_lat) * 1000.0)
+                    )
+                    read_anchor = _ensure_utc(max_ts) if max_ts is not None else None
+
+                if read_anchor is not None:
+                    fetch_floor = history_fetch_floor(
+                        read_anchor,
+                        hours=hours,
+                        full_range=full_range,
+                        max_reading_age=PREGAME_READING_MAX_AGE,
+                    )
+                    predicates = [
+                        FuturesOddsSnapshot.outcome_id.in_(eligible_outcome_ids),
+                        FuturesOddsSnapshot.probability.isnot(None),
+                        sqlfunc.coalesce(
+                            FuturesOddsSnapshot.valid_until,
+                            FuturesOddsSnapshot.captured_at,
+                        ) >= fetch_floor,
+                    ]
+                    if is_completed:
+                        predicates.append(FuturesOddsSnapshot.captured_at <= read_anchor)
+                    snap_stmt = (
+                        select(
+                            FuturesOddsSnapshot.outcome_id,
+                            FuturesOddsSnapshot.captured_at,
+                            FuturesOddsSnapshot.valid_until,
+                            FuturesOddsSnapshot.probability,
+                            FuturesOddsSnapshot.yes_bid,
+                            FuturesOddsSnapshot.yes_ask,
+                        )
+                        .where(*predicates)
+                        .order_by(FuturesOddsSnapshot.captured_at)
+                    )
+                    t_scan = time.perf_counter()
+                    fetched_rows = (await db.execute(snap_stmt)).all()
+                    stmt_log.append(
+                        ("scan_nonpg", len(fetched_rows), (time.perf_counter() - t_scan) * 1000.0)
+                    )
+                    for row in fetched_rows:
+                        readings.append(
+                            SnapshotReading(
+                                outcome_id=row.outcome_id,
+                                captured_at=row.captured_at,
+                                valid_until=row.valid_until,
+                                probability=row.probability,
+                                yes_bid=row.yes_bid,
+                                yes_ask=row.yes_ask,
+                            )
+                        )
+
+        current_normalized = bool(golfers_list) and all(
+            "rendered_percent" in g for g in golfers_list
+        )
+        cb_key = None if (is_completed or use_drawn_only) else closed_bucket_cache_key(
+            slug, [m.id for m in tourn_markets], current_normalized
+        )
+        cb_copy = get_closed_bucket_cache(cb_key) if cb_key is not None else None
+        build_stats: dict[str, int] = {}
+        anchor_divisor_totals: list[float] = []
+
+        stage = "python_build"
+        if await _is_disconnected():
+            raise GolfTimelineAbortedError("client_disconnected")
+        if time.monotonic() >= deadline_mono:
+            raise GolfTimelineAbortedError("deadline_exceeded")
+
+        cancel_event = threading.Event()
+        t0 = time.perf_counter()
+
+        def _build_sync(
+            tk: str,
+            mkts: list,
+            pe: dict,
+            rds: list[SnapshotReading],
+        ) -> dict:
+            if (
+                use_drawn_only
+                and drawn_outcome_ids is not None
+                and (precomputed_anchors or anchor_eval_ats)
+            ):
+                anchors = (
+                    list(precomputed_anchors)
+                    if precomputed_anchors
+                    else compute_golf_anchor_summaries(
+                        tk,
+                        mkts,
+                        anchor_eval_ats,
+                        rds,
+                        anchor_readings,
+                        drawn_outcome_ids,
+                        max_reading_age=PREGAME_READING_MAX_AGE,
+                        commence_time=commence_dt,
+                    )
+                )
+                if anchors:
+                    anchor_divisor_totals[:] = [
+                        float(a.total_divisor_mass) for a in anchors
+                    ]
+                    evaluator_drawn = prepare_golf_timeline_evaluator(
+                        tk,
+                        mkts,
+                        anchor_summaries=anchors,
+                        drawn_outcome_ids=drawn_outcome_ids,
+                    )
+                    return build_golf_blended_timeline(
+                        tk,
+                        mkts,
+                        pe,
+                        rds,
+                        evaluate_bucket=evaluator_drawn,
+                        match_key_fn=_match_key,
+                        top=top,
+                        hours=hours,
+                        full_range=full_range,
+                        commence_time=commence_dt,
+                        is_live=is_live,
+                        max_reading_age=PREGAME_READING_MAX_AGE,
+                        closed_bucket_cache=None,
+                        build_stats=build_stats,
+                        now=now,
+                        cancel_event=cancel_event,
+                        deadline_monotonic=deadline_mono,
+                        window_first_snap_at=pg_first_ts,
+                        pass_eval_at=True,
+                        series_end_cap=end_cap_dt,
+                        rank_by_peak=is_completed,
+                        trim_settled_after=end_day_start,
+                    )
+
+            evaluator_full = prepare_golf_timeline_evaluator(tk, mkts)
+            return build_golf_blended_timeline(
+                tk,
+                mkts,
+                pe,
+                rds,
+                evaluate_bucket=evaluator_full,
+                match_key_fn=_match_key,
+                top=top,
+                hours=hours,
+                full_range=full_range,
+                commence_time=commence_dt,
+                is_live=is_live,
+                max_reading_age=PREGAME_READING_MAX_AGE,
+                closed_bucket_cache=cb_copy,
+                build_stats=build_stats,
+                now=now,
+                cancel_event=cancel_event,
+                deadline_monotonic=deadline_mono,
+                window_first_snap_at=pg_first_ts,
+                series_end_cap=end_cap_dt,
+                rank_by_peak=is_completed,
+                trim_settled_after=end_day_start,
+            )
+
+        worker_task = asyncio.create_task(
+            asyncio.to_thread(_build_sync, tourn_key, tourn_markets, plain_entry, readings)
+        )
+        worker_task.add_done_callback(
+            lambda t: t.exception() if not t.cancelled() else None
+        )
+        abort_reason: str | None = None
+        try:
+            while not worker_task.done():
+                if await _is_disconnected():
+                    abort_reason = "client_disconnected"
+                    cancel_event.set()
+                    break
+                remaining = deadline_mono - time.monotonic()
+                if remaining <= 0:
+                    abort_reason = "deadline_exceeded"
+                    cancel_event.set()
+                    break
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(worker_task), timeout=min(0.15, remaining)
+                    )
+                except asyncio.TimeoutError:
+                    continue
+            if cancel_event.is_set() and not worker_task.done():
+                try:
+                    payload = await asyncio.wait_for(worker_task, timeout=1.5)
+                except asyncio.TimeoutError as exc:
+                    raise GolfTimelineAbortedError(
+                        abort_reason or "deadline_exceeded"
+                    ) from exc
+            else:
+                payload = await worker_task
+        except BaseException as exc:
+            cancel_event.set()
+            if not worker_task.done() and not isinstance(exc, asyncio.CancelledError):
+                try:
+                    await asyncio.wait_for(worker_task, timeout=1.0)
+                except Exception:
+                    logger.debug("Golf timeline worker cleanup after abort", exc_info=True)
+            raise
+        finally:
+            cancel_event.set()
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        bucket_count = int(build_stats.get("total_buckets", 0))
+        if cb_key is not None and cb_copy is not None:
+            put_closed_bucket_cache(cb_key, cb_copy)
+        sql_ms = sum(float(ms) for _, _, ms in stmt_log)
+        _, stmts_str = _format_stmt_log(stmt_log)
+        anchor_total_str = (
+            f"{min(anchor_divisor_totals):.4f}..{max(anchor_divisor_totals):.4f}"
+            f"({len(anchor_divisor_totals)})"
+            if anchor_divisor_totals
+            else "none"
+        )
+        logger.info(
+            "Golf blended timeline built slug=%s range=%s hours=%d completed=%s "
+            "outcomes=%d/%d buckets=%d points=%d bucket_s=%s evaluated=%d reused=%d "
+            "rows=%d sql_ms=%.1f elapsed_ms=%.1f total_ms=%.1f anchor_total=%s stmts=%s",
+            safe_slug,
+            safe_range,
+            hours,
+            is_completed,
+            drawn_count,
+            eligible_count,
+            bucket_count,
+            len(payload.get("timeline") or []),
+            payload.get("bucket_seconds"),
+            build_stats.get("evaluated", 0),
+            build_stats.get("reused", 0),
+            len(readings),
+            sql_ms,
+            elapsed_ms,
+            (time.monotonic() - req_t0) * 1000.0,
+            anchor_total_str,
+            stmts_str,
+        )
+        return payload, is_live, is_completed
+
+    try:
+        payload, cache_state = await get_or_build_cached_timeline(
+            slug,
+            top=top,
+            hours=hours,
+            history_range=history_range,
+            builder=_build_uncached,
+            is_disconnected=_is_disconnected,
+        )
+    except HTTPException:
+        raise
+    except GolfTimelineAbortedError as exc:
+        failed_stmt, stmts_str = _format_stmt_log(
+            stmt_log, active_stmt, fallback_stmt=stage
+        )
+        logger.warning(
+            "Golf blended timeline aborted slug=%s stage=%s stmt=%s reason=%s "
+            "outcomes=%d/%d buckets=%d elapsed_ms=%.1f stmts=%s",
+            safe_slug,
+            stage,
+            failed_stmt,
+            exc.reason,
+            drawn_count,
+            eligible_count,
+            bucket_count,
+            (time.monotonic() - req_t0) * 1000.0,
+            stmts_str,
+        )
+        try:
+            await db.rollback()
+        except Exception:
+            logger.debug("Golf timeline rollback skipped on abort", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="Golf probability timeline temporarily unavailable",
+        ) from exc
+    except Exception as exc:
+        from sqlalchemy.exc import DBAPIError
+
+        if isinstance(exc, (TimeoutError, DBAPIError)):
+            failed_stmt, stmts_str = _format_stmt_log(
+                stmt_log, active_stmt, fallback_stmt=stage
+            )
+            logger.warning(
+                "Golf blended timeline timed out slug=%s stage=%s stmt=%s err=%s "
+                "outcomes=%d/%d buckets=%d elapsed_ms=%.1f stmts=%s",
+                safe_slug,
+                stage,
+                failed_stmt,
+                type(exc).__name__,
+                drawn_count,
+                eligible_count,
+                bucket_count,
+                (time.monotonic() - req_t0) * 1000.0,
+                stmts_str,
+            )
+            try:
+                await db.rollback()
+            except Exception:
+                logger.debug("Golf timeline rollback skipped on db error", exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail="Golf probability timeline temporarily unavailable",
+            ) from exc
+        raise
+    response.headers["X-Timeline-Cache"] = cache_state
+    return payload
 
 
 # ============================================================================

@@ -60,6 +60,33 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     # #13142: Women's college basketball spelling — Polymarket "Little Rock Trojans"
     # vs Odds API "Arkansas-Little Rock Trojans" (pair 15347844 / 15351848).
     "Little Rock Trojans": "Arkansas-Little Rock Trojans",
+    # #13142: Additional women's college basketball whole-name spelling twins
+    # across ESPN / Polymarket / Odds API ("State" used so _squash and _college_squash match).
+    "Texas-Rio Grande Valley Vaqueros": "UT Rio Grande Valley Vaqueros",
+    "Sam Houston State Bearkats": "Sam Houston Bearkats",
+    "Mt. St. Mary's Mountaineers": "Mount St. Mary's Mountaineers",
+    "CSU Bakersfield Roadrunners": "Bakersfield Roadrunners",
+    "SE Missouri State Redhawks": "Southeast Missouri State Redhawks",
+    "Army Black Knights": "Army Knights",
+    "Delaware Fightin' Blue Hens": "Delaware Blue Hens",
+    "Loyola (Chi) Ramblers": "Loyola Chicago Ramblers",
+    "GW Revolutionaries": "George Washington Revolutionaries",
+    "Penn State Lady Lions": "Penn State Nittany Lions",
+    # #13594: UEFA Europa League / Conference League club spellings (>=2 words each side)
+    # split across Odds API, Polymarket, Kalshi, and ESPN. Single-word club names live
+    # in LEAGUE_CLUB_SPELLINGS below (#8100 TestTheTable).
+    "PFK Levski Sofia": "PFC Levski Sofia",
+    "Olympiakós SFP": "Olympiakos Piraeus",
+    "RU Saint-Gilloise": "Union Saint-Gilloise",
+    "KKS Lech Poznań": "Lech Poznań",
+    "AC Sparta Praha": "Sparta Prague",
+    "Qairat FK": "FC Kairat",
+    "FC København": "FC Copenhagen",
+    "Crvena Zvezda": "Red Star Belgrade",
+    "Kuopion PS": "KuPS Kuopio",
+    "K. Sint-Truidense VV": "Sint Truiden",
+    "HNK Hajduk Split": "Hajduk Split",
+    "Omonia Nicosia": "Omonoia FC",
 }
 
 #: Sport-scoped whole-name spellings where one side is a single city or club
@@ -76,6 +103,7 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
         "Olympiacos B.C.": "Olympiacos",
         "BC Olympiakos Piraeus": "Olympiacos",
         "Fenerbahce SK": "Fenerbahce",
+        "Fenerbahce Istanbul": "Fenerbahce",
         "FC Bayern München": "Bayern Munich",
         "Pallacanestro Olimpia Milano": "Olimpia Milano",
         "Saski Baskonia": "Baskonia",
@@ -84,6 +112,54 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
         "Maccabi Tel-Aviv": "Maccabi Tel Aviv",
         "Hapoel Tel-Aviv": "Hapoel Tel Aviv",
         "ASVEL Lyon-Villeurbanne": "ASVEL Lyon Villeurbanne",
+        "Virtus Segafredo Bologna": "Virtus Bologna",
+        "KK Crvena zvezda Belgrade": "KK Crvena zvezda",
+    },
+    "soccer_uefa_champs_league": {
+        "Internazionale": "Inter Milan",
+        "Olympique de Marseille": "Marseille",
+        "Ferencvarosi": "Ferencváros TC",
+        "AS Monaco": "Monaco",
+        "AS Monaco FC": "Monaco",
+    },
+    "soccer_italy_serie_a": {
+        "Internazionale": "Inter Milan",
+    },
+    "soccer_uefa_europa_league": {
+        "AZ": "AZ Alkmaar",
+        "Olympiacos": "Olympiakos Piraeus",
+        "Milan": "AC Milan",
+        "Olympique de Marseille": "Marseille",
+        "Ferencvarosi": "Ferencváros TC",
+        "AS Monaco": "Monaco",
+        "AS Monaco FC": "Monaco",
+    },
+    "soccer_uefa_europa_conference_league": {
+        "Heart of Midlothian": "Hearts",
+        "Heart of Midlothian FC": "Hearts",
+        "AS Monaco": "Monaco",
+        "AS Monaco FC": "Monaco",
+        "Ferencvarosi": "Ferencváros TC",
+    },
+    "soccer_france_ligue_one": {
+        "Olympique de Marseille": "Marseille",
+        "AS Monaco": "Monaco",
+        "AS Monaco FC": "Monaco",
+    },
+    "soccer_spl": {
+        "Heart of Midlothian": "Hearts",
+        "Heart of Midlothian FC": "Hearts",
+    },
+    "soccer_netherlands_eredivisie": {
+        "AZ": "AZ Alkmaar",
+    },
+    "soccer_greece_super_league": {
+        "Olympiacos": "Olympiakos Piraeus",
+    },
+    # #14142: MLS St. Louis CITY SC vs LAFC (ESPN 15355810) / Los Angeles FC
+    # (Odds API 15355871); single-token "LAFC" stays scoped to soccer_usa_mls.
+    "soccer_usa_mls": {
+        "Los Angeles FC": "LAFC",
     },
 }
 

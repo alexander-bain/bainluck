@@ -149,6 +149,7 @@ class _Recording:
 def sweep(monkeypatch):
     import app.tasks.base as base_mod
     import app.tasks.futures_movers_warm as warm_mod
+    import app.tasks.redis_state as redis_state_mod
     from app.tasks import update_max_movement
 
     session = _Recording()
@@ -165,6 +166,15 @@ def sweep(monkeypatch):
 
     monkeypatch.setattr(base_mod, "get_task_session", lambda: _Ctx())
     monkeypatch.setattr(warm_mod, "warm_futures_movers", _warm)
+    for fn_name in (
+        "touch_worker_liveness",
+        "record_task_started",
+        "record_task_label",
+        "record_task_success",
+        "record_task_incomplete",
+        "record_task_failure",
+    ):
+        monkeypatch.setattr(redis_state_mod, fn_name, lambda *a, **k: None)
     result = update_max_movement.run()
     return result, session.calls
 
@@ -295,7 +305,10 @@ def test_the_movers_strip_serves_a_datagolf_legs_dated_move() -> None:
     other = _outcome(
         oid=8,
         change=Decimal("0.05"),
-        market=SimpleNamespace(name="K", **vars(_market(source="kalshi", oid=8, now=None))),
+        market=SimpleNamespace(
+            name="K",
+            **vars(_market(source="kalshi", oid=8, basis=0.10, now=None)),
+        ),
     )
     rows = {r["outcome_id"]: r for r in _movers_payload([dg, other], 24)["movers"]}
     assert rows[7]["probability_change_24h"] == pytest.approx(0.13)
@@ -307,7 +320,7 @@ def test_the_movers_strip_refuses_an_undated_datagolf_leg() -> None:
 
     market = SimpleNamespace(name="Dunhill - Winner", source="datagolf", market_metadata={})
     rows = _movers_payload([_outcome(change=Decimal("0.04"), market=market)], 24)["movers"]
-    assert rows[0]["probability_change_24h"] is None
+    assert rows == []
 
 
 def test_the_golf_card_never_takes_the_undated_fallback_for_datagolf() -> None:
@@ -357,7 +370,6 @@ _RAW_PRINT = re.compile(r"float\(\s*\w+\.probability_change_24h\s*\)")
 
 #: (module, function, reader calls expected, raw prints allowed and why)
 D5_SITES = [
-    ("app.routes.futures", "_movers_payload", 2, 0),
     ("app.routes.futures", "browse_futures", 1, 0),
     ("app.routes.futures", "faceted_futures_search", 1, 0),
     ("app.routes.futures", "get_playoff_grid", 1, 0),
@@ -387,7 +399,8 @@ def test_d5d_each_serves_site_reads_through_the_dated_reader(module, function, c
     import importlib
 
     source = inspect.getsource(getattr(importlib.import_module(module), function))
-    assert source.count("reader_change_24h(") == calls, f"{module}.{function}"
+    reader = "dated_movement_points" if function == "_mover_chips" else "reader_change_24h"
+    assert source.count(f"{reader}(") == calls, f"{module}.{function}"
     assert len(_RAW_PRINT.findall(source)) == raw, (
         f"{module}.{function} prints the raw per-write column: {_RAW_PRINT.findall(source)}"
     )
@@ -400,6 +413,14 @@ def test_d5d_the_push_loop_uses_the_served_change() -> None:
     assert "_served_change(row)" in source
     # The alert prints the dated move, so a DataGolf row clears the bar on it.
     assert "change is None or abs(float(change)) < BIG_MOVE_THRESHOLD" in source
+
+
+def test_d5d_movers_payload_uses_dated_movement_points_not_raw() -> None:
+    from app.routes.futures import _movers_payload
+
+    source = inspect.getsource(_movers_payload)
+    assert source.count("dated_movement_points(") == 1
+    assert not _RAW_PRINT.findall(source)
 
 
 def test_d5d_the_discover_classifier_dates_through_a_carrier_not_the_dict() -> None:
@@ -420,9 +441,7 @@ def test_d5d_the_golf_card_fallback_excludes_datagolf() -> None:
 
 
 def test_d5_a_trending_chip_states_a_datagolf_legs_dated_move_or_nothing() -> None:
-    """The movers query SELECTS on the stored column; the chip PRINTS. A DataGolf
-    leg with a 90 s delta and no bank gets no chip; a dated one states the dated
-    move; a Kalshi leg is unchanged."""
+    """A chip states the dated change for both DataGolf and Kalshi."""
     from app.routes.events import _mover_chips
 
     def _row(oid, name, change, market):
@@ -433,11 +452,14 @@ def test_d5_a_trending_chip_states_a_datagolf_legs_dated_move_or_nothing() -> No
 
     undated = SimpleNamespace(name="Dunhill - Winner", source="datagolf", market_metadata={})
     dated = SimpleNamespace(name="Dunhill - Top 5", **vars(_market(oid=2, now=None)))
-    kalshi = SimpleNamespace(name="Masters winner", source="kalshi", market_metadata={})
+    kalshi = SimpleNamespace(
+        name="Masters winner",
+        **vars(_market(source="kalshi", marked=False, basis=0.10, oid=3, now=None)),
+    )
     chips = _mover_chips([
         _row(1, "Matthew Jordan", Decimal("0.04"), undated),
         _row(2, "Rory McIlroy", Decimal("0.04"), dated),
-        _row(3, "Scottie Scheffler", Decimal("0.05"), kalshi),
+        _row(3, "Scottie Scheffler", Decimal("0.02"), kalshi),
     ])
     text = " | ".join(str(c) for c in chips)
     assert "Matthew Jordan" not in text, chips

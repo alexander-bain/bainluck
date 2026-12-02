@@ -55,8 +55,11 @@ __all__ = [
     "ROUNDUP_READ_BUDGET_SECONDS",
     "ROUNDUP_READ_FAILURE_WINDOW_S",
     "ROUNDUP_SEAT_FLOOR",
+    "ROUNDUP_SETTLED_RETIRED_TTL_S",
     "ROUNDUP_STANDING_LIVE_STALE_TTL_S",
     "ROUNDUP_STANDING_NON_LIVE_STALE_TTL_S",
+    "STANDING_RETIRED_SLUGS_KEY",
+    "STANDING_RETIRED_SLUGS_TTL_S",
     "SELECTOR_RULE_KEYS",
     "RoundupMembers",
     "RoundupProducer",
@@ -67,6 +70,7 @@ __all__ = [
     "compose_roundup_container",
     "compose_roundup_feed_item",
     "evaluate_roundup_producer",
+    "get_roundup_read_failure_breakdown_10m",
     "get_roundup_read_failure_stats_10m",
     "insert_roundup_feed_items",
     "load_roundup_definition",
@@ -80,6 +84,7 @@ __all__ = [
     "roundup_revision",
     "select_more_sets",
     "serve_roundup",
+    "store_roundup_settled_retired_sync",
     "summarize_more_set_card",
     "validate_roundup_definition",
 ]
@@ -223,6 +228,7 @@ class RoundupMembers:
     children: tuple[dict[str, Any], ...] = ()
     paired_metric_set: Optional[dict[str, Any]] = None
     machinery_card: Optional[dict[str, Any]] = None
+    unpriced_outcomes: tuple[dict[str, Any], ...] = ()
     covered_market_ids: tuple[int, ...] = ()
 
     def __init__(
@@ -245,6 +251,7 @@ class RoundupMembers:
         children: Sequence[Mapping[str, Any]] = (),
         paired_metric_set: Optional[Mapping[str, Any]] = None,
         machinery_card: Optional[Mapping[str, Any]] = None,
+        unpriced_outcomes: Sequence[Mapping[str, Any]] = (),
         covered_market_ids: Sequence[int] = (),
     ) -> None:
         object.__setattr__(self, "members", tuple(members))
@@ -303,6 +310,15 @@ class RoundupMembers:
             copy.deepcopy(dict(machinery_card))
             if isinstance(machinery_card, Mapping)
             else None,
+        )
+        object.__setattr__(
+            self,
+            "unpriced_outcomes",
+            tuple(
+                copy.deepcopy(dict(u))
+                for u in (unpriced_outcomes or ())
+                if isinstance(u, Mapping)
+            ),
         )
         object.__setattr__(
             self,
@@ -489,7 +505,7 @@ class RoundupProducer:
             "tag",
             tag if tag is not None else str(category).upper(),
         )
-        object.__setattr__(self, "kicker", str(kicker or "Round-up"))
+        object.__setattr__(self, "kicker", str(kicker) if kicker is not None else "Round-up")
         object.__setattr__(
             self,
             "story_key",
@@ -917,6 +933,9 @@ def compose_roundup_feed_item(
         roundup_contract["paired_metric_set"] = copy.deepcopy(members.paired_metric_set)
     if getattr(members, "machinery_card", None) is not None:
         roundup_contract["machinery_card"] = copy.deepcopy(members.machinery_card)
+    unpriced_outcomes = list(getattr(members, "unpriced_outcomes", None) or ())
+    if unpriced_outcomes:
+        roundup_contract["unpriced_outcomes"] = copy.deepcopy(unpriced_outcomes)
     context_summary_val: Optional[str] = None
     if members.sections and isinstance(members.sections[0], Mapping):
         sec_ctx = str(members.sections[0].get("context_line") or "").strip()
@@ -975,6 +994,13 @@ _roundup_read_failures: deque[tuple[float, str, str, str]] = deque(maxlen=5000)
 #: ``_roundup_local_cache`` that came from a clean "nothing to show" refusal
 #: (never a timeout/error refusal), keyed identically to ``_roundup_local_cache``.
 _roundup_nothing_to_show_local: dict[tuple[str, Any], tuple[float, Optional[str]]] = {}
+#: Local companion marker for fixed-member settled round-ups retired from Discover (#13718).
+_roundup_settled_retired_local: dict[tuple[str, Any], float] = {}
+#: Local per-key cooldown timestamp recorded on producer timeout (#11259).
+#: Kept separate from ``_roundup_local_cache`` so an expired valid local copy
+#: remains intact while still throttling repeat Postgres attempts on this dyno
+#: for ``ROUNDUP_CACHE_TTL_S`` unless a newer valid copy lands in shared Redis.
+_roundup_timeout_cooldown_local: dict[tuple[str, Any], float] = {}
 
 
 def _prune_roundup_read_failures(now_ts: float) -> None:
@@ -1043,6 +1069,52 @@ def get_roundup_read_failure_stats_10m(
     }
 
 
+def get_roundup_read_failure_breakdown_10m(
+    now: Optional[float | datetime] = None,
+    *,
+    limit: int = 10,
+) -> dict[str, dict[str, Any]]:
+    """Return rolling 10-minute Discover round-up failure counts keyed by slug (#13718)."""
+    ts, _ = _normalize_roundup_now(now)
+    _prune_roundup_read_failures(ts)
+    counts: dict[str, dict[str, Any]] = {}
+    for _ev_ts, ev_slug, outcome_kind, reason in _roundup_read_failures:
+        entry = counts.setdefault(
+            ev_slug,
+            {
+                "failed": 0,
+                "kept_last_good": 0,
+                "dropped_no_copy": 0,
+                "had_nothing_to_show": 0,
+                "last_reason": None,
+            },
+        )
+        if outcome_kind == "kept_last_good":
+            entry["kept_last_good"] += 1
+            entry["failed"] += 1
+        elif outcome_kind == "had_nothing_to_show":
+            entry["had_nothing_to_show"] += 1
+        else:
+            entry["dropped_no_copy"] += 1
+            entry["failed"] += 1
+        entry["last_reason"] = reason
+    failing = [
+        (slug, data)
+        for slug, data in counts.items()
+        if data["failed"] > 0 or data["had_nothing_to_show"] > 0
+    ]
+    failing.sort(
+        key=lambda item: (
+            -int(item[1]["failed"]),
+            -int(item[1]["dropped_no_copy"]),
+            -int(item[1]["had_nothing_to_show"]),
+            item[0],
+        )
+    )
+    cap = max(1, int(limit))
+    return dict(failing[:cap])
+
+
 def _reset_roundup_swr_state_for_tests() -> None:
     """Clear in-flight background refreshes and singleflight futures between tests (#13475)."""
     for task in list(_roundup_bg_refresh_tasks.values()):
@@ -1058,6 +1130,8 @@ def _reset_roundup_swr_state_for_tests() -> None:
 def reset_roundup_cache_for_tests() -> None:
     _roundup_local_cache.clear()
     _roundup_nothing_to_show_local.clear()
+    _roundup_settled_retired_local.clear()
+    _roundup_timeout_cooldown_local.clear()
     _roundup_read_failures.clear()
     _reset_roundup_swr_state_for_tests()
 
@@ -1117,10 +1191,106 @@ STANDING_LIVE_SLUGS_KEY = "bainluck:roundup_standing:live_slugs"
 STANDING_LIVE_SLUGS_TTL_S = 300
 STANDING_WARM_SLUGS_KEY = "bainluck:roundup_standing:warm_slugs"
 STANDING_WARM_SLUGS_TTL_S = 86_400
+STANDING_RETIRED_SLUGS_KEY = "bainluck:roundup:retired_settled_slugs:v1"
+STANDING_RETIRED_SLUGS_TTL_S = 86_400
+ROUNDUP_SETTLED_RETIRED_TTL_S = 86_400.0
 MACHINERY_IMMINENT_START_WINDOW_S = 180.0
+# True terminal/resulted statuses (#13718 + Fable ask 2): ONLY these qualify a
+# fixed-member standing set for the 24-hour Discover retirement skip. A market
+# with status == "closed" and no result yet is temporarily halted/non-trading
+# (see `_roundup_members_settlement_state` returning `'all_closed'`) and must
+# keep the ordinary short cache TTL so it recovers automatically if trading resumes.
+_RESULT_MEMBER_STATUSES = frozenset(
+    {"settled", "completed", "final", "finished", "graded", "resolved"}
+)
+_ROLLING_DISCOVER_PRODUCER_KINDS = frozenset(
+    {
+        "window_events_closest",
+        "subject_sequence",
+        "week_events",
+        "same_deadline_board",
+        "field_leaders",
+        "register_closest",
+        "field_band",
+    }
+)
 _TERMINAL_EVENT_STATUSES = frozenset(
     {"final", "completed", "closed", "cancelled", "canceled", "postponed"}
 )
+
+
+def _roundup_members_settlement_state(
+    container_payload: Optional[Mapping[str, Any]],
+) -> Optional[str]:
+    """Return ``'all_settled'``, ``'all_closed'``, or ``None`` for a built container (#13718).
+
+    - ``'all_settled'``: >=1 members and every member carries a settled/resulted
+      status (or ``baseline_status == 'settled_preserved'``).
+    - ``'all_closed'``: >=1 members and every member is non-trading, with at least
+      one ``status == 'closed'`` lacking a result yet (eligible to hide from
+      Discover briefly, NEVER for the 24-hour standing retirement skip).
+    - ``None``: empty container or at least one active/open/scheduled member.
+    """
+    if not isinstance(container_payload, Mapping):
+        return None
+    members: list[Mapping[str, Any]] = []
+    for sec in container_payload.get("sections") or ():
+        if isinstance(sec, Mapping):
+            for m in sec.get("members") or ():
+                if isinstance(m, Mapping):
+                    members.append(m)
+    if not members and isinstance(container_payload.get("members"), Sequence):
+        for m in container_payload.get("members") or ():
+            if isinstance(m, Mapping):
+                members.append(m)
+    if not members:
+        return None
+    saw_closed_without_result = False
+    for m in members:
+        card = m.get("card")
+        if not isinstance(card, Mapping):
+            return None
+        st = str(card.get("status") or "").strip().lower()
+        has_result = (
+            st in _RESULT_MEMBER_STATUSES
+            or card.get("baseline_status") == "settled_preserved"
+        )
+        if has_result:
+            continue
+        if st == "closed":
+            saw_closed_without_result = True
+            continue
+        return None
+    return "all_closed" if saw_closed_without_result else "all_settled"
+
+
+def _roundup_all_members_settled(
+    container_payload: Optional[Mapping[str, Any]],
+) -> bool:
+    """True when a built container has >=1 members and every member has a result (#13718)."""
+    return _roundup_members_settlement_state(container_payload) == "all_settled"
+
+
+def _producer_has_fixed_members(producer: RoundupProducer) -> bool:
+    """True for hand-scoped / series-hub sets whose member IDs cannot become newly active (#13718)."""
+    rule = producer.rule if isinstance(producer.rule, Mapping) else {}
+    kind = str(rule.get("producer") or "").strip().lower()
+    if kind == "series_hub":
+        return True
+    if kind in _ROLLING_DISCOVER_PRODUCER_KINDS:
+        return False
+    for key in (
+        "event_ids",
+        "series_market_ids",
+        "market_ids",
+        "candidates",
+        "winner_market_ids",
+        "nomination_market_ids",
+    ):
+        val = rule.get(key)
+        if isinstance(val, Sequence) and not isinstance(val, (str, bytes)) and len(val) > 0:
+            return True
+    return False
 
 
 def _roundup_payload_has_live_event(container_payload: Optional[Mapping[str, Any]]) -> bool:
@@ -1314,6 +1484,8 @@ def _encode_roundup_cache_entry(
     clean_empty_reason: Optional[str] = None,
     nothing_to_show: bool = False,
     nothing_to_show_reason: Optional[str] = None,
+    settled_retired: bool = False,
+    long_skip: bool = False,
 ) -> str:
     payload: dict[str, Any] = {
         "built_at": ts,
@@ -1330,6 +1502,10 @@ def _encode_roundup_cache_entry(
         payload["nothing_to_show"] = True
         if nothing_to_show_reason:
             payload["nothing_to_show_reason"] = str(nothing_to_show_reason)
+    if settled_retired:
+        payload["settled_retired"] = True
+        if long_skip:
+            payload["long_skip"] = True
     return json.dumps(
         payload,
         separators=(",", ":"),
@@ -1388,6 +1564,8 @@ def store_roundup_cache_sync(
             else:
                 if hasattr(rc, "hdel"):
                     rc.hdel(live_hash, slug)
+            if not is_mach and feed_item is not None and hasattr(rc, "hdel"):
+                rc.hdel(STANDING_RETIRED_SLUGS_KEY, slug)
         return True
     except Exception:  # noqa: BLE001 — cache write is best-effort
         logger.warning(
@@ -1488,6 +1666,79 @@ def store_roundup_nothing_to_show_sync(
         return False
 
 
+def store_roundup_settled_retired_sync(
+    rc: Any,
+    slug: str,
+    ts: float,
+    container_payload: Optional[dict[str, Any]],
+    *,
+    reason: Optional[str] = "all_members_settled",
+    fixed_members: bool = True,
+    long_skip: Optional[bool] = None,
+) -> bool:
+    """Cache a settled/closed round-up as hidden from Discover while keeping its page (#13718)."""
+    if rc is None or not hasattr(rc, "set") or container_payload is None:
+        return False
+    prod = ROUNDUP_PRODUCERS.get(slug)
+    rule_cfg = prod.rule if (prod is not None and isinstance(prod.rule, Mapping)) else {}
+    if rule_cfg.get("cache") == "none" or rule_cfg.get("producer") == "yardstick_pair":
+        return False
+    is_mach = _is_machinery_producer_slug(slug)
+    effective_long_skip = (
+        bool(fixed_members and not is_mach and reason != "all_members_closed")
+        if long_skip is None
+        else bool(long_skip and fixed_members and not is_mach)
+    )
+    if effective_long_skip:
+        ttl_s = ROUNDUP_SETTLED_RETIRED_TTL_S
+    elif is_mach:
+        ttl_s = ROUNDUP_MACHINERY_NON_LIVE_CACHE_TTL_S
+    elif reason == "all_members_closed":
+        ttl_s = ROUNDUP_CACHE_TTL_S
+    else:
+        ttl_s = ROUNDUP_STANDING_PREWARM_FRESH_TTL_S
+    stale_ttl_s = max(
+        ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S if is_mach else ROUNDUP_STANDING_NON_LIVE_STALE_TTL_S,
+        float(ttl_s),
+    )
+    try:
+        encoded = _encode_roundup_cache_entry(
+            ts=ts,
+            ttl_s=float(ttl_s),
+            stale_ttl_s=float(stale_ttl_s),
+            feed_item=None,
+            container_payload=container_payload,
+            clean_empty=True,
+            clean_empty_reason=reason,
+            nothing_to_show=True,
+            nothing_to_show_reason=reason,
+            settled_retired=True,
+            long_skip=effective_long_skip,
+        )
+        rc.set(_redis_cache_key(slug), encoded, ex=int(stale_ttl_s))
+        if hasattr(rc, "hdel"):
+            if is_mach:
+                rc.hdel(MACHINERY_LIVE_SLUGS_KEY, slug)
+            else:
+                rc.hdel(STANDING_LIVE_SLUGS_KEY, slug)
+                rc.hdel(STANDING_WARM_SLUGS_KEY, slug)
+                if not effective_long_skip:
+                    rc.hdel(STANDING_RETIRED_SLUGS_KEY, slug)
+        if effective_long_skip:
+            if hasattr(rc, "hset"):
+                rc.hset(STANDING_RETIRED_SLUGS_KEY, slug, str(ts))
+            if hasattr(rc, "expire"):
+                rc.expire(STANDING_RETIRED_SLUGS_KEY, STANDING_RETIRED_SLUGS_TTL_S)
+        return True
+    except Exception:  # noqa: BLE001 — cache write is best-effort
+        logger.warning(
+            "roundup_containers: sync Redis settled-retired write failed for %s",
+            slug,
+            exc_info=True,
+        )
+        return False
+
+
 def verify_roundup_cache_sync(
     rc: Any,
     slug: str,
@@ -1551,11 +1802,19 @@ async def _store_roundup_cache_entry(
     keep_tombstone: bool = False,
     nothing_to_show: bool = False,
     nothing_to_show_reason: Optional[str] = None,
+    settled_retired: bool = False,
+    fixed_members: bool = False,
+    long_skip: Optional[bool] = None,
+    ttl_override_s: Optional[float] = None,
 ) -> None:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    ttl_s = _roundup_cache_ttl_seconds(slug, container_payload)
-    stale_ttl_s = _roundup_cache_stale_ttl_seconds(slug, container_payload)
+    ttl_s = (
+        float(ttl_override_s)
+        if ttl_override_s is not None
+        else _roundup_cache_ttl_seconds(slug, container_payload)
+    )
+    stale_ttl_s = max(_roundup_cache_stale_ttl_seconds(slug, container_payload), ttl_s)
     redis_ex_s = stale_ttl_s
     if container_payload is None and keep_tombstone:
         # Keep a proper withdrawal note in Redis as long as copies are kept so
@@ -1571,10 +1830,28 @@ async def _store_roundup_cache_entry(
         copy.deepcopy(feed_item),
         copy.deepcopy(container_payload),
     )
-    if feed_item is None and container_payload is None and nothing_to_show:
+    _roundup_timeout_cooldown_local.pop(cache_key, None)
+    is_nts_flag = bool(
+        feed_item is None and nothing_to_show and (container_payload is None or settled_retired)
+    )
+    if is_nts_flag:
         _roundup_nothing_to_show_local[cache_key] = (ts, nothing_to_show_reason)
     else:
         _roundup_nothing_to_show_local.pop(cache_key, None)
+    is_fixed_retired = bool(
+        settled_retired
+        and fixed_members
+        and not _is_machinery_producer_slug(slug)
+        and (
+            (nothing_to_show_reason != "all_members_closed")
+            if long_skip is None
+            else bool(long_skip)
+        )
+    )
+    if is_fixed_retired:
+        _roundup_settled_retired_local[cache_key] = ts
+    else:
+        _roundup_settled_retired_local.pop(cache_key, None)
     if isinstance(db, AsyncSession):
         try:
             encoded = _encode_roundup_cache_entry(
@@ -1583,10 +1860,12 @@ async def _store_roundup_cache_entry(
                 stale_ttl_s=redis_ex_s,
                 feed_item=feed_item,
                 container_payload=container_payload,
-                nothing_to_show=bool(
-                    feed_item is None and container_payload is None and nothing_to_show
-                ),
-                nothing_to_show_reason=nothing_to_show_reason,
+                clean_empty=bool(settled_retired),
+                clean_empty_reason=nothing_to_show_reason if settled_retired else None,
+                nothing_to_show=is_nts_flag,
+                nothing_to_show_reason=nothing_to_show_reason if is_nts_flag else None,
+                settled_retired=bool(settled_retired),
+                long_skip=is_fixed_retired,
             )
         except (TypeError, ValueError):
             logger.warning(
@@ -1609,7 +1888,29 @@ async def _store_roundup_cache_entry(
                 treat_none_as_miss=False,
             )
             wrote_async = bool(set_res.is_ok)
-            if wrote_async and _is_machinery_producer_slug(slug) and container_payload is not None:
+            if wrote_async and is_fixed_retired:
+                await bounded_redis_call(
+                    lambda: client.hset(STANDING_RETIRED_SLUGS_KEY, slug, str(ts)),
+                    treat_none_as_miss=False,
+                )
+                await bounded_redis_call(
+                    lambda: client.expire(STANDING_RETIRED_SLUGS_KEY, STANDING_RETIRED_SLUGS_TTL_S),
+                    treat_none_as_miss=False,
+                )
+                await bounded_redis_call(
+                    lambda: client.hdel(STANDING_LIVE_SLUGS_KEY, slug),
+                    treat_none_as_miss=False,
+                )
+                await bounded_redis_call(
+                    lambda: client.hdel(STANDING_WARM_SLUGS_KEY, slug),
+                    treat_none_as_miss=False,
+                )
+            elif wrote_async and not _is_machinery_producer_slug(slug) and (feed_item is not None or settled_retired):
+                await bounded_redis_call(
+                    lambda: client.hdel(STANDING_RETIRED_SLUGS_KEY, slug),
+                    treat_none_as_miss=False,
+                )
+            elif wrote_async and _is_machinery_producer_slug(slug) and container_payload is not None and not settled_retired:
                 if _roundup_payload_needs_live_rail(container_payload, now_ts=ts):
                     await bounded_redis_call(
                         lambda: client.hset(MACHINERY_LIVE_SLUGS_KEY, slug, str(ts)),
@@ -1626,6 +1927,11 @@ async def _store_roundup_cache_entry(
                         lambda: client.hdel(MACHINERY_LIVE_SLUGS_KEY, slug),
                         treat_none_as_miss=False,
                     )
+            elif wrote_async and _is_machinery_producer_slug(slug) and settled_retired:
+                await bounded_redis_call(
+                    lambda: client.hdel(MACHINERY_LIVE_SLUGS_KEY, slug),
+                    treat_none_as_miss=False,
+                )
         except Exception:  # noqa: BLE001 — cache write is best-effort
             logger.debug(
                 "roundup_containers: shared cache write failed for %s",
@@ -1640,7 +1946,13 @@ async def _cache_roundup_timeout_refusal(
     *,
     ts: Optional[float] = None,
 ) -> None:
-    """Cache a timed-out producer as a refusal ``(None, None)`` for ``ROUNDUP_CACHE_TTL_S``."""
+    """Cache a timed-out producer cooldown locally for ``ROUNDUP_CACHE_TTL_S``.
+
+    Never writes ``(None, None)`` to shared Redis: a web dyno that times out
+    within 0.5 s when a copy just expired (or races a pre-warmer writing a
+    fresh copy) must not overwrite shared Redis or poison sibling dynos' last
+    good copies (#11259, #13146).
+    """
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.utils.container_read_cache import container_read_cache_enabled
@@ -1658,17 +1970,50 @@ async def _cache_roundup_timeout_refusal(
         "live" if isinstance(db, AsyncSession) else id(db),
     )
     effective_ts = time.time() if ts is None else float(ts)
+    _roundup_timeout_cooldown_local[cache_key] = effective_ts
     prev = _roundup_local_cache.get(cache_key)
-    preserve_tombstone = prev is not None and prev[1] is None and prev[2] is None
-    await _store_roundup_cache_entry(
-        cache_key,
-        producer.slug,
-        effective_ts,
-        None,
-        None,
+    if prev is not None and prev[1] is not None and prev[2] is not None:
+        return
+    _roundup_local_cache[cache_key] = (effective_ts, None, None)
+    _roundup_nothing_to_show_local.pop(cache_key, None)
+    _roundup_settled_retired_local.pop(cache_key, None)
+
+
+async def _load_last_good_after_failure(
+    producer: RoundupProducer,
+    db: Any,
+    *,
+    now: Optional[float | datetime],
+    pref_val: Any,
+    public_shared_ok: bool,
+    quiet_out: dict[str, Any],
+) -> Optional[tuple[dict[str, Any], dict[str, Any], float, float]]:
+    """Load the last good copy after a timeout/error, re-checking live Redis if needed."""
+    last_good = await _load_last_good_roundup_copy(
+        producer,
         db,
-        keep_tombstone=preserve_tombstone,
+        now=now,
+        prefetched_shared=pref_val if public_shared_ok else _PREFETCH_UNSET,
+        shared_read_ok=public_shared_ok,
+        quiet_out=quiet_out,
     )
+    if (
+        last_good is None
+        and public_shared_ok
+        and not quiet_out.get("clean_empty")
+        and not quiet_out.get("nothing_to_show")
+    ):
+        # A pre-warmer or sibling dyno may have published a fresh copy while
+        # this request spent its timeout waiting on Postgres (#11259).
+        last_good = await _load_last_good_roundup_copy(
+            producer,
+            db,
+            now=now,
+            prefetched_shared=_PREFETCH_UNSET,
+            shared_read_ok=True,
+            quiet_out=quiet_out,
+        )
+    return last_good
 
 
 def _normalize_roundup_now(
@@ -1796,7 +2141,8 @@ async def _load_last_good_roundup_copy(
         "live" if isinstance(db, AsyncSession) else id(db),
     )
     # Candidate tuple: (built_at, feed_item, container_payload, stored_stale_ttl,
-    #                   from_shared, clean_empty, clean_empty_reason, nothing_to_show, nts_reason)
+    #                   from_shared, clean_empty, clean_empty_reason, nothing_to_show, nts_reason,
+    #                   settled_retired, settled_long_skip)
     local_candidate: Optional[
         tuple[
             float,
@@ -1808,27 +2154,49 @@ async def _load_last_good_roundup_copy(
             Optional[str],
             bool,
             Optional[str],
+            bool,
+            bool,
         ]
     ] = None
     cached = _roundup_local_cache.get(cache_key)
     if cached is not None:
         local_nts = _roundup_nothing_to_show_local.get(cache_key)
+        is_local_settled_long = bool(
+            cached[1] is None
+            and cached[2] is not None
+            and cache_key in _roundup_settled_retired_local
+            and float(_roundup_settled_retired_local[cache_key]) == float(cached[0])
+        )
+        local_nts_reason = (
+            local_nts[1]
+            if local_nts is not None and float(local_nts[0]) == float(cached[0])
+            else None
+        )
+        is_local_settled = bool(
+            is_local_settled_long
+            or (
+                cached[1] is None
+                and cached[2] is not None
+                and local_nts_reason in ("all_members_settled", "all_members_closed")
+            )
+        )
         is_local_nts = bool(
             cached[1] is None
-            and cached[2] is None
             and local_nts is not None
             and float(local_nts[0]) == float(cached[0])
-        )
+        ) or is_local_settled
         local_candidate = (
             float(cached[0]),
             cached[1],
             cached[2],
             None,
             False,
-            False,
-            None,
+            is_local_settled,
+            local_nts_reason if is_local_settled else None,
             is_local_nts,
-            local_nts[1] if is_local_nts and local_nts is not None else None,
+            local_nts_reason or ("all_members_settled" if is_local_settled_long else None),
+            is_local_settled,
+            is_local_settled_long,
         )
 
     shared_candidate: Optional[
@@ -1842,6 +2210,8 @@ async def _load_last_good_roundup_copy(
             Optional[str],
             bool,
             Optional[str],
+            bool,
+            bool,
         ]
     ] = None
     if not local_only and isinstance(db, AsyncSession):
@@ -1883,6 +2253,18 @@ async def _load_last_good_roundup_copy(
                 )
                 if isinstance(raw, dict) and isinstance(raw.get("built_at"), (int, float)):
                     raw_stale_ttl = raw.get("stale_ttl_s")
+                    raw_ttl = raw.get("ttl_s")
+                    is_sr = raw.get("settled_retired") is True
+                    is_sr_long = bool(
+                        is_sr
+                        and (
+                            raw.get("long_skip") is True
+                            or (
+                                isinstance(raw_ttl, (int, float))
+                                and float(raw_ttl) >= ROUNDUP_SETTLED_RETIRED_TTL_S
+                            )
+                        )
+                    )
                     shared_candidate = (
                         float(raw["built_at"]),
                         raw.get("feed_item"),
@@ -1891,14 +2273,16 @@ async def _load_last_good_roundup_copy(
                         if isinstance(raw_stale_ttl, (int, float))
                         else None,
                         True,
-                        raw.get("clean_empty") is True,
+                        (raw.get("clean_empty") is True) or is_sr,
                         str(raw.get("clean_empty_reason"))
                         if raw.get("clean_empty_reason")
-                        else None,
-                        raw.get("nothing_to_show") is True,
+                        else ("all_members_settled" if is_sr else None),
+                        (raw.get("nothing_to_show") is True) or is_sr,
                         str(raw.get("nothing_to_show_reason"))
                         if raw.get("nothing_to_show_reason")
-                        else None,
+                        else ("all_members_settled" if is_sr else None),
+                        is_sr,
+                        is_sr_long,
                     )
             except Exception:  # noqa: BLE001 — malformed shared entry fails open/closed per flag
                 logger.debug(
@@ -1931,24 +2315,47 @@ async def _load_last_good_roundup_copy(
         ce_reason,
         is_nothing_to_show,
         nts_reason,
+        is_settled_retired,
+        is_settled_long_skip,
     ) = chosen
     if fi is None or cp is None:
         if from_shared:
-            _roundup_local_cache[cache_key] = (built_at, None, None)
-            if is_nothing_to_show:
-                _roundup_nothing_to_show_local[cache_key] = (built_at, nts_reason)
+            _roundup_local_cache[cache_key] = (built_at, None, cp)
+            if is_nothing_to_show or is_settled_retired:
+                _roundup_nothing_to_show_local[cache_key] = (
+                    built_at,
+                    nts_reason or ("all_members_settled" if is_settled_retired else None),
+                )
             else:
                 _roundup_nothing_to_show_local.pop(cache_key, None)
-        if is_clean_empty and quiet_out is not None:
+            if (
+                is_settled_long_skip
+                and _producer_has_fixed_members(producer)
+                and not _is_machinery_producer_slug(producer.slug)
+            ):
+                _roundup_settled_retired_local[cache_key] = built_at
+            else:
+                _roundup_settled_retired_local.pop(cache_key, None)
+        if (is_clean_empty or is_settled_retired) and quiet_out is not None:
             quiet_keep_s = (
                 float(stored_stale_ttl)
                 if isinstance(stored_stale_ttl, (int, float)) and stored_stale_ttl > 0
-                else ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S
+                else (
+                    ROUNDUP_SETTLED_RETIRED_TTL_S
+                    if is_settled_long_skip
+                    else (
+                        ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S
+                        if _is_machinery_producer_slug(producer.slug)
+                        else ROUNDUP_STANDING_NON_LIVE_STALE_TTL_S
+                    )
+                )
             )
             if max(0.0, ts - built_at) < quiet_keep_s:
                 quiet_out["clean_empty"] = True
                 quiet_out["nothing_to_show"] = True
-                quiet_out["reason"] = ce_reason
+                quiet_out["reason"] = ce_reason or nts_reason or (
+                    "all_members_settled" if is_settled_retired else None
+                )
         elif is_nothing_to_show and quiet_out is not None:
             nts_keep_s = (
                 float(stored_stale_ttl)
@@ -2194,16 +2601,47 @@ async def evaluate_roundup_producer(
         local_stale_fallback: Optional[tuple[float, dict[str, Any], dict[str, Any]]] = None
         local_swr_fallback: Optional[tuple[float, dict[str, Any], dict[str, Any]]] = None
         chosen_swr: Optional[tuple[float, dict[str, Any], dict[str, Any]]] = None
+        local_timeout_cooldown: Optional[tuple[float, Any, Any]] = None
         cached = _roundup_local_cache.get(cache_key)
         if cached is not None:
             local_ttl = _roundup_cache_ttl_seconds(producer.slug, cached[2])
+            local_sr_ts = _roundup_settled_retired_local.get(cache_key)
+            is_local_sr = bool(
+                cached[1] is None
+                and cached[2] is not None
+                and local_sr_ts is not None
+                and float(local_sr_ts) == float(cached[0])
+            )
+            if is_local_sr:
+                local_ttl = max(local_ttl, ROUNDUP_SETTLED_RETIRED_TTL_S)
+            local_nts = _roundup_nothing_to_show_local.get(cache_key)
+            is_local_nts = bool(
+                is_local_sr
+                or (
+                    cached[1] is None
+                    and local_nts is not None
+                    and float(local_nts[0]) == float(cached[0])
+                )
+            )
             if (ts - cached[0]) < local_ttl:
-                _record_roundup_live_origin(cached[0], producer.slug, cached[2])
-                return copy.deepcopy(cached[1]), copy.deepcopy(cached[2])
+                if (
+                    cached[1] is None
+                    and cached[2] is None
+                    and not is_local_sr
+                    and not is_local_nts
+                    and isinstance(db, AsyncSession)
+                ):
+                    # Local timeout cooldown only skips Postgres on this dyno; allow
+                    # a newer valid copy published in shared Redis to supersede it.
+                    local_timeout_cooldown = cached
+                else:
+                    _record_roundup_live_origin(cached[0], producer.slug, cached[2])
+                    return copy.deepcopy(cached[1]), copy.deepcopy(cached[2])
+            is_local_nts_cached = bool(is_local_nts and cached[2] is not None)
             if (
                 allow_stale
-                and cached[1] is not None
                 and cached[2] is not None
+                and (cached[1] is not None or is_local_nts_cached)
             ):
                 local_stale_ttl = _roundup_effective_keep_seconds(
                     producer.slug,
@@ -2215,8 +2653,8 @@ async def evaluate_roundup_producer(
             elif (
                 not allow_stale
                 and swr_limit is not None
-                and cached[1] is not None
                 and cached[2] is not None
+                and (cached[1] is not None or is_local_nts_cached)
                 and _roundup_entry_swr_eligible(
                     cached[2],
                     age_s=max(0.0, ts - cached[0]),
@@ -2225,6 +2663,19 @@ async def evaluate_roundup_producer(
                 )
             ):
                 local_swr_fallback = (cached[0], cached[1], cached[2])
+        cooldown_ts = _roundup_timeout_cooldown_local.get(cache_key)
+        if cooldown_ts is not None:
+            if (ts - float(cooldown_ts)) < ROUNDUP_CACHE_TTL_S:
+                if isinstance(db, AsyncSession):
+                    if (
+                        local_timeout_cooldown is None
+                        or float(cooldown_ts) > float(local_timeout_cooldown[0])
+                    ):
+                        local_timeout_cooldown = (float(cooldown_ts), None, None)
+                else:
+                    return None, None
+            else:
+                _roundup_timeout_cooldown_local.pop(cache_key, None)
         if isinstance(db, AsyncSession):
             try:
                 raw_val: Any = None
@@ -2257,13 +2708,45 @@ async def evaluate_roundup_producer(
                         built_at = float(raw["built_at"])
                         fi = raw.get("feed_item")
                         cp = raw.get("container_payload")
+                        is_sr = raw.get("settled_retired") is True
+                        sr_reason = (
+                            str(raw.get("nothing_to_show_reason"))
+                            if raw.get("nothing_to_show_reason")
+                            else ("all_members_settled" if is_sr else None)
+                        )
                         age_s = max(0.0, ts - built_at)
-                        if age_s < raw_ttl:
+                        cooldown_superseded = (
+                            local_timeout_cooldown is None
+                            or (
+                                fi is not None
+                                and cp is not None
+                                and built_at > float(local_timeout_cooldown[0])
+                            )
+                        )
+                        if age_s < raw_ttl and cooldown_superseded:
                             _roundup_local_cache[cache_key] = (built_at, fi, cp)
+                            _roundup_timeout_cooldown_local.pop(cache_key, None)
+                            if is_sr and fi is None:
+                                _roundup_nothing_to_show_local[cache_key] = (built_at, sr_reason)
+                                is_sr_long = bool(
+                                    (
+                                        raw.get("long_skip") is True
+                                        or raw_ttl >= ROUNDUP_SETTLED_RETIRED_TTL_S
+                                    )
+                                    and raw_ttl >= ROUNDUP_SETTLED_RETIRED_TTL_S
+                                    and _producer_has_fixed_members(producer)
+                                    and not _is_machinery_producer_slug(producer.slug)
+                                )
+                                if is_sr_long:
+                                    _roundup_settled_retired_local[cache_key] = built_at
+                                else:
+                                    _roundup_settled_retired_local.pop(cache_key, None)
+                            elif fi is not None:
+                                _roundup_settled_retired_local.pop(cache_key, None)
                             _record_roundup_live_origin(built_at, producer.slug, cp)
                             return copy.deepcopy(fi), copy.deepcopy(cp)
-                        if allow_stale:
-                            if fi is None or cp is None:
+                        if allow_stale and cooldown_superseded:
+                            if (fi is None and not (is_sr and cp is not None)) or cp is None:
                                 if (
                                     local_stale_fallback is not None
                                     and built_at >= local_stale_fallback[0]
@@ -2287,12 +2770,15 @@ async def evaluate_roundup_producer(
                                     or built_at >= local_stale_fallback[0]
                                 ):
                                     _roundup_local_cache[cache_key] = (built_at, fi, cp)
+                                    _roundup_timeout_cooldown_local.pop(cache_key, None)
+                                    if is_sr and fi is None:
+                                        _roundup_nothing_to_show_local[cache_key] = (built_at, sr_reason)
                                     _record_roundup_live_origin(
                                         built_at, producer.slug, cp
                                     )
                                     return copy.deepcopy(fi), copy.deepcopy(cp)
-                        elif swr_limit is not None:
-                            if fi is None or cp is None:
+                        elif swr_limit is not None and cooldown_superseded:
+                            if (fi is None and not (is_sr and cp is not None)) or cp is None:
                                 if (
                                     local_swr_fallback is not None
                                     and built_at >= local_swr_fallback[0]
@@ -2309,6 +2795,9 @@ async def evaluate_roundup_producer(
                                 or built_at >= local_swr_fallback[0]
                             ):
                                 _roundup_local_cache[cache_key] = (built_at, fi, cp)
+                                _roundup_timeout_cooldown_local.pop(cache_key, None)
+                                if is_sr and fi is None:
+                                    _roundup_nothing_to_show_local[cache_key] = (built_at, sr_reason)
                                 chosen_swr = (built_at, fi, cp)
             except Exception:  # noqa: BLE001 — cache read fails open
                 logger.debug(
@@ -2336,6 +2825,8 @@ async def evaluate_roundup_producer(
                     licences_path=licences_path,
                 )
             return copy.deepcopy(swr_entry[1]), copy.deepcopy(swr_entry[2])
+        if local_timeout_cooldown is not None:
+            return None, None
 
     async def _produce_and_store() -> tuple[
         Optional[dict[str, Any]],
@@ -2418,6 +2909,17 @@ async def evaluate_roundup_producer(
                 )
             return None, None, local_meta
 
+        settlement_state = _roundup_members_settlement_state(container_payload)
+        all_settled = settlement_state == "all_settled"
+        all_closed = settlement_state == "all_closed"
+        settled_suppressed = (
+            all_settled
+            or all_closed
+            or bool(getattr(outcome, "suppress_feed_item", False))
+        )
+        if settled_suppressed:
+            feed_item = None
+
         if producer_kind:
             from app.utils.grouping_licences import (
                 detect_served_card_violation,
@@ -2431,7 +2933,7 @@ async def evaluate_roundup_producer(
                 else load_grouping_licences(licences_path)
             )
             if producer_kind in (active_licences.get("kinds") or {}):
-                allow_settled = producer_kind == "series_hub"
+                allow_settled = (producer_kind == "series_hub") or all_settled
                 violation = detect_served_card_violation(
                     container_payload, allow_settled_members=allow_settled
                 ) or (
@@ -2460,6 +2962,40 @@ async def evaluate_roundup_producer(
                         bad_reason,
                     )
                     return None, None, local_meta
+
+        if settled_suppressed:
+            fixed_members = _producer_has_fixed_members(producer)
+            is_mach = _is_machinery_producer_slug(producer.slug)
+            sr_reason = (
+                "all_members_settled"
+                if all_settled
+                else ("all_members_closed" if all_closed else "suppressed_feed_item")
+            )
+            long_skip = bool(all_settled and fixed_members and not is_mach)
+            if local_meta is not None:
+                local_meta["clean_empty"] = True
+                local_meta["settled_retired"] = True
+                local_meta["fixed_members"] = fixed_members
+                local_meta["long_skip"] = long_skip
+                local_meta["reason"] = sr_reason
+            if use_cache:
+                ttl_ov = ROUNDUP_SETTLED_RETIRED_TTL_S if long_skip else None
+                await _store_roundup_cache_entry(
+                    cache_key,
+                    producer.slug,
+                    ts,
+                    None,
+                    container_payload,
+                    db,
+                    keep_tombstone=True,
+                    nothing_to_show=True,
+                    nothing_to_show_reason=sr_reason,
+                    settled_retired=True,
+                    fixed_members=fixed_members,
+                    long_skip=long_skip,
+                    ttl_override_s=ttl_ov,
+                )
+            return None, container_payload, local_meta
 
         if (
             _is_machinery_producer_slug(producer.slug)
@@ -3053,6 +3589,213 @@ async def roundup_feed_items(
     return items
 
 
+def _project_public_set_summary(
+    item: Mapping[str, Any],
+    *,
+    producer: Optional[RoundupProducer] = None,
+) -> Optional[dict[str, Any]]:
+    """Project a Discover bundle card into a lightweight Browse set summary (496: A)."""
+    if not isinstance(item, Mapping) or item.get("type") != "bundle":
+        return None
+    data = item.get("data")
+    if not isinstance(data, Mapping):
+        return None
+    collection_ref = (
+        data.get("collection_ref")
+        if isinstance(data.get("collection_ref"), Mapping)
+        else {}
+    )
+    slug = str(
+        collection_ref.get("slug")
+        or _roundup_item_slug(item)
+        or (producer.slug if producer is not None else "")
+    ).strip()
+    if not slug or not _is_machinery_producer_slug(slug):
+        return None
+    title = str(
+        collection_ref.get("name")
+        or data.get("title")
+        or (producer.name if producer is not None else "")
+    ).strip()
+    if not title:
+        return None
+
+    raw_count = collection_ref.get("collection_count")
+    if not isinstance(raw_count, int) or isinstance(raw_count, bool) or raw_count <= 0:
+        raw_count = data.get("item_count")
+    items_seq = data.get("items")
+    fallback_count = (
+        len(items_seq)
+        if isinstance(items_seq, Sequence) and not isinstance(items_seq, (str, bytes))
+        else 0
+    )
+    market_count = (
+        int(raw_count)
+        if isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count > 0
+        else fallback_count
+    )
+    if market_count <= 0:
+        return None
+
+    roundup = data.get("roundup") if isinstance(data.get("roundup"), Mapping) else {}
+    raw_kicker = roundup.get("kicker") or (producer.kicker if producer is not None else None)
+    kicker = str(raw_kicker).strip() if isinstance(raw_kicker, str) and raw_kicker.strip() else None
+
+    raw_cat = producer.category if producer is not None else data.get("category")
+    category = str(raw_cat).strip().lower() if isinstance(raw_cat, str) and raw_cat.strip() else None
+
+    raw_href = collection_ref.get("href") or f"/collections/{slug}"
+    href = str(raw_href).strip() or f"/collections/{slug}"
+
+    raw_img = data.get("image_url")
+    image_url = str(raw_img).strip() if isinstance(raw_img, str) and raw_img.strip() else None
+    raw_pres = data.get("image_presentation")
+    image_presentation = (
+        str(raw_pres).strip() if isinstance(raw_pres, str) and raw_pres.strip() else None
+    )
+    raw_mono = data.get("image_monogram")
+    image_monogram = copy.deepcopy(raw_mono) if isinstance(raw_mono, Mapping) else None
+
+    return {
+        "slug": slug,
+        "title": title,
+        "kicker": kicker,
+        "category": category,
+        "market_count": market_count,
+        "image_url": image_url,
+        "image_presentation": image_presentation,
+        "image_monogram": image_monogram,
+        "href": href,
+    }
+
+
+async def list_public_sets(
+    db: Any,
+    *,
+    limit: int = 24,
+    now: Optional[float | datetime] = None,
+    budget_seconds: float = 1.5,
+    evaluate_uncached: Optional[bool] = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Return lightweight public ``machinery-*`` set summaries for Browse (496: A).
+
+    Reads warm process-local and batched Redis ``MGET`` copies first (0 DB queries),
+    respecting feature flags, scheduling windows, and clean-empty/retired markers,
+    so Browse never fetches a full Discover feed.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.routes.containers import containers_read_enabled
+    from app.utils.container_machinery import container_machinery_enabled
+    from app.utils.discover_image_policy import apply_discover_image_policy_in_place
+    from app.utils.discover_opening_mix import apply_discover_opening_mix
+
+    if limit <= 0 or not containers_read_enabled() or not container_machinery_enabled():
+        return [], 0
+
+    ensure_optional_roundup_candidates()
+    ts, now_dt = _normalize_roundup_now(now)
+    producers = [
+        p
+        for p in ROUNDUP_PRODUCERS.values()
+        if _is_machinery_producer_slug(p.slug)
+        and getattr(p, "stage", "public") == "public"
+        and (p.enabled is None or p.enabled())
+        and (p.valid_from is None or ts >= p.valid_from)
+        and (p.valid_until is None or ts < p.valid_until)
+    ]
+    if not producers:
+        return [], 0
+
+    prefetched, shared_read_ok = await _prefetch_shared_roundup_entries(producers, db)
+    collected: list[tuple[RoundupProducer, dict[str, Any]]] = []
+    cold_producers: list[RoundupProducer] = []
+    for producer in producers:
+        quiet_meta: dict[str, Any] = {}
+        warm = await _load_last_good_roundup_copy(
+            producer,
+            db,
+            now=now,
+            local_only=False,
+            fail_closed_on_shared_error=False,
+            prefetched_shared=prefetched.get(producer.slug),
+            shared_read_ok=shared_read_ok,
+            quiet_out=quiet_meta,
+        )
+        if warm is not None:
+            fi_warm, _cp_warm, _age_warm, _keep_warm = warm
+            collected.append((producer, fi_warm))
+        elif quiet_meta.get("clean_empty") is True or quiet_meta.get("nothing_to_show") is True:
+            continue
+        else:
+            cold_producers.append(producer)
+
+    should_eval_cold = (
+        bool(evaluate_uncached)
+        if evaluate_uncached is not None
+        else isinstance(db, AsyncSession)
+    )
+    if should_eval_cold and cold_producers and budget_seconds > 0:
+        deadline = time.monotonic() + budget_seconds
+        for producer in cold_producers:
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0.02:
+                break
+            try:
+                fi_cold, cp_cold = await asyncio.wait_for(
+                    evaluate_roundup_producer(
+                        producer,
+                        db,
+                        now=now,
+                        stale_while_revalidate_seconds=ROUNDUP_PAGE_SWR_MAX_AGE_S,
+                        trigger_bg_refresh=False,
+                    ),
+                    timeout=min(remaining_s, ROUNDUP_PRODUCER_TIMEOUT_SECONDS),
+                )
+            except Exception:  # noqa: BLE001 — fail open, never break sets list
+                logger.debug("list_public_sets: cold candidate %s skipped", producer.slug, exc_info=True)
+                continue
+            if fi_cold is not None and cp_cold is not None:
+                collected.append((producer, fi_cold))
+
+    if not collected:
+        return [], 0
+
+    producer_by_slug: dict[str, RoundupProducer] = {}
+    items_for_ordering: list[dict[str, Any]] = []
+    for producer, raw_item in collected:
+        item_copy = copy.deepcopy(raw_item)
+        apply_discover_image_policy_in_place(item_copy)
+        producer_by_slug[producer.slug] = producer
+        items_for_ordering.append(item_copy)
+
+    items_for_ordering.sort(
+        key=lambda it: (
+            -float(it.get("score") or 0.0),
+            str(_roundup_item_slug(it) or ""),
+        )
+    )
+    if len(items_for_ordering) > 1:
+        items_for_ordering = apply_discover_opening_mix(
+            items_for_ordering,
+            now=now_dt,
+            page_window=max(20, len(items_for_ordering)),
+        )
+
+    summaries: list[dict[str, Any]] = []
+    seen_slugs: set[str] = set()
+    for item in items_for_ordering:
+        item_slug = str(_roundup_item_slug(item) or "").strip()
+        prod = producer_by_slug.get(item_slug)
+        summary = _project_public_set_summary(item, producer=prod)
+        if summary is None or summary["slug"] in seen_slugs:
+            continue
+        seen_slugs.add(summary["slug"])
+        summaries.append(summary)
+
+    return summaries[:limit], len(summaries)
+
+
 def roundup_feed_enabled(
     *,
     mode: Optional[str],
@@ -3188,16 +3931,33 @@ def _roundup_card_candidate_keys(card: Mapping[str, Any]) -> set[str]:
     if not isinstance(data, Mapping):
         return set()
     keys: set[str] = set()
+    raw_candidates: list[str] = []
     r_id = str(data.get("id") or "").strip()
     if r_id:
-        keys.add(r_id)
-        keys.add(f"bundle:{r_id}")
+        raw_candidates.append(r_id)
+    story_key = str(data.get("story_key") or "").strip()
+    if story_key:
+        raw_candidates.append(story_key)
+    set_id = str(data.get("set_id") or "").strip()
+    if set_id:
+        raw_candidates.append(set_id)
     cref = data.get("collection_ref")
     slug = str(cref.get("slug") or "").strip() if isinstance(cref, Mapping) else ""
     if slug:
-        keys.add(slug)
-        keys.add(f"roundup:{slug}")
-        keys.add(f"bundle:roundup:{slug}")
+        raw_candidates.append(slug)
+    roundup_contract = data.get("roundup")
+    if isinstance(roundup_contract, Mapping):
+        machinery = roundup_contract.get("machinery_card")
+        if isinstance(machinery, Mapping):
+            mslug = str(machinery.get("slug") or "").strip()
+            if mslug:
+                raw_candidates.append(mslug)
+    for val in raw_candidates:
+        keys.add(val)
+        keys.add(f"bundle:{val}")
+        keys.add(f"bundle-{val}")
+        keys.add(f"roundup:{val}")
+        keys.add(f"bundle:roundup:{val}")
     return keys
 
 
@@ -4442,6 +5202,7 @@ async def add_roundup_feed_items(
     machinery_only: bool = False,
     include_preview: bool = False,
     apply_opening_mix: bool = False,
+    defer_odd_from_first_three: bool = False,
 ) -> list[dict[str, Any]]:
     """Evaluate registered round-up producers and place their cards on Discover.
 
@@ -4454,14 +5215,21 @@ async def add_roundup_feed_items(
     omitted unless ``include_preview=True`` (``machinery=preview``), so new
     sets never reach public Discover before Fable inspects them with live numbers.
     """
+    def _maybe_defer_odd(seq: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not defer_odd_from_first_three:
+            return seq
+        from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
+
+        return defer_odd_cards_from_first_seats(seq)
+
     if not items or len(items) < seat_floor:
-        return items
+        return _maybe_defer_odd(items)
     if budget_seconds <= 0:
         logger.warning(
             "Discover round-up stage skipped: feed budget exhausted (budget_seconds=%.3f)",
             budget_seconds,
         )
-        return items
+        return _maybe_defer_odd(items)
 
     stage_cap = (
         float(stage_budget_seconds)
@@ -4484,7 +5252,7 @@ async def add_roundup_feed_items(
     if not include_preview:
         producers = [p for p in producers if not _is_preview_producer(p)]
     if not producers:
-        return items
+        return _maybe_defer_odd(items)
     # Keep public producers strictly ahead of preview producers so a slow or
     # cold preview set can never consume the public stage budget or trigger
     # the public all-or-nothing drop.
@@ -4530,12 +5298,59 @@ async def add_roundup_feed_items(
         public_producers, db
     )
     for loop_idx, (orig_idx, producer) in enumerate(eval_order):
+        is_mach_prod = _is_machinery_producer_slug(producer.slug) and (
+            producer.enabled is None or producer.enabled()
+        )
+        pref_val = public_prefetched.get(producer.slug)
+        if not is_mach_prod:
+            from sqlalchemy.ext.asyncio import AsyncSession as _AsyncSess
+
+            sr_key = (
+                producer.slug,
+                "live" if isinstance(db, _AsyncSess) else id(db),
+            )
+            local_sr_ts = _roundup_settled_retired_local.get(sr_key)
+            if (
+                local_sr_ts is not None
+                and 0.0 <= (now_ts - float(local_sr_ts)) < ROUNDUP_SETTLED_RETIRED_TTL_S
+            ):
+                continue
+            if public_shared_ok and pref_val:
+                try:
+                    raw_pref = json.loads(
+                        pref_val.decode("utf-8")
+                        if isinstance(pref_val, (bytes, bytearray))
+                        else pref_val
+                    )
+                    if (
+                        isinstance(raw_pref, dict)
+                        and raw_pref.get("settled_retired") is True
+                        and isinstance(raw_pref.get("built_at"), (int, float))
+                    ):
+                        pref_built_at = float(raw_pref["built_at"])
+                        pref_ttl = float(raw_pref.get("ttl_s") or ROUNDUP_CACHE_TTL_S)
+                        is_pref_long = bool(
+                            raw_pref.get("long_skip") is True
+                            or pref_ttl >= ROUNDUP_SETTLED_RETIRED_TTL_S
+                        )
+                        if 0.0 <= (now_ts - pref_built_at) < pref_ttl:
+                            if is_pref_long and pref_ttl >= ROUNDUP_SETTLED_RETIRED_TTL_S:
+                                _roundup_settled_retired_local[sr_key] = pref_built_at
+                            else:
+                                _roundup_settled_retired_local.pop(sr_key, None)
+                            continue
+                        if not is_pref_long:
+                            _roundup_settled_retired_local.pop(sr_key, None)
+                except Exception:  # noqa: BLE001 — fail open to normal evaluation
+                    pass
         elapsed = time.perf_counter() - started
         remaining = stage_budget - elapsed
         if remaining <= 0:
             kept_after_budget = 0
             quiet_after_budget = 0
             dropped_after_budget = 0
+            kept_slugs: list[str] = []
+            dropped_slugs: list[str] = []
             rem_entries = eval_order[loop_idx:]
             rem_producers = [p for _, p in rem_entries]
             if public_shared_ok:
@@ -4560,6 +5375,7 @@ async def add_roundup_feed_items(
                     fi_lg, _cp_lg, _age_lg, _keep_lg = last_good
                     slot_results[rem_idx] = fi_lg
                     kept_after_budget += 1
+                    kept_slugs.append(rem_producer.slug)
                     _record_roundup_read_failure(
                         rem_producer.slug,
                         kept_last_good=True,
@@ -4597,6 +5413,7 @@ async def add_roundup_feed_items(
                     ):
                         machinery_incomplete = True
                     dropped_after_budget += 1
+                    dropped_slugs.append(rem_producer.slug)
                     _record_roundup_read_failure(
                         rem_producer.slug,
                         kept_last_good=False,
@@ -4608,7 +5425,7 @@ async def add_roundup_feed_items(
                 "Discover round-up stage budget exhausted after %d/%d producers "
                 "(budget_seconds=%.3f, stage_budget=%.3f, produced=%d, "
                 "kept_last_good=%d, quiet=%d, dropped_no_copy=%d, failed_10m=%d, "
-                "dropped_10m=%d, nothing_to_show_10m=%d)",
+                "dropped_10m=%d, nothing_to_show_10m=%d, kept_slugs=%s, dropped_slugs=%s)",
                 loop_idx,
                 len(eval_order),
                 budget_seconds,
@@ -4620,12 +5437,10 @@ async def add_roundup_feed_items(
                 stats_10m["failed"],
                 stats_10m["dropped_no_copy"],
                 stats_10m["had_nothing_to_show"],
+                kept_slugs[:10],
+                dropped_slugs[:10],
             )
             break
-        is_mach_prod = _is_machinery_producer_slug(producer.slug) and (
-            producer.enabled is None or producer.enabled()
-        )
-        pref_val = public_prefetched.get(producer.slug)
         per_timeout = min(remaining, ROUNDUP_PRODUCER_TIMEOUT_SECONDS)
         # On a fresh process after a restart (`_roundup_local_cache` empty for
         # this slug), let standing round-ups reuse their warm shared Redis copy
@@ -4662,12 +5477,12 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             timeout_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_roundup_copy(
+            last_good = await _load_last_good_after_failure(
                 producer,
                 db,
                 now=now,
-                prefetched_shared=pref_val if public_shared_ok else _PREFETCH_UNSET,
-                shared_read_ok=public_shared_ok,
+                pref_val=pref_val,
+                public_shared_ok=public_shared_ok,
                 quiet_out=timeout_quiet,
             )
             if last_good is not None:
@@ -4742,8 +5557,13 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             error_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_roundup_copy(
-                producer, db, now=now, quiet_out=error_quiet
+            last_good = await _load_last_good_after_failure(
+                producer,
+                db,
+                now=now,
+                pref_val=pref_val,
+                public_shared_ok=public_shared_ok,
+                quiet_out=error_quiet,
             )
             if last_good is not None:
                 fi_lg, _cp_lg, age_lg, keep_lg = last_good
@@ -4927,8 +5747,13 @@ async def add_roundup_feed_items(
         if apply_opening_mix:
             from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-            return apply_discover_opening_mix(items, now=now, page_window=page_window)
-        return items
+            return apply_discover_opening_mix(
+                items,
+                now=now,
+                page_window=page_window,
+                defer_odd_from_first_three=defer_odd_from_first_three,
+            )
+        return _maybe_defer_odd(items)
     # Ruling 188 (#11937): a market nobody is trading is not featured, and a
     # round-up is rated by its stalest member, so those members leave the card.
     # For `machinery_only=True` splices, `_prewarm_machinery_roundups` already
@@ -4947,8 +5772,13 @@ async def add_roundup_feed_items(
         if apply_opening_mix:
             from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-            return apply_discover_opening_mix(items, now=now, page_window=page_window)
-        return items
+            return apply_discover_opening_mix(
+                items,
+                now=now,
+                page_window=page_window,
+                defer_odd_from_first_three=defer_odd_from_first_three,
+            )
+        return _maybe_defer_odd(items)
     result = insert_roundup_feed_items(
         items,
         produced,
@@ -4965,7 +5795,14 @@ async def add_roundup_feed_items(
     if apply_opening_mix:
         from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-        result = apply_discover_opening_mix(result, now=now, page_window=page_window)
+        result = apply_discover_opening_mix(
+            result,
+            now=now,
+            page_window=page_window,
+            defer_odd_from_first_three=defer_odd_from_first_three,
+        )
+    else:
+        result = _maybe_defer_odd(result)
     return result
 
 
@@ -5028,7 +5865,12 @@ def render_machinery_prewarm_bundle(
             spliced_items,
             now=now_dt,
             page_window=DISCOVER_COMPOSITION_WINDOW,
+            defer_odd_from_first_three=True,
         )
+    else:
+        from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
+
+        spliced_items = defer_odd_cards_from_first_seats(spliced_items)
     for item in spliced_items:
         _publish_feed_item(item)
 
@@ -5056,6 +5898,7 @@ def render_machinery_prewarm_bundle(
             requested_token=None,
             requested_policy=edition_policy,
             now=now_dt,
+            defer_odd_from_first_three=True,
         )
         if not opening.usable:
             return None
@@ -5694,6 +6537,10 @@ _KIND_TO_MODULE_BUILDER: dict[str, tuple[str, str]] = {
     "container_machinery": (
         "app.utils.container_machinery",
         "build_container_machinery_producer",
+    ),
+    "fun_scout_set": (
+        "app.utils.discover_fun_scout",
+        "build_fun_scout_set_producer",
     ),
 }
 

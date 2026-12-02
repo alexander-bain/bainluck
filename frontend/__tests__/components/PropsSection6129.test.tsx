@@ -97,7 +97,8 @@ describe("#6129 · WHAT HIT states 'no grades published' once, not once per row"
     const text = visibleText(html);
 
     // The section still names itself and still states the fact — once.
-    expect(text).toContain("What hit");
+    expect(text).toContain("What happened");
+    expect(text).not.toContain("What hit");
     expect(text).toContain("No grades published for these props.");
     expect(text.split("No grades published").length - 1).toBe(1);
 

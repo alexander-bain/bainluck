@@ -56,6 +56,7 @@ struct MarketBrowserView<Item: Identifiable, Row: View>: View {
     @State private var finding = false
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     var body: some View {
         let groupNames = items.map(group)
@@ -366,7 +367,7 @@ struct MarketBrowserView<Item: Identifiable, Row: View>: View {
             .accessibilityLabel("\(label) categories")
             .onChange(of: active) { _, newValue in
                 guard let newValue else { return }
-                withAnimation(.easeInOut(duration: 0.2)) {
+                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: accessibilityReduceMotion) {
                     proxy.scrollTo(newValue, anchor: .center)
                 }
             }
@@ -382,7 +383,7 @@ struct MarketBrowserView<Item: Identifiable, Row: View>: View {
                 .accessibilityIdentifier("market-browser-status-\(label)")
             Spacer()
             Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
+                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.15), reduceMotion: accessibilityReduceMotion) {
                     limit = MarketBrowserLogic.nextLimit(
                         current: window, matchCount: matchCount, pageSize: pageSize
                     )

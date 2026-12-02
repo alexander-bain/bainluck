@@ -134,9 +134,9 @@ describe("the section ladder", () => {
   });
 });
 
-describe("the live section names what is in it", () => {
-  it("says Live & Paused when a suspended match is in the bucket", () => {
-    expect(liveSectionTitle(true)).toBe("Live & Paused");
+describe("the live section never says Live & Paused (#14177 / 520: A Rule 1)", () => {
+  it("says Live Now even when a suspended match is in the bucket", () => {
+    expect(liveSectionTitle(true)).toBe("Live Now");
   });
 
   it("says Live Now when it is only live games", () => {
@@ -179,13 +179,15 @@ const SCHEDULED = eventItem({
   commence_time: "2030-01-01T00:00:00.000Z",
 });
 
+const CAPTURED_NOW = Date.parse("2026-09-02T05:30:00.000Z");
+
 function section(items: FeedItem[], key: string) {
-  return groupFeedIntoSections(items).find((s) => s.key === key);
+  return groupFeedIntoSections(items, CAPTURED_NOW).find((s) => s.key === key);
 }
 
-describe("groupFeedIntoSections admits suspended to the live section", () => {
-  it("puts the specimen in the live section, not upcoming", () => {
-    const sections = groupFeedIntoSections([SPECIMEN, LIVE, FINISHED, SCHEDULED]);
+describe("groupFeedIntoSections admits suspended inside sport length to Live Now", () => {
+  it("puts the specimen in the live section while inside sport length, not upcoming", () => {
+    const sections = groupFeedIntoSections([SPECIMEN, LIVE, FINISHED, SCHEDULED], CAPTURED_NOW);
     const ids = (key: string) =>
       (sections.find((s) => s.key === key)?.items ?? []).map(
         (i) => (i.data as FeedEventData).id
@@ -195,18 +197,16 @@ describe("groupFeedIntoSections admits suspended to the live section", () => {
     expect(ids("finished")).not.toContain(15295047);
   });
 
-  it("retitles the section when one is present", () => {
-    expect(section([SPECIMEN, LIVE], "live")?.title).toBe("Live & Paused");
+  it("always titles the live section Live Now (#14177 Rule 1)", () => {
+    expect(section([SPECIMEN, LIVE], "live")?.title).toBe("Live Now");
   });
 
   it("leaves the title alone when it is only live games", () => {
-    // Both directions (gotcha #43): the header must change when it should AND
-    // must not change when it should not, or the retitle is just noise.
     expect(section([LIVE], "live")?.title).toBe("Live Now");
   });
 
   it("does not disturb the other sections", () => {
-    const sections = groupFeedIntoSections([SPECIMEN, LIVE, FINISHED, SCHEDULED]);
+    const sections = groupFeedIntoSections([SPECIMEN, LIVE, FINISHED, SCHEDULED], CAPTURED_NOW);
     expect(section([SPECIMEN, FINISHED], "finished")?.title).toBe("Just Happened");
     expect(sections.find((s) => s.key === "upcoming")?.items).toHaveLength(1);
     expect(sections.find((s) => s.key === "finished")?.items).toHaveLength(1);

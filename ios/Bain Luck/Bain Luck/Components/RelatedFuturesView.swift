@@ -457,6 +457,15 @@ struct RelatedFuturesView: View {
     /// handed in by the page (this view's own payload refreshes separately).
     private let seriesMarketIdsDrawnAbove: Set<Int>
     @StateObject private var vm: RelatedFuturesViewModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var badge9Size12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var meta10Size12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var caption11Size12312: CGFloat = 11
+    @ScaledMetric(relativeTo: .subheadline) private var name13Size12312: CGFloat = 13
+    @ScaledMetric(relativeTo: .subheadline) private var icon14Size12312: CGFloat = 14
+    @ScaledMetric(relativeTo: .subheadline) private var probColWidth12312: CGFloat = 32
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     init(eventId: Int,
          awayTeamColor: Color = .gray,
@@ -553,11 +562,12 @@ struct RelatedFuturesView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 6) {
                         Image(systemName: "chart.bar.xaxis.ascending")
-                            .font(.system(size: 14))
+                            .font(.system(size: icon14Size12312))
                             .foregroundStyle(DS.textSecondaryReadable)
                         Text("Season Futures")
                             .font(.headline)
                             .fontWeight(.semibold)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Text("\(totalCount)")
                             .font(.caption)
@@ -578,7 +588,10 @@ struct RelatedFuturesView: View {
                     // Season Outlook (win totals, division winners minus stat leaders)
                     if !homeCats.seasonStats.isEmpty || !awayCats.seasonStats.isEmpty {
                         sectionHeader(icon: "calendar", label: "SEASON OUTLOOK")
-                        HStack(alignment: .top, spacing: 8) {
+                        let outlookLayout = isAX
+                            ? AnyLayout(VStackLayout(spacing: 10))
+                            : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+                        outlookLayout {
                             seasonStatsColumn(
                                 futures: awayCats.seasonStats,
                                 teamName: awayTeam,
@@ -639,10 +652,11 @@ struct RelatedFuturesView: View {
     private func sectionHeader(icon: String, label: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 10))
+                .font(.system(size: meta10Size12312))
             Text(label)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: meta10Size12312, weight: .semibold))
                 .tracking(0.8)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(DS.textSecondaryReadable)
     }
@@ -687,13 +701,14 @@ struct RelatedFuturesView: View {
             Text(team)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 4)
     }
 
     @ViewBuilder
     private func awardPlayerRow(player: (name: String, awards: [(label: String, prob: Double, future: RelatedFuture)]), color: Color) -> some View {
-        HStack(spacing: 8) {
+        HStack(alignment: isAX ? .top : .center, spacing: 8) {
             PlayerHeadshotView(
                 player: player.awards.first?.future.matchedPlayer,
                 name: player.name,
@@ -704,28 +719,35 @@ struct RelatedFuturesView: View {
                 Text(player.name)
                     .font(.caption)
                     .fontWeight(.semibold)
-                    .lineLimit(1)
+                    .lineLimit(isAX ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 PlayerAwardsRow(awards: player.awards, color: color)
             }
-            Spacer()
+            if !isAX {
+                Spacer()
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
     }
 
     private func awardTeamGrid(awards: [RelatedFuture], teamColor: Color, teamName: String) -> some View {
-        let columns = [GridItem(.adaptive(minimum: 130), spacing: 8)]
+        let columns = isAX
+            ? [GridItem(.flexible(), spacing: 8)]
+            : [GridItem(.adaptive(minimum: 130), spacing: 8)]
         return VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(awards) { future in
                     NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(shortAwardLabel(future.marketName, cleanLabel: future.cleanLabel).uppercased())
-                                .font(.system(size: 10, weight: .heavy))
+                                .font(.system(size: meta10Size12312, weight: .heavy))
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .tracking(0.5)
-                                .lineLimit(1)
+                                .lineLimit(isAX ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: true)
 
                             HStack(spacing: 6) {
                                 let initials = future.outcomeName.split(separator: " ")
@@ -737,7 +759,7 @@ struct RelatedFuturesView: View {
                                         case .success(let img): img.resizable().scaledToFill()
                                         default:
                                             Text(initials)
-                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                .font(.system(size: meta10Size12312, weight: .bold, design: .monospaced))
                                                 .foregroundStyle(.white)
                                         }
                                     }
@@ -746,7 +768,7 @@ struct RelatedFuturesView: View {
                                     .clipShape(Circle())
                                 } else {
                                     Text(initials)
-                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .font(.system(size: meta10Size12312, weight: .bold, design: .monospaced))
                                         .foregroundStyle(.white)
                                         .frame(width: 28, height: 28)
                                         .background(teamColor)
@@ -754,9 +776,10 @@ struct RelatedFuturesView: View {
                                 }
 
                                 Text(future.outcomeName)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .lineLimit(1)
+                                    .font(.system(size: name13Size12312, weight: .medium))
+                                    .lineLimit(isAX ? nil : 1)
                                     .truncationMode(.tail)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .foregroundStyle(.primary)
                             }
 
@@ -773,8 +796,9 @@ struct RelatedFuturesView: View {
                                 .frame(height: 6)
 
                                 Text(formatProbabilityOrDash(future.probability))
-                                    .font(.system(size: 11, weight: .black, design: .monospaced))
-                                    .frame(width: 32, alignment: .trailing)
+                                    .font(.system(size: caption11Size12312, weight: .black, design: .monospaced))
+                                    .frame(minWidth: isAX ? probColWidth12312 : 32, maxWidth: isAX ? nil : 32, alignment: .trailing)
+                                    .fixedSize(horizontal: isAX, vertical: false)
                             }
                         }
                         .padding(10)
@@ -803,7 +827,10 @@ struct RelatedFuturesView: View {
 
         sectionHeader(icon: "trophy.fill", label: "STAT LEADERS")
 
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+        let leaderCols = isAX
+            ? [GridItem(.flexible(), spacing: 8)]
+            : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        LazyVGrid(columns: leaderCols, spacing: 8) {
             ForEach(Array(sortedGroups.prefix(8).enumerated()), id: \.offset) { _, group in
                 statLeaderCard(title: group.key, players: group.value, sides: sides, homeColor: homeColor, awayColor: awayColor)
             }
@@ -823,10 +850,11 @@ struct RelatedFuturesView: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: badge9Size12312, weight: .bold))
                 .tracking(0.3)
                 .foregroundStyle(DS.textSecondaryReadable)
-                .lineLimit(1)
+                .lineLimit(isAX ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
 
             ForEach(Array(sorted.prefix(4).enumerated()), id: \.element.id) { _, future in
                 compactAwardRow(future: future, sides: sides, homeColor: homeColor, awayColor: awayColor)
@@ -846,7 +874,9 @@ struct RelatedFuturesView: View {
     @ViewBuilder
     private func compactAwardRow(future: RelatedFuture, sides: [Int: RelatedFutureSide], homeColor: Color, awayColor: Color) -> some View {
         let nameParts = future.outcomeName.split(separator: " ")
-        let lastName: String = nameParts.last.map(String.init) ?? future.outcomeName
+        let lastName: String = isAX
+            ? future.outcomeName
+            : (nameParts.last.map(String.init) ?? future.outcomeName)
         let nameColor: Color = isEliminated(future) ? Color.secondary.opacity(0.5) : .primary
         let probColor: Color = isClinched(future) ? .green : (isEliminated(future) ? Color.secondary.opacity(0.5) : teamColorForFuture(future, sides: sides, homeColor: homeColor, awayColor: awayColor))
 
@@ -864,22 +894,23 @@ struct RelatedFuturesView: View {
             }
 
             Text(lastName)
-                .font(.system(size: 10))
-                .lineLimit(1)
+                .font(.system(size: meta10Size12312))
+                .lineLimit(isAX ? nil : 1)
+                .fixedSize(horizontal: false, vertical: isAX)
                 .foregroundStyle(nameColor)
 
             Spacer()
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(settledProbabilityText(future))
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: meta10Size12312, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(probColor)
                 if let mark = SourceMarkButton(
                     future.sourceMark,
                     number: (isClinched(future) || future.sourceMark?.state == .settled) ? nil : future.probability,
                     subject: future.outcomeName,
-                    numberSize: 10,
+                    numberSize: meta10Size12312,
                     compactRow: true
                 ) {
                     mark.buttonStyle(.borderless)
@@ -900,11 +931,12 @@ struct RelatedFuturesView: View {
                 return true
             }
 
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: isAX ? 6 : 2) {
             Text(shortName)
                 .font(.caption2)
                 .fontWeight(.bold)
                 .foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 2)
 
             ForEach(deduped.prefix(10)) { future in
@@ -913,9 +945,13 @@ struct RelatedFuturesView: View {
 
                 let player = seasonOutlookPlayerName(future, teamName: teamName)
 
-                HStack(alignment: .center, spacing: 3) {
+                let rowContentLayout = isAX
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(spacing: 4))
+
+                HStack(alignment: isAX ? .top : .center, spacing: 3) {
                     NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-                        HStack(spacing: 4) {
+                        rowContentLayout {
                             VStack(alignment: .leading, spacing: 0) {
                                 if let player {
                                     Text(player)
@@ -929,13 +965,16 @@ struct RelatedFuturesView: View {
                                     .foregroundStyle(isEliminated(future) ? Color.secondary.opacity(0.5) : DS.textSecondaryReadable)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            Spacer(minLength: 4)
+                            if !isAX {
+                                Spacer(minLength: 4)
+                            }
                             Text(settledProbabilityText(future))
                                 .font(.caption2)
                                 .fontWeight(.bold)
                                 .monospacedDigit()
                                 .foregroundStyle(isClinched(future) ? .green : (isEliminated(future) ? Color.secondary.opacity(0.5) : (future.probability ?? 0) >= 0.10 ? color : .secondary))
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 2)
                         .contentShape(Rectangle())
                     }
@@ -945,7 +984,7 @@ struct RelatedFuturesView: View {
                         future.sourceMark,
                         number: (isClinched(future) || future.sourceMark?.state == .settled) ? nil : future.probability,
                         subject: future.outcomeName,
-                        numberSize: 11,
+                        numberSize: caption11Size12312,
                         compactRow: true
                     ) {
                         mark.buttonStyle(.borderless)
@@ -953,6 +992,7 @@ struct RelatedFuturesView: View {
                 }
             }
         }
+        .frame(maxWidth: isAX ? .infinity : nil, alignment: .leading)
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 8)
@@ -1089,21 +1129,25 @@ private struct SectionDividerView: View {
     let level: Int
     let label: String
     var count: Int? = nil
+    @ScaledMetric(relativeTo: .caption2) private var badgeSize12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var textSize12312: CGFloat = 10
 
     var body: some View {
         HStack(spacing: 6) {
             Text("\(level)")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: badgeSize12312, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 18, height: 18)
+                .frame(minWidth: 18, minHeight: 18)
+                .padding(.horizontal, 4)
                 .background(Color.gray)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
 
             Text(label)
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: textSize12312, weight: .bold))
                 .textCase(.uppercase)
                 .tracking(0.8)
                 .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
 
             Rectangle()
                 .fill(Color.secondary.opacity(0.2))
@@ -1111,8 +1155,9 @@ private struct SectionDividerView: View {
 
             if let count, count > 0 {
                 Text("\(count) items")
-                    .font(.system(size: 10))
+                    .font(.system(size: textSize12312))
                     .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.top, 8)
@@ -1128,13 +1173,19 @@ private struct PlayoffPathPairView: View {
     let awayTeam: String
     let homeColor: Color
     let awayColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         let homeStages = buildPlayoffStages(homeFutures)
         let awayStages = buildPlayoffStages(awayFutures)
 
         if !homeStages.isEmpty || !awayStages.isEmpty {
-            HStack(alignment: .top, spacing: 8) {
+            let layout = isAX
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+            layout {
                 pathCard(stages: awayStages, shortName: shortTeamName(awayTeam), color: awayColor)
                 pathCard(stages: homeStages, shortName: shortTeamName(homeTeam), color: homeColor)
             }
@@ -1147,6 +1198,7 @@ private struct PlayoffPathPairView: View {
                 .font(.caption2)
                 .fontWeight(.semibold)
                 .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
 
             if stages.isEmpty {
                 Text("No playoff data")
@@ -1154,14 +1206,15 @@ private struct PlayoffPathPairView: View {
                     .foregroundStyle(.tertiary)
             } else {
                 ForEach(Array(stages.enumerated()), id: \.element.marketId) { _, stage in
-                    HStack(spacing: 6) {
+                    HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: 6) {
                         Circle()
                             .fill(stage.isDone ? Color.green : (stage.probability >= 0.5 ? Color.orange : Color.gray.opacity(0.3)))
                             .frame(width: 8, height: 8)
                         Text(stage.name)
                             .font(.caption2)
                             .foregroundStyle(DS.textSecondaryReadable)
-                            .lineLimit(1)
+                            .lineLimit(isAX ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: isAX)
                         Spacer()
                         Text(formatProbability(stage.probability))
                             .font(.caption2)
@@ -1175,6 +1228,7 @@ private struct PlayoffPathPairView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 10)
@@ -1196,6 +1250,10 @@ private struct PlayoffPathPairView: View {
 private struct SeasonStatRowView: View {
     let future: RelatedFuture
     let teamColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var rankSize12312: CGFloat = 8
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     private var shortLabel: String {
         let label = future.cleanLabel ?? future.marketName
@@ -1206,25 +1264,34 @@ private struct SeasonStatRowView: View {
 
     var body: some View {
         NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-            HStack(spacing: 6) {
+            let layout = isAX
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
                 Text(shortLabel)
                     .font(.caption2)
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .lineLimit(2)
-                Spacer()
-                if let prob = future.probability {
-                    Text(formatProbability(prob))
-                        .font(.caption)
-                        .fontWeight(.bold)
-                        .monospacedDigit()
-                        .foregroundStyle(prob >= 0.10 ? teamColor : .secondary)
+                    .lineLimit(isAX ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: isAX)
+                if !isAX {
+                    Spacer()
                 }
-                if let rank = future.rank {
-                    Text("#\(rank)")
-                        .font(.system(size: 8))
-                        .foregroundStyle(DS.textSecondaryReadable)
+                HStack(spacing: 4) {
+                    if let prob = future.probability {
+                        Text(formatProbability(prob))
+                            .font(.caption)
+                            .fontWeight(.bold)
+                            .monospacedDigit()
+                            .foregroundStyle(prob >= 0.10 ? teamColor : .secondary)
+                    }
+                    if let rank = future.rank {
+                        Text("#\(rank)")
+                            .font(.system(size: rankSize12312))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 3)
             .padding(.horizontal, 8)
         }
@@ -1239,10 +1306,18 @@ private struct WinTotalsPairView: View {
     let awayTeam: String
     let homeColor: Color
     let awayColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var badgeTextSize12312: CGFloat = 5
+    @ScaledMetric(relativeTo: .caption2) private var teamLabelSize12312: CGFloat = 9
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         if !homeStats.isEmpty || !awayStats.isEmpty {
-            HStack(alignment: .top, spacing: 8) {
+            let layout = isAX
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+            layout {
                 statColumn(futures: awayStats, teamName: awayTeam, color: awayColor)
                 statColumn(futures: homeStats, teamName: homeTeam, color: homeColor)
             }
@@ -1251,13 +1326,6 @@ private struct WinTotalsPairView: View {
 
     private func statColumn(futures: [RelatedFuture], teamName: String, color: Color) -> some View {
         let shortName = TeamShortName.short(teamName)
-        // The badge glyphs come from `abbreviation`, never from `short`'s first
-        // three characters. `short` returns the FULL name for a designator-ending
-        // club, so `prefix(3)` puts the designator straight back on the badge when
-        // it sits at the front: "FC Schalke 04" → "FC " (trailing space), "AD Ceuta
-        // FC" → "AD ", "1. FC Heidenheim 1846" → "1. ". `abbreviation` returns
-        // SCH / CEU / HEI (#4757). Line 2159 of this same file already routes
-        // through it; this call site was the one that re-derived the glyphs.
         let badge = TeamShortName.abbreviation(teamName)
         // Dedup by cleanLabel — keep highest probability per label
         var seenLabels: Set<String> = []
@@ -1273,14 +1341,16 @@ private struct WinTotalsPairView: View {
             HStack(spacing: 4) {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(color)
-                    .frame(width: 14, height: 14)
+                    .frame(width: isAX ? 20 : 14, height: isAX ? 20 : 14)
                     .overlay(
                         Text(badge)
-                            .font(.system(size: 5, weight: .heavy))
+                            .font(.system(size: badgeTextSize12312, weight: .heavy))
                             .foregroundStyle(.white)
+                            .minimumScaleFactor(0.6)
                     )
                 Text(shortName)
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: teamLabelSize12312, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
@@ -1291,6 +1361,7 @@ private struct WinTotalsPairView: View {
                 SeasonStatRowView(future: f, teamColor: color)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(Color.systemBackground)
@@ -1308,42 +1379,70 @@ private struct WinTotalsPairView: View {
 private struct AwardCompactRowView: View {
     let future: RelatedFuture
     let teamColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var labelSize12312: CGFloat = 9
 
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
     private var settled: Bool { isClinched(future) || isEliminated(future) }
 
     var body: some View {
         NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-            HStack(spacing: 8) {
-                PlayerHeadshotView(
-                    player: future.matchedPlayer,
-                    name: future.outcomeName,
-                    teamColor: teamColor,
-                    size: 24
-                )
+            let layout = isAX
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                HStack(spacing: 8) {
+                    PlayerHeadshotView(
+                        player: future.matchedPlayer,
+                        name: future.outcomeName,
+                        teamColor: teamColor,
+                        size: 24
+                    )
 
-                Text(future.outcomeName)
-                    .font(.caption)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-                    .foregroundStyle(isEliminated(future) ? .secondary : .primary)
+                    if isAX {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(future.outcomeName)
+                                .font(.caption)
+                                .fontWeight(.medium)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(isEliminated(future) ? .secondary : .primary)
 
-                Text(shortAwardLabel(future.marketName, cleanLabel: future.cleanLabel))
-                    .font(.system(size: 9))
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .lineLimit(1)
+                            Text(shortAwardLabel(future.marketName, cleanLabel: future.cleanLabel))
+                                .font(.system(size: labelSize12312))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text(future.outcomeName)
+                            .font(.caption)
+                            .fontWeight(.medium)
+                            .lineLimit(1)
+                            .foregroundStyle(isEliminated(future) ? .secondary : .primary)
 
-                Spacer()
+                        Text(shortAwardLabel(future.marketName, cleanLabel: future.cleanLabel))
+                            .font(.system(size: labelSize12312))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .lineLimit(1)
+                    }
+                }
 
-                Text(settledProbabilityText(future))
-                    .font(.caption)
-                    .fontWeight(.bold)
-                    .monospacedDigit()
-                    .foregroundStyle(isClinched(future) ? .green : (isEliminated(future) ? .secondary : teamColor))
+                if !isAX {
+                    Spacer()
+                }
 
-                if !settled {
-                    MovementPill(change: future.probabilityChange24h)
+                HStack(spacing: 6) {
+                    Text(settledProbabilityText(future))
+                        .font(.caption)
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundStyle(isClinched(future) ? .green : (isEliminated(future) ? .secondary : teamColor))
+
+                    if !settled {
+                        MovementPill(change: future.probabilityChange24h)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 4)
             .padding(.horizontal, 8)
         }
@@ -1360,19 +1459,28 @@ private struct TradeWatchPairView: View {
     let awayTeam: String
     let homeColor: Color
     let awayColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var headerSize12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var markSize12312: CGFloat = 11
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 10))
+                    .font(.system(size: isAX ? headerSize12312 : 10))
                 Text("TRADE WATCH")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: isAX ? headerSize12312 : 10, weight: .semibold))
                     .tracking(0.8)
+                    .fixedSize(horizontal: false, vertical: isAX)
             }
             .foregroundStyle(DS.textSecondaryReadable)
 
-            HStack(alignment: .top, spacing: 8) {
+            let pairLayout = isAX
+                ? AnyLayout(VStackLayout(spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+            pairLayout {
                 tradeColumn(futures: awayTrades, teamName: awayTeam, color: awayColor)
                 tradeColumn(futures: homeTrades, teamName: homeTeam, color: homeColor)
             }
@@ -1380,9 +1488,6 @@ private struct TradeWatchPairView: View {
     }
 
     private func tradeColumn(futures: [RelatedFuture], teamName: String, color: Color) -> some View {
-        // Dedup by player name — multiple outcomes exist per player (e.g. "Lakers" and
-        // "Clippers" for the same trade market). Keep only the outcome matching this team,
-        // or if none match, keep the highest probability.
         let deduped: [RelatedFuture] = {
             var byPlayer: [String: [RelatedFuture]] = [:]
             for f in futures {
@@ -1403,6 +1508,7 @@ private struct TradeWatchPairView: View {
                 .font(.caption2)
                 .fontWeight(.semibold)
                 .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
 
             if deduped.isEmpty {
                 Text("None")
@@ -1410,27 +1516,38 @@ private struct TradeWatchPairView: View {
                     .foregroundStyle(.tertiary)
             } else {
                 ForEach(deduped.prefix(4)) { future in
-                    HStack(alignment: .center, spacing: 3) {
+                    let playerName = extractTradePlayer(future.marketName)
+                    HStack(alignment: isAX ? .top : .center, spacing: 3) {
                         NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-                            HStack(spacing: 6) {
-                                let playerName = extractTradePlayer(future.marketName)
+                            let detailsLayout = isAX
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                                : AnyLayout(HStackLayout(spacing: 6))
+                            HStack(alignment: isAX ? .top : .center, spacing: isAX ? 8 : 6) {
                                 PlayerHeadshotView(
                                     player: future.matchedPlayer,
                                     name: playerName,
                                     teamColor: color,
                                     size: 20
                                 )
-                                Text(playerName)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                if let prob = future.probability {
-                                    Text(formatProbability(prob))
+                                detailsLayout {
+                                    Text(playerName)
                                         .font(.caption2)
-                                        .fontWeight(.semibold)
-                                        .monospacedDigit()
-                                        .foregroundStyle(color)
+                                        .lineLimit(isAX ? nil : 1)
+                                        .fixedSize(horizontal: false, vertical: isAX)
+                                        .foregroundStyle(.primary)
+                                    if !isAX {
+                                        Spacer()
+                                    }
+                                    if let prob = future.probability {
+                                        Text(formatProbability(prob))
+                                            .font(.caption2)
+                                            .fontWeight(.semibold)
+                                            .monospacedDigit()
+                                            .foregroundStyle(color)
+                                    }
+                                }
+                                if isAX {
+                                    Spacer(minLength: 0)
                                 }
                             }
                             .contentShape(Rectangle())
@@ -1442,7 +1559,7 @@ private struct TradeWatchPairView: View {
                                future.sourceMark,
                                number: future.sourceMark?.state == .settled ? nil : markProb,
                                subject: future.outcomeName,
-                               numberSize: 11,
+                               numberSize: isAX ? markSize12312 : 11,
                                compactRow: true
                            ) {
                             mark.buttonStyle(.borderless)
@@ -1451,6 +1568,7 @@ private struct TradeWatchPairView: View {
                 }
             }
         }
+        .frame(maxWidth: isAX ? .infinity : nil, alignment: .leading)
         .padding(8)
         .background(
             RoundedRectangle(cornerRadius: 8)
@@ -1468,6 +1586,10 @@ private struct GameMarketsPairView: View {
     let awayTeam: String
     let homeColor: Color
     let awayColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var arrowSize12312: CGFloat = 7
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         // Filter out resolved/boring markets (>90% or <10%)
@@ -1488,25 +1610,34 @@ private struct GameMarketsPairView: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(merged)) { future in
                 NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-                    HStack(spacing: 6) {
+                    let layout = isAX
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(spacing: 6))
+                    layout {
                         Text(gameMarketLabel(future))
                             .font(.caption)
                             .foregroundStyle(.primary)
-                            .lineLimit(2)
-                        Spacer()
-                        if let prob = future.probability {
-                            Text(formatProbability(prob))
-                                .font(.caption)
-                                .fontWeight(.bold)
-                                .monospacedDigit()
-                                .foregroundStyle(prob > 0.5 ? homeColor : .secondary)
+                            .lineLimit(isAX ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: isAX)
+                        if !isAX {
+                            Spacer()
                         }
-                        if let change = future.probabilityChange24h, abs(change) >= 0.005 {
-                            Image(systemName: change > 0 ? "arrow.up" : "arrow.down")
-                                .font(.system(size: 7, weight: .bold))
-                                .foregroundStyle(change > 0 ? .green : .red)
+                        HStack(spacing: 4) {
+                            if let prob = future.probability {
+                                Text(formatProbability(prob))
+                                    .font(.caption)
+                                    .fontWeight(.bold)
+                                    .monospacedDigit()
+                                    .foregroundStyle(prob > 0.5 ? homeColor : .secondary)
+                            }
+                            if let change = future.probabilityChange24h, abs(change) >= 0.005 {
+                                Image(systemName: change > 0 ? "arrow.up" : "arrow.down")
+                                    .font(.system(size: arrowSize12312, weight: .bold))
+                                    .foregroundStyle(change > 0 ? .green : .red)
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
                     .padding(.horizontal, 8)
                 }
@@ -1588,8 +1719,10 @@ func noveltyLegName(_ leg: RelatedFuture, in card: NoveltyCard) -> String? {
 private struct NoveltyCardView: View {
     let card: NoveltyCard
     let index: Int
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let maxLegs = 3
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     private var gradient: (Color, Color) {
         noveltyGradients[index % noveltyGradients.count]
@@ -1609,7 +1742,7 @@ private struct NoveltyCardView: View {
                     .font(.caption)
                     .fontWeight(.medium)
                     .foregroundStyle(.primary)
-                    .lineLimit(3)
+                    .lineLimit(isAX ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if namesLegs {
@@ -1679,7 +1812,7 @@ private struct NoveltyCardView: View {
                 }
             }
             .padding(12)
-            .frame(width: namesLegs ? 230 : 180, alignment: .topLeading)
+            .frame(width: isAX ? (namesLegs ? 280 : 240) : (namesLegs ? 230 : 180), alignment: .topLeading)
             .frame(minHeight: 110, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 LinearGradient(
@@ -1704,6 +1837,12 @@ private struct ChampionshipCard: View {
     let future: RelatedFuture
     let teamColor: Color
     var teamName: String = ""
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .title) private var heroProb28Size12312: CGFloat = 28
+    @ScaledMetric(relativeTo: .caption2) private var rankLabelSize12312: CGFloat = 8
+    @ScaledMetric(relativeTo: .title3) private var rankValueSize12312: CGFloat = 20
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     private var shortTeam: String {
         TeamShortName.short(teamName)
@@ -1717,6 +1856,7 @@ private struct ChampionshipCard: View {
                         .font(.caption2)
                         .fontWeight(.bold)
                         .foregroundStyle(teamColor)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     SourceBadge(source: future.source)
                 }
@@ -1724,14 +1864,14 @@ private struct ChampionshipCard: View {
                 Text(future.cleanLabel ?? future.marketName)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .lineLimit(2)
+                    .lineLimit(isAX ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(formatProbabilityOrDash(future.probability))
-                                .font(.system(size: 28, weight: .bold, design: .rounded))
+                                .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(teamColor)
                             MovementPill(change: future.probabilityChange24h)
@@ -1741,11 +1881,11 @@ private struct ChampionshipCard: View {
                     if let rank = future.rank {
                         VStack(spacing: 1) {
                             Text("RANK")
-                                .font(.system(size: 8, weight: .semibold))
+                                .font(.system(size: rankLabelSize12312, weight: .semibold))
                                 .tracking(0.5)
                                 .foregroundStyle(DS.textSecondaryReadable)
                             Text("#\(rank)")
-                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                                .font(.system(size: rankValueSize12312, weight: .bold, design: .rounded))
                                 .foregroundStyle(.primary.opacity(0.7))
                         }
                     }
@@ -1788,40 +1928,53 @@ private struct ChampionshipCard: View {
 private struct AwardCard: View {
     let future: RelatedFuture
     let teamColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var starSize12312: CGFloat = 9
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     var body: some View {
         NavigationLink(value: Route.futuresDetail(id: future.marketId)) {
-            HStack(spacing: 12) {
-                // Player headshot
-                PlayerHeadshotView(
-                    player: future.matchedPlayer,
-                    name: future.outcomeName,
-                    teamColor: teamColor,
-                    size: 44
-                )
+            let layout = isAX
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                HStack(spacing: 12) {
+                    // Player headshot
+                    PlayerHeadshotView(
+                        player: future.matchedPlayer,
+                        name: future.outcomeName,
+                        teamColor: teamColor,
+                        size: 44
+                    )
 
-                // Name + award label
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(future.outcomeName)
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .lineLimit(1)
-                        .foregroundStyle(.primary)
-                    HStack(spacing: 4) {
-                        Text("\u{2B50}")
-                            .font(.system(size: 9))
-                        Text(shortAwardLabel(future.marketName, cleanLabel: future.cleanLabel))
-                            .font(.caption2)
-                            .fontWeight(.medium)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .lineLimit(1)
+                    // Name + award label
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(future.outcomeName)
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .lineLimit(isAX ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: isAX)
+                            .foregroundStyle(.primary)
+                        HStack(spacing: 4) {
+                            Text("\u{2B50}")
+                                .font(.system(size: starSize12312))
+                            Text(shortAwardLabel(future.marketName, cleanLabel: future.cleanLabel))
+                                .font(.caption2)
+                                .fontWeight(.medium)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .lineLimit(isAX ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: isAX)
+                        }
                     }
                 }
 
-                Spacer()
+                if !isAX {
+                    Spacer()
+                }
 
                 // Probability + movement + odds
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: isAX ? .leading : .trailing, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(formatProbabilityOrDash(future.probability))
                             .font(.title3)
@@ -1833,6 +1986,7 @@ private struct AwardCard: View {
                     // L2-48: American moneyline removed — probability only (no-odds thesis).
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .background(
                 RoundedRectangle(cornerRadius: 12)
@@ -1859,13 +2013,12 @@ private struct GameGrid: View {
     let futures: [RelatedFuture]
     let teamColor: Color
     let teamName: String
-
-    private let columns = [
-        GridItem(.flexible(), spacing: 8),
-        GridItem(.flexible(), spacing: 8),
-    ]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let columns = dynamicTypeSize >= .xLarge
+            ? [GridItem(.flexible(), spacing: 8)]
+            : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
         LazyVGrid(columns: columns, spacing: 8) {
             ForEach(futures) { future in
                 GameCell(future: future, teamColor: teamColor, teamName: teamName)
@@ -1878,6 +2031,12 @@ private struct GameCell: View {
     let future: RelatedFuture
     let teamColor: Color
     let teamName: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var dateSize12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var arrowSize12312: CGFloat = 7
+    @ScaledMetric(relativeTo: .footnote) private var cellProb13Size12312: CGFloat = 13
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     /// Geometry and colour only — a priceless row draws an empty bar and reads as
     /// not-favoured, which is honest. The percent TEXT uses the optional directly.
@@ -1902,24 +2061,30 @@ private struct GameCell: View {
                     // before west of UTC.
                     if let text = CalendarDeadline.format(future.resolutionDate, style: .weekdayMonthDay) {
                         Text(text)
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.system(size: dateSize12312, weight: .medium))
                             .foregroundStyle(.tertiary)
                     }
                     // Opponent + probability
-                    HStack {
+                    let rowLayout = isAX
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(spacing: 4))
+                    rowLayout {
                         Text(opponent)
                             .font(.caption)
                             .foregroundStyle(DS.textSecondaryReadable)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
+                            .lineLimit(isAX ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: isAX)
+                        if !isAX {
+                            Spacer(minLength: 4)
+                        }
                         HStack(spacing: 2) {
                             Text(formatProbabilityOrDash(future.probability))
-                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .font(.system(size: cellProb13Size12312, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(favored ? teamColor : .secondary)
                             if let change = future.probabilityChange24h, abs(change) >= 0.005 {
                                 Image(systemName: change > 0 ? "arrow.up" : "arrow.down")
-                                    .font(.system(size: 7, weight: .bold))
+                                    .font(.system(size: arrowSize12312, weight: .bold))
                                     .foregroundStyle(change > 0 ? .green : .red)
                             }
                         }
@@ -1949,6 +2114,8 @@ private struct StatPropsSection: View {
     var gamePeriod: String? = nil
     var gameClock: String? = nil
     var sportKey: String? = nil
+    @ScaledMetric(relativeTo: .caption2) private var iconSize12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var emojiSize12312: CGFloat = 12
 
     private var isLive: Bool { eventStatus == "live" }
     private var isFinished: Bool { EventState.isFinished(eventStatus) }
@@ -1971,7 +2138,7 @@ private struct StatPropsSection: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 5) {
                     Image(systemName: (isLive && hasBoxScore) ? "sportscourt.fill" : "chart.bar.fill")
-                        .font(.system(size: 10))
+                        .font(.system(size: iconSize12312))
                     Text((isLive && hasBoxScore) ? "Live Game Props" : isFinished && hasBoxScore ? "Game Results" : "Game Props")
                         .font(.caption)
                         .fontWeight(.semibold)
@@ -1992,7 +2159,7 @@ private struct StatPropsSection: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 4) {
                             Text(config.emoji)
-                                .font(.system(size: 12))
+                                .font(.system(size: emojiSize12312))
                             Text(config.label)
                                 .font(.caption)
                                 .fontWeight(.semibold)
@@ -2040,6 +2207,11 @@ private struct StatTrackerRow: View {
     let boxScore: [String: [String: Double]]
     let isLive: Bool
     var gameProgress: Double? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var smallSize12312: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var lineTextSize12312: CGFloat = 10
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     private var playerName: String {
         let name = future.outcomeName
@@ -2103,31 +2275,41 @@ private struct StatTrackerRow: View {
                 Text(playerName)
                     .font(.subheadline)
                     .fontWeight(.semibold)
-                    .lineLimit(1)
+                    .lineLimit(isAX ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: isAX)
 
                 // Current value + stat + projection/result
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let current = currentValue {
-                        Text("\(Int(current))")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .monospacedDigit()
-                            .foregroundStyle(teamColor)
+                let trackerLayout = isAX
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+                trackerLayout {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let current = currentValue {
+                            Text("\(Int(current))")
+                                .font(.title2)
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundStyle(teamColor)
+                                .fixedSize()
+                        }
+
+                        Text(statCategory)
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Text(statCategory)
-                        .font(.caption)
-                        .foregroundStyle(DS.textSecondaryReadable)
-
-                    Spacer()
+                    if !isAX {
+                        Spacer()
+                    }
 
                     if isLive {
                         // Projection
                         if let proj = projected {
-                            VStack(alignment: .trailing, spacing: 1) {
+                            VStack(alignment: isAX ? .leading : .trailing, spacing: 1) {
                                 HStack(spacing: 3) {
                                     Image(systemName: "arrow.right")
-                                        .font(.system(size: 9, weight: .bold))
+                                        .font(.system(size: smallSize12312, weight: .bold))
                                     Text("\(proj)")
                                         .font(.callout)
                                         .fontWeight(.bold)
@@ -2135,7 +2317,7 @@ private struct StatTrackerRow: View {
                                 }
                                 .foregroundStyle(onPaceToHit == true ? .green : .orange)
                                 Text("projected")
-                                    .font(.system(size: 9))
+                                    .font(.system(size: smallSize12312))
                                     .foregroundStyle(.tertiary)
                             }
                         }
@@ -2144,11 +2326,15 @@ private struct StatTrackerRow: View {
                         if let hit = hitLine {
                             HStack(spacing: 3) {
                                 Image(systemName: hit ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                Text(hit ? "Hit" : "Missed")
+                                    .accessibilityHidden(true)
+                                Text(hit ? "Happened" : "Did not happen")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .font(.caption)
                             .fontWeight(.semibold)
                             .foregroundStyle(hit ? .green : .red)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(hit ? "happened" : "did not happen")
                         }
                     }
                 }
@@ -2182,11 +2368,11 @@ private struct StatTrackerRow: View {
                         // Line value + probability
                         HStack(spacing: 4) {
                             Text(lineText)
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.system(size: lineTextSize12312, weight: .medium))
                                 .foregroundStyle(DS.textSecondaryReadable)
                             if let prob = future.probability {
-                                Text("\(Int(prob * 100))%")
-                                    .font(.system(size: 10, weight: .semibold))
+                                Text(formatProbability(prob))
+                                    .font(.system(size: lineTextSize12312, weight: .semibold))
                                     .foregroundStyle(teamColor)
                             }
                         }
@@ -2214,6 +2400,10 @@ private struct StatTrackerRow: View {
 private struct StatPropCard: View {
     let future: RelatedFuture
     let teamColor: Color
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var lineSize12312: CGFloat = 10
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     private var parsed: (player: String?, line: String?) {
         let name = future.outcomeName
@@ -2243,17 +2433,19 @@ private struct StatPropCard: View {
                 Text(parsed.player ?? future.outcomeName)
                     .font(.caption2)
                     .fontWeight(.medium)
-                    .lineLimit(1)
+                    .lineLimit(isAX ? nil : 1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: isAX)
                     .foregroundStyle(.primary)
 
                 // Line
                 if let line = parsed.line {
                     Text(line)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .font(.system(size: lineSize12312, weight: .semibold, design: .monospaced))
                         .foregroundStyle(DS.textSecondaryReadable)
                 }
             }
-            .frame(width: 80)
+            .frame(minWidth: isAX ? 140 : 80, maxWidth: isAX ? 180 : 80)
             .padding(.vertical, 10)
             .padding(.horizontal, 6)
             .background(
@@ -2277,6 +2469,7 @@ private struct StatGauge: View {
     let probability: Double?
     let teamColor: Color
     var size: CGFloat = 48
+    @ScaledMetric(relativeTo: .caption) private var pctSize12312: CGFloat = 12
 
     private var pct: Int { Int(((probability ?? 0) * 100).rounded()) }
     private var radius: CGFloat { (size - 6) / 2 }
@@ -2310,7 +2503,7 @@ private struct StatGauge: View {
             .frame(width: size, height: size * 0.5)
 
             Text(formatProbabilityOrDash(probability))
-                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .font(.system(size: pctSize12312, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(probability != nil && pct >= 50 ? teamColor : .secondary)
         }
@@ -2321,6 +2514,8 @@ private struct StatGauge: View {
 
 private struct MovementPill: View {
     let change: Double?
+    @ScaledMetric(relativeTo: .caption2) private var arrowSize12312: CGFloat = 7
+    @ScaledMetric(relativeTo: .caption2) private var textSize12312: CGFloat = 9
 
     var body: some View {
         if let change, abs(change) >= 0.005 {
@@ -2328,9 +2523,9 @@ private struct MovementPill: View {
             let abs = abs(change * 100)
             HStack(spacing: 1) {
                 Image(systemName: isUp ? "arrow.up" : "arrow.down")
-                    .font(.system(size: 7, weight: .bold))
+                    .font(.system(size: arrowSize12312, weight: .bold))
                 Text(String(format: "%.1f%%", abs))
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: textSize12312, weight: .semibold))
             }
             .foregroundStyle(isUp ? .green : .red)
             .padding(.horizontal, 5)
@@ -2345,11 +2540,12 @@ private struct MovementPill: View {
 
 private struct SourceBadge: View {
     let source: String?
+    @ScaledMetric(relativeTo: .caption2) private var textSize12312: CGFloat = 9
 
     var body: some View {
         if let source, let label = sourceLabel(source) {
             Text(label)
-                .font(.system(size: 9, weight: .medium))
+                .font(.system(size: textSize12312, weight: .medium))
                 .foregroundStyle(sourceColor(source))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
@@ -2410,9 +2606,14 @@ private struct PlayerHeadshotView: View {
             Circle()
                 .fill(teamColor.opacity(0.15))
             if player != nil {
-                Image(systemName: "person.fill")
-                    .font(.system(size: size * 0.4))
-                    .foregroundStyle(teamColor.opacity(0.6))
+                // Ruling 387: A — render the player's deterministic initials inside
+                // the same circle rather than a generic person silhouette.
+                Text(KitInitials366B.initials(for: name, subjectKind: "person"))
+                    .font(.system(size: size * 0.36, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                    .frame(width: size * 0.82)
+                    .foregroundStyle(teamColor)
             } else {
                 // #4720 — was `String(name.prefix(1))`, one character of the raw
                 // name. Same defect and same cure as `TeamLogoView`: the app's own
@@ -2432,6 +2633,12 @@ private struct PlayerHeadshotView: View {
 
 private struct SeriesMarketsSection: View {
     let markets: [SeriesMarket]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var icon10Size12312: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var arrow7Size12312: CGFloat = 7
+    @ScaledMetric(relativeTo: .caption2) private var pct9Size12312: CGFloat = 9
+
+    private var isAX: Bool { dynamicTypeSize >= .xLarge }
 
     /// Resolve "Yes"/"No" outcome names for series winner markets.
     private func resolvedName(_ outcome: SeriesMarketOutcome, marketName: String) -> String {
@@ -2458,9 +2665,9 @@ private struct SeriesMarketsSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
                 Image(systemName: "sportscourt")
-                    .font(.system(size: 10))
+                    .font(.system(size: icon10Size12312))
                 Text("SERIES")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: icon10Size12312, weight: .semibold))
                     .tracking(0.8)
             }
             .foregroundStyle(DS.textSecondaryReadable)
@@ -2470,30 +2677,39 @@ private struct SeriesMarketsSection: View {
                     Text(market.marketName)
                         .font(.caption2)
                         .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(1)
+                        .lineLimit(isAX ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: isAX)
 
                     ForEach(market.outcomes) { outcome in
                         let displayName = resolvedName(outcome, marketName: market.marketName)
-                        HStack(spacing: 6) {
+                        let rowLayout = isAX
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                            : AnyLayout(HStackLayout(spacing: 6))
+                        rowLayout {
                             Text(displayName)
                                 .font(.caption)
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer()
-                            if let change = outcome.probabilityChange24h, abs(change) >= 0.005 {
-                                HStack(spacing: 1) {
-                                    Image(systemName: change > 0 ? "arrow.up" : "arrow.down")
-                                        .font(.system(size: 7, weight: .bold))
-                                    Text(String(format: "%.1f%%", abs(change * 100)))
-                                        .font(.system(size: 9, weight: .semibold))
-                                }
-                                .foregroundStyle(change > 0 ? .green : .red)
+                                .lineLimit(isAX ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: isAX)
+                            if !isAX {
+                                Spacer()
                             }
-                            if let prob = outcome.probability {
-                                Text("\(Int((prob * 100).rounded()))%")
-                                    .font(.caption)
-                                    .fontWeight(.bold)
-                                    .monospacedDigit()
+                            HStack(spacing: 6) {
+                                if let prob = outcome.probability {
+                                    Text(formatProbability(prob))
+                                        .font(.caption)
+                                        .fontWeight(.bold)
+                                        .monospacedDigit()
+                                }
+                                if let change = outcome.probabilityChange24h, abs(change) >= 0.005 {
+                                    HStack(spacing: 1) {
+                                        Image(systemName: change > 0 ? "arrow.up" : "arrow.down")
+                                            .font(.system(size: arrow7Size12312, weight: .bold))
+                                        Text(String(format: "%.1f%%", abs(change * 100)))
+                                            .font(.system(size: pct9Size12312, weight: .semibold))
+                                    }
+                                    .foregroundStyle(change > 0 ? .green : .red)
+                                }
                             }
                         }
                         .padding(.vertical, 1)
@@ -2505,7 +2721,7 @@ private struct SeriesMarketsSection: View {
                         // and card faces omit single-venue Kalshi / Polymarket.
                         if let mark = SourceLabels.cardFaceLabel(for: market.source) {
                             Text(mark)
-                                .font(.system(size: 9))
+                                .font(.system(size: pct9Size12312))
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -2598,3 +2814,28 @@ private func lookupBoxScore(playerName: String, stat: String, boxScore: [String:
 
     return nil
 }
+
+#if DEBUG
+extension RelatedFuturesView {
+    /// Exposes the file-private `StatPropsSection` / `StatTrackerRow` for verdict-copy verification and rendering.
+    static func statPropsSectionForTest488(
+        futures: [RelatedFuture],
+        teamColor: Color,
+        boxScore: [String: [String: Double]],
+        eventStatus: String
+    ) -> AnyView {
+        AnyView(
+            StatPropsSection(
+                futures: futures,
+                teamColor: teamColor,
+                boxScore: boxScore,
+                eventStatus: eventStatus
+            )
+            .padding(12)
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        )
+    }
+}
+#endif
+

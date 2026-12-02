@@ -358,7 +358,7 @@ struct NBAStoryStreamView9483: View {
         let current = latest.cards.map { $0.current(at: now) }
         let plan = NBAStoryStreamPolicy9483.plan(eventID: token.eventID, phase: latest.phase,
                                                 cards: current, now: now)
-        withAnimation {
+        ReduceMotionSupport.withMotion(reduceMotion: reduceMotion) {
             state.advanceNBAStream(plan, present: Set(current.map(\.id)))
         }
         programmaticTarget = state.nbaStreamState?.activeID
@@ -495,7 +495,7 @@ private struct UnavailableSlot9483: View {
         VStack(spacing: 12) {
             Text("This game story is no longer available")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DS.textSecondaryReadable)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button { refresh() } label: { NBAStoryStreamView9483.controlLabel("Refresh cards") }

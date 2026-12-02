@@ -272,16 +272,16 @@ describe("supported and unsupported mounts", () => {
 
   it("a finished NFL game with every input renders the module", () => {
     expect(RAW.status).toBe("completed");
-    expect(html({})).toContain("Projected final points");
-    expect(html({ eventStatus: "closed" })).toContain("Projected final points");
+    expect(html({})).toContain("Projected final score");
+    expect(html({ eventStatus: "closed" })).toContain("Projected final score");
     // completed and closed are one phase on either side.
-    expect(html({ history: history({ status: "closed" }) })).toContain("Projected final points");
+    expect(html({ history: history({ status: "closed" }) })).toContain("Projected final score");
   });
 
   it("the page's hook carries the history's own status through its memo, in both directions", () => {
     // Dropping status would refuse every mount; reading it from anywhere but the history would admit this one.
     expect(html({ history: history({ status: "live" }) })).toBe("");
-    expect(html({ history: history({ status: "completed" }) })).toContain("Projected final points");
+    expect(html({ history: history({ status: "completed" }) })).toContain("Projected final score");
   });
 
   it.each([
@@ -347,13 +347,38 @@ describe("supported and unsupported mounts", () => {
     expect(mountSite).toMatch(
       /\{projectedFinalPoints\.mount \? \(\s*scoreDiffCard \? \(\s*<ErrorBoundary resetKey=\{projectedFinalPoints\} fallback=\{scoreDiffCard\}>\s*\{projectedFinalPointsModule\}\s*<\/ErrorBoundary>/,
     );
-    expect(mountSite).toMatch(/<SectionErrorBoundary label="The projected final points" resetKey=\{projectedFinalPoints\}>\s*\{projectedFinalPointsModule\}/);
+    expect(mountSite).toMatch(/<SectionErrorBoundary label="The projected final score" resetKey=\{projectedFinalPoints\}>\s*\{projectedFinalPointsModule\}/);
+    // No other render path for the differential survives.
     expect(mountSite).toMatch(/\) : \(\s*scoreDiffCard\s*\)\}\s*$/);
     // No sport-name shortcut decides it.
     expect(mountSite).not.toMatch(/americanfootball|nfl/i);
     // No other render path for the differential survives.
     expect(page).not.toMatch(/\{hasScoreDiffData && \(/);
     expect(page.match(/\{scoreDiffCard\}/g)?.length).toBe(1);
+  });
+
+  it("#14111 no user-facing string on the website says 'Projected final points'", () => {
+    const roots = [
+      path.join(__dirname, "../../app"),
+      path.join(__dirname, "../../components"),
+    ];
+    const collect = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) return collect(full);
+        return /\.(tsx?|jsx?)$/.test(entry.name) ? [full] : [];
+      });
+    const hits: string[] = [];
+    for (const file of roots.flatMap(collect)) {
+      const stripped = fs
+        .readFileSync(file, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      if (/projected final points/i.test(stripped)) {
+        hits.push(file);
+      }
+    }
+    expect(hits).toEqual([]);
   });
 });
 

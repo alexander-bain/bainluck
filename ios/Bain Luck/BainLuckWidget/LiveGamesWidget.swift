@@ -1,11 +1,19 @@
 import SwiftUI
 import WidgetKit
+#if DEBUG && canImport(Bain_Luck) && !BAINLUCK_WIDGET_EXTENSION
+@testable import Bain_Luck
+#endif
 
 // MARK: - Small Widget: Single Best Live Game
 
 struct SmallLiveGameView: View {
     let entry: BainLuckWidgetEntry
     @Environment(\.colorScheme) private var colorScheme
+
+    private var smallSpokenSummary: String {
+        guard let game = entry.liveGames.first else { return "No live games right now" }
+        return LiveGamesWidgetVoiceOver13662.gameSummary(game)
+    }
 
     var body: some View {
         if let game = entry.liveGames.first {
@@ -31,7 +39,7 @@ struct SmallLiveGameView: View {
                 teamRow(
                     abbrev: game.awayAbbrev,
                     score: game.awayScore,
-                    prob: game.awayProb,
+                    probText: game.awayProbText,
                     color: awayHex,
                     isLeading: game.awayIsLeading
                 )
@@ -40,7 +48,7 @@ struct SmallLiveGameView: View {
                 teamRow(
                     abbrev: game.homeAbbrev,
                     score: game.homeScore,
-                    prob: game.homeProb,
+                    probText: game.homeProbText,
                     color: homeHex,
                     isLeading: game.homeIsLeading
                 )
@@ -56,16 +64,18 @@ struct SmallLiveGameView: View {
                 )
             }
             .padding(12)
-            .widgetURL(URL(string: "bainluck://events/\(game.id)"))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(smallSpokenSummary)
+            .widgetURL(WidgetLinkTagging13261.tagged(URL(string: "bainluck://events/\(game.id)"), kind: "live_games_small"))
         } else {
             noGamesView
         }
     }
 
-    /// `prob` is optional for #5363: a draw-priced sport has no away price, so
+    /// `probText` is optional for #5363: a draw-priced sport has no away price, so
     /// that row keeps its crest, abbreviation and score and drops only the
     /// percentage.
-    private func teamRow(abbrev: String, score: Int?, prob: Int?, color: String?, isLeading: Bool) -> some View {
+    private func teamRow(abbrev: String, score: Int?, probText: String?, color: String?, isLeading: Bool) -> some View {
         HStack(spacing: 6) {
             // Team color indicator
             RoundedRectangle(cornerRadius: 2)
@@ -74,19 +84,25 @@ struct SmallLiveGameView: View {
 
             Text(abbrev)
                 .font(.system(size: 14, weight: isLeading ? .bold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(width: 36, alignment: .leading)
 
-            Spacer()
+            Spacer(minLength: 2)
 
             if let score {
                 Text("\(score)")
                     .font(.system(size: 16, weight: .heavy, design: .rounded).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
-            Text(prob.map { "\($0)%" } ?? "")
+            Text(probText ?? "")
                 .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 32, alignment: .trailing)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 32, alignment: .trailing)
         }
     }
 
@@ -122,7 +138,7 @@ struct SmallLiveGameView: View {
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .widgetURL(URL(string: "bainluck://events"))
+        .widgetURL(WidgetLinkTagging13261.tagged(URL(string: "bainluck://events"), kind: "live_games_small"))
     }
 }
 
@@ -186,7 +202,7 @@ struct MediumLiveGamesView: View {
     }
 
     private func compactGameRow(_ game: WidgetGame) -> some View {
-        Link(destination: URL(string: "bainluck://events/\(game.id)")!) {
+        Link(destination: WidgetLinkTagging13261.tagged(URL(string: "bainluck://events/\(game.id)")!, kind: "live_games_medium")) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(game.sport.uppercased())
@@ -202,10 +218,9 @@ struct MediumLiveGamesView: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     Spacer(minLength: 2)
-                    // #5363 + #13162 + #13392: keep probability pair on one uncut line ("93-7"), never wrapping onto "-7",
+                    // #5363 + #13162 + #13392: keep probability pair on one uncut line ("93-7" or "<1%·>99%"),
                     // and include the percent sign on single-outcome fallback ("RMA 52%").
-                    Text(game.awayProb.map { "\($0)-\(game.homeProb)" }
-                         ?? "\(game.homeAbbrev) \(game.homeProb)%")
+                    Text(game.compactProbHeaderText)
                         .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -253,6 +268,8 @@ struct MediumLiveGamesView: View {
                     Spacer(minLength: 0)
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(LiveGamesWidgetVoiceOver13662.gameSummary(game))
         }
     }
 
@@ -296,7 +313,7 @@ struct MediumLiveGamesView: View {
     }
 
     private func compactDiscoverRow(_ item: WidgetDiscoverItem, leaderSize: CGFloat, nameSize: CGFloat) -> some View {
-        Link(destination: URL(string: "bainluck://futures/\(item.id)")!) {
+        Link(destination: WidgetLinkTagging13261.tagged(URL(string: "bainluck://futures/\(item.id)")!, kind: "live_games_medium")) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.category.uppercased())
                     .font(.system(size: 8, weight: .bold))
@@ -321,7 +338,7 @@ struct MediumLiveGamesView: View {
                     Spacer(minLength: 4)
 
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text("\(item.probability)%")
+                        Text(item.probabilityText)
                             .font(.system(size: 13, weight: .heavy, design: .rounded).monospacedDigit())
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -336,6 +353,8 @@ struct MediumLiveGamesView: View {
                     }
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(LiveGamesWidgetVoiceOver13662.discoverSummary(item))
         }
     }
 
@@ -354,7 +373,7 @@ struct MediumLiveGamesView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(12)
-        .widgetURL(URL(string: "bainluck://events"))
+        .widgetURL(WidgetLinkTagging13261.tagged(URL(string: "bainluck://events"), kind: "live_games_medium"))
     }
 }
 
@@ -417,7 +436,7 @@ struct LargeDashboardView: View {
     }
 
     private func largeGameRow(_ game: WidgetGame) -> some View {
-        Link(destination: URL(string: "bainluck://events/\(game.id)")!) {
+        Link(destination: WidgetLinkTagging13261.tagged(URL(string: "bainluck://events/\(game.id)")!, kind: "live_games_large")) {
             HStack(spacing: 8) {
                 // Away team
                 HStack(spacing: 6) {
@@ -431,7 +450,7 @@ struct LargeDashboardView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                         // #5363 — withheld on a draw-priced sport.
-                        Text(game.awayProb.map { "\($0)%" } ?? "")
+                        Text(game.awayProbText ?? "")
                             .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -465,7 +484,7 @@ struct LargeDashboardView: View {
                             .font(.system(size: 13, weight: game.homeIsLeading ? .bold : .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
-                        Text("\(game.homeProb)%")
+                        Text(game.homeProbText)
                             .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -495,6 +514,8 @@ struct LargeDashboardView: View {
                     }
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(LiveGamesWidgetVoiceOver13662.gameSummary(game))
         }
     }
 
@@ -537,7 +558,7 @@ struct LargeDashboardView: View {
     }
 
     private func largeDiscoverRow(_ item: WidgetDiscoverItem) -> some View {
-        Link(destination: URL(string: "bainluck://futures/\(item.id)")!) {
+        Link(destination: WidgetLinkTagging13261.tagged(URL(string: "bainluck://futures/\(item.id)")!, kind: "live_games_large")) {
             HStack(alignment: .top, spacing: 8) {
                 // Category pill
                 Text(item.category.uppercased())
@@ -566,7 +587,7 @@ struct LargeDashboardView: View {
                 Spacer(minLength: 4)
 
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text("\(item.probability)%")
+                    Text(item.probabilityText)
                         .font(.system(size: 14, weight: .heavy, design: .rounded).monospacedDigit())
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -580,6 +601,8 @@ struct LargeDashboardView: View {
                     }
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(LiveGamesWidgetVoiceOver13662.discoverSummary(item))
         }
     }
 
@@ -597,12 +620,42 @@ struct LargeDashboardView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(14)
-        .widgetURL(URL(string: "bainluck://events"))
+        .widgetURL(WidgetLinkTagging13261.tagged(URL(string: "bainluck://events"), kind: "live_games_large"))
+    }
+}
+
+enum LiveGamesWidgetVoiceOver13662 {
+    static func gameSummary(_ game: WidgetGame) -> String {
+        let periodPart = game.period.isEmpty ? "Live" : PeriodLabel.spoken(game.period)
+        return liveGamesWidgetGameVoiceOverSummary(
+            sport: game.sport,
+            periodSpoken: periodPart,
+            awayTeam: game.awayTeam,
+            awayScore: game.awayScore,
+            awayProb: game.awayProb,
+            awayProbText: game.awayProbText,
+            homeTeam: game.homeTeam,
+            homeScore: game.homeScore,
+            homeProb: game.homeProb,
+            homeProbText: game.homeProbText
+        )
+    }
+
+    static func discoverSummary(_ item: WidgetDiscoverItem) -> String {
+        liveGamesWidgetDiscoverVoiceOverSummary(
+            category: item.category,
+            name: item.name,
+            leader: item.leader,
+            probability: item.probability,
+            probabilityText: item.probabilityText,
+            movement: item.movement
+        )
     }
 }
 
 // MARK: - Color Extension (hex string to SwiftUI Color)
 
+#if BAINLUCK_WIDGET_EXTENSION || !canImport(Bain_Luck)
 extension Color {
     init(hex: String) {
         let hex = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
@@ -622,3 +675,4 @@ extension Color {
         self.init(red: r, green: g, blue: b)
     }
 }
+#endif

@@ -139,7 +139,8 @@ describe("#9483 the deck under the chart", () => {
     expect(html).toContain("Chance before kickoff to reach each line");
     // The selected line (nearest even odds: 59.5+ at the 53% mark) reads its pregame mark and the grade.
     expect(html).toContain("59.5+ · 53%");
-    expect(html).toContain("HIT");
+    expect(html).toContain("✓ Happened");
+    expect(html).not.toContain("HIT");
     // A final never prints the terminal quote as the chance.
     expect(html).not.toContain("59.5+ · 58%");
   });
@@ -211,7 +212,8 @@ describe("#9483 a line's exact details", () => {
     expect(html).toContain("Kalshi");
     expect(html).toContain("Result");
     expect(html).toContain("Graded");
-    expect(html).toContain(">HIT<");
+    expect(html).toContain("✓ </span>Happened");
+    expect(html).not.toContain(">HIT<");
     const undated = renderToStaticMarkup(<LineDetails row={{ ...PROPS[2], observed_at: null }} onDone={noop} />);
     expect(undated).toContain("Time unknown");
   });
@@ -342,7 +344,42 @@ describe("#11356 the NFL chart draws one line; the #9483 paired-line prop is ine
 
 import nbaFinal from "../fixtures/nbaFinalMatrix15320337.json";
 import nbaPregame from "../fixtures/nbaPregameMatrix15327183.json";
-import { decodeQuestionMatrix, marginLadderCard, totalLadderCard, type LadderInputs } from "@/lib/nbaEventCards";
+import {
+  decodeQuestionMatrix,
+  finishedLadderSummary,
+  isFinishedLadderWithoutPregame,
+  marginLadderCard,
+  totalLadderCard,
+  type LadderInputs,
+  type LadderUnit,
+} from "@/lib/nbaEventCards";
+
+function accessibleText(html: string): string {
+  const voidTag = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\b/i;
+  const out: string[] = [];
+  let hiddenDepth = 0;
+  let i = 0;
+  while (i < html.length) {
+    if (html[i] === "<") {
+      const close = html.indexOf(">", i + 1);
+      if (close === -1) break;
+      const tag = html.slice(i + 1, close).trim();
+      const isClosing = tag.startsWith("/");
+      const isSelfClosing = tag.endsWith("/") || voidTag.test(tag);
+      if (hiddenDepth > 0) {
+        if (isClosing) hiddenDepth -= 1;
+        else if (!isSelfClosing) hiddenDepth += 1;
+      } else if (!isClosing && !isSelfClosing && /\baria-hidden\s*=\s*["']true["']/i.test(tag)) {
+        hiddenDepth = 1;
+      }
+      i = close + 1;
+    } else {
+      if (hiddenDepth === 0) out.push(html[i]);
+      i += 1;
+    }
+  }
+  return out.join("").replace(/\s+/g, " ").trim();
+}
 
 const NBA_TEAMS = { awayName: "Golden State Warriors", homeName: "Los Angeles Clippers", awayColor: "#1D428A", homeColor: "#C8102E" };
 
@@ -362,22 +399,29 @@ function nbaInputs(body: { game_question_matrix: unknown }, over: Partial<Ladder
 }
 
 describe("#9483 NBA ladder cards", () => {
-  it("a final with no admitted pin: actual and verdict, no chance axis and no dot", () => {
+  it("501: A — a final with no pregame chance on any line is one line with the result and no chart", () => {
     const total = totalLadderCard(nbaInputs(nbaFinal, {}))!;
     const margin = marginLadderCard(nbaInputs(nbaFinal, {}))!;
     const html = deck([margin, total]);
     expect(html).toContain("Winning margin");
     expect(html).toContain("Scoring expectations");
-    expect(html).toContain("Clippers by 3");
-    expect(html).toContain("205 points");
-    expect((html.match(/>Pregame chance unavailable for these lines</g) ?? []).length).toBe(2);
-    expect(html).not.toMatch(/>100%<\/text>/);
-    expect(html).not.toMatch(/<circle/);
+    expect(html).toContain("Final: Clippers by 3");
+    expect(html).toContain("Final: 205 points");
+    expect(html).toContain('data-finished-no-pregame="true"');
     expect(html).toContain('data-actual="205"');
     expect(html).toContain('data-actual="3"');
-    // Opens on the line nearest what happened, with the producer's verdict.
     expect(html).toContain("Over 204.5");
-    expect(html).toContain("HIT");
+    expect(html).toContain('<span aria-hidden="true"> · </span>');
+    expect(html).toContain('<span aria-hidden="true">✓ </span>');
+    expect(accessibleText(html)).toContain("Final: Clippers by 3");
+    expect(accessibleText(html)).toContain("Final: 205 points, Over 204.5 happened");
+    expect(accessibleText(html)).not.toContain("✓");
+    expect(accessibleText(html)).not.toContain("✗");
+    expect(html).not.toContain("HIT");
+    expect(html).not.toContain("Pregame chance unavailable for these lines");
+    expect(html).not.toContain("<svg");
+    expect(html).not.toContain("Previous line");
+    expect(html).not.toContain("Next line");
   });
 
   it("a final with the producer's pregame_reading: one dot, its chance named apart from the verdict", () => {
@@ -391,15 +435,15 @@ describe("#9483 NBA ladder cards", () => {
     expect(html).toContain("Chance before tip-off of finishing above each line");
     expect((html.match(/<circle/g) ?? []).length).toBe(1);
     expect(html).toContain("Over 206.5 · 61%");
-    expect(html).toContain("Before tip-off · MISS");
+    expect(html).toContain("Before tip-off · ✗ Did not happen");
     expect(html).toContain('data-actual="205"');
     expect(html).not.toMatch(/>Pregame chance unavailable for these lines</);
     // A line beside it with no reading (Over 204.5, won) says so itself, and keeps its verdict.
     const selected = renderToStaticMarkup(
       <NFLEventCardDeck cards={[total]} teams={TEAMS} selection={{ total: "o:240505186" }} onSelect={noop} onOpen={noop} openerRef={noop} />,
     );
-    expect(selected).toContain("Pregame chance unavailable · HIT");
-    expect(selected).not.toContain("Before tip-off · MISS");
+    expect(selected).toContain("Pregame chance unavailable · ✓ Happened");
+    expect(selected).not.toContain("Before tip-off · ✗ Did not happen");
     // Details: the reading is the pregame baseline, dated; the result stays its own row.
     const line = total.points.find((x) => x.optionKey === "o:240505185")!;
     const details = renderToStaticMarkup(<LineDetails row={line.detail} onDone={noop} />);
@@ -409,19 +453,73 @@ describe("#9483 NBA ladder cards", () => {
     expect(details).not.toContain("Last quote");
   });
 
-  // Lane1's review (19:11Z): the line-level "Pregame chance unavailable" belongs only to a
-  // final where a sibling line has a chance. An all-null final says it once, in the caption;
-  // during play the line says nothing about it.
-  const LINE_UNAVAILABLE = /Pregame chance unavailable(?! for these lines)/;
-
-  it("an all-null final: the caption says unavailable, the selected line does not repeat it", () => {
+  it("an all-null final collapses to one line with the verdict and omits unavailable copy and stepper", () => {
     const total = totalLadderCard(nbaInputs(nbaFinal, {}))!;
     const selected = renderToStaticMarkup(
       <NFLEventCardDeck cards={[total]} teams={TEAMS} selection={{ total: "o:240505186" }} onSelect={noop} onOpen={noop} openerRef={noop} />,
     );
-    expect(selected).toContain(">Pregame chance unavailable for these lines<");
-    expect(selected).toContain("HIT");
-    expect(selected).not.toMatch(LINE_UNAVAILABLE);
+    expect(selected).toContain("<span>Final: 205 points</span>");
+    expect(selected).toContain('<span aria-hidden="true"> · </span>');
+    expect(selected).toContain('<span aria-hidden="true">✓ </span>');
+    expect(selected).toContain("<span>Over 204.5</span>");
+    expect(accessibleText(selected)).toContain("Final: 205 points, Over 204.5 happened");
+    expect(accessibleText(selected)).not.toContain("✓");
+    expect(selected).not.toContain("HIT");
+    expect(selected).not.toContain("Pregame chance unavailable");
+    expect(selected).not.toContain("<svg");
+    expect(selected).not.toContain("Previous line");
+    expect(selected).not.toContain("Next line");
+
+    const missedCard = { ...total, points: total.points.map((p) => ({ ...p, result: false })) };
+    const missedHtml = deck([missedCard]);
+    expect(missedHtml).toContain("<span>Final: 205 points</span>");
+    expect(missedHtml).toContain('<span aria-hidden="true"> · </span>');
+    expect(missedHtml).toContain('<span aria-hidden="true">✗ </span>');
+    expect(missedHtml).toContain("<span>Over 204.5</span>");
+    expect(accessibleText(missedHtml)).toContain("Final: 205 points, Over 204.5 did not happen");
+    expect(accessibleText(missedHtml)).not.toContain("✗");
+    expect(missedHtml).not.toContain("MISS");
+  });
+
+  it("before and during ladders with nil pregame keep the full chart layout (do not collapse)", () => {
+    const base = totalLadderCard(nbaInputs(nbaFinal, {}))!;
+    for (const phase of ["before", "during"] as const) {
+      const card = {
+        ...base,
+        phase,
+        actual: phase === "during" ? 98 : null,
+        points: base.points.map((p) => ({ ...p, chance: null, result: phase === "during" ? true : null })),
+      };
+      expect(isFinishedLadderWithoutPregame(card)).toBe(false);
+      expect(finishedLadderSummary(card)).toBeNull();
+      const html = deck([card]);
+      expect(html).not.toContain('data-finished-no-pregame="true"');
+      expect(html).toContain("<svg");
+    }
+  });
+
+  it("uses singular units for one run, one game, and one goal on a collapsed finished ladder", () => {
+    const base = totalLadderCard(nbaInputs(nbaFinal, {}))!;
+    const cases: Array<{ unit: LadderUnit; expectedSingular: string; expectedPlural: string; line: string; result: boolean; spoken: string }> = [
+      { unit: "runs", expectedSingular: "1 run", expectedPlural: "2 runs", line: "Over 7.5", result: false, spoken: "did not happen" },
+      { unit: "games", expectedSingular: "1 game", expectedPlural: "2 games", line: "Over 0.5", result: true, spoken: "happened" },
+      { unit: "goals", expectedSingular: "1 goal", expectedPlural: "2 goals", line: "Over 0.5", result: true, spoken: "happened" },
+    ];
+    for (const c of cases) {
+      const singularCard = {
+        ...base,
+        actual: 1,
+        unit: c.unit,
+        points: base.points.map((p) => ({ ...p, label: c.line, result: c.result })),
+      };
+      const mark = c.result ? "✓" : "✗";
+      expect(finishedLadderSummary(singularCard)).toBe(`Final: ${c.expectedSingular} · ${mark} ${c.line}`);
+      const singularHtml = deck([singularCard]);
+      expect(accessibleText(singularHtml)).toContain(`Final: ${c.expectedSingular}, ${c.line} ${c.spoken}`);
+
+      const pluralCard = { ...singularCard, actual: 2 };
+      expect(finishedLadderSummary(pluralCard)).toBe(`Final: ${c.expectedPlural} · ${mark} ${c.line}`);
+    }
   });
 
   it("during play beside a pinned sibling: an unpinned line says nothing about unavailability", () => {

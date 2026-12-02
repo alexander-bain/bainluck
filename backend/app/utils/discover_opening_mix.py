@@ -29,12 +29,24 @@ Composes seats 1..10 of the Discover deck for ``machinery=1`` readers:
 from __future__ import annotations
 
 import copy
-import re
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.discover_odd_filter import (
+    CONFLICT_PWM_KEYWORDS as _CONFLICT_PWM_KEYWORDS,
+    NEW_READER_ODD_PROTECTED_SEATS,
+    ODD_SINGLE_KEYWORDS as _ODD_SINGLE_KEYWORDS,
+    ODD_SLUGS as _ODD_SLUGS,
+    PURE_ODD_SLUGS as _PURE_ODD_SLUGS,
+    PWM_CATEGORIES as _PWM_CATEGORIES,
+    PWM_MONEY_CATEGORIES as _PWM_MONEY_CATEGORIES,
+    PWM_POLITICS_WORLD_CATEGORIES as _PWM_POLITICS_WORLD_CATEGORIES,
+    SAME_DEADLINE_SLUG_RE as _SAME_DEADLINE_SLUG_RE,
+    defer_odd_cards_from_first_seats,
+    is_odd_discover_card,
+)
 from app.utils.discover_opening_seating import (
     EVENT_LIVE_STATUSES,
     LIVE,
@@ -84,6 +96,120 @@ def card_visual_form_id(item: Mapping[str, Any]) -> Optional[str]:
         return cleaned or None
     return None
 
+
+# #13551 Ask 1 (2026-11-24 blind forms sort, row 166): Alex's 7 visual look piles across all 14 forms.
+ALEX_LOOK_PILE_LABELS: dict[str, str] = {
+    "pile_1": "Row list with pill %",
+    "pile_2": "Headline + art/chart + thin bars",
+    "pile_3": "Game slate",
+    "pile_4": "Three cells side by side",
+    "pile_5": "Big number with a bar",
+    "pile_6": "Paired bars per row",
+    "pile_7": "One split bar",
+}
+
+FORM_TO_LOOK_PILE: dict[str, str] = {
+    # Pile 1: list of rows, each with a percent in a pill
+    "theme_compact_rows": "pile_1",
+    "comparison_compact_rows": "pile_1",
+    "party_control_bars": "pile_1",
+    # Pile 2: headline sentence, one picture or chart, then thin bars
+    "benchmark_strip": "pile_2",
+    "sibling_fields_grid": "pile_2",
+    "probability_history_chart": "pile_2",
+    # Pile 3: game slate
+    "matchup_slate": "pile_3",
+    "coin_flip_matchups": "pile_3",
+    # Pile 4: three cells side by side
+    "contender_spotlight": "pile_4",
+    "matchup_strip": "pile_4",
+    # Pile 5: big number with a bar
+    "benchmark_strip_legacy": "pile_5",
+    "deadline_ladder": "pile_5",
+    # Pile 6: paired bars per row
+    "paired_stage_bars": "pile_6",
+    # Pile 7: one bar split between two sides
+    "duel_bar": "pile_7",
+}
+
+
+def card_visual_form_or_legacy(item: Mapping[str, Any]) -> Optional[str]:
+    """Return a Discover bundle's visual form, inferring legacy form names when absent."""
+    explicit = card_visual_form_id(item)
+    if explicit:
+        return explicit
+    if not isinstance(item, Mapping) or item.get("type") != "bundle":
+        return None
+    data = item.get("data")
+    if not isinstance(data, Mapping):
+        return None
+    kind = str(data.get("kind") or "").strip().lower()
+    story_key = str(data.get("story_key") or "").strip().lower()
+    if kind == "theme":
+        if "congress_control" in story_key or "party_control" in story_key:
+            return "party_control_bars"
+        return "theme_compact_rows"
+    if kind == "comparison":
+        return "comparison_compact_rows"
+    if kind == "roundup" or isinstance(data.get("roundup"), Mapping):
+        return "benchmark_strip_legacy"
+    return None
+
+
+def card_look_pile(item_or_form: Mapping[str, Any] | str | None) -> Optional[str]:
+    """Map a Discover card (or form name) to Alex's 7 visual look piles (#13551 Ask 1)."""
+    if item_or_form is None:
+        return None
+    if isinstance(item_or_form, str):
+        form_name: Optional[str] = item_or_form.strip() or None
+    else:
+        form_name = card_visual_form_or_legacy(item_or_form)
+    if not form_name:
+        return None
+    return FORM_TO_LOOK_PILE.get(form_name)
+
+
+def _summarize_window_variety(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    form_counts: Counter[str] = Counter()
+    look_counts: Counter[str] = Counter()
+    grouped_count = 0
+    for item in items:
+        form_name = card_visual_form_or_legacy(item)
+        if not form_name:
+            continue
+        grouped_count += 1
+        form_counts[form_name] += 1
+        pile = FORM_TO_LOOK_PILE.get(form_name)
+        if pile:
+            look_counts[pile] += 1
+    return {
+        "grouped_count": grouped_count,
+        "distinct_forms": len(form_counts),
+        "distinct_looks": len(look_counts),
+        "forms": dict(sorted(form_counts.items())),
+        "looks": dict(sorted(look_counts.items())),
+    }
+
+
+def summarize_discover_form_and_look_variety(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Report distinct forms and Alex's 7 distinct looks across top 10, top 20, and all items."""
+    item_list = list(items)
+    top_10 = _summarize_window_variety(item_list[:10])
+    top_20 = _summarize_window_variety(item_list[:20])
+    all_window = _summarize_window_variety(item_list)
+    summary_line = (
+        f"top10: {top_10['distinct_forms']} forms -> {top_10['distinct_looks']} distinct looks "
+        f"({top_10['grouped_count']} grouped); "
+        f"top20: {top_20['distinct_forms']} forms -> {top_20['distinct_looks']} distinct looks "
+        f"({top_20['grouped_count']} grouped)"
+    )
+    return {
+        "top_10": top_10,
+        "top_20": top_20,
+        "all": all_window,
+        "summary_line": summary_line,
+    }
+
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 PWM_SUBTOPIC_POLITICS_WORLD = "politics_or_world"
 PWM_SUBTOPIC_MONEY = "money"
@@ -117,20 +243,6 @@ TOPIC_MIN_GROUPS: dict[str, int] = {
     TOPIC_TECH_BUSINESS: 1,
 }
 
-_PURE_ODD_SLUGS: frozenset[str] = frozenset(
-    {
-        "machinery-elon-musk-side-quests",
-        "machinery-long-shots",
-        "machinery-google-year-in-search-2026",
-        "machinery-pop-culture-oddities",
-    }
-)
-_ODD_SLUGS: frozenset[str] = frozenset(
-    {
-        *_PURE_ODD_SLUGS,
-        "machinery-white-christmas",
-    }
-)
 _OPENING_EXCLUDED_WEATHER_SLUGS: frozenset[str] = frozenset(
     {
         "roundup-tomorrows-highs",
@@ -218,11 +330,6 @@ _PWM_MONEY_SLUGS: frozenset[str] = frozenset(
 # without claiming politics_or_world or money for Seat 10.
 _PWM_SLUGS: frozenset[str] = _PWM_POLITICS_WORLD_SLUGS | _PWM_MONEY_SLUGS
 
-_SAME_DEADLINE_SLUG_RE = re.compile(
-    r"^(?:roundup-|machinery-)?by-"
-    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
-    r"-\d{1,2}(?:-\d{4})?$"
-)
 _PWM_POLITICS_WORLD_STORY_KEYS: frozenset[str] = frozenset(
     {
         "story:middle_east_conflict",
@@ -256,12 +363,6 @@ _PWM_MONEY_KICKER_PREFIXES: tuple[str, ...] = (
     "economy",
     "markets",
     "fed",
-)
-_PWM_POLITICS_WORLD_CATEGORIES: frozenset[str] = frozenset(
-    {"politics", "geopolitics", "world"}
-)
-_PWM_MONEY_CATEGORIES: frozenset[str] = frozenset(
-    {"economics", "money", "macro", "economy"}
 )
 _PWM_MONEY_KEYWORDS: tuple[str, ...] = (
     "recession",
@@ -310,54 +411,6 @@ _PWM_POLITICS_WORLD_KEYWORDS: tuple[str, ...] = (
     "spain",
 )
 
-_CONFLICT_PWM_KEYWORDS: tuple[str, ...] = (
-    "ceasefire",
-    "invade",
-    "invasion",
-    "military strike",
-    "strike on",
-    "missile",
-    "nuclear weapon",
-    "nato",
-    "ukraine",
-    "russia",
-    "iran",
-    "israel",
-    "gaza",
-    "hamas",
-    "hezbollah",
-    "taiwan",
-    "war ",
-    "conflict",
-    "sanctions",
-    "prime minister",
-    "election",
-    "presidential",
-    "nominee",
-    "congress",
-    "senate",
-    "recession",
-    "fed ",
-    "fomc",
-    "interest rate",
-    "rate cut",
-    "inflation",
-    "tariff",
-    "treasury",
-    "trump",
-    "biden",
-    "spain",
-)
-
-_ODD_SINGLE_KEYWORDS: tuple[str, ...] = (
-    "alien",
-    "ufo",
-    "uap",
-    "white christmas",
-    "bigfoot",
-    "loch ness",
-)
-
 _TITLE_STOPWORDS: frozenset[str] = frozenset(
     {
         "will",
@@ -388,7 +441,6 @@ _TITLE_STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
-_PWM_CATEGORIES: frozenset[str] = _PWM_POLITICS_WORLD_CATEGORIES | _PWM_MONEY_CATEGORIES
 _ENTERTAINMENT_CATEGORIES: frozenset[str] = frozenset(
     {"entertainment", "culture", "movies", "music", "tv", "awards"}
 )
@@ -841,11 +893,13 @@ def _order_opening_ten(
     seat_count: int,
     anchor: Optional[Mapping[str, Any]],
     live_sports_idx: Optional[int] = None,
+    defer_odd_from_first_three: bool = False,
 ) -> list[dict[str, Any]]:
     """Arrange selected opening cards across seats 1..10.
 
     - Seat 1 is never conflict / politics / world / money unless nothing else exists.
-    - Pure ODD leads Seat 1 when present.
+    - Pure ODD leads Seat 1 when present, unless ``defer_odd_from_first_three`` is True
+      (528: A, new readers see no ``Odd`` card in seats 1..3).
     - Remaining non-PWM groups alternate across topics where possible.
     - At-most-1 PWM card sits near the back of seats 1..10.
     - Single futures card is interleaved cleanly inside seats 1..10 (default around seat 5).
@@ -856,14 +910,30 @@ def _order_opening_ten(
     pwm_singles = [p for p in single_pairs if classify_discover_opening_topic(p[1]) == TOPIC_PWM]
 
     # Seat 1: pure ODD -> ODD -> entertainment -> tech_business -> sports -> fallback
+    # (528: A: when defer_odd_from_first_three is True, start with non-Odd topics first.)
     first_group: Optional[tuple[int, dict[str, Any]]] = None
-    for pred in (
-        is_pure_odd_grouped_card,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_ODD,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_ENTERTAINMENT,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_TECH_BUSINESS,
-        lambda it: classify_discover_opening_topic(it) == TOPIC_SPORTS,
-    ):
+    seat1_preds = (
+        (
+            lambda it: not is_odd_discover_card(it)
+            and classify_discover_opening_topic(it) == TOPIC_ENTERTAINMENT,
+            lambda it: not is_odd_discover_card(it)
+            and classify_discover_opening_topic(it) == TOPIC_SPORTS,
+            lambda it: not is_odd_discover_card(it)
+            and classify_discover_opening_topic(it) == TOPIC_TECH_BUSINESS,
+            lambda it: not is_odd_discover_card(it),
+            is_pure_odd_grouped_card,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_ODD,
+        )
+        if defer_odd_from_first_three
+        else (
+            is_pure_odd_grouped_card,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_ODD,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_ENTERTAINMENT,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_TECH_BUSINESS,
+            lambda it: classify_discover_opening_topic(it) == TOPIC_SPORTS,
+        )
+    )
+    for pred in seat1_preds:
         match = next((p for p in non_pwm_groups if pred(p[1])), None)
         if match is not None:
             first_group = match
@@ -872,8 +942,18 @@ def _order_opening_ten(
     remaining_non_pwm = [p for p in non_pwm_groups if first_group is None or p[0] != first_group[0]]
     interleaved: list[tuple[int, dict[str, Any]]] = [first_group] if first_group is not None else []
     pool = list(remaining_non_pwm)
+    protected_group_seats = min(NEW_READER_ODD_PROTECTED_SEATS, seat_count) if defer_odd_from_first_three else 0
     while pool:
         last_topic = classify_discover_opening_topic(interleaved[-1][1]) if interleaved else ""
+        if defer_odd_from_first_three and len(interleaved) < protected_group_seats:
+            non_odd_indices = [i for i, (_, it) in enumerate(pool) if not is_odd_discover_card(it)]
+            if non_odd_indices:
+                pick_idx = next(
+                    (i for i in non_odd_indices if classify_discover_opening_topic(pool[i][1]) != last_topic),
+                    non_odd_indices[0],
+                )
+                interleaved.append(pool.pop(pick_idx))
+                continue
         pick_idx = next(
             (i for i, (_, it) in enumerate(pool) if classify_discover_opening_topic(it) != last_topic),
             0,
@@ -889,14 +969,19 @@ def _order_opening_ten(
     max_single_pos = max(0, len(opening_pairs) - len(pwm_groups))
     for offset_idx, s_pair in enumerate(ordered_singles):
         target_pos = min(OPENING_MIX_DEFAULT_SINGLE_SEAT + offset_idx * 2, max_single_pos)
+        min_single_pos = (
+            min(NEW_READER_ODD_PROTECTED_SEATS, max_single_pos)
+            if defer_odd_from_first_three and is_odd_discover_card(s_pair[1])
+            else 1
+        )
         if not interleaved:
             target_pos = min(offset_idx, max_single_pos)
         else:
-            target_pos = max(1, target_pos)
+            target_pos = max(min_single_pos, target_pos)
             # Nudge by +/- 1 if adjacent group shares the same topic
             s_topic = classify_discover_opening_topic(s_pair[1])
             for cand_pos in (target_pos, target_pos - 1, target_pos + 1):
-                if 1 <= cand_pos <= max_single_pos:
+                if min_single_pos <= cand_pos <= max_single_pos:
                     left_t = classify_discover_opening_topic(opening_pairs[cand_pos - 1][1])
                     right_t = (
                         classify_discover_opening_topic(opening_pairs[cand_pos][1])
@@ -1003,6 +1088,7 @@ def apply_discover_opening_mix(
     now: Optional[datetime] = None,
     seat_count: int = OPENING_MIX_SIZE,
     page_window: int = 20,
+    defer_odd_from_first_three: bool = False,
 ) -> list[dict[str, Any]]:
     """Compose Discover seats 1..10 under Decisions 329: A, 333: A, and 342: B.
 
@@ -1422,6 +1508,7 @@ def apply_discover_opening_mix(
         live_sports_idx=(
             chosen_live_sports_group[0] if chosen_live_sports_group is not None else None
         ),
+        defer_odd_from_first_three=defer_odd_from_first_three,
     )
     if len(opening) < seat_count:
         insert_before_pwm = max(0, len(opening) - (1 if chosen_pwm_seat10 is not None else 0))
@@ -1454,6 +1541,21 @@ def apply_discover_opening_mix(
                     marked = _mark_opening_mix_card(it, anchor=anchor)
                     opening.insert(insert_before_pwm, marked)
                     insert_before_pwm += 1
+
+    if defer_odd_from_first_three and opening:
+        # Preserve Seat 10 PWM reservation if present while pushing any Odd card out of seats 1..3.
+        pwm_tail: list[dict[str, Any]] = (
+            [opening[-1]]
+            if chosen_pwm_seat10 is not None
+            and len(opening) >= 2
+            and classify_discover_opening_topic(opening[-1]) == TOPIC_PWM
+            else []
+        )
+        head = opening[:-1] if pwm_tail else opening
+        non_pwm_deferred = defer_odd_cards_from_first_seats(
+            head, protected_seats=min(NEW_READER_ODD_PROTECTED_SEATS, len(head))
+        )
+        opening = [*non_pwm_deferred, *pwm_tail]
 
     remainder = [
         _clear_opening_mix_marker(it) if isinstance(it, Mapping) and it.get("type") == "bundle" else it

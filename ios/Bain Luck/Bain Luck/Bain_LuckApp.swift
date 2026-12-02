@@ -67,6 +67,9 @@ struct Bain_LuckApp: App {
         // Ruling 208-A — Siri learns the team names its phrases may carry
         // ("Ask Bain Luck about the Patriots") from the app at launch.
         SiriPhrases208B.refreshTeamNames()
+        #if DEBUG
+        LaunchRig.seedMyStuffColdOpenDemo14107IfAsked()
+        #endif
         #if DEBUG && os(iOS) && canImport(ActivityKit)
         // #10864 — the simulator's Live Activity demo; launch argument only.
         GameActivityDemo10864.runIfAsked()
@@ -89,8 +92,16 @@ struct Bain_LuckApp: App {
         // previous grant. Everything after this line is gated; nothing before
         // it may touch Firebase.
         TelemetryConsent.shared.initialize()
+        AnonymousLifecycleCounts424A.shared.handleAppLaunch()
         #if os(iOS)
         WatchTelemetryReceiver.shared.start()
+        // #12309 — Apple's diagnostics, forwarded only under the grant above.
+        MetricKitSubscriber12309.shared.start()
+        #if canImport(ActivityKit)
+        // #13081 — start observing ActivityKit push-started Live Activities at launch,
+        // even if launched headless into the background by an APNs start push.
+        LiveActivityPushStartCoordinator254A.shared.start()
+        #endif
         #endif
         // Subscribe to FCM registration tokens. After `configure()`, by
         // requirement — the delegate is ignored before it (#1159).
@@ -110,6 +121,7 @@ struct Bain_LuckApp: App {
         let defaults = UserDefaults.standard
         let sessionCount = defaults.integer(forKey: "bainluck_session_count") + 1
         defaults.set(sessionCount, forKey: "bainluck_session_count")
+        SessionOpenTracker13261.shared.recordLaunch(sessionNumber: sessionCount)
         let today = Calendar.current.startOfDay(for: Date())
         if let lastVisit = defaults.object(forKey: "bainluck_last_visit") as? Date {
             let daysSince = Calendar.current.dateComponents([.day], from: lastVisit, to: today).day ?? 0
@@ -268,6 +280,7 @@ struct Bain_LuckApp: App {
             .sheet(isPresented: $showTelemetryConsent) {
                 TelemetryConsentPrompt { _ in
                     showTelemetryConsent = false
+                    SessionOpenTracker13261.shared.handleConsentChange()
                 }
             }
             #if os(macOS)
@@ -341,11 +354,29 @@ struct Bain_LuckApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
+                AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
+                AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
+                AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
             }
             #elseif os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
+                AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+                SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
+                AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
+                AnonymousLifecycleCounts424A.shared.markSessionCleanBackgroundOrExit()
             }
             #endif
             .onOpenURL { url in

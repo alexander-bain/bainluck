@@ -68,8 +68,12 @@ import PropDivergenceRail from "@/components/PropDivergenceRail";
 import PropsSection, { type PropMark } from "@/components/event/PropsSection";
 import PlayerPropsDashboard from "@/components/PlayerPropsDashboard";
 import TotalPointsSpectrum from "@/components/TotalPointsSpectrum";
+import MarketMap from "@/components/MarketMap";
+import CompactMarketMap from "@/components/event/CompactMarketMap";
+import MarketMapSection from "@/components/MarketMapSection";
 import { NFLEventCardDeck } from "@/components/event/NFLEventCards";
 import EventCardReader, { LineDetails } from "@/components/event/EventCardReader";
+import { QuantityKernel, type QuantitySettledRung } from "@/components/discover/kernels/QuantityKernel";
 import { milestoneCards, rowsForCards, type NflPropRow } from "@/lib/nflEventCardDeck";
 import { decodeQuestionMatrix, totalLadderCard } from "@/lib/nbaEventCards";
 import nbaFinalBody from "../fixtures/nbaFinalMatrix15320337.json";
@@ -430,6 +434,131 @@ const SURFACES: Surface[] = [
         <TotalPointsSpectrum data={spectrumPayload(hit)} eventStatus="completed" />,
       ),
   },
+  {
+    file: "components/discover/kernels/QuantityKernel.tsx",
+    render: (hit) => {
+      const settledRungs: QuantitySettledRung[] = [
+        { label: "25+", hit, landed: hit, detail: "26" },
+      ];
+      return renderToStaticMarkup(
+        <QuantityKernel
+          state="settled"
+          title="Nikola Jokic points?"
+          categorySlug="nba"
+          categoryLabel="NBA"
+          categoryEmoji="🏀"
+          settledRungs={settledRungs}
+        />,
+      );
+    },
+  },
+  {
+    file: "components/MarketMap.tsx",
+    render: (hit) =>
+      renderToStaticMarkup(
+        <MarketMap
+          variant="total"
+          title="Total points map"
+          subtitle="Settled total"
+          headline="Final 46 points"
+          rangeMin={30}
+          rangeMax={60}
+          density={[1, 2, 1]}
+          accentRgb="16,185,129"
+          axisLabels={{ left: "30", mid: "45", right: "60" }}
+          markers={[]}
+          status="done"
+          bandDrawsShape
+          ladder={[
+            {
+              label: "Over 44.5",
+              probability: hit ? 100 : 0,
+              side: "left",
+              outcome: hit ? "cleared" : "missed",
+            },
+          ]}
+        />,
+      ),
+  },
+  {
+    file: "components/event/CompactMarketMap.tsx",
+    render: (hit) =>
+      renderToStaticMarkup(
+        <CompactMarketMap
+          variant="total"
+          title="Total points map"
+          subtitle="Settled total"
+          headline="Final 46 points"
+          rangeMin={30}
+          rangeMax={60}
+          density={[1, 2, 1]}
+          accentRgb="16,185,129"
+          axisLabels={{ left: "30", mid: "45", right: "60" }}
+          markers={[]}
+          status="done"
+          bandDrawsShape
+          ladder={[
+            {
+              label: "Over 44.5",
+              probability: hit ? 100 : 0,
+              side: "left",
+              outcome: hit ? "cleared" : "missed",
+            },
+          ]}
+        />,
+      ),
+  },
+  {
+    file: "components/MarketMapSection.tsx",
+    render: (hit) =>
+      renderToStaticMarkup(
+        <MarketMapSection
+          gameMarkets={
+            {
+              totals: [
+                {
+                  threshold: 44.5,
+                  over_probability: hit ? 1 : 0,
+                  source: "kalshi",
+                  market_type: "game_total",
+                  market_name: "Team A vs Team B: Total Points",
+                  outcome_name: "Over 44.5 points",
+                  is_winner: hit,
+                  resolution_source: null,
+                  movement: 0,
+                  period: null,
+                },
+                {
+                  threshold: 55.5,
+                  over_probability: 0,
+                  source: "kalshi",
+                  market_type: "game_total",
+                  market_name: "Team A vs Team B: Total Points",
+                  outcome_name: "Over 55.5 points",
+                  is_winner: false,
+                  resolution_source: null,
+                  movement: 0,
+                  period: null,
+                },
+              ],
+              spreads: [],
+              period_markets: [],
+              home_score: hit ? 26 : 16,
+              away_score: 20,
+            } as never
+          }
+          eventStatus={"completed" as never}
+          homeTeam="Team A"
+          awayTeam="Team B"
+          homeAbbr="TMA"
+          awayAbbr="TMB"
+          homeWinProb={0.5}
+          awayWinProb={0.5}
+          overUnder={44.5}
+          sportKey="americanfootball_nfl"
+        />,
+      ),
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -497,17 +626,44 @@ describe("the census actually detects a new vocabulary", () => {
     ]);
   });
 
-  it("rejects a GLYPH vocabulary — the shape a word-denylist cannot express", () => {
-    // `PlayerPropsDashboard` carried `didHit ? "✓" : "—"` until UX-P106.
-    const hitHtml = renderToStaticMarkup(<span>{"✓"}</span>);
-    const missHtml = renderToStaticMarkup(<span>{"✗"}</span>);
-    expect(unregisteredVocabulary(hitHtml, missHtml)).toEqual(["✓", "✗"]);
+  it("rejects HIT / MISS and Hit / Miss — rulings 488 and 489: A", () => {
+    expect(
+      unregisteredVocabulary(
+        renderToStaticMarkup(<span>HIT</span>),
+        renderToStaticMarkup(<span>MISS</span>),
+      ).sort(),
+    ).toEqual(["HIT", "MISS"]);
+    expect(
+      unregisteredVocabulary(
+        renderToStaticMarkup(<span>Hit</span>),
+        renderToStaticMarkup(<span>Miss</span>),
+      ).sort(),
+    ).toEqual(["Hit", "Miss"]);
+    expect(
+      unregisteredVocabulary(
+        renderToStaticMarkup(<span>and it hit</span>),
+        renderToStaticMarkup(<span>and it missed</span>),
+      ).sort(),
+    ).toEqual(["hit", "missed"]);
+  });
+
+  it("rejects an unregistered GLYPH vocabulary — the shape a word-denylist cannot express", () => {
+    const hitHtml = renderToStaticMarkup(<span>{"★"}</span>);
+    const missHtml = renderToStaticMarkup(<span>{"○"}</span>);
+    expect(unregisteredVocabulary(hitHtml, missHtml)).toEqual(["○", "★"]);
   });
 
   it("rejects a vocabulary built from words that are individually innocent", () => {
-    const hitHtml = renderToStaticMarkup(<span>IT HIT</span>);
-    const missHtml = renderToStaticMarkup(<span>DID NOT HIT</span>);
-    expect(unregisteredVocabulary(hitHtml, missHtml).sort()).toEqual(["DID", "IT", "NOT"]);
+    const hitHtml = renderToStaticMarkup(<span>IT WAS GREEN</span>);
+    const missHtml = renderToStaticMarkup(<span>DID NOT PASS</span>);
+    expect(unregisteredVocabulary(hitHtml, missHtml).sort()).toEqual([
+      "DID",
+      "GREEN",
+      "IT",
+      "NOT",
+      "PASS",
+      "WAS",
+    ]);
   });
 
   it("rejects a vocabulary spoken ONLY to a screen reader", () => {
@@ -599,7 +755,7 @@ describe("every settled surface is enrolled in the census", () => {
   }
 
   const closure = settledClosure();
-  const components = [...closure].filter((f) => f.startsWith("components/")).sort();
+  const components = [...closure].filter((f) => f.startsWith("components/") && f.endsWith(".tsx")).sort();
 
   it("finds the surfaces (non-vacuity — an empty closure would pass everything)", () => {
     expect(closure.size).toBeGreaterThan(3);
@@ -648,6 +804,8 @@ describe("every settled surface is enrolled in the census", () => {
       // surface — which is what `PropDivergenceRail` does, and is the reason
       // `PropTravelBar` was extracted rather than copied in the first place.
       "PropTravelBar",
+      "MarketMapVerdictChip",
+      "MarketMap",
     ];
     // The compact browser delegates its verdict slot to the parent's existing
     // StatBox. Pin BOTH sides of that callback instead of exempting wrappers

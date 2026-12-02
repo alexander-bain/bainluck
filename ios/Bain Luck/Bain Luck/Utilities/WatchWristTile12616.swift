@@ -490,10 +490,12 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
             }
             if !model.supportingLine.isEmpty {
                 composedSupportingText
-                    .font(HeadlineStyleTable199.quietText(.wristTile, monospacedDigits: true, scaledSize: HeadlineStyleTable199.quietTextBaseSize(.wristTile)))
-                    .lineLimit(2)
+                    .font(isAccessibilitySize
+                          ? .footnote
+                          : HeadlineStyleTable199.quietText(.wristTile, monospacedDigits: true, scaledSize: HeadlineStyleTable199.quietTextBaseSize(.wristTile)))
+                    .lineLimit(isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(model.supportingLine)
+                    .accessibilityLabel(spokenTextExpandingProbabilitySymbols(model.supportingLine))
                     .modifier(OptionalIdentifier12616(id: identifierPrefix.map { "\($0).clock" }))
             }
         }
@@ -508,6 +510,7 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
                 )
         )
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var composedSupportingText: Text {
@@ -528,53 +531,103 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
 
     @ViewBuilder
     private var topMetaRow: some View {
-        HStack(spacing: 4) {
-            leadingAccessory()
+        if isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    leadingAccessory()
 
-            if let liveBadge = model.liveCapsuleText {
-                HStack(spacing: 3) {
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 4, height: 4)
-                    Text(liveBadge)
-                        .font(HeadlineStyleTable199.headers(.wristTile, scaledSize: 9).monospacedDigit())
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
+                    if let liveBadge = model.liveCapsuleText {
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 5, height: 5)
+                                .accessibilityHidden(true)
+                            Text(liveBadge)
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(Color.white)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Self.rgbColor("#DC2626"), in: Capsule())
+                        .modifier(OptionalIdentifier12616(
+                            id: model.liveScoreMetaText != nil ? identifierPrefix.map { "\($0).header" } : nil
+                        ))
+                    } else if model.showsFinalCheckmark {
+                        Image(systemName: "checkmark")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Self.rgbColor("#34D399"))
+                            .accessibilityHidden(true)
+                    }
                 }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(Self.rgbColor("#DC2626"), in: Capsule())
-                .fixedSize(horizontal: true, vertical: false)
-                .modifier(OptionalIdentifier12616(
-                    id: model.liveScoreMetaText != nil ? identifierPrefix.map { "\($0).header" } : nil
-                ))
 
                 Text(model.topMetaText)
-                    .font(HeadlineStyleTable199.headers(.wristTile, scaledSize: 9.5).monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.78))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.70)
-                    .layoutPriority(1)
-                    .modifier(OptionalIdentifier12616(
-                        id: identifierPrefix.map { model.liveScoreMetaText != nil ? "\($0).score" : "\($0).header" }
-                    ))
-            } else {
-                if model.showsFinalCheckmark {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Self.rgbColor("#34D399"))
-                }
-                Text(model.topMetaText)
-                    .font(HeadlineStyleTable199.headers(.wristTile, scaledSize: HeadlineStyleTable199.headerBaseSize(.wristTile)))
-                    .tracking(0.25)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(
                         model.showsFinalCheckmark
                             ? Self.rgbColor("#34D399")
-                            : Color.white.opacity(0.68)
+                            : (model.liveCapsuleText != nil ? Color.white.opacity(0.84) : Color.white.opacity(0.76))
                     )
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                    .modifier(OptionalIdentifier12616(id: identifierPrefix.map { "\($0).header" }))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .modifier(OptionalIdentifier12616(
+                        id: identifierPrefix.map {
+                            (model.liveCapsuleText != nil && model.liveScoreMetaText != nil)
+                                ? "\($0).score"
+                                : "\($0).header"
+                        }
+                    ))
+            }
+        } else {
+            HStack(spacing: 4) {
+                leadingAccessory()
+
+                if let liveBadge = model.liveCapsuleText {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 4, height: 4)
+                            .accessibilityHidden(true)
+                        Text(liveBadge)
+                            .font(HeadlineStyleTable199.headers(.wristTile, scaledSize: 9).monospacedDigit())
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Self.rgbColor("#DC2626"), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .modifier(OptionalIdentifier12616(
+                        id: model.liveScoreMetaText != nil ? identifierPrefix.map { "\($0).header" } : nil
+                    ))
+
+                    Text(model.topMetaText)
+                        .font(HeadlineStyleTable199.headers(.wristTile, scaledSize: 9.5).monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.70)
+                        .layoutPriority(1)
+                        .modifier(OptionalIdentifier12616(
+                            id: identifierPrefix.map { model.liveScoreMetaText != nil ? "\($0).score" : "\($0).header" }
+                        ))
+                } else {
+                    if model.showsFinalCheckmark {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Self.rgbColor("#34D399"))
+                            .accessibilityHidden(true)
+                    }
+                    Text(model.topMetaText)
+                        .font(HeadlineStyleTable199.headers(.wristTile, scaledSize: HeadlineStyleTable199.headerBaseSize(.wristTile)))
+                        .tracking(0.25)
+                        .foregroundStyle(
+                            model.showsFinalCheckmark
+                                ? Self.rgbColor("#34D399")
+                                : Color.white.opacity(0.68)
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                        .modifier(OptionalIdentifier12616(id: identifierPrefix.map { "\($0).header" }))
+                }
             }
         }
     }
@@ -587,12 +640,15 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
         if isAccessibilitySize {
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.leaderName)
-                    .font(.headline.weight(.bold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(Color.white)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(model.heroFigureText)
                     .font(.system(.title2, design: .rounded, weight: model.stage == .after ? .bold : .heavy).monospacedDigit())
                     .foregroundStyle(Self.rgbColor(model.heroInkHex))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
                     .modifier(OptionalIdentifier12616(id: heroID))
             }
         } else {
@@ -608,6 +664,7 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
                         .foregroundStyle(Self.rgbColor(model.heroInkHex))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
                         .modifier(OptionalIdentifier12616(id: heroID))
                 }
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
@@ -621,6 +678,7 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
                         .foregroundStyle(Self.rgbColor(model.heroInkHex))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
                         .modifier(OptionalIdentifier12616(id: heroID))
                 }
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
@@ -633,7 +691,64 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
                         .font(heroFigureFont(size: 24))
                         .foregroundStyle(Self.rgbColor(model.heroInkHex))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
+                        .modifier(OptionalIdentifier12616(id: heroID))
+                }
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    Text(model.leaderAbbreviation)
+                        .font(HeadlineStyleTable199.names(.wristTile, scaledSize: 14))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(model.heroFigureText)
+                        .font(heroFigureFont(size: 21))
+                        .foregroundStyle(Self.rgbColor(model.heroInkHex))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
+                        .modifier(OptionalIdentifier12616(id: heroID))
+                }
+                HStack(alignment: .lastTextBaseline, spacing: 3) {
+                    Text(model.leaderAbbreviation)
+                        .font(HeadlineStyleTable199.names(.wristTile, scaledSize: 13))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(model.heroFigureText)
+                        .font(heroFigureFont(size: 18))
+                        .foregroundStyle(Self.rgbColor(model.heroInkHex))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
+                        .modifier(OptionalIdentifier12616(id: heroID))
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(model.leaderName)
+                        .font(HeadlineStyleTable199.names(.wristTile, scaledSize: 13))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(model.heroFigureText)
+                        .font(heroFigureFont(size: 20))
+                        .foregroundStyle(Self.rgbColor(model.heroInkHex))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
+                        .modifier(OptionalIdentifier12616(id: heroID))
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(model.leaderAbbreviation)
+                        .font(HeadlineStyleTable199.names(.wristTile, scaledSize: 13))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                    Text(model.heroFigureText)
+                        .font(heroFigureFont(size: 20))
+                        .foregroundStyle(Self.rgbColor(model.heroInkHex))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
                         .modifier(OptionalIdentifier12616(id: heroID))
                 }
             }

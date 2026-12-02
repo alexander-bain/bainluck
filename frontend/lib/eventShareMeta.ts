@@ -89,7 +89,9 @@ import type { SettledOutcome } from "./eventOutcome";
 import { isStoredOpeningChance } from "./probabilityEvidence";
 import { awayIsTheComplement } from "./drawPricedWinner";
 import { liveClaimIsUnbacked } from "./eventLivePush";
-import { authorityStoppageLabel } from "./gameTimeLabel";
+import { authoritySourceStoppageLabel, authorityStoppageLabel } from "./gameTimeLabel";
+import { formatProbabilityPercent } from "./probabilityDisplay";
+import { servedDuelPercents } from "./servedDuelPercents";
 import {
   hasNoReportedResult,
   SUSPENDED_DESCRIPTION,
@@ -108,7 +110,12 @@ export interface EventShareMetaInput {
   commence_time?: string | null;
   hero_probability_source?: string | null;
   hero_settled_result?: string | null;
-  current_odds?: { home_probability?: number | null; away_probability?: number | null } | null;
+  current_odds?: {
+    home_probability?: number | null;
+    away_probability?: number | null;
+    home_rendered_percent?: number | null;
+    away_rendered_percent?: number | null;
+  } | null;
   /** #6238 — read ONLY to ask whether an absent away probability is a withheld
    *  figure or an absent price. Same precedence (`sport_key` then `sport`) as the
    *  card's league label and its own `awayWithheld`, so no row is classified by a
@@ -277,14 +284,40 @@ export function isFinishedForShare(event: EventShareMetaInput): boolean {
  * beside two locals, so the copy below cannot print one side of a pair this
  * function has already judged unprintable.
  */
+/**
+ * Returns the two formatted percents TOGETHER or `null`, using the same served
+ * pair / `renderedDuelPercents` rule (`servedDuelPercents` +
+ * `formatProbabilityPercent`) as the game page hero and share card so a
+ * half-percent complement (e.g. 0.175 / 0.825 -> 17% / 83%) cannot round both
+ * sides up to 101 in the browser title, description, or social copy.
+ */
 export function shareForecastPercents(
   event: EventShareMetaInput,
 ): { away: string; home: string } | null {
   if (isStoredOpeningChance(event)) return null;
-  const away = formatProbability(event.current_odds?.away_probability);
-  const home = formatProbability(event.current_odds?.home_probability);
-  if (away === null || home === null) return null;
-  return { away, home };
+  const awayProb = event.current_odds?.away_probability;
+  const homeProb = event.current_odds?.home_probability;
+  if (
+    typeof awayProb !== "number" ||
+    typeof homeProb !== "number" ||
+    !Number.isFinite(awayProb) ||
+    !Number.isFinite(homeProb) ||
+    awayProb === 0 ||
+    homeProb === 0
+  ) {
+    return null;
+  }
+  const [awayRendered, homeRendered] = servedDuelPercents(
+    awayProb,
+    homeProb,
+    event.current_odds?.away_rendered_percent,
+    event.current_odds?.home_rendered_percent,
+  );
+  if (awayRendered === null || homeRendered === null) return null;
+  return {
+    away: formatProbabilityPercent(awayProb, { rendered: awayRendered }),
+    home: formatProbabilityPercent(homeProb, { rendered: homeRendered }),
+  };
 }
 
 /**
@@ -422,18 +455,6 @@ function statusLabel(event: EventShareMetaInput): string {
     month: "short",
     day: "numeric",
   });
-}
-
-function formatProbability(probability: number | null | undefined): string | null {
-  if (
-    probability === null ||
-    probability === undefined ||
-    Number.isNaN(probability) ||
-    probability === 0
-  ) {
-    return null;
-  }
-  return `${Math.round(probability * 100)}%`;
 }
 
 function truncate(text: string, maxLength = 180): string {
@@ -620,7 +641,9 @@ export function buildEventShareCopy(
       event.venue_settled_result,
       event.venue_closed_no_winner,
     );
-    const stoppage = authorityStoppageLabel(event.espn?.period);
+    const stoppage =
+      authorityStoppageLabel(event.espn?.period) ??
+      authoritySourceStoppageLabel(event.espn?.period);
     const summary =
       settledByVenue ??
       suspendedSummary(event.away_score, event.home_score, "away-home", stoppage);

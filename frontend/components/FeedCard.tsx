@@ -14,7 +14,7 @@ import { headlineEchoesReason } from "@/lib/headlineEcho";
 // line, where there is no served value to prefer — the three `opening_odds`
 // serializers publish two floats and no rendered percent, so the local contract
 // fallback IS the decision there rather than a stand-in for one (UX-P166).
-import { renderedDuelPercents, renderedCardPercents, cardSumReason, renderedLeaderPercent, renderedPercent } from "@/lib/renderedPercent";
+import { renderedDuelPercents, renderedCardPercents, cardSumReason, renderedLeaderPercent, renderedPercent, renderedThreeWayPercents } from "@/lib/renderedPercent";
 import { cardSumExplanation } from "@/lib/cardSum";
 import { eventPath } from "@/lib/eventKey";
 import {
@@ -32,10 +32,12 @@ import { getSportLabel, getEmojiForLeague, getEmojiForCategory, getNameForCatego
 import PersonalizedBadge from "./PersonalizedBadge";
 import EntityImage from "./EntityImage";
 import TournamentCard from "./TournamentCard";
+import { PinButton } from "./PinButton";
 import { isNonSportsCategory, isInternationalSport, flagUrl, espnTeamLogoByName } from "@/lib/images";
 import { useAnalyticsContext } from "@/components/Analytics";
 import { feedContextSnippet, feedItemHasRenderableContent, resolvesLabel, formatConceptMovement, conceptDomainLabel, stripCardTitleHead, stripResolutionWindowClause } from "@/components/discover/utils";
 import {
+  authoritySourceStoppageLabel,
   authorityStoppageLabel,
   formatFinishedGameLabel,
   formatLiveClockLabel,
@@ -45,12 +47,14 @@ import {
 import {
   SUSPENDED_LABEL,
   isFinishedStatus,
+  isSilentGameWithinLiveWindow,
   isSuspendedStatus,
   suspendedSummary,
   venueSettledSummary,
 } from "@/lib/eventState";
 import { PREMATCH_SAID, prematchReading } from "@/lib/prematchReading";
-import { awayIsTheComplement } from "@/lib/drawPricedWinner";
+import { awayIsTheComplement, sportPricesADraw } from "@/lib/drawPricedWinner";
+import { resolveWithheldAwayCellLabel250A } from "@/lib/headlineModel199";
 import { probabilityBarPair, SEGMENT_OPACITY } from "@/lib/probabilityBarPair";
 import { resolveMatchupTeamColors } from "@/lib/teamColors";
 import { teamCrestInitials, teamShortNames } from "@/lib/teamShortName";
@@ -62,28 +66,39 @@ import EventCard183A, { buildUnifiedCardFromFeed } from "./EventCard183A";
 import { isWebGameCard183AEnabled } from "@/lib/gameCard183AFlag";
 import { isStoredOpeningChance } from "@/lib/probabilityEvidence";
 
+export interface FeedCardPinBinding {
+  pinned: boolean;
+  onToggle: () => void;
+  atMax: boolean;
+  noun?: string;
+}
+
 interface FeedCardProps {
   item: FeedItem;
   onThumbsUp?: (category: string) => void;
   onThumbsDown?: (category: string) => void;
   category?: string;
   collectionCard?: boolean;
+  eventPinFor?: (eventId: number) => FeedCardPinBinding | undefined;
+  futuresPinFor?: (futuresId: number) => FeedCardPinBinding | undefined;
 }
 
-export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard }: FeedCardProps) {
+export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, collectionCard, eventPinFor, futuresPinFor }: FeedCardProps) {
   // L2-215 Item 1: fail-closed defense-in-depth (#1486). The Sports page filters
   // empty predictive envelopes at its section boundary; guard the leaf too so an
   // empty concept/futures/tournament can never render as a bare tile.
   if (!feedItemHasRenderableContent(item)) return null;
 
   if (item.type === "event") {
+    const eventData = item.data as FeedEventData;
     return (
       <EventFeedCard
         item={item}
-        data={item.data as FeedEventData}
+        data={eventData}
         onThumbsUp={onThumbsUp}
         onThumbsDown={onThumbsDown}
         category={category}
+        pin={eventPinFor?.(eventData.id)}
       />
     );
   }
@@ -117,7 +132,10 @@ export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, col
         sources: {},
       })),
     };
-    return <TournamentCard tournament={tournament} whatHit={td.marquee_whathit === true} />;
+    const pinMarketId =
+      td.market_ids?.find((id) => futuresPinFor?.(id)?.pinned) ?? td.market_ids?.[0];
+    const tournamentPin = pinMarketId != null ? futuresPinFor?.(pinMarketId) : undefined;
+    return <TournamentCard tournament={tournament} whatHit={td.marquee_whathit === true} pin={tournamentPin} />;
   }
 
   if (item.type === "concept") {
@@ -150,20 +168,24 @@ export default function FeedCard({ item, onThumbsUp, onThumbsDown, category, col
             onThumbsDown={onThumbsDown}
             category={category}
             collectionCard={collectionCard}
+            eventPinFor={eventPinFor}
+            futuresPinFor={futuresPinFor}
           />
         ))}
       </>
     );
   }
 
+  const futuresData = item.data as FeedFuturesData;
   return (
     <FuturesFeedCard
       item={item}
-      data={item.data as FeedFuturesData}
+      data={futuresData}
       onThumbsUp={onThumbsUp}
       onThumbsDown={onThumbsDown}
       category={category}
       collectionCard={collectionCard}
+      pin={futuresPinFor?.(futuresData.id)}
     />
   );
 }
@@ -387,12 +409,14 @@ function EventFeedCard({
   onThumbsUp,
   onThumbsDown,
   category,
+  pin,
 }: {
   item: FeedItem;
   data: FeedEventData;
   onThumbsUp?: (category: string) => void;
   onThumbsDown?: (category: string) => void;
   category?: string;
+  pin?: FeedCardPinBinding;
 }) {
   const { track } = useAnalyticsContext();
   if (isWebGameCard183AEnabled()) {
@@ -401,6 +425,9 @@ function EventFeedCard({
       <EventCard183A
         card={unified}
         surface="standard"
+        isPinned={pin?.pinned ?? false}
+        pinDisabled={Boolean(pin?.atMax && !pin?.pinned)}
+        onPinToggle={pin?.onToggle}
         onCardClick={() =>
           track("event_card_click", {
             event_id: data.id,
@@ -427,14 +454,26 @@ function EventFeedCard({
       />
     );
   }
-  const isLive = data.status === "live";
+  const calledOffStoppage = authorityStoppageLabel(data.espn?.period);
+  const sourceStoppage = authoritySourceStoppageLabel(data.espn?.period);
+  const silentWithinLive = isSilentGameWithinLiveWindow(
+    data.status,
+    data.commence_time,
+    data.sport,
+    undefined,
+    {
+      stoppage: calledOffStoppage,
+      sourceStoppage,
+      venueSettled: data.venue_settled,
+      venueSettledResult: data.venue_settled_result,
+      venueClosedNoWinner: data.venue_closed_no_winner,
+      awayScore: data.away_score,
+      homeScore: data.home_score,
+    },
+  );
+  const isLive = data.status === "live" || silentWithinLive;
   const isFinished = isFinishedStatus(data.status);
-  // live/048 + CERT-786 — the branch this card did not have. Its three states
-  // were live / finished / scheduled, and `isScheduled` was the only one that
-  // did not test the status it names, so a suspended payload landed in it and
-  // took the pregame treatment: a start time for a match already played, and a
-  // live-style probability split for one nothing is reporting on.
-  const isSuspended = isSuspendedStatus(data.status);
+  const isSuspended = !silentWithinLive && isSuspendedStatus(data.status);
   const isScheduled = data.status === "scheduled";
   // #2920 / #9483 — the projected final the league/search card and the event
   // headline print, admitted by the same rule (`cardProjectedFinal`). Before
@@ -488,7 +527,11 @@ function EventFeedCard({
   const forecastOdds = isStoredOpeningChance(data) ? undefined : data.current_odds;
   const homeProb = forecastOdds?.home_probability ?? null;
   const awayProb = forecastOdds?.away_probability ?? null;
-  const hasScore = (isLive || isFinished) && data.home_score !== null && data.away_score !== null;
+  const hasScore =
+    !silentWithinLive &&
+    (isLive || isFinished) &&
+    data.home_score !== null &&
+    data.away_score !== null;
 
   // Determine winner for finished events
   const homeWon = isFinished && data.home_score != null && data.away_score != null && data.home_score > data.away_score;
@@ -527,7 +570,40 @@ function EventFeedCard({
   // to 0.68–0.94 — de-vigged across the whole board since #1011, with the draw
   // as the residual. That opening away figure is a REAL away price, and a
   // sport-keyed withhold deleted it. See `awayIsTheComplement`.
-  const awayWithheld = awayIsTheComplement(displayAwayProb, displayHomeProb, data.sport);
+  const threeWayForecast = forecastOdds as
+    | {
+        draw_probability?: number | null;
+        home_rendered_percent?: number | null;
+        draw_rendered_percent?: number | null;
+        away_rendered_percent?: number | null;
+      }
+    | undefined;
+  const rawCurrentDraw = threeWayForecast?.draw_probability ?? null;
+  const hasExplicitThreeWayCurrent =
+    sportPricesADraw(data.sport) &&
+    !isFinished &&
+    !isSuspended &&
+    displayHomeProb !== null &&
+    displayAwayProb !== null &&
+    rawCurrentDraw !== null &&
+    Number.isFinite(rawCurrentDraw) &&
+    rawCurrentDraw > 0 &&
+    rawCurrentDraw < 1 &&
+    displayHomeProb + displayAwayProb + rawCurrentDraw > 0.8 &&
+    displayHomeProb + displayAwayProb + rawCurrentDraw < 1.25;
+  const awayWithheld =
+    !hasExplicitThreeWayCurrent &&
+    awayIsTheComplement(displayAwayProb, displayHomeProb, data.sport);
+  const isDrawFinal =
+    isFinished &&
+    data.home_score != null &&
+    data.away_score != null &&
+    data.home_score === data.away_score;
+  const unavailableLabel250A = resolveWithheldAwayCellLabel250A(
+    data,
+    isLive ? "during" : "before",
+    Date.now(),
+  );
   // UX-P114 — the chips below print BOTH sides of one question, and the feed
   // derives away as `1 - home`, so rounding them independently printed 101
   // whenever the blend landed on a half-percent (34 of 414 live/upcoming events,
@@ -548,6 +624,33 @@ function EventFeedCard({
     forecastOdds?.away_rendered_percent,
     forecastOdds?.home_rendered_percent,
   );
+  let chipAwayPct = awayPct;
+  let chipHomePct = homePct;
+  let drawPct: number | null = null;
+  if (hasExplicitThreeWayCurrent) {
+    const sh = threeWayForecast?.home_rendered_percent;
+    const sd = threeWayForecast?.draw_rendered_percent;
+    const sa = threeWayForecast?.away_rendered_percent;
+    if (
+      typeof sh === "number" &&
+      typeof sd === "number" &&
+      typeof sa === "number" &&
+      Number.isInteger(sh) &&
+      Number.isInteger(sd) &&
+      Number.isInteger(sa) &&
+      sh + sd + sa === 100
+    ) {
+      chipHomePct = sh;
+      drawPct = sd;
+      chipAwayPct = sa;
+    } else {
+      [chipHomePct, drawPct, chipAwayPct] = renderedThreeWayPercents(
+        displayHomeProb as number,
+        rawCurrentDraw as number,
+        displayAwayProb as number,
+      );
+    }
+  }
 
   // Team colors for the probability bar and missing-logo badges. Decided as a
   // PAIR (#2962 + Ruling 197): when both teams share a hue family or are
@@ -769,6 +872,16 @@ function EventFeedCard({
   // `lib/prematchReading.ts` owns the fallback for a cached payload predating
   // `prematch_odds`, and the reason only the books rung carries a label.
   const prematch = isFinished ? prematchReading(data) : null;
+  const rawPrematchDraw = isFinished
+    ? ((data.prematch_odds as { draw_probability?: number | null } | undefined)?.draw_probability ?? null)
+    : null;
+  const prematchDrawPct =
+    rawPrematchDraw != null &&
+    Number.isFinite(rawPrematchDraw) &&
+    rawPrematchDraw > 0 &&
+    rawPrematchDraw < 1
+      ? renderedPercent(rawPrematchDraw)
+      : null;
   // THE SPOKEN SENTENCE NAMES NO VENUE (D65). It used to fork on the rung, so a
   // books median was read out as "sportsbooks opened" — a repair for the older
   // bug where "the market gave" was said over a sportsbook median. Alex ruled
@@ -821,7 +934,11 @@ function EventFeedCard({
                     pre-game sentence, and it silently dropped real long labels
                     ("1st Quarter", "End of 1st Half", "End of Regulation"). The
                     shared rule reads the reported state, not the length. */}
-                {formatLiveClockLabel(data.espn?.period, data.espn?.game_clock) || "LIVE"}
+                {silentWithinLive
+                  ? "LIVE"
+                  : sourceStoppage ||
+                    formatLiveClockLabel(data.espn?.period, data.espn?.game_clock) ||
+                    "LIVE"}
                 </span>
               </span>
             )}
@@ -860,47 +977,76 @@ function EventFeedCard({
           {/* Right side: game time for scheduled, score for live/finished,
               and — live/048 — the suspended line, which is FIRST in the chain
               because every later arm would tell a lie about this row. */}
-          {isSuspended ? (
-            <span
-              className="text-[11px] text-text-muted font-medium text-right leading-tight max-w-[46%]"
-              data-venue-settled={venueSettledSentence ? "true" : undefined}
-            >
-              {/* #2786 asked exactly the right question — "what order does this
-                  card use for its own scores?" — and read the answer off the one
-                  element that was wrong. It matched the live branch immediately
-                  below, which printed `{home} - {away}` on an away-first card
-                  (#2752), so the inversion propagated into this line too.
-                  The RULE stands and its reference moves with it: this card is
-                  away-first in its rows, its chips, its `aria-label` and now its
-                  live score, so the suspended line is away-home. Both arms still
-                  render into THIS SLOT and still agree, which is what #2786 was
-                  for — and its guard is what makes them move together. */}
-              {venueSettledSentence ??
-                suspendedSummary(data.away_score, data.home_score, "away-home", authorityStoppageLabel(data.espn?.period))}
-              {/* #6361 — the date, after the words and in the same slot, so the
-                  card reads "…no result reported · Sep 13" rather than going
-                  undated while its FINISHED sibling below is dated. */}
-              {unreportedDate && <> · {unreportedDate}</>}
-            </span>
-          ) : liveScoreLine ? (
-            <span
-              className="text-base font-mono font-bold flex-shrink-0 text-accent-live"
-              data-testid="feed-card-live-score"
-              aria-label={liveScoreLine
-                .map((side) => `${side.team} ${side.score}`)
-                .join(", ")}
-            >
-              {liveScoreLine.map((side) => side.score).join(" - ")}
-            </span>
-          ) : gameTime ? (
-            <span className="text-[11px] text-text-secondary font-medium flex-shrink-0">
-              {gameTime}
-            </span>
-          ) : finishedTime ? (
-            <span className="text-[11px] text-text-muted font-medium flex-shrink-0">
-              {finishedTime}
-            </span>
-          ) : null}
+          {(() => {
+            const stoppage = calledOffStoppage ?? sourceStoppage;
+            const statusNode = isSuspended ? (
+              <span
+                className={`text-[11px] text-text-muted font-medium text-right leading-tight ${
+                  pin ? "min-w-0" : "max-w-[46%]"
+                }`}
+                data-venue-settled={venueSettledSentence ? "true" : undefined}
+              >
+                {/* #2786 asked exactly the right question — "what order does this
+                    card use for its own scores?" — and read the answer off the one
+                    element that was wrong. It matched the live branch immediately
+                    below, which printed `{home} - {away}` on an away-first card
+                    (#2752), so the inversion propagated into this line too.
+                    The RULE stands and its reference moves with it: this card is
+                    away-first in its rows, its chips, its `aria-label` and now its
+                    live score, so the suspended line is away-home. Both arms still
+                    render into THIS SLOT and still agree, which is what #2786 was
+                    for — and its guard is what makes them move together. */}
+                {venueSettledSentence ??
+                  suspendedSummary(
+                    data.away_score,
+                    data.home_score,
+                    "away-home",
+                    stoppage,
+                  )}
+                {/* #6361 — the date, after the words and in the same slot, so the
+                    card reads "…no result reported · Sep 13" rather than going
+                    undated while its FINISHED sibling below is dated. */}
+                {unreportedDate && <> · {unreportedDate}</>}
+              </span>
+            ) : liveScoreLine ? (
+              <span
+                className="text-base font-mono font-bold flex-shrink-0 text-accent-live"
+                data-testid="feed-card-live-score"
+                aria-label={liveScoreLine
+                  .map((side) => `${side.team} ${side.score}`)
+                  .join(", ")}
+              >
+                {liveScoreLine.map((side) => side.score).join(" - ")}
+              </span>
+            ) : gameTime ? (
+              <span className="text-[11px] text-text-secondary font-medium flex-shrink-0">
+                {gameTime}
+              </span>
+            ) : finishedTime ? (
+              <span className="text-[11px] text-text-muted font-medium flex-shrink-0">
+                {finishedTime}
+              </span>
+            ) : null;
+
+            if (!pin) return statusNode;
+            return (
+              <div
+                className={`flex items-center justify-end gap-1.5 min-w-0 ${
+                  isSuspended ? "max-w-[52%]" : "flex-shrink-0"
+                }`}
+              >
+                {statusNode}
+                <PinButton
+                  variant="icon"
+                  stopPropagation
+                  pinned={pin.pinned}
+                  onToggle={pin.onToggle}
+                  atMax={pin.atMax}
+                  noun={pin.noun ?? "game"}
+                />
+              </div>
+            );
+          })()}
         </div>
 
         {/* Main row: teams with logos + probability.
@@ -986,6 +1132,31 @@ function EventFeedCard({
                 </span>
               )}
             </div>
+            {hasExplicitThreeWayCurrent && (
+              <div className="flex items-center gap-1.5 mt-0.5" data-testid="feed-card-draw-row">
+                <span className="w-5 flex-shrink-0" aria-hidden="true" />
+                <span className="text-xs font-medium text-text-muted">Draw</span>
+              </div>
+            )}
+            {isFinished && sportPricesADraw(data.sport) && (prematchDrawPct !== null || isDrawFinal) && (
+              <div className="flex items-center gap-1.5 mt-0.5" data-testid="feed-card-draw-row">
+                <span className="w-5 flex-shrink-0" aria-hidden="true" />
+                <span className={`text-xs ${isDrawFinal ? "font-semibold text-text-primary" : "text-text-muted"}`}>
+                  Draw
+                </span>
+                {prematchDrawPct !== null && (
+                  <span
+                    className="flex-shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
+                    data-testid="feed-card-prematch-draw"
+                    data-prematch={rawPrematchDraw ?? undefined}
+                    data-prematch-source={prematch?.source}
+                  >
+                    <span className="sr-only">{prematchSaid} Draw </span>
+                    {prematchDrawPct}%
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Live/pregame probability chips — dropped on FINAL for the settled
@@ -1004,16 +1175,10 @@ function EventFeedCard({
               withholding itself, and on a two-way sport `awayWithheld` is false
               and this reduces to exactly the condition it replaced.
 
-              WHY THE SLOT SURVIVES AS AN EM-DASH HERE WHEN THE HERO OMITS IT.
-              The hero omits the away numerals because at `text-[48px]` a dash
-              is a ~41px redaction bar (see `EventHeroProbabilityPair`), and it
-              can afford to: its crests sit either side of the number and name
-              it. This column is two stacked slots whose ORDER is the only thing
-              naming them — away above home, mirroring the rows to their left.
-              Drop the top slot and the surviving number no longer lines up with
-              the team it belongs to, which is a misattribution rather than a
-              cosmetic loss. At `text-sm` the dash is a dash, so the slot is
-              held open and the card keeps saying which number is whose. */}
+              WHY THE SLOT SURVIVES. This column stacks away above home mirroring
+              the rows to its left; #11344 prints plain-English availability
+              ("No recent probability" / "No probability yet") in place of a
+              bare dash when an outcome or the full live card has no reading. */}
           {!isFinished && !isSuspended && displayHomeProb !== null && (displayAwayProb !== null || awayWithheld) && (
             <div className="flex-shrink-0 text-right">
               {/* Away prob */}
@@ -1023,17 +1188,25 @@ function EventFeedCard({
                   data-testid="feed-card-away-withheld"
                 >
                   <span className="sr-only">No separate win probability for {data.away_team}. </span>
-                  <span aria-hidden="true">—</span>
+                  <span aria-hidden="true">&nbsp;</span>
                 </div>
               ) : (
                 <div className={`font-mono text-sm font-bold mb-0.5 ${displayAwayProb! >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
-                  {formatProbability(displayAwayProb, { rendered: awayPct })}
+                  {formatProbability(displayAwayProb, { rendered: chipAwayPct })}
                 </div>
               )}
               {/* Home prob */}
               <div className={`font-mono text-sm font-bold ${displayHomeProb >= 0.5 ? "text-text-primary" : "text-text-muted"}`}>
-                {formatProbability(displayHomeProb, { rendered: homePct })}
+                {formatProbability(displayHomeProb, { rendered: chipHomePct })}
               </div>
+              {hasExplicitThreeWayCurrent && (
+                <div
+                  className="font-mono text-sm font-bold mt-0.5 text-text-muted"
+                  data-testid="feed-card-draw-prob"
+                >
+                  {formatProbability(rawCurrentDraw, { rendered: drawPct })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1048,9 +1221,25 @@ function EventFeedCard({
               <div className={`font-mono text-sm ${homeWon ? "font-bold text-text-primary" : "text-text-muted"}`}>
                 {data.home_score ?? "—"}
               </div>
+              {sportPricesADraw(data.sport) && (prematchDrawPct !== null || isDrawFinal) && (
+                <div className="mt-0.5 text-xs" aria-hidden="true">
+                  &nbsp;
+                </div>
+              )}
             </div>
           )}
         </div>
+
+        {!isFinished && !isSuspended && displayHomeProb !== null && awayWithheld && (
+          <p className="mt-1 text-[11px] text-text-muted" data-testid="feed-card-away-withheld-note">
+            {unavailableLabel250A}
+          </p>
+        )}
+        {!isFinished && !isSuspended && sportPricesADraw(data.sport) && displayHomeProb === null && (
+          <p className="mt-1.5 text-[11px] text-text-muted" data-testid="feed-card-prob-unavailable">
+            {unavailableLabel250A}
+          </p>
+        )}
 
 
         {/* Probability bar — current odds for live/scheduled; dropped on FINAL
@@ -1089,17 +1278,24 @@ function EventFeedCard({
               <div
                 className="h-full transition-all rounded-l-full"
                 style={{
-                  width: `${Math.round(barAwayProb! * 100)}%`,
+                  width: `${hasExplicitThreeWayCurrent && chipAwayPct !== null ? chipAwayPct : Math.round(barAwayProb! * 100)}%`,
                   backgroundColor: barPair.away,
                   opacity: SEGMENT_OPACITY,
                 }}
                 data-bar-segment="away"
               />
             )}
+            {hasExplicitThreeWayCurrent && drawPct !== null && (
+              <div
+                className="h-full transition-all bg-surface-border"
+                style={{ width: `${drawPct}%` }}
+                data-bar-segment="draw"
+              />
+            )}
             <div
               className={`h-full transition-all ${awayWithheld ? "rounded-full" : "rounded-r-full"}`}
               style={{
-                width: `${Math.round(barHomeProb * 100)}%`,
+                width: `${hasExplicitThreeWayCurrent && chipHomePct !== null ? chipHomePct : Math.round(barHomeProb * 100)}%`,
                 backgroundColor: barPair.home,
                 opacity: SEGMENT_OPACITY,
               }}
@@ -1200,6 +1396,7 @@ function FuturesFeedCard({
   onThumbsDown,
   category,
   collectionCard = false,
+  pin,
 }: {
   item: FeedItem;
   data: FeedFuturesData;
@@ -1207,6 +1404,7 @@ function FuturesFeedCard({
   onThumbsDown?: (category: string) => void;
   category?: string;
   collectionCard?: boolean;
+  pin?: FeedCardPinBinding;
 }) {
   // UX-P238 — the headline answers the title's question. See
   // `lib/discover/heroOutcome.ts`; the measured near-miss recorded there is the
@@ -1478,6 +1676,16 @@ function FuturesFeedCard({
               <span className="text-[11px] bg-accent-futures/10 text-accent-futures px-1.5 py-0.5 rounded font-medium">
                 {data.source_count} sources
               </span>
+            )}
+            {pin && (
+              <PinButton
+                variant="icon"
+                stopPropagation
+                pinned={pin.pinned}
+                onToggle={pin.onToggle}
+                atMax={pin.atMax}
+                noun={pin.noun ?? "market"}
+              />
             )}
           </div>
         </div>

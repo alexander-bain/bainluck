@@ -113,7 +113,7 @@ describe("#6158 — the event page wires it", () => {
 
   it("the arm feeds the one flag both charts read", () => {
     expect(src).toMatch(
-      /const commenceTimeIsKickoff = heroScoreIsStoppageFiller \|\| authorityHasNotStarted\s*\?\s*false\s*:\s*historyData\?\.commence_time_is_kickoff;/,
+      /const commenceTimeIsKickoff\s*=\s*heroScoreIsStoppageFiller \|\| authorityHasNotStarted(?:\s*\|\|\s*withinTipoffGrace)?\s*\?\s*false\s*:\s*historyData\?\.commence_time_is_kickoff;/,
     );
   });
 });

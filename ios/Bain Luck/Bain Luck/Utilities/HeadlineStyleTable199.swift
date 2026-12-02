@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Direction 199 & Ruling 200-B — Single canonical typography and colour table
 /// for game headlines across the event page, feed/Discover cards, Home Screen
@@ -88,13 +93,18 @@ nonisolated enum HeadlineStyleTable199 {
 
     // MARK: - 1. `now`: Primary Win Chance (largest number on the surface, in team colour)
 
-    static func now(_ surface: Surface = .page, scaledSize: CGFloat? = nil) -> Font {
+    static func now(
+        _ surface: Surface = .page,
+        scaledSize: CGFloat? = nil,
+        uncapped: Bool = false
+    ) -> Font {
         let size = scaledSize ?? nowBaseSize(surface)
         switch surface {
         case .page:
             return .system(size: min(size, 32), weight: .black, design: .rounded).monospacedDigit()
         case .card:
-            return .system(size: min(size, 24), weight: .heavy, design: .rounded).monospacedDigit()
+            let resolved = uncapped ? size : min(size, 24)
+            return .system(size: resolved, weight: .heavy, design: .rounded).monospacedDigit()
         case .widget:
             return .system(size: size, weight: .heavy, design: .rounded).monospacedDigit()
         case .wristTile:
@@ -109,7 +119,8 @@ nonisolated enum HeadlineStyleTable199 {
     static func secondNumbers(
         _ surface: Surface = .page,
         prominent: Bool = false,
-        scaledSize: CGFloat? = nil
+        scaledSize: CGFloat? = nil,
+        uncapped: Bool = false
     ) -> Font {
         let size = scaledSize ?? secondNumberBaseSize(surface, prominent: prominent)
         switch surface {
@@ -120,7 +131,8 @@ nonisolated enum HeadlineStyleTable199 {
         case .card:
             let weight: Font.Weight = prominent ? .bold : .semibold
             let cap: CGFloat = prominent ? 24 : 20
-            return .system(size: min(size, cap), weight: weight, design: .rounded).monospacedDigit()
+            let resolved = uncapped ? size : min(size, cap)
+            return .system(size: resolved, weight: weight, design: .rounded).monospacedDigit()
         case .widget:
             let weight: Font.Weight = prominent ? .bold : .semibold
             return .system(size: size, weight: weight, design: .rounded).monospacedDigit()
@@ -181,9 +193,14 @@ nonisolated enum HeadlineStyleTable199 {
 
     // MARK: - 5. `headers`: Column Headers (`Score`, `Proj.`, `Now`, `Chance`, `Pregame`, `Final`)
 
-    static func headers(_ surface: Surface = .page, scaledSize: CGFloat? = nil) -> Font {
+    static func headers(
+        _ surface: Surface = .page,
+        scaledSize: CGFloat? = nil,
+        uncapped: Bool = false
+    ) -> Font {
         if let scaledSize {
-            return .system(size: min(scaledSize, 15), weight: .semibold)
+            let resolved = uncapped ? scaledSize : min(scaledSize, 15)
+            return .system(size: resolved, weight: .semibold)
         }
         switch surface {
         case .page, .card:
@@ -197,7 +214,42 @@ nonisolated enum HeadlineStyleTable199 {
 
     /// AA-readable quiet slate (`#526071` on light, `#94A3B8` via `.secondary` blend)
     /// used for column headers, the single grey pregame line under the bar, and records.
-    static let quietInk = Color(red: 82.0 / 255.0, green: 96.0 / 255.0, blue: 113.0 / 255.0)
+    /// RGB values for `quietInk` in Light (`#526071`) and Dark (`#B0B7C3`).
+    static func quietInkRGB(isDark: Bool) -> (red: Double, green: Double, blue: Double) {
+        isDark
+            ? (176.0 / 255.0, 183.0 / 255.0, 195.0 / 255.0)
+            : (82.0 / 255.0, 96.0 / 255.0, 113.0 / 255.0)
+    }
+
+    private static func adaptiveColor(
+        light: (red: Double, green: Double, blue: Double),
+        dark: (red: Double, green: Double, blue: Double)
+    ) -> Color {
+        #if os(watchOS)
+        return Color(red: dark.red, green: dark.green, blue: dark.blue)
+        #elseif canImport(UIKit)
+        return Color(UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+        })
+        #elseif canImport(AppKit)
+        return Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let rgb = isDark ? dark : light
+            return NSColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+        })
+        #else
+        return Color(red: light.red, green: light.green, blue: light.blue)
+        #endif
+    }
+
+    /// Secondary metadata: dates, headers, Pregame label, and sport badges.
+    /// Adaptive so Light keeps `#526071` (~6.3:1 on white) and Dark/watchOS lifts
+    /// to `#B0B7C3` (~8.8:1 on dark card surfaces) (#12317).
+    static let quietInk: Color = adaptiveColor(
+        light: quietInkRGB(isDark: false),
+        dark: quietInkRGB(isDark: true)
+    )
 
     /// Primary ink for active scores, finals, and live projected totals.
     static let primaryNumberInk = Color.primary
@@ -205,8 +257,12 @@ nonisolated enum HeadlineStyleTable199 {
     /// Quieter ink for settled losers so winners lead without erasing the opponent.
     static let loserInk = Color.primary.opacity(0.65)
 
-    /// Emerald tick (`✓`) next to the decided winner on finished games.
-    static let winnerTickInk = Color(red: 0.09, green: 0.56, blue: 0.30)
+    /// Emerald tick (`✓`) next to the decided winner on finished games (#12317).
+    /// Adaptive `#047857` (~5.5:1 on Light cards) / `#34D399` (~9.3:1 on Dark cards).
+    static let winnerTickInk: Color = adaptiveColor(
+        light: (4.0 / 255.0, 120.0 / 255.0, 87.0 / 255.0),
+        dark: (52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0)
+    )
 
     /// Quiet light cool grey (`#94A3B8`, `slate-400`) for three-way soccer's `Draw`
     /// row, kept visibly lighter than a team's `#64748B` (`slate-500`) fallback so

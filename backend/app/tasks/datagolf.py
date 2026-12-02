@@ -17,7 +17,7 @@ Data flow:
 import asyncio
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import func as sa_func, select, and_, null, or_, update
@@ -80,8 +80,198 @@ INPLAY_WINDOW_TTL = 7200
 INPLAY_OWNER_KEY_PREFIX = "bainluck:datagolf:inplay_owner"
 INPLAY_OWNER_TTL = 1800
 
+# #13426: warn once per tournament (not per 90s beat) if an in-play board
+# skips every open market on a tour for event mismatch or ambiguity.
+INPLAY_SKIP_WARN_KEY_PREFIX = "bainluck:datagolf:inplay_skip_warn"
+INPLAY_SKIP_WARN_TTL = 7 * 86400
+
 # Tours to poll — all tours that DataGolf covers
 POLL_TOURS = ["pga", "euro", "kft", "opp", "alt"]
+
+#: Placeholder event IDs returned by upstream schedules must never mint or alias
+#: a reusable `datagolf:{tour}:TBD:...` market across unrelated weeks.
+_INVALID_EVENT_IDS = frozenset({"", "tbd", "none", "null", "n/a", "na", "unknown"})
+
+#: Edition write grace past `resolution_date`: Sunday 00:00Z + 77h (Wednesday
+#: 05:00Z) keeps Monday/Tuesday settlement inside the finished tournament's own
+#: week while blocking next week's Thursday–Sunday event from mutating it.
+MARKET_WRITE_END_GRACE = timedelta(hours=77)
+MARKET_WRITE_TS_END_GRACE = timedelta(hours=53)
+EDITION_DATE_MATCH_WINDOW = timedelta(days=21)
+
+
+def _has_valid_event_id(event_id: str | None) -> bool:
+    """True when a DataGolf ``event_id`` identifies a specific tournament."""
+    if not event_id:
+        return False
+    return str(event_id).strip().lower() not in _INVALID_EVENT_IDS
+
+
+def _to_utc_dt(raw) -> Optional[datetime]:
+    """Normalize a datetime or ``YYYY-MM-DD`` schedule string to UTC."""
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return (
+            raw.replace(tzinfo=timezone.utc)
+            if raw.tzinfo is None
+            else raw.astimezone(timezone.utc)
+        )
+    if isinstance(raw, str) and raw.strip():
+        s = raw.strip()
+        try:
+            if len(s) == 10:
+                return datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            return (
+                parsed.replace(tzinfo=timezone.utc)
+                if parsed.tzinfo is None
+                else parsed.astimezone(timezone.utc)
+            )
+        except ValueError:
+            return None
+    return None
+
+
+def _market_write_end_cutoff(market) -> Optional[datetime]:
+    """Latest timestamp at which writers may mutate an existing DataGolf market."""
+    res_dt = _to_utc_dt(getattr(market, "resolution_date", None))
+    if res_dt is None:
+        return None
+    is_date_only = (
+        res_dt.hour == 0
+        and res_dt.minute == 0
+        and res_dt.second == 0
+        and res_dt.microsecond == 0
+    )
+    return res_dt + (
+        MARKET_WRITE_END_GRACE if is_date_only else MARKET_WRITE_TS_END_GRACE
+    )
+
+
+def _is_market_past_end_window(market, now: datetime) -> bool:
+    """True once ``now`` passes the market's own tournament-week write cutoff."""
+    cutoff = _market_write_end_cutoff(market)
+    return cutoff is not None and _to_utc_dt(now) > cutoff
+
+
+def _is_market_past_last_day(market, now: datetime) -> bool:
+    """True once ``now`` passes the market's scheduled final day.
+
+    Date-only ``resolution_date`` values (``00:00Z`` on Sunday) cover the full UTC
+    final day until ``+24h`` (Monday ``00:00Z``). After that, only the in-play
+    poll may update or settle a weather-extended tournament; the hourly
+    pre-tournament poll must never write next-week pre-tournament odds during
+    the ``+77h`` settlement grace window.
+    """
+    res_dt = _to_utc_dt(getattr(market, "resolution_date", None))
+    now_utc = _to_utc_dt(now)
+    if res_dt is None or now_utc is None:
+        return False
+    is_date_only = (
+        res_dt.hour == 0
+        and res_dt.minute == 0
+        and res_dt.second == 0
+        and res_dt.microsecond == 0
+    )
+    end_day_end = res_dt + timedelta(hours=24) if is_date_only else res_dt
+    return now_utc >= end_day_end
+
+
+def _market_has_inplay_started(market, now: datetime) -> bool:
+    """True when the in-play poll has already recorded live play on this market.
+
+    Bridges overnight/between-round pauses when the in-play endpoint stops
+    returning rows and clears ``INPLAY_OWNER_KEY_PREFIX:{tour}``, preventing the
+    hourly pre-tournament poll from overwriting Saturday night/overnight leader
+    odds with pre-tournament numbers.
+    """
+    meta = getattr(market, "market_metadata", None)
+    if not isinstance(meta, dict):
+        return False
+    now_utc = _to_utc_dt(now)
+    if now_utc is None:
+        return False
+    commence_dt = _to_utc_dt(getattr(market, "commence_time", None))
+    max_allowed = now_utc + timedelta(hours=1)
+
+    lb_dt = _to_utc_dt(meta.get("leaderboard_updated_at"))
+    if lb_dt is not None and lb_dt <= max_allowed:
+        if commence_dt is None or lb_dt >= commence_dt:
+            return True
+
+    round_history = meta.get("round_history")
+    if isinstance(round_history, list):
+        for item in round_history:
+            if not isinstance(item, dict):
+                continue
+            ts = _to_utc_dt(item.get("timestamp"))
+            if ts is not None and ts <= max_allowed:
+                if commence_dt is None or ts >= commence_dt:
+                    return True
+    return False
+
+
+def _market_belongs_to_current_edition(market, current_event) -> bool:
+    """True unless stored dates prove ``market`` belongs to a different edition/year."""
+    ev_start = _to_utc_dt(getattr(current_event, "start_date", None))
+    ev_end = _to_utc_dt(getattr(current_event, "end_date", None))
+    mkt_start = _to_utc_dt(getattr(market, "commence_time", None))
+    mkt_end = _to_utc_dt(getattr(market, "resolution_date", None))
+    if ev_start is not None and mkt_start is not None:
+        if abs((mkt_start - ev_start).days) > EDITION_DATE_MATCH_WINDOW.days:
+            return False
+    if ev_end is not None and mkt_end is not None:
+        if abs((mkt_end - ev_end).days) > EDITION_DATE_MATCH_WINDOW.days:
+            return False
+    return True
+
+
+def _normalize_event_label(name: str | None) -> str:
+    base = (name or "").lower().rsplit(" - ", 1)[0]
+    return " ".join(base.split())
+
+
+def _event_names_match_strict(name_a: str | None, name_b: str | None) -> bool:
+    """Strict event-name match requiring both sides to be non-empty."""
+    a = _normalize_event_label(name_a)
+    b = _normalize_event_label(name_b)
+    if not a or not b:
+        return False
+    return a in b or b in a
+
+
+def _resolve_inplay_ownership(current_event, now_str: str, tour: str, stats: dict) -> bool:
+    """Raise ``INPLAY_WINDOW_KEY`` when ``current_event`` is in play and check beat ownership."""
+    inplay_owns_prices = False
+    try:
+        s = current_event.start_date
+        e = current_event.end_date or s
+        live_str = (current_event.status or "").lower().replace("-", "_")
+        event_in_play = bool(
+            (s and e and s <= now_str <= e)
+            or live_str in ("in_progress", "live", "active")
+        )
+        if event_in_play:
+            from app.tasks.redis_state import get_redis_client
+
+            _redis = get_redis_client()
+            _redis.set(INPLAY_WINDOW_KEY, "1", ex=INPLAY_WINDOW_TTL)
+            stats["debug"]["inplay_window"] = f"{tour}:{current_event.event_name}"
+            inplay_owns_prices = (
+                str(current_event.event_id) in _inplay_owned_events(_redis, tour)
+            )
+    except Exception:
+        # Redis hiccup or missing schedule fields falls through to allow writes
+        # rather than silencing the tour (#7935).
+        logger.debug(
+            "DataGolf: in-play ownership check failed for tour=%s", tour, exc_info=True
+        )
+    if inplay_owns_prices:
+        stats["debug"]["inplay_prices_owned_by_beat"] = (
+            f"{stats['debug'].get('inplay_prices_owned_by_beat', '')}{tour} "
+        )
+    return inplay_owns_prices
 
 
 def _in_play_event_matches(market_name: str | None, in_play_event_name: str | None) -> bool:
@@ -310,6 +500,18 @@ async def _poll_datagolf_markets() -> dict:
                             }
                         continue
 
+                    if not _has_valid_event_id(current_event.event_id):
+                        logger.warning(
+                            "DataGolf: skipping schedule row with placeholder event_id=%r (%s) for tour=%s",
+                            current_event.event_id,
+                            current_event.event_name,
+                            tour,
+                        )
+                        stats["invalid_event_id_skipped"] = (
+                            stats.get("invalid_event_id_skipped", 0) + 1
+                        )
+                        continue
+
                     stats["debug"][f"{tour}_event"] = f"{current_event.event_name} ({current_event.event_id})"
 
                     # #144: if TODAY is inside this event's [start, end] window,
@@ -370,40 +572,76 @@ async def _poll_datagolf_markets() -> dict:
                     # reports — and every failure mode of either signal (a Redis
                     # hiccup, a missing flag, a raise) falls through to the old
                     # behaviour rather than to silence.
-                    event_in_play = False
-                    inplay_owns_prices = False
-                    try:
-                        s = current_event.start_date
-                        e = current_event.end_date or s
-                        live_str = (current_event.status or "").lower().replace("-", "_")
-                        event_in_play = bool(
-                            (s and e and s <= now_str <= e)
-                            or live_str in ("in_progress", "live", "active")
-                        )
-                        if event_in_play:
-                            from app.tasks.redis_state import get_redis_client
-                            _redis = get_redis_client()
-                            _redis.set(
-                                INPLAY_WINDOW_KEY, "1", ex=INPLAY_WINDOW_TTL
-                            )
-                            stats["debug"]["inplay_window"] = f"{tour}:{current_event.event_name}"
-                            inplay_owns_prices = (
-                                str(current_event.event_id)
-                                in _inplay_owned_events(_redis, tour)
-                            )
-                    except Exception:
-                        pass
-                    if inplay_owns_prices:
-                        stats["debug"]["inplay_prices_owned_by_beat"] = (
-                            f"{stats['debug'].get('inplay_prices_owned_by_beat', '')}{tour} "
-                        )
+                    inplay_owns_prices = _resolve_inplay_ownership(
+                        current_event, now_str, tour, stats
+                    )
 
-                    # 2. Fetch pre-tournament predictions
-                    players = await service.get_pre_tournament(tour=tour)
+                    # 2. Fetch pre-tournament predictions (plus event identity when available)
+                    if hasattr(service, "get_pre_tournament_with_info"):
+                        players, pre_info = await service.get_pre_tournament_with_info(
+                            tour=tour
+                        )
+                    else:
+                        players = await service.get_pre_tournament(tour=tour)
+                        pre_info = {}
                     if not players:
                         logger.info("DataGolf: no pre-tournament data for tour=%s", tour)
                         stats["debug"][tour] = "no_pre_tournament_data"
                         continue
+
+                    # Verify payload event identity matches the selected schedule event so
+                    # next week's pre-tournament board cannot overwrite last week's
+                    # finished market when the schedule status lags.
+                    pre_event_name = str((pre_info or {}).get("event_name") or "").strip()
+                    pre_event_id = str((pre_info or {}).get("event_id") or "").strip()
+                    name_mismatch = bool(
+                        pre_event_name
+                        and not _event_names_match_strict(
+                            current_event.event_name, pre_event_name
+                        )
+                    )
+                    id_mismatch = bool(
+                        _has_valid_event_id(pre_event_id)
+                        and pre_event_id != str(current_event.event_id)
+                    )
+                    if name_mismatch or id_mismatch:
+                        matched_next = None
+                        for cand in schedule:
+                            if not _has_valid_event_id(cand.event_id):
+                                continue
+                            if cand.status == "completed":
+                                continue
+                            if cand.end_date and cand.end_date < now_str:
+                                continue
+                            if _has_valid_event_id(pre_event_id) and str(cand.event_id) != pre_event_id:
+                                continue
+                            if pre_event_name and not _event_names_match_strict(
+                                cand.event_name, pre_event_name
+                            ):
+                                continue
+                            matched_next = cand
+                            break
+                        if matched_next is None:
+                            logger.warning(
+                                "DataGolf: pre-tournament payload '%s' (%s) does not match "
+                                "schedule event '%s' (%s) on tour=%s — refusing writes",
+                                pre_event_name,
+                                pre_event_id,
+                                current_event.event_name,
+                                current_event.event_id,
+                                tour,
+                            )
+                            stats["pre_tournament_event_mismatch"] = (
+                                stats.get("pre_tournament_event_mismatch", 0) + 1
+                            )
+                            continue
+                        current_event = matched_next
+                        stats["debug"][f"{tour}_event"] = (
+                            f"{current_event.event_name} ({current_event.event_id})"
+                        )
+                        inplay_owns_prices = _resolve_inplay_ownership(
+                            current_event, now_str, tour, stats
+                        )
 
                     # ── #7985: an event's FORMAT decides which markets can exist ──
                     # Every type in MARKET_TYPES presupposes a cut and an
@@ -460,6 +698,7 @@ async def _poll_datagolf_markets() -> dict:
                         )
                         market = result.scalar_one_or_none()
 
+                        poll_now = datetime.now(timezone.utc)
                         if not market:
                             market = FuturesMarket(
                                 source="datagolf",
@@ -488,6 +727,13 @@ async def _poll_datagolf_markets() -> dict:
                             session.add(market)
                             await session.flush()
                         else:
+                            if not _market_belongs_to_current_edition(
+                                market, current_event
+                            ) or _is_market_past_end_window(market, poll_now):
+                                stats["past_end_market_writes_refused"] = (
+                                    stats.get("past_end_market_writes_refused", 0) + 1
+                                )
+                                continue
                             market.name = market_name  # Update name if changed
 
                         stats["markets_upserted"] += 1
@@ -534,8 +780,17 @@ async def _poll_datagolf_markets() -> dict:
                             stats["resolved_market_price_writes_refused"] += 1
                             continue
 
+                        if _is_market_past_last_day(market, poll_now):
+                            stats["post_end_pre_tournament_writes_refused"] = (
+                                stats.get("post_end_pre_tournament_writes_refused", 0) + 1
+                            )
+                            continue
+
                         # Upsert outcomes + snapshots
                         now = datetime.now(timezone.utc)
+                        market_inplay_deferred = (
+                            inplay_owns_prices or _market_has_inplay_started(market, now)
+                        )
 
                         # Batch-load latest snapshot per outcome for this market
                         # to avoid N+1 per-player dedup queries (~750 → 1 per market).
@@ -620,7 +875,7 @@ async def _poll_datagolf_markets() -> dict:
                                 )
                                 session.add(outcome)
                                 await session.flush()
-                            elif inplay_owns_prices:
+                            elif market_inplay_deferred:
                                 # #7935: the leg exists and the beat owns its
                                 # price — take the name (a rename is not a
                                 # price) and leave every price column alone.
@@ -672,7 +927,7 @@ async def _poll_datagolf_markets() -> dict:
                             # the graded snapshot's `valid_until` on the way
                             # past. A leg born above during play gets its first
                             # snapshot from the beat within 90s.
-                            if inplay_owns_prices:
+                            if market_inplay_deferred:
                                 continue
 
                             existing_snap = _latest_snaps_by_outcome.get(outcome.id)
@@ -712,7 +967,7 @@ async def _poll_datagolf_markets() -> dict:
                         # against the board it actually read.
                         stale_nulled = 0
                         stale_rows = []
-                        if not inplay_owns_prices:
+                        if not market_inplay_deferred:
                             fresh_ext_ids = {f"dg_{p.dg_id}" for p in players}
                             stale_result = await session.execute(
                                 select(FuturesOutcome).where(
@@ -780,7 +1035,7 @@ async def _poll_datagolf_markets() -> dict:
                     # status='resolved'.
                     completed_event_ids = [
                         t.event_id for t in schedule
-                        if t.status == "completed" and t.event_id
+                        if t.status == "completed" and _has_valid_event_id(t.event_id)
                     ]
                     if completed_event_ids:
                         resolved_count = 0
@@ -862,7 +1117,7 @@ async def _poll_datagolf_live() -> dict:
                             schedule = await service.get_schedule(tour=tour)
                             completed_ids = [
                                 t.event_id for t in (schedule or [])
-                                if t.status == "completed" and t.event_id
+                                if t.status == "completed" and _has_valid_event_id(t.event_id)
                             ]
                             if completed_ids:
                                 # #1076 class guard: never resolve a future-dated market.
@@ -941,6 +1196,9 @@ async def _poll_datagolf_live() -> dict:
                     if markets:
                         stats[f"{tour}_market_statuses"] = list({m.status for m in markets})
 
+                    ip_event_name = (in_play_info or {}).get("event_name", "") or ""
+                    ip_event_id = str((in_play_info or {}).get("event_id") or "").strip()
+
                     if not markets:
                         # Auto-create (or reopen) markets from schedule + in-play data
                         logger.info("DataGolf live: no open markets for tour=%s, checking schedule", tour)
@@ -948,10 +1206,32 @@ async def _poll_datagolf_live() -> dict:
                         try:
                             schedule = await service.get_schedule(tour=tour)
                             current_event = None
-                            for t in schedule:
-                                if t.status and t.status != "completed":
+                            if ip_event_name or _has_valid_event_id(ip_event_id):
+                                for t in schedule:
+                                    if not _has_valid_event_id(t.event_id):
+                                        continue
+                                    if t.status == "completed":
+                                        continue
+                                    if (
+                                        _has_valid_event_id(ip_event_id)
+                                        and str(t.event_id) != ip_event_id
+                                    ):
+                                        continue
+                                    if ip_event_name and not _event_names_match_strict(
+                                        t.event_name, ip_event_name
+                                    ):
+                                        continue
                                     current_event = t
                                     break
+                            else:
+                                for t in schedule:
+                                    if (
+                                        t.status
+                                        and t.status != "completed"
+                                        and _has_valid_event_id(t.event_id)
+                                    ):
+                                        current_event = t
+                                        break
                             # #7985: same format guard as the hourly poll. This
                             # path matters MORE, not less: it reopens
                             # (`status = "open"`) markets it finds as well as
@@ -1005,16 +1285,28 @@ async def _poll_datagolf_live() -> dict:
                                     # the predicate is the complement of the
                                     # #1076 restore's. A `closed` row reopens as
                                     # before.
+                                    recovery_now = datetime.now(timezone.utc)
                                     if (
                                         market is not None
                                         and market.status == SETTLED_STATUS
                                         and (
                                             market.resolution_date is None
-                                            or market.resolution_date <= datetime.now(timezone.utc)
+                                            or market.resolution_date <= recovery_now
                                         )
                                     ):
                                         stats["resolved_market_reopen_refused"] = (
                                             stats.get("resolved_market_reopen_refused", 0) + 1
+                                        )
+                                        continue
+
+                                    if market is not None and (
+                                        _is_market_past_end_window(market, recovery_now)
+                                        or not _market_belongs_to_current_edition(
+                                            market, current_event
+                                        )
+                                    ):
+                                        stats["past_end_market_reopen_refused"] = (
+                                            stats.get("past_end_market_reopen_refused", 0) + 1
                                         )
                                         continue
 
@@ -1084,9 +1376,17 @@ async def _poll_datagolf_live() -> dict:
                     # before tee-off, and the hourly pre-tournament poll's correct
                     # probs were clobbered ~40s later on every cycle. Mirror
                     # routes/playoffs._validate_in_play_data: only write to markets
-                    # for the in-play event, and never to a tournament that has not
-                    # started (commence_time in the future).
-                    ip_event_name = (in_play_info or {}).get("event_name", "") or ""
+                    # for the in-play event, never to a tournament that has not
+                    # started (commence_time in the future), and never to a market
+                    # whose own tournament window has already ended.
+                    open_event_names = {
+                        _normalize_event_label(m.name)
+                        for m in markets
+                        if _normalize_event_label(m.name)
+                    }
+                    written_markets: list = []
+                    tour_skipped_mismatch = 0
+                    tour_skipped_ambiguous = 0
 
                     for market in markets:
                         market_type = market.external_id.rsplit(":", 1)[-1]  # "win", "top_5", etc.
@@ -1096,12 +1396,43 @@ async def _poll_datagolf_live() -> dict:
                             stats["skipped_future"] = stats.get("skipped_future", 0) + 1
                             continue
 
+                        # A tournament whose edition week is already over must not
+                        # receive next week's in-play board even if still open.
+                        if _is_market_past_end_window(market, now):
+                            stats["skipped_past_end"] = stats.get("skipped_past_end", 0) + 1
+                            continue
+
+                        # When the in-play feed omits event_name while multiple open
+                        # events share this tour, fail closed instead of guessing.
+                        if not ip_event_name and len(open_event_names) > 1:
+                            stats["skipped_ambiguous_event"] = (
+                                stats.get("skipped_ambiguous_event", 0) + 1
+                            )
+                            tour_skipped_ambiguous += 1
+                            continue
+
+                        # Match explicit payload event_id when supplied upstream.
+                        mkt_event_id = _event_id_of(market.external_id)
+                        if (
+                            _has_valid_event_id(ip_event_id)
+                            and mkt_event_id
+                            and str(ip_event_id) != str(mkt_event_id)
+                        ):
+                            stats["skipped_event_mismatch"] = (
+                                stats.get("skipped_event_mismatch", 0) + 1
+                            )
+                            tour_skipped_mismatch += 1
+                            continue
+
                         # Only write to markets belonging to the in-play event.
                         if not _in_play_event_matches(market.name, ip_event_name):
                             stats["skipped_event_mismatch"] = (
                                 stats.get("skipped_event_mismatch", 0) + 1
                             )
+                            tour_skipped_mismatch += 1
                             continue
+
+                        written_markets.append(market)
 
                         # Update round_history in metadata
                         if current_round and market.market_metadata:
@@ -1281,9 +1612,44 @@ async def _poll_datagolf_live() -> dict:
                             rerank_market_field_stmt(market.id)
                         )
 
+                    if not written_markets and (tour_skipped_mismatch or tour_skipped_ambiguous):
+                        warn_ident = (
+                            str(ip_event_id).strip()
+                            if _has_valid_event_id(ip_event_id)
+                            else (_normalize_event_label(ip_event_name) or "ambiguous")
+                        )
+                        warn_key = f"{INPLAY_SKIP_WARN_KEY_PREFIX}:{tour}:{warn_ident}"
+                        should_warn = True
+                        try:
+                            if r.get(warn_key):
+                                should_warn = False
+                            else:
+                                r.set(warn_key, "1", ex=INPLAY_SKIP_WARN_TTL)
+                        except Exception:
+                            logger.debug(
+                                "DataGolf live: skip-warn dedupe unavailable for tour=%s",
+                                tour,
+                                exc_info=True,
+                            )
+                        if should_warn:
+                            logger.warning(
+                                "DataGolf live wrote 0/%d open markets on tour=%s "
+                                "(payload event_id=%r event_name=%r; "
+                                "skipped_event_mismatch=%d skipped_ambiguous_event=%d; "
+                                "open_markets=%s)",
+                                len(markets),
+                                tour,
+                                ip_event_id,
+                                ip_event_name,
+                                tour_skipped_mismatch,
+                                tour_skipped_ambiguous,
+                                sorted({m.external_id for m in markets})[:6],
+                            )
+
                     # Detect tournament completion: if ALL players in the "win"
                     # market have prob exactly 0.0 or 1.0, the event is finished.
-                    # Resolve the markets so backfill_winners can process them.
+                    # Resolve ONLY the markets we actually matched & wrote this tick
+                    # so a completed next-week board cannot resolve a skipped event.
                     win_probs = [
                         _get_prob(p, "win") for p in players
                         if _get_prob(p, "win") is not None
@@ -1291,7 +1657,7 @@ async def _poll_datagolf_live() -> dict:
                     if win_probs and all(p in (0.0, 1.0) for p in win_probs):
                         resolved = 0
                         skipped_future = 0
-                        for market in markets:
+                        for market in written_markets:
                             if market.status == "open":
                                 # #1076 class guard: a market dated to end in the
                                 # future must never be resolved even if the live

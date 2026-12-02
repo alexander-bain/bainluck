@@ -25,7 +25,8 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import select
@@ -40,6 +41,7 @@ from app.utils.discover_fun_scout import (
     SCOUT_PUBLIC_PROMOTION_GATE,
     SCOUT_RETIRED_SETS_PATH,
     SCOUT_STAGED_SETS_DIR,
+    ScoutKnownSet,
     ScoutLicenceState,
     ScoutMarketRow,
     ScoutUncoveredFamily,
@@ -47,7 +49,13 @@ from app.utils.discover_fun_scout import (
     build_scout_openai_client,
     build_scout_rule_file_definition,
     is_fun_scout_enabled,
+    load_db_graded_scout_sets,
+    load_graded_scout_sets,
+    load_known_sets_for_scout,
+    load_public_scout_sets,
+    load_reader_dismissed_sets,
     load_retired_scout_sets,
+    normalize_retired_scout_sets,
     run_nightly_fun_scout,
 )
 
@@ -82,6 +90,12 @@ _LICENCE_STATE_REDIS_KEY = "bainluck:fun_scout:licence_state"
 _RETIRED_SETS_REDIS_KEY = "bainluck:fun_scout:retired_sets"
 
 SCOUT_REPORT_ISSUE_NUMBER = 13102
+SCOUT_ALERT_ISSUE_NUMBER = 13580
+_DISABLED_MARKER_REDIS_PREFIX = "bainluck:fun_scout:disabled"
+_MISSING_ALERT_CLAIM_REDIS_PREFIX = "bainluck:fun_scout:missing_alert_claimed"
+_GITHUB_COMMENT_PER_PAGE = 100
+_GITHUB_COMMENT_MAX_PAGES = 10
+_PT_TZ = ZoneInfo("America/Los_Angeles")
 
 # In-process fallback so a worker whose Redis write failed cannot undercount on
 # a subsequent invocation in the same process even if marking Redis also failed.
@@ -199,29 +213,42 @@ def save_licence_state_durable(state: ScoutLicenceState) -> tuple[bool, Optional
 
 def _load_retired_sets_durable(
     path: Path = SCOUT_RETIRED_SETS_PATH,
-) -> set[str]:
-    """Load retired set slugs from checked-in file UNION durable Redis.
+) -> list[dict[str, Any]]:
+    """Load retired sets from checked-in file UNION durable Redis as normalized dicts.
 
     Fails closed (raises) if Redis is unreadable so a retired set can never be
     silently re-proposed after a dyno restart.
     """
-    retired = set(load_retired_scout_sets(path))
+    file_entries: list[dict[str, Any]] = load_retired_scout_sets(path)
     from app.tasks.redis_state import get_redis_client
 
     raw = get_redis_client().get(_RETIRED_SETS_REDIS_KEY)
+    redis_entries: list[Any] = []
     if raw is not None:
         parsed = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
         if isinstance(parsed, list):
-            for slug in parsed:
-                cleaned = str(slug or "").strip().lower()
-                if cleaned:
-                    retired.add(cleaned)
+            for item in parsed:
+                if isinstance(item, dict):
+                    redis_entries.append(item)
+                else:
+                    cleaned = str(item or "").strip().lower()
+                    if cleaned:
+                        redis_entries.append(
+                            {"slug": cleaned, "name": cleaned, "reason": "retired"}
+                        )
         elif isinstance(parsed, dict):
+            for item in parsed.get("retired_sets") or []:
+                if isinstance(item, dict):
+                    redis_entries.append(item)
             for slug in parsed.get("retired_slugs") or []:
                 cleaned = str(slug or "").strip().lower()
                 if cleaned:
-                    retired.add(cleaned)
-    return retired
+                    redis_entries.append(
+                        {"slug": cleaned, "name": cleaned, "reason": "retired"}
+                    )
+    normalized = normalize_retired_scout_sets([*file_entries, *redis_entries])
+    normalized.sort(key=lambda r: (str(r.get("slug") or ""), str(r.get("name") or "")))
+    return normalized
 
 
 def retire_scout_set_durable(slug: str) -> tuple[bool, Optional[str]]:
@@ -276,30 +303,43 @@ def build_scout_nightly_artifact(
             created_at=run_now,
             licence_state=licence_status,
         )
-        staged_sets.append(
-            {
-                "slug": vset.slug,
-                "name": vset.name,
-                "kicker": vset.kicker,
-                "category": vset.category,
-                "why_better_together": vset.why_better_together,
-                "look": vset.look,
-                "members": [
-                    {
-                        "market_id": m.market_id,
-                        "source": m.source,
-                        "title": m.title,
-                        "volume": m.volume,
-                        "category": m.category,
-                    }
-                    for m in vset.members
-                ],
-                "rule_definition": rule_def,
+        scout_meta = rule_def.get("scout") or {}
+        row_answers_map = dict(vset.row_answers)
+        staged_entry: dict[str, Any] = {
+            "slug": vset.slug,
+            "name": vset.name,
+            "kicker": vset.kicker,
+            "category": vset.category,
+            "why_better_together": vset.why_better_together,
+            "look": vset.look,
+            "members": [
+                {
+                    "market_id": m.market_id,
+                    "source": m.source,
+                    "title": m.title,
+                    "volume": m.volume,
+                    "category": m.category,
+                    **(
+                        {"row_answer": row_answers_map[m.market_id]}
+                        if m.market_id in row_answers_map
+                        else {}
+                    ),
+                }
+                for m in vset.members
+            ],
+            "trimmed_members": list(scout_meta.get("trimmed_members") or []),
+            "added_members": list(scout_meta.get("added_members") or []),
+            "rule_definition": rule_def,
+        }
+        if row_answers_map:
+            staged_entry["row_answers"] = {
+                str(mid): ans for mid, ans in sorted(row_answers_map.items())
             }
-        )
+        staged_sets.append(staged_entry)
 
     verified_singles = list(result.get("verified_singles") or [])
     rejected_sets = list(result.get("rejected_sets") or [])
+    carried_grades = list(result.get("carried_grades") or [])
     return {
         "run_date": run_now.strftime("%Y-%m-%d"),
         "run_at": run_now.isoformat(),
@@ -316,6 +356,7 @@ def build_scout_nightly_artifact(
         "staged_sets": staged_sets,
         "verified_singles": verified_singles,
         "rejected_sets": rejected_sets,
+        "carried_grades": carried_grades,
     }
 
 
@@ -410,18 +451,51 @@ def format_scout_nightly_comment_markdown(
             f"({_md_code_span(s.get('slug'))} · {_md_code_span(s.get('category'))} "
             f"· look={_md_code_span(s.get('look'))})"
         )
-        sets_lines.append(f"- **Kicker:** {_md_code_span(s.get('kicker'))}")
+        kicker_raw = s.get("kicker")
+        kicker_display = "`(omitted)`" if kicker_raw == "" else _md_code_span(kicker_raw)
+        sets_lines.append(f"- **Kicker:** {kicker_display}")
         sets_lines.append(
             f"- **Why better together:** {_md_code_span(s.get('why_better_together'))}"
         )
         sets_lines.append("- **Members:**")
         for m in s.get("members") or []:
             vol = f"{int(m['volume']):,}" if m.get("volume") is not None else "n/a"
+            ans_suffix = (
+                f" · answer: {_md_code_span(m.get('row_answer'))}"
+                if m.get("row_answer")
+                else ""
+            )
             sets_lines.append(
                 f"  - {_md_code_span(m.get('market_id'))} "
                 f"({_md_code_span(m.get('source'))}, vol `{vol}`): "
-                f"{_md_code_span(m.get('title'))}"
+                f"{_md_code_span(m.get('title'))}{ans_suffix}"
             )
+        trimmed_rows = (
+            s.get("trimmed_members")
+            or ((s.get("rule_definition") or {}).get("scout") or {}).get("trimmed_members")
+            or []
+        )
+        if trimmed_rows:
+            sets_lines.append("- **Split-set gate trimmed:**")
+            for tm in trimmed_rows:
+                sets_lines.append(
+                    f"  - {_md_code_span(tm.get('market_id'))} "
+                    f"({_md_code_span(tm.get('reason'))}): "
+                    f"{_md_code_span(tm.get('title'))}"
+                )
+        added_rows = (
+            s.get("added_members")
+            or ((s.get("rule_definition") or {}).get("scout") or {}).get("added_members")
+            or []
+        )
+        if added_rows:
+            sets_lines.append("- **Missing-member fill added:**")
+            for am in added_rows:
+                sets_lines.append(
+                    f"  - {_md_code_span(am.get('market_id'))} "
+                    f"({_md_code_span(am.get('reason'))}): "
+                    f"{_md_code_span(am.get('title'))}"
+                )
         sets_lines.append("<details><summary>Rule definition JSON</summary>\n")
         rule_json = json.dumps(s.get("rule_definition") or {}, indent=2)
         sets_lines.extend(_md_code_fence(rule_json, "json"))
@@ -482,6 +556,32 @@ def format_scout_nightly_comment_markdown(
 
     rejected_text = ("\n" + "\n".join(rejected_lines)) if rejected_lines else ""
 
+    carried_raw = artifact.get("carried_grades") or []
+    carried_lines: list[str] = []
+    if carried_raw:
+        carried_lines.append("")
+        carried_lines.append(f"### Carried Grades ({len(carried_raw)})")
+        for cg in carried_raw[:20]:
+            if not isinstance(cg, dict):
+                continue
+            prop_span = _md_code_span(cg.get("proposed_name") or cg.get("proposed_slug"))
+            known_span = _md_code_span(
+                cg.get("matched_set") or cg.get("matched_slug") or cg.get("known_name")
+            )
+            grade_span = _md_code_span(cg.get("grade"))
+            shared_n = cg.get("shared_members")
+            cand_n = cg.get("candidate_count")
+            overlap_txt = (
+                f"{shared_n}/{cand_n} shared"
+                if shared_n is not None and cand_n
+                else "name/slug"
+            )
+            carried_lines.append(
+                f"- {prop_span} → carried {grade_span} from {known_span} "
+                f"({overlap_txt}; not asked again)"
+            )
+    carried_text = ("\n" + "\n".join(carried_lines)) if carried_lines else ""
+
     # Fit as many verified singles rows as possible inside the remaining budget.
     singles_section_lines: list[str] = list(singles_header)
     if singles_rows:
@@ -490,7 +590,14 @@ def format_scout_nightly_comment_markdown(
             f"\n_Showing first {len(singles_rows)} of {len(singles_rows)} verified singles "
             f"(capped under GitHub's 65,536-char limit; full list in Redis {_md_code_span(day_key)})._"
         )
-        prefix_len = len(base_text) + 1 + len("\n".join(singles_section_lines)) + len(rejected_text) + 2
+        prefix_len = (
+            len(base_text)
+            + 1
+            + len("\n".join(singles_section_lines))
+            + len(carried_text)
+            + len(rejected_text)
+            + 2
+        )
         available_for_rows = max_chars - prefix_len
         all_rows_len = sum(len(r) + 1 for r in singles_rows)
         if all_rows_len <= available_for_rows:
@@ -510,7 +617,10 @@ def format_scout_nightly_comment_markdown(
                 f"(capped under GitHub's 65,536-char limit; full list in Redis {_md_code_span(day_key)})._"
             )
 
-    body = "\n".join(base_lines + singles_section_lines + rejected_lines).strip() + "\n"
+    body = (
+        "\n".join(base_lines + singles_section_lines + carried_lines + rejected_lines).strip()
+        + "\n"
+    )
     if len(body) > max_chars:
         suffix = f"\n\n_Report truncated to fit GitHub's comment limit; full artifact in Redis {_md_code_span(day_key)}._\n"
         keep = max(0, max_chars - len(suffix))
@@ -518,28 +628,73 @@ def format_scout_nightly_comment_markdown(
     return body
 
 
-def _post_scout_report_to_github(
-    artifact: dict[str, Any],
-    *,
-    issue_number: int = SCOUT_REPORT_ISSUE_NUMBER,
+async def _load_known_sets_durable(
+    catalog_by_id: dict[int, ScoutMarketRow],
+) -> list[ScoutKnownSet]:
+    """Load graded sets (DB + committed) and public sets (live machinery + Redis + seed)."""
+    from app.tasks.redis_state import get_redis_client
+
+    try:
+        redis_client = get_redis_client()
+    except Exception:
+        redis_client = None
+
+    try:
+        async with async_session_maker() as db:
+            graded_sets = await load_db_graded_scout_sets(db, redis_client=redis_client)
+    except Exception as exc:
+        logger.warning(
+            "Fun scout continuing with committed graded sets (%s: %s)",
+            type(exc).__name__,
+            exc,
+        )
+        graded_sets = load_graded_scout_sets()
+
+    try:
+        public_sets = load_public_scout_sets(
+            catalog_by_id=catalog_by_id,
+            redis_client=redis_client,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Fun scout continuing with file public sets (%s: %s)",
+            type(exc).__name__,
+            exc,
+        )
+        public_sets = load_public_scout_sets(catalog_by_id=catalog_by_id)
+
+    return load_known_sets_for_scout(
+        catalog_by_id=catalog_by_id,
+        graded_sets=graded_sets,
+        public_sets=public_sets,
+        redis_client=redis_client,
+    )
+
+
+def _github_headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def _post_issue_comment_to_github(
+    issue_number: int,
+    body: str,
 ) -> tuple[Optional[str], Optional[str]]:
-    """Post the nightly scout report as a comment on #13102 so Fable can open it."""
+    """Post a markdown comment to a GitHub issue, reading ``GITHUB_TOKEN`` dynamically."""
     from app.tasks.bug_report_github import REPO
 
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         return None, "GITHUB_TOKEN not set"
 
-    body = format_scout_nightly_comment_markdown(artifact)
     url = f"https://api.github.com/repos/{REPO}/issues/{int(issue_number)}/comments"
     try:
         resp = httpx.post(
             url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
+            headers=_github_headers(token),
             json={"body": body},
             timeout=20.0,
         )
@@ -549,6 +704,178 @@ def _post_scout_report_to_github(
         return str(payload.get("html_url") or ""), None
     except Exception as exc:
         return None, f"{type(exc).__name__}: {exc}"
+
+
+def _scan_issue_comments_for_marker(
+    issue_number: int,
+    *,
+    since: Optional[str],
+    matcher: Callable[[str], bool],
+) -> tuple[Optional[bool], Optional[str]]:
+    """Paginate issue comments cleanly; never misread an API error as absent."""
+    from app.tasks.bug_report_github import REPO
+
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        return None, "GITHUB_TOKEN not set"
+
+    url = f"https://api.github.com/repos/{REPO}/issues/{int(issue_number)}/comments"
+    headers = _github_headers(token)
+    try:
+        for page in range(1, _GITHUB_COMMENT_MAX_PAGES + 1):
+            params: dict[str, Any] = {
+                "per_page": _GITHUB_COMMENT_PER_PAGE,
+                "page": page,
+            }
+            if since:
+                params["since"] = since
+            resp = httpx.get(url, headers=headers, params=params, timeout=20.0)
+            if resp.status_code != 200:
+                return None, f"GitHub API HTTP {resp.status_code}"
+            batch = resp.json()
+            if not isinstance(batch, list):
+                return None, "GitHub API comments payload was not a list"
+            for comment in batch:
+                body = str((comment or {}).get("body") or "")
+                if matcher(body):
+                    return True, str((comment or {}).get("html_url") or "")
+            if len(batch) < _GITHUB_COMMENT_PER_PAGE:
+                return False, None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    return None, f"comment list truncated at {_GITHUB_COMMENT_MAX_PAGES} pages"
+
+
+def _missing_scout_alert_marker(run_date: str) -> str:
+    return f"<!-- fun-scout-missing:{run_date} -->"
+
+
+def _check_scout_report_posted_on_github(
+    run_date: str,
+    *,
+    issue_number: int = SCOUT_REPORT_ISSUE_NUMBER,
+) -> tuple[Optional[bool], Optional[str]]:
+    """Verify whether #13102 carries today's Nightly Fun Scout report."""
+    expected_code_heading = f"## Nightly Fun Scout Report — {_md_code_span(run_date)}"
+    expected_plain_heading = f"Nightly Fun Scout Report — {run_date}"
+    return _scan_issue_comments_for_marker(
+        issue_number,
+        since=f"{run_date}T00:00:00Z",
+        matcher=lambda body: (
+            expected_code_heading in body or expected_plain_heading in body
+        ),
+    )
+
+
+def _find_existing_missing_scout_alert(
+    run_date: str,
+    *,
+    issue_number: int = SCOUT_ALERT_ISSUE_NUMBER,
+) -> tuple[Optional[bool], Optional[str]]:
+    """Check whether #13580 already has today's loud missing-scout alert."""
+    marker = _missing_scout_alert_marker(run_date)
+    return _scan_issue_comments_for_marker(
+        issue_number,
+        since=f"{run_date}T00:00:00Z",
+        matcher=lambda body: marker in body,
+    )
+
+
+def _record_disabled_marker_redis(run_date: str) -> None:
+    """Best-effort Redis note so the heavy watchdog knows the run was disabled."""
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        client = get_redis_client()
+        client.set(f"{_DISABLED_MARKER_REDIS_PREFIX}:{run_date}", "1", ex=86400)
+    except Exception:
+        pass
+
+
+def _inspect_fun_scout_runtime_state(run_date: str) -> dict[str, Any]:
+    """Read best-effort Redis indicators to enrich a missing-scout alert."""
+    state: dict[str, Any] = {
+        "disabled_for_date": False,
+        "run_artifact_for_date": False,
+        "latest_run_date": None,
+        "scout_nightly_queue_depth": None,
+        "background_queue_depth": None,
+    }
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        client = get_redis_client()
+        state["disabled_for_date"] = bool(
+            client.get(f"{_DISABLED_MARKER_REDIS_PREFIX}:{run_date}")
+        )
+        state["run_artifact_for_date"] = bool(
+            client.get(f"{_RUN_ARTIFACT_REDIS_PREFIX}:{run_date}")
+        )
+        latest_raw = client.get(_RUN_ARTIFACT_LATEST_KEY)
+        if latest_raw:
+            if isinstance(latest_raw, bytes):
+                latest_raw = latest_raw.decode("utf-8", errors="replace")
+            try:
+                latest_obj = json.loads(str(latest_raw))
+                if isinstance(latest_obj, dict):
+                    state["latest_run_date"] = latest_obj.get("run_date")
+            except Exception:
+                pass
+        llen_fn = getattr(client, "llen", None)
+        if callable(llen_fn):
+            for field, qname in (
+                ("scout_nightly_queue_depth", "scout_nightly"),
+                ("background_queue_depth", "background"),
+            ):
+                try:
+                    state[field] = int(llen_fn(qname))
+                except Exception:
+                    state[field] = None
+    except Exception as exc:
+        state["redis_error"] = f"{type(exc).__name__}: {exc}"
+    return state
+
+
+def _post_missing_scout_alert_to_github(
+    run_date: str,
+    *,
+    checked_at: datetime,
+    report_issue_number: int = SCOUT_REPORT_ISSUE_NUMBER,
+    alert_issue_number: int = SCOUT_ALERT_ISSUE_NUMBER,
+    runtime_state: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """Post a loud alert comment to #13580 when #13102 has no report for today."""
+    checked_utc = checked_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+    checked_pt = checked_at.astimezone(_PT_TZ).strftime("%Y-%m-%d %I:%M %p %Z")
+    diag = runtime_state or {}
+    lines = [
+        f"ALERT · **Nightly Fun Scout report missing for `{run_date}` on #{int(report_issue_number)}**",
+        "",
+        f"- **Checked at:** `{checked_utc}` (`{checked_pt}` — scheduled 1:00 AM PT scout did not post within 25 minutes)",
+        f"- **Run artifact in Redis for `{run_date}`:** `{bool(diag.get('run_artifact_for_date'))}` "
+        f"(latest artifact date: `{diag.get('latest_run_date')}`)",
+        f"- **Queue depths:** `scout_nightly={diag.get('scout_nightly_queue_depth')}`, "
+        f"`background={diag.get('background_queue_depth')}`",
+    ]
+    if diag.get("redis_error"):
+        lines.append(f"- **Redis diagnostic error:** `{diag['redis_error']}`")
+    lines.extend(
+        [
+            "",
+            _missing_scout_alert_marker(run_date),
+        ]
+    )
+    return _post_issue_comment_to_github(alert_issue_number, "\n".join(lines))
+
+
+def _post_scout_report_to_github(
+    artifact: dict[str, Any],
+    *,
+    issue_number: int = SCOUT_REPORT_ISSUE_NUMBER,
+) -> tuple[Optional[str], Optional[str]]:
+    """Post the nightly scout report as a comment on #13102 so Fable can open it."""
+    body = format_scout_nightly_comment_markdown(artifact)
+    return _post_issue_comment_to_github(issue_number, body)
 
 
 async def fetch_open_non_sports_markets_for_scout(
@@ -598,6 +925,16 @@ async def fetch_open_non_sports_markets_for_scout(
     ]
 
 
+async def fetch_reader_dismissed_sets_for_scout(
+    *, lookback_days: int = 30, now: Optional[datetime] = None
+) -> dict[str, int]:
+    """Read grouped-card ('not for me') dismissals by set for the Fun Scout (#13644)."""
+    async with async_session_maker() as db:
+        return await load_reader_dismissed_sets(
+            db, lookback_days=lookback_days, now=now
+        )
+
+
 async def _run_discover_fun_scout(
     *,
     force: bool = False,
@@ -608,11 +945,12 @@ async def _run_discover_fun_scout(
     report_issue_number: int = SCOUT_REPORT_ISSUE_NUMBER,
 ) -> dict[str, Any]:
     """Execute one scheduled or attended Nightly Fun Scout run."""
+    run_now = now or datetime.now(timezone.utc)
     if not force and not is_fun_scout_enabled():
         logger.info("Nightly fun scout skipped: DISCOVER_FUN_SCOUT_ENABLED is off")
+        _record_disabled_marker_redis(run_now.strftime("%Y-%m-%d"))
         return {"status": "disabled"}
 
-    run_now = now or datetime.now(timezone.utc)
     month_key = run_now.strftime("%Y-%m")
     prior_spend = _read_monthly_spend_usd(month_key)
 
@@ -627,6 +965,25 @@ async def _run_discover_fun_scout(
         }
 
     markets = await fetch_open_non_sports_markets_for_scout()
+    catalog_by_id = {m.market_id: m for m in markets}
+    try:
+        known_sets: Optional[list[ScoutKnownSet]] = await _load_known_sets_durable(catalog_by_id)
+    except Exception as exc:
+        logger.warning(
+            "Fun scout continuing with committed/file known sets (%s: %s)",
+            type(exc).__name__,
+            exc,
+        )
+        known_sets = None
+    try:
+        reader_dismissed = await fetch_reader_dismissed_sets_for_scout(now=run_now)
+    except Exception as exc:
+        logger.warning(
+            "Fun scout continuing without reader dismissed sets (%s: %s)",
+            type(exc).__name__,
+            exc,
+        )
+        reader_dismissed = {}
     licence = _load_licence_state(SCOUT_LICENCE_STATE_PATH)
 
     openai_client = build_scout_openai_client()
@@ -639,6 +996,8 @@ async def _run_discover_fun_scout(
         anthropic_client=anthropic_client,
         output_dir=output_dir,
         retired_sets=retired,
+        reader_dismissed_sets=reader_dismissed,
+        known_sets=known_sets,
         licence_state=licence,
         prior_monthly_spend_usd=prior_spend,
         max_new_per_day=SCOUT_MAX_NEW_SETS_PER_DAY,
@@ -661,6 +1020,13 @@ async def _run_discover_fun_scout(
         github_url, github_error = _post_scout_report_to_github(
             artifact, issue_number=report_issue_number
         )
+        if github_error:
+            logger.error(
+                "Fun scout finished (%s) but failed to post report to #%d: %s",
+                artifact.get("run_date"),
+                report_issue_number,
+                github_error,
+            )
 
     status = (
         "completed"
@@ -685,4 +1051,113 @@ async def _run_discover_fun_scout(
         "redis_artifact_error": redis_error,
         "github_comment_url": github_url,
         "github_comment_error": github_error,
+    }
+
+
+async def _run_discover_fun_scout_watchdog(
+    *,
+    now: Optional[datetime] = None,
+    report_issue_number: int = SCOUT_REPORT_ISSUE_NUMBER,
+    alert_issue_number: int = SCOUT_ALERT_ISSUE_NUMBER,
+) -> dict[str, Any]:
+    """Check by 1:25 AM PT (09:25 UTC) that tonight's Fun Scout posted on #13102.
+
+    Runs on ``bainluck-heavy`` (never checks ``is_fun_scout_enabled()`` locally,
+    because ``DISCOVER_FUN_SCOUT_ENABLED`` lives only on ``bainluck``; instead
+    respects the Redis disabled marker written by a disabled run).
+    """
+    checked_at = now or datetime.now(timezone.utc)
+    run_date = checked_at.strftime("%Y-%m-%d")
+
+    posted, info = _check_scout_report_posted_on_github(
+        run_date, issue_number=report_issue_number
+    )
+    if posted is True:
+        return {"status": "ok", "run_date": run_date, "report_url": info}
+    if posted is None:
+        logger.error(
+            "Fun scout watchdog could not read #%d for %s: %s",
+            report_issue_number,
+            run_date,
+            info,
+        )
+        return {"status": "github_read_failed", "run_date": run_date, "error": info}
+
+    runtime_state = _inspect_fun_scout_runtime_state(run_date)
+    if runtime_state.get("disabled_for_date"):
+        logger.info("Fun scout watchdog silent for %s: run recorded disabled", run_date)
+        return {"status": "skipped_disabled", "run_date": run_date}
+
+    logger.error(
+        "Nightly Fun Scout missing report for %s on #%d at %s (runtime=%s)",
+        run_date,
+        report_issue_number,
+        checked_at.isoformat(),
+        runtime_state,
+    )
+
+    alerted, alert_info = _find_existing_missing_scout_alert(
+        run_date, issue_number=alert_issue_number
+    )
+    if alerted is True:
+        return {
+            "status": "already_alerted",
+            "run_date": run_date,
+            "alert_url": alert_info,
+        }
+    if alerted is None:
+        logger.error(
+            "Fun scout watchdog could not read #%d for missing-alert dedup (%s): %s",
+            alert_issue_number,
+            run_date,
+            alert_info,
+        )
+        return {
+            "status": "alert_dedupe_read_failed",
+            "run_date": run_date,
+            "error": alert_info,
+        }
+
+    claim_key = f"{_MISSING_ALERT_CLAIM_REDIS_PREFIX}:{run_date}"
+    claim_client = None
+    claimed = False
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        claim_client = get_redis_client()
+        set_res = claim_client.set(claim_key, "1", nx=True, ex=86400)
+        if set_res is False:
+            return {"status": "alert_claim_lost", "run_date": run_date}
+        claimed = bool(set_res)
+    except Exception:
+        claim_client = None
+
+    url, err = _post_missing_scout_alert_to_github(
+        run_date,
+        checked_at=checked_at,
+        report_issue_number=report_issue_number,
+        alert_issue_number=alert_issue_number,
+        runtime_state=runtime_state,
+    )
+    if err:
+        logger.error(
+            "Fun scout watchdog failed to post alert to #%d for %s: %s",
+            alert_issue_number,
+            run_date,
+            err,
+        )
+        if claimed and claim_client is not None:
+            delete_fn = getattr(claim_client, "delete", None)
+            if callable(delete_fn):
+                try:
+                    delete_fn(claim_key)
+                except Exception:
+                    pass
+        return {"status": "alert_post_failed", "run_date": run_date, "error": err}
+
+    return {
+        "status": "alerted",
+        "run_date": run_date,
+        "alert_url": url,
+        "runtime_state": runtime_state,
     }

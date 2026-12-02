@@ -514,7 +514,7 @@ struct AboutView: View {
             } label: {
                 Text(AboutCopy12672.primaryCTA)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(DS.surface)
                     .padding(.horizontal, 28)
                     .padding(.vertical, 13)
                     .background(DS.textPrimary, in: Capsule())

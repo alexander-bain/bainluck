@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 from app.routes import activitykit
 from app.routes import devices
 from app.routes import paired_metrics
-from app.routes import containers, events, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, source_intelligence, notifications, challenges, unsubscribe, telemetry
+from app.routes import metrickit
+from app.routes import containers, events, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess
 from app.services.database import init_db
 
 # Initialize Sentry error tracking
@@ -89,18 +90,44 @@ async def lifespan(app: FastAPI):
         await get_shared_async_redis()
     except Exception:  # pragma: no cover - never block startup on Redis
         logger.debug("shared async redis warm-up skipped", exc_info=True)
+    # #12290: pre-warm process-local search/list lookup caches, sync Redis, and
+    # background search-suggestions refresh before accepting requests on a new worker.
+    try:
+        from app.routes.events import (
+            startup_cache_warm_enabled,
+            warm_search_process_caches,
+        )
+
+        if startup_cache_warm_enabled():
+            await warm_search_process_caches()
+    except Exception:  # pragma: no cover - never block startup on cache warm-up
+        logger.debug("startup search cache warm-up skipped", exc_info=True)
     from app.services.database import engine
     from app.services.onboarding_team_aliases import refresh_onboarding_venue_aliases
+    from app.utils.team_futures_shared_cache import warm_open_fk_index_l1
+    from app.utils.web_memory_obs import run_worker_memory_logger, web_memory_obs_enabled
 
     alias_refresh = asyncio.create_task(
         refresh_onboarding_venue_aliases(engine), name="onboarding-venue-aliases"
     )
+    open_fk_warm = asyncio.create_task(
+        warm_open_fk_index_l1(engine), name="team-futures-open-fk-warm"
+    )
+    bg_tasks = [alias_refresh, open_fk_warm]
+    if web_memory_obs_enabled():
+        bg_tasks.append(
+            asyncio.create_task(
+                run_worker_memory_logger(started_at=time.monotonic()),
+                name="web-memory-obs",
+            )
+        )
     try:
         yield
     finally:
-        alias_refresh.cancel()
-        with suppress(asyncio.CancelledError):
-            await alias_refresh
+        for bg_task in bg_tasks:
+            bg_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await bg_task
         try:
             from app.utils.request_cache import close_shared_async_redis
 
@@ -352,6 +379,7 @@ app.include_router(admin_rate_limit.router, prefix="/api", tags=["Admin Rate Lim
 app.include_router(admin_speed_switch.router, prefix="/api", tags=["Admin Speed Switch"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(admin_feed_config.router, prefix="/api/admin", tags=["Admin Feed Config"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(admin_label_pass.router, prefix="/api/admin", tags=["Admin Label Pass"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
+app.include_router(admin_cu_labeling.router, prefix="/api/admin", tags=["Admin CU Labeling"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(admin_team_clusters.router, prefix="/api/admin", tags=["Admin Team Clusters"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(admin_cockpit.router, prefix="/api", tags=["Admin Cockpit"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(admin_file_issue.router, prefix="/api", tags=["Admin File Issue"], dependencies=ADMIN_ROUTER_DEPENDENCIES)
@@ -389,6 +417,8 @@ app.include_router(source_intelligence.router, prefix="/api", tags=["Source Inte
 app.include_router(predictions.router)
 app.include_router(feedback.router)
 app.include_router(telemetry.router)
+app.include_router(metrickit.router)
+app.include_router(guess.router)
 app.include_router(notifications.router, dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(activitykit.router)
 app.include_router(devices.router)

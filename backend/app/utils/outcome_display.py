@@ -16,9 +16,11 @@ Rules:
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from math import nextafter
-from typing import Any, Callable, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Collection, Mapping, Sequence, TypeVar
 
+from app.utils.futures_unsupported_price import row_carries_a_verdict
 from app.utils.graded_card import rendered_percent
 from app.utils.ladder_monotonicity import DEC, cumulative_outcome_ladder
 
@@ -81,6 +83,75 @@ def is_venue_floor_price(p) -> bool:
     return p is not None and abs(float(p) - _VENUE_FLOOR_PRICE) < 1e-9
 
 
+def open_kalshi_yes_bid(market: Any, outcome: Any) -> Decimal | float | None:
+    """Return the recorded bid for an ungraded outcome in an open Kalshi book."""
+    if (
+        getattr(market, "source", None) != "kalshi"
+        or getattr(market, "status", None) not in {"open", "active"}
+        or row_carries_a_verdict(getattr(outcome, "resolution_source", None))
+        or getattr(outcome, "is_winner", None) is True
+    ):
+        return None
+    return getattr(outcome, "current_yes_bid", None)
+
+
+def mark_kalshi_ask_ceilings(
+    market: Any, rows: list[dict], source_outcomes: Mapping[int, Any], *,
+    stale_outcome_ids: Collection[int] = (),
+) -> None:
+    """Attach source-book evidence before allocating a complete field."""
+    if getattr(market, "source", None) != "kalshi":
+        return
+    for row in rows:
+        source = source_outcomes.get(row["id"])
+        bid = open_kalshi_yes_bid(market, source)
+        if bid is None or row["id"] in stale_outcome_ids:
+            continue
+        row["kalshi_no_bid"] = bid == 0
+        if row["kalshi_no_bid"]:
+            ask = getattr(source, "current_yes_ask", None)
+            row["ask_ceiling"] = float(ask) if ask is not None and 0 < ask <= 1 else None
+
+
+def fresh_kalshi_no_bid_outcome_ids(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    stale_outcome_ids: Collection[int] = (),
+) -> set[int]:
+    """Open ungraded Kalshi outcomes with a fresh zero-bid book (no share of 100%)."""
+    if getattr(market, "source", None) != "kalshi":
+        return set()
+    stale = set(stale_outcome_ids)
+    return {
+        oid
+        for o in outcomes
+        if (oid := getattr(o, "id", None)) is not None
+        and oid not in stale
+        and open_kalshi_yes_bid(market, o) == 0
+    }
+
+
+def display_field_is_complete(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    withheld_ids: Collection[int],
+    stale_outcome_ids: Collection[int] = (),
+) -> bool:
+    """Shared completeness rule for page and chart: fresh Kalshi zero-bids carry zero share."""
+    if not withheld_ids:
+        return True
+    withheld = set(withheld_ids)
+    no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
+        market, outcomes, stale_outcome_ids=stale_outcome_ids
+    )
+    return not any(
+        (oid := getattr(o, "id", None)) in withheld and oid not in no_bid_ids
+        for o in outcomes
+    )
+
+
 def encode_one_cent_kalshi_bounds(
     market: Any, outcomes: list[dict], source_outcomes: Mapping[int, Any]
 ) -> None:
@@ -96,14 +167,24 @@ def encode_one_cent_kalshi_bounds(
             continue
         mark = row.get("source_mark") or {}
         sources = mark.get("sources") or ()
-        if mark.get("state") != "single" or len(sources) != 1 or sources[0].get("key") != "kalshi":
-            continue
         source = source_outcomes.get(row["id"])
+        marked_legacy_ask = (
+            row.get("kalshi_no_bid")
+            and getattr(source, "current_probability", None) is None
+        )
+        if not marked_legacy_ask and (
+            mark.get("state") != "single" or len(sources) != 1
+            or sources[0].get("key") != "kalshi"
+        ):
+            continue
         if (
             getattr(source, "current_yes_bid", None) == 0
             and is_venue_floor_price(getattr(source, "current_yes_ask", None))
-            and is_venue_floor_price(getattr(source, "current_probability", None))
-            and not getattr(source, "resolution_source", None)
+            and (
+                getattr(source, "current_probability", None) is None
+                or is_venue_floor_price(getattr(source, "current_probability", None))
+            )
+            and not row_carries_a_verdict(getattr(source, "resolution_source", None))
         ):
             # Native reads the probability boundary. The web uses the whole
             # allocation to distinguish a bound from a genuine 1% quote.
@@ -356,26 +437,15 @@ def _field_has_result(outcomes: list[dict]) -> bool:
     )
 
 
-def display_probability_divisor(
+def _eligible_field_values(
     outcomes: list[dict],
     key: str = "probability",
-    mutually_exclusive: bool = True,
+    mutually_exclusive: bool | None = True,
     *,
     field_complete: bool = True,
     question: str | None = None,
-) -> float | None:
-    """One venue-blind served-number rule; never turn unknown mass into zero.
-
-    Alex's clarification: normalize healthy complete one-winner inputs; exclude
-    entries only on evidence, never just because the total is large. A raw sum
-    above 160% refuses conversion; it does not identify or delete a stale leg.
-    One-cent upper bounds retain their existing exclusion from the divisor.
-    Call with
-    the FULL eligible field before any preview/overflow slice. If a real outcome
-    lacks a supported price, pass field_complete=False rather than redistributing
-    its unknown probability among the survivors.
-    A cumulative ladder is refused even if its stored exclusivity flag is wrong.
-    """
+) -> tuple[list, float] | None:
+    """Validate field eligibility and return ``(priced_values, raw_mass)`` or ``None``."""
     import math
 
     if _field_has_result(outcomes):
@@ -387,24 +457,169 @@ def display_probability_divisor(
         dates=True, question=question,
     ):
         return None
-    values = [o.get(key) for o in outcomes]
+    values = [o.get(key) for o in outcomes if not o.get("kalshi_no_bid")]
+    if len(values) < 2:
+        return None
     if any(
         p is None or not math.isfinite(float(p)) or not 0 <= float(p) <= 1
         for p in values
     ):
         return None
-    raw_mass = sum(float(p) for p in values)
+    return values, math.fsum(float(p) for p in values)
+
+
+def is_over_field_sum_cap(
+    outcomes: list[dict],
+    key: str = "probability",
+    mutually_exclusive: bool | None = True,
+    *,
+    field_complete: bool = True,
+    question: str | None = None,
+) -> bool:
+    """Return True when a one-winner field exceeds ``_FIELD_SUM_MAX`` (160%, #14043)."""
+    eligible = _eligible_field_values(
+        outcomes,
+        key,
+        mutually_exclusive,
+        field_complete=field_complete,
+        question=question,
+    )
+    if eligible is None:
+        return False
+    _, raw_mass = eligible
+    return raw_mass > _FIELD_SUM_MAX
+
+
+def board_uses_scaled_display(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    withheld_ids: Collection[int],
+    stale_outcome_ids: Collection[int] = (),
+    no_bid_ids: Collection[int] = (),
+) -> bool:
+    """Return True when the market's current displayed board is scaled via ``normalize_display_probs``."""
+    del no_bid_ids  # derived uniformly through mark_kalshi_ask_ceilings
+    field_complete = display_field_is_complete(
+        market,
+        outcomes,
+        withheld_ids=withheld_ids,
+        stale_outcome_ids=stale_outcome_ids,
+    )
+    withheld = set(withheld_ids)
+    rows: list[dict] = []
+    source_by_id: dict[int, Any] = {}
+    for o in outcomes:
+        oid = getattr(o, "id", None)
+        if oid is None:
+            continue
+        source_by_id[oid] = o
+        prob = None if oid in withheld else getattr(o, "current_probability", None)
+        rows.append(
+            {
+                "id": oid,
+                "name": getattr(o, "name", "") or "",
+                "probability": float(prob) if prob is not None else None,
+                "is_winner": getattr(o, "is_winner", None),
+                "resolution_source": getattr(o, "resolution_source", None),
+            }
+        )
+    mark_kalshi_ask_ceilings(
+        market,
+        rows,
+        source_by_id,
+        stale_outcome_ids=stale_outcome_ids,
+    )
+    return (
+        display_probability_divisor(
+            rows,
+            mutually_exclusive=getattr(market, "mutually_exclusive", True),
+            field_complete=field_complete,
+            question=getattr(market, "name", None),
+        )
+        is not None
+    )
+
+
+def display_probability_divisor(
+    outcomes: list[dict],
+    key: str = "probability",
+    mutually_exclusive: bool = True,
+    *,
+    field_complete: bool = True,
+    question: str | None = None,
+) -> float | None:
+    """One venue-blind served-number rule; never turn unknown mass into zero.
+
+    Alex's clarification: normalize a healthy, complete one-winner field to
+    100%, using the full field before slicing a preview. A recorded Kalshi
+    zero bid gives the ask no share. A field with a no-bid row can only scale
+    down, and an unpriced row without book evidence keeps the field incomplete.
+    A raw sum above 160% refuses conversion without identifying a stale leg.
+    Legacy one-cent upper bounds retain their existing exclusion.
+    A cumulative ladder is refused even if its stored exclusivity flag is wrong.
+    """
+    eligible = _eligible_field_values(
+        outcomes,
+        key,
+        mutually_exclusive,
+        field_complete=field_complete,
+        question=question,
+    )
+    if eligible is None:
+        return None
+    values, raw_mass = eligible
+    book_backed = any("kalshi_no_bid" in row for row in outcomes)
+    if mutually_exclusive and book_backed:
+        has_no_bid = len(values) < len(outcomes)
+        if raw_mass > _FIELD_SUM_MAX or (has_no_bid and raw_mass < 1):
+            return None
+        return raw_mass or None
+    # Historical and other readers that do not carry the Kalshi book keep the
+    # existing scale. A legacy one-cent value is not evidence of a current bid.
     mass = raw_mass if mutually_exclusive is None else display_divisor_mass(values)
     if mutually_exclusive and raw_mass > _FIELD_SUM_MAX:
         return None
     if mutually_exclusive and mass < 1 and any(is_venue_floor_price(p) for p in values):
-        return None  # upper bounds do not certify a complete under-round field
+        return None
     # Compatibility for callers that have not supplied semantics. Explicit
     # non-exclusive sets always refused above; unknown semantics keep their band.
     threshold = 1.01 if sum(bool(p) for p in values[:3]) == 2 else 1.05
     if mutually_exclusive is None and not threshold < mass <= 2:
         return None
     return mass or None
+
+
+def _allocate_whole_percents(
+    priced_rows: list[dict],
+    exact: list[float],
+    floors: list[bool],
+    target_total: int,
+    *,
+    prefer_larger_on_tie: bool = False,
+) -> list[int]:
+    """Allocate whole percentages by largest remainder up to ``target_total``."""
+    import math
+
+    whole = [math.floor(p + 1e-10) for p in exact]
+    order = sorted(
+        (i for i in range(len(priced_rows)) if not floors[i]),
+        key=lambda i: (
+            -round(exact[i] - whole[i], 10),
+            -round(exact[i], 10) if prefer_larger_on_tie else 0.0,
+            str(
+                priced_rows[i].get(
+                    "name",
+                    priced_rows[i].get("outcome_name", priced_rows[i].get("label", "")),
+                )
+            ).casefold(),
+            str(priced_rows[i].get("id", "")),
+        ),
+    )
+    extra = max(0, target_total - sum(whole))
+    for i in order[:extra]:
+        whole[i] += 1
+    return whole
 
 
 def normalize_display_probs(
@@ -419,7 +634,10 @@ def normalize_display_probs(
 
     Keep the precise normalized probability for charts/decimal displays. Allocate
     whole percentages over the full field by largest remainder, with stable
-    id/name ties, so clients do not round a preview into a different distribution.
+    magnitude/name/id ties, so clients do not round a preview into a different
+    distribution. When an open book-backed one-winner field stays unscaled
+    because no-bid ceilings keep supported mass below 100%, allocate whole
+    percents to ``floor(raw_mass * 100)`` without scaling probabilities.
     Unknown/withheld prices and non-exclusive or cumulative sets stay raw.
     Return whether prices were scaled, for raw-history comparison suppression;
     the one-ULP encoding of an open bound is not a different historical basis.
@@ -442,39 +660,56 @@ def normalize_display_probs(
         field_complete=field_complete,
         question=question,
     )
+    priced_rows = [o for o in outcomes if not o.get("kalshi_no_bid")]
+    before = [o.get(key) for o in priced_rows]
+    book_backed = any("kalshi_no_bid" in row for row in outcomes)
     if divisor is None:
+        has_no_bid = len(priced_rows) < len(outcomes)
+        if (
+            not field_complete
+            or len(outcomes) < 2
+            or not book_backed
+            or not has_no_bid
+            or len(priced_rows) < 2
+            or cumulative_outcome_ladder(
+                [{"name": o.get("name", o.get("outcome_name", o.get("label", "")))} for o in outcomes],
+                dates=True,
+                question=question,
+            )
+            or any(
+                p is None or not math.isfinite(float(p)) or not 0 <= float(p) <= 1
+                for p in before
+            )
+            or any(
+                "kalshi_no_bid" not in row and is_venue_floor_price(row.get(key))
+                for row in priced_rows
+            )
+        ):
+            return False
+        raw_mass = math.fsum(float(p) for p in before)
+        if not 0 < raw_mass < 1:
+            return False
+        exact = [float(p) * 100 for p in before]
+        target_total = math.floor(raw_mass * 100 + 1e-10)
+        whole = _allocate_whole_percents(
+            priced_rows,
+            exact,
+            [False] * len(priced_rows),
+            target_total,
+            prefer_larger_on_tie=True,
+        )
+        for o, percent in zip(priced_rows, whole):
+            o["rendered_percent"] = percent
         return False
-    before = [o[key] for o in outcomes]
-    # A one-cent no-bid quote is an upper bound, not another point of mass.
-    # Allocate it zero whole points rather than seventeen extra percentage
-    # points beside Israel's priced field that already totals 100 (#11995).
-    floors = [is_venue_floor_price(p) for p in before]
-    exact = [
-        0.0 if floor else float(p) / divisor * 100
-        for p, floor in zip(before, floors)
-    ]
-    whole = [math.floor(p + 1e-10) for p in exact]
-    order = sorted(
-        (i for i in range(len(outcomes)) if not floors[i]),
-        key=lambda i: (
-            -round(exact[i] - whole[i], 10),
-            str(outcomes[i].get("name", outcomes[i].get("outcome_name", outcomes[i].get("label", "")))).casefold(),
-            str(outcomes[i].get("id", "")),
-        ),
-    )
-    for i in order[: 100 - sum(whole)]:
-        whole[i] += 1
+    floors = [not book_backed and is_venue_floor_price(p) for p in before]
+    exact = [0.0 if floor else float(p) / divisor * 100 for p, floor in zip(before, floors)]
+    whole = _allocate_whole_percents(priced_rows, exact, floors, 100)
     normalized = [round(float(p) / divisor, 8) for p in before]
     scaled = any(
         (_VENUE_FLOOR_PRICE if floor else p) != value
         for p, floor, value in zip(before, floors, normalized)
     )
-    for o, value, floor, percent in zip(outcomes, normalized, floors, whole):
-        # Installed 1.0.6 checks probability < 0.01 before rendered_percent;
-        # exactly 0.01 plus a zero allocation would print "0%". Encode this
-        # open upper bound one Double step below 0.01, after decimal rounding.
-        # Stored prices, source evidence, grades and the scaling verdict stay
-        # unchanged; repeated formatting must not create a new history basis.
+    for o, value, floor, percent in zip(priced_rows, normalized, floors, whole):
         o[key] = min(value, math.nextafter(_VENUE_FLOOR_PRICE, 0.0)) if floor else value
         o["rendered_percent"] = percent
     return scaled
@@ -525,6 +760,51 @@ def leader_pick_order(
         if named_idx is not None:
             outcomes.insert(0, outcomes.pop(named_idx))
     return outcomes
+
+
+def prefer_in_doubt_leader(
+    outcomes: list[dict],
+    name_key: str = "name",
+    prob_key: str = "probability",
+    *,
+    market_is_open: bool = True,
+    mutually_exclusive: bool = False,
+    is_graded_of: Callable[[dict], bool] | None = None,
+) -> list[dict]:
+    """Reorder an open browse card's outcomes so an in-doubt option leads when one exists.
+
+    On an open multi-winner or ladder market holding reached/graded steps
+    (``is_winner=True`` / ``api_settlement``) or rungs that already round to
+    100% (``>= 0.995``), keep already-decided options behind options still in
+    doubt, preserving relative order inside each bucket. On one-winner
+    (``mutually_exclusive=True``) or non-open markets, or when every priced
+    option is already decided, leave the order unchanged (in a one-winner field,
+    a graded winner or 100% option means nothing else is in doubt).
+    """
+    if not market_is_open or mutually_exclusive or not outcomes:
+        return list(outcomes)
+
+    in_doubt: list[dict] = []
+    decided: list[dict] = []
+    zero_or_unpriced: list[dict] = []
+
+    for row in outcomes:
+        prob = row.get(prob_key)
+        graded = bool(is_graded_of(row)) if is_graded_of is not None else False
+        if prob is None or float(prob) <= 0.0:
+            zero_or_unpriced.append(row)
+            continue
+        p = float(prob)
+        pct = rendered_percent(p)
+        row_decided = graded or (pct is not None and pct >= 100)
+        if row_decided:
+            decided.append(row)
+        else:
+            in_doubt.append(row)
+
+    if in_doubt:
+        leader_pick_order(in_doubt, name_key=name_key, prob_key=prob_key)
+    return in_doubt + decided + zero_or_unpriced
 
 
 def assign_display_ranks(

@@ -23,15 +23,19 @@ from crew import add_crew_week, add_day_replay
 from daily_picture import (
     DAILY_PICTURE_ENABLED, asset_label, asset_name, gallery, metered_picture,
 )
+from dock import server_dock_from
 from events import add_events
 from journeys import add_journeys
 from signs import add_signs, switched_off, wrong_numbers
 from notes import ModelBudget, make_notes
 from speech import make_speech
+from ship_summary import add_live_today, copy_fields, failed_release_posts
 from signals import LANE_UPDATE_WINDOW, commands_from, crew_posts_from, is_test_file, lane_updates_from
 
 REPO = "alexander-bain/bainluck"
 RELEASE = "factory-data"
+NOW_LINES_ISSUE_FILE = ".github/now-lines-issue.txt"
+NOW_LINES_CUTOVER = instant("2026-11-24T05:00:00Z")  # Nov 23 at 9:00 PM Pacific.
 READ_FAILURES = (OSError, HTTPException, ValueError)
 FABLE_ACCEPT_SHA = re.compile(
     r"^\*\*Fable(?: look)?(?:\*\*)?[ :—–-]+(?:\*\*)?ACCEPT(?:ED)?\s+at\s+`?([a-f0-9]{7,40})\b",
@@ -237,6 +241,7 @@ def collect_pull(api, summary, cached=None):
     core.update(
         branch=summary["head"]["ref"],
         head_sha=summary["head"]["sha"],
+        reader_copy=copy_fields(body, core["title"], login),
         fable_needed=bool(re.search(r"Fable\s*:\s*needed", body, re.I)),
         fable_not_needed=bool(re.search(r"Fable\s*:\s*not needed", body, re.I)),
         hold_for_108=hold_for_108(body),
@@ -471,6 +476,18 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
+def read_now_lines_issue() -> int:
+    path = Path(__file__).resolve().parents[2] / NOW_LINES_ISSUE_FILE
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        # The Factory workflow's sparse checkout omits the shared issue file.
+        raw = git("show", f"HEAD:{NOW_LINES_ISSUE_FILE}")
+    if not re.fullmatch(r"[1-9][0-9]*", raw):
+        raise ValueError(f"Invalid issue number in {NOW_LINES_ISSUE_FILE}")
+    return int(raw)
+
+
 def contains(commit, ancestor):
     result = subprocess.run(
         ["git", "merge-base", "--is-ancestor", ancestor, commit], capture_output=True
@@ -653,6 +670,7 @@ def master_checks(api, runs, completed, pulls):
 
 def collect(api, previous=None, cache=None, open_summaries=None):
     previous, cache = previous or {}, cache or {}
+    now_lines_issue = read_now_lines_issue()
     now = datetime.now(timezone.utc)
     midnight = now.astimezone(PACIFIC).replace(
         hour=0, minute=0, second=0, microsecond=0
@@ -729,10 +747,15 @@ def collect(api, previous=None, cache=None, open_summaries=None):
     last_read = (
         previous.get("generated_at") if previous.get("injury_clock") else injury_since
     )
-    comments_since = min(floor, instant(last_read), now - LANE_UPDATE_WINDOW)
-    comments = api.pages(f"issues/12779/comments?since={iso(comments_since)}")
+    command_since = floor
+    # Retain the cutover window until a snapshot from this issue is published.
+    if previous.get("signals", {}).get("now_lines_issue") != now_lines_issue:
+        command_since = min(command_since, NOW_LINES_CUTOVER)
+    comments_since = min(command_since, instant(last_read), now - LANE_UPDATE_WINDOW)
+    comments = api.pages(f"issues/{now_lines_issue}/comments?since={iso(comments_since)}")
     commands = commands_from(
-        c for c in comments if instant(c.get("updated_at", c["created_at"])) >= floor
+        comment for comment in comments
+        if instant(comment.get("updated_at", comment["created_at"])) >= command_since
     )
     positions = {
         sha: i
@@ -789,6 +812,8 @@ def collect(api, previous=None, cache=None, open_summaries=None):
     )["workflow_runs"]
     master = {
         **master_checks(api, runs, completed, pulls),
+        "now_lines_issue": now_lines_issue,
+        "server_dock": server_dock_from(comments),
         "testflight": latest.get("Apps", {}).get("state", "unknown"),
         "successful_runs": [
             {"started_at": run["run_started_at"], "finished_at": run["updated_at"]}
@@ -820,6 +845,7 @@ def collect(api, previous=None, cache=None, open_summaries=None):
         "captured_at": iso(captured),
         "crew_posts": crew_posts_from(comments, captured),
         "lane_updates": lane_updates_from(comments, captured),
+        "live_result_failures": failed_release_posts(comments, now_lines_issue),
         "pulls": pulls,
         "deployments": receipts,
         "deploy_starts": starts,
@@ -1032,6 +1058,7 @@ def main():
             summaries = api.pages("pulls?state=open&sort=updated&direction=desc")
         snapshot = collect(api, previous, cache, summaries)
         result = build(snapshot, previous)
+        add_live_today(result, snapshot, api, REPO)
         if posts := snapshot.get("crew_posts"):
             result["crew_posts"] = posts
         if updates := snapshot.get("lane_updates"):
