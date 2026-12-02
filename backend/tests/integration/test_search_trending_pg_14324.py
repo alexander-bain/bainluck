@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
@@ -129,41 +131,52 @@ _PG_TABLES = [
 @pytest.fixture
 async def pg_session_maker():
     assert DB_URL is not None
-    engine = create_async_engine(DB_URL)
-    async with engine.begin() as conn:
+    schema = f"trending_14324_{uuid4().hex[:12]}"
+    admin = create_async_engine(DB_URL)
+    async with admin.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
-        await conn.run_sync(lambda sc: Base.metadata.drop_all(sc, tables=_PG_TABLES))
-        await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=_PG_TABLES))
-        # Production indexes declared via Alembic migrations outside models.py:
-        await conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_teams_name_trgm "
-                "ON teams USING gin (name gin_trgm_ops)"
-            )
-        )
-        await conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_teams_alt_names "
-                "ON teams USING gin (alternate_names jsonb_path_ops)"
-            )
-        )
-        await conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_futures_name_trgm "
-                "ON futures_markets USING gin (name gin_trgm_ops)"
-            )
-        )
-        await conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_futures_outcomes_name_trgm "
-                "ON futures_outcomes USING gin (name gin_trgm_ops)"
-            )
-        )
-    maker = async_sessionmaker(engine, expire_on_commit=False)
+        await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+
+    engine = create_async_engine(
+        DB_URL,
+        connect_args={"server_settings": {"search_path": f"{schema}, public"}},
+        execution_options={"schema_translate_map": {None: schema}},
+    )
     try:
-        yield maker
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda sc: Base.metadata.create_all(sc, tables=_PG_TABLES))
+            # Production indexes declared via Alembic migrations outside models.py:
+            await conn.execute(
+                text(
+                    f'CREATE INDEX IF NOT EXISTS ix_teams_name_trgm ON "{schema}".teams '
+                    "USING gin (name gin_trgm_ops)"
+                )
+            )
+            await conn.execute(
+                text(
+                    f'CREATE INDEX IF NOT EXISTS ix_teams_alt_names ON "{schema}".teams '
+                    "USING gin (alternate_names jsonb_path_ops)"
+                )
+            )
+            await conn.execute(
+                text(
+                    f'CREATE INDEX IF NOT EXISTS ix_futures_name_trgm ON "{schema}".futures_markets '
+                    "USING gin (name gin_trgm_ops)"
+                )
+            )
+            await conn.execute(
+                text(
+                    f'CREATE INDEX IF NOT EXISTS ix_futures_outcomes_name_trgm '
+                    f'ON "{schema}".futures_outcomes '
+                    "USING gin (name gin_trgm_ops)"
+                )
+            )
+        yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
         await engine.dispose()
+        async with admin.begin() as conn:
+            await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await admin.dispose()
 
 
 async def _seed_pg_data(maker) -> None:
@@ -322,8 +335,8 @@ async def test_pg_explain_shows_no_seq_scan_on_teams_entities_or_futures(
                 "futures_markets",
                 "futures_outcomes",
             ):
-                assert (
-                    f"Seq Scan on {table}" not in plan
+                assert not re.search(
+                    rf"Seq Scan on (?:\S+\.)?{re.escape(table)}\b", plan
                 ), f"Sequential scan on {table} for query:\n{sql}\nPlan:\n{plan}"
 
 
