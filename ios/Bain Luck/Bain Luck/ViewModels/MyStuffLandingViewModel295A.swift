@@ -672,7 +672,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         // feed so a followed live game can never sink into "From Discover" (#14107).
         var workingEvents = acc.collectedEvents
         var seenEventIds = Set(workingEvents.map(\.event.id))
-        let followedTeams = followedSubjects.filter { $0.kind == .team }
+        let supportedSubjects = followedSubjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+        let followedTeams = supportedSubjects.filter { $0.kind == .team }
         if !followedTeams.isEmpty {
             for item in discoverFeed?.items ?? [] {
                 guard let ev = item.event,
@@ -829,6 +830,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
         userInitiated: Bool = false
     ) async {
         guard !isPreloaded, !Task.isCancelled else { return }
+        let followedSubjects = followedSubjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
 
         refreshGeneration &+= 1
         let generation = refreshGeneration
