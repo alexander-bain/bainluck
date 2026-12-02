@@ -235,6 +235,7 @@ export interface Event {
   bookmaker_odds?: BookmakerOddsDetail[];
   highlight?: Highlight;
   opening_odds?: OpeningOdds;
+  prematch_odds?: FeedEventData["prematch_odds"];
   /**
    * #11296 — on a settled row only: each sportsbook's last projected pair
    * before the scheduled start (`/api/events/{id}` and search serve it), or the
