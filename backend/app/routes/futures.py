@@ -1523,6 +1523,7 @@ async def browse_futures(
     # search drop AFTER normalization, and browse has no basis step to sit either
     # side of.
     from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
+    from app.utils.futures_liveness import leg_is_graded
     from app.utils.futures_source_mark import mark_futures_card_rows
     from app.utils.outcome_display import (
         drop_dominant_field_outcomes,
@@ -1532,6 +1533,7 @@ async def browse_futures(
         is_placeholder_outcome_name,
         leader_pick_order,
         normalize_display_probs,
+        prefer_in_doubt_leader,
     )
 
     items = []
@@ -1618,6 +1620,13 @@ async def browse_futures(
         # "judge the number RENDERED" rule needs it, since the raw price is no
         # longer the rendered number once a leg is withheld.
         display_outcomes = []
+        graded_by_id = {
+            o.id: leg_is_graded(
+                getattr(o, "is_winner", None),
+                getattr(o, "resolution_source", None),
+            )
+            for o in sorted_outcomes
+        }
         _browse_threshold_label = market_threshold_label(market)
         _browse_market_name = getattr(market, "name", None)
         for o in sorted_outcomes:
@@ -1682,6 +1691,12 @@ async def browse_futures(
             for o in display_outcomes:
                 o["movement"] = None
         leader_pick_order(display_outcomes)
+        display_outcomes = prefer_in_doubt_leader(
+            display_outcomes,
+            market_is_open=getattr(market, "status", None) == "open",
+            mutually_exclusive=bool(getattr(market, "mutually_exclusive", False)),
+            is_graded_of=lambda o: graded_by_id.get(o["id"], False),
+        )
         top3 = display_outcomes[:3]
         mark_futures_card_rows(market, top3)
         items.append({
