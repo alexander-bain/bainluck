@@ -581,6 +581,8 @@ class TestEnforcementScope:
             "collapse_snapshots:odds",
             "collapse_snapshots:winprob",
             "collapse_snapshots:futures",
+            # #14183 row 1: movement retirement, dated-basis banking, and movers warm.
+            "update_max_movement",
             # #13081: Live Activity push-to-start dispatch sweep.
             "deliver_activitykit_starts",
         }

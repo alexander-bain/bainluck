@@ -106,7 +106,16 @@ const DISMISS = () => {};
  * Offset from `Date.now()` with no branch, which is the shape gotcha #44
  * prescribes: an anchor containing an `if` is not fixed.
  */
-const KICKOFF = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+const CAPTURED_AT = new Date("2026-09-08T12:00:00Z");
+const KICKOFF = new Date(CAPTURED_AT.getTime() + 3 * 24 * 60 * 60 * 1000).toISOString();
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: CAPTURED_AT });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 // ── markup helpers ───────────────────────────────────────────────────────────
 
