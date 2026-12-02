@@ -97,7 +97,9 @@ struct PoliticsView: View {
                 footerNote(data)
             }
             .padding(.vertical)
-            .frame(maxWidth: contentMaxWidth)
+            .containerRelativeFrame(.horizontal) { length, _ in
+                contentMaxWidth.isFinite ? min(length, contentMaxWidth) : length
+            }
             .frame(maxWidth: .infinity)
         }
     }
@@ -112,10 +114,12 @@ struct PoliticsView: View {
                 .font(.system(size: 32, weight: .bold))
                 .tracking(-0.5)
                 .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text("Races, bills, and stories ranked by movement. Probability over opinion.")
                 .font(.system(size: 14))
                 .foregroundStyle(DS.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
                 Label("\(data.totalMarkets) markets", systemImage: "chart.bar")
@@ -509,7 +513,9 @@ struct PoliticsView: View {
                 .padding(.horizontal)
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 280, maximum: 400))],
+                columns: sizeClass == .regular
+                    ? [GridItem(.adaptive(minimum: 280, maximum: 400))]
+                    : [GridItem(.flexible())],
                 spacing: 12
             ) {
                 ForEach(matches.prefix(4)) { match in
@@ -596,7 +602,9 @@ struct PoliticsView: View {
 
     private func marketGrid(_ markets: [CategoryMarketRow]) -> some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 280, maximum: 400))],
+            columns: sizeClass == .regular
+                ? [GridItem(.adaptive(minimum: 280, maximum: 400))]
+                : [GridItem(.flexible())],
             spacing: 12
         ) {
             ForEach(markets) { market in

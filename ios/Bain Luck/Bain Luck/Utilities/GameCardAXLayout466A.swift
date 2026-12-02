@@ -92,8 +92,10 @@ nonisolated struct GameCardAXLayout466A: Equatable, Sendable {
         let pregameFontSize = floor(targetPregame * clusterScale * 2) / 2
         let headerFontSize = floor(targetHeader * clusterScale * 2) / 2
 
-        let mediumToProjectedGap = floor(rawMedToProjGap * clusterScale)
-        let largeLeadingGap = floor(rawLargeGap * clusterScale)
+        let mediumToProjectedGap = hasLiveProjected ? max(floor(rawMedToProjGap * clusterScale), 8) : 0
+        let largeLeadingGap = (hasLarge && (hasMedium || hasLiveProjected))
+            ? max(floor(rawLargeGap * clusterScale), 8)
+            : 0
         let mediumColWidth = hasMedium ? ceil(rawMedW * clusterScale) : 0
         let projectedColWidth = hasLiveProjected ? ceil(rawProjW * clusterScale) : 0
         let largeColWidth = hasLarge ? ceil(rawLargeW * clusterScale) : 0
@@ -134,7 +136,7 @@ nonisolated struct GameCardAXLayout466A: Equatable, Sendable {
         )
     }
 
-    private static func columnWidth(
+    static func columnWidth(
         header: String,
         headerFontSize: CGFloat,
         samples: [String],
@@ -149,7 +151,7 @@ nonisolated struct GameCardAXLayout466A: Equatable, Sendable {
         return ceil(max(hW, vW)) + 8
     }
 
-    private static func measureSingleLine(
+    static func measureSingleLine(
         _ text: String,
         fontSize: CGFloat,
         weight: Font.Weight,

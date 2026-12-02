@@ -155,7 +155,9 @@ struct EntertainmentView: View {
                 footer(data)
             }
             .padding(.vertical)
-            .frame(maxWidth: contentMaxWidth)
+            .containerRelativeFrame(.horizontal) { length, _ in
+                contentMaxWidth.isFinite ? min(length, contentMaxWidth) : length
+            }
             .frame(maxWidth: .infinity)
         }
     }
@@ -167,6 +169,7 @@ struct EntertainmentView: View {
             Text("Live probabilities on charts, box office, reality TV, and the moments breaking the internet.")
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
                 Label("\(data.totalMarkets) markets", systemImage: "chart.bar")
@@ -601,7 +604,9 @@ struct EntertainmentView: View {
             .padding(.horizontal)
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: isCompact ? 300 : 280, maximum: 400))],
+                columns: sizeClass == .regular
+                    ? [GridItem(.adaptive(minimum: 280, maximum: 400))]
+                    : [GridItem(.flexible())],
                 spacing: 12
             ) {
                 ForEach(shown) { m in
@@ -731,7 +736,9 @@ struct EntertainmentView: View {
 
     private func marketGrid(_ markets: [EntMarketRow]) -> some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: isCompact ? 300 : 280, maximum: 400))],
+            columns: sizeClass == .regular
+                ? [GridItem(.adaptive(minimum: isCompact ? 300 : 280, maximum: 400))]
+                : [GridItem(.flexible())],
             spacing: 12
         ) {
             ForEach(markets) { m in
