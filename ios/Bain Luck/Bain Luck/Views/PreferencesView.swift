@@ -101,8 +101,9 @@ struct PreferencesView: View {
     }
 
     #if DEBUG
-    init(loadedPrefsForTest: PreferencesResponse) {
+    init(loadedPrefsForTest: PreferencesResponse, scrollToActionsForTest: Bool = false) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
+        _scrollToActionsForTest = State(initialValue: scrollToActionsForTest)
     }
 
     init(gameAlertsEnabledForTest: Bool, notificationAuthStatusForTest: UNAuthorizationStatus) {
@@ -142,6 +143,7 @@ struct PreferencesView: View {
     @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
     #if DEBUG
     @State private var pinGameAlertsStateForTest = false
+    @State private var scrollToActionsForTest = false
     #endif
     @State private var devSourcesOverlayEnabled = false
     #if os(iOS)
@@ -278,49 +280,59 @@ struct PreferencesView: View {
     #endif
 
     private var preferencesContent: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                if authManager.isAuthenticated || viewModel.prefs != nil {
-                    accountHero
-                    ownerGroupingMachinerySection
-                    teamsSection
-                    interestsSection
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 24) {
+                    if authManager.isAuthenticated || viewModel.prefs != nil {
+                        accountHero
+                        ownerGroupingMachinerySection
+                        teamsSection
+                        interestsSection
+                    }
+                    notificationsSection
+                    #if os(iOS)
+                    appIconSection
+                    #endif
+                    privacySection
+                    if authManager.isAuthenticated || viewModel.prefs != nil {
+                        actionsSection
+                            .id("preferences-actions-section")
+                    }
                 }
-                notificationsSection
-                #if os(iOS)
-                appIconSection
+                .padding(.vertical)
+                .frame(maxWidth: Self.readableDetailMaxWidth)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Color.groupedBackground)
+            .onAppear {
+                #if DEBUG
+                if scrollToActionsForTest {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        proxy.scrollTo("preferences-actions-section", anchor: .bottom)
+                    }
+                }
                 #endif
-                privacySection
-                if authManager.isAuthenticated || viewModel.prefs != nil {
-                    actionsSection
-                }
-            }
-            .padding(.vertical)
-            .frame(maxWidth: Self.readableDetailMaxWidth)
-            .frame(maxWidth: .infinity)
-        }
-        .background(Color.groupedBackground)
-        .onAppear {
-            // Re-read the authority: it can have changed since this view was
-            // constructed (the first-run prompt, or a previous visit).
-            analyticsConsentGranted = TelemetryConsent.shared.isGranted
-            telemetryPersistence = TelemetryConsent.shared.persistence
-            groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
-            devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
-            #if os(iOS)
-            selectedAppIconChoice = appIconSwitcher.activeChoice
-            #endif
-        }
-        .onChange(of: scenePhase) { _, phase in
-            #if os(iOS)
-            if phase == .active {
+                // Re-read the authority: it can have changed since this view was
+                // constructed (the first-run prompt, or a previous visit).
+                analyticsConsentGranted = TelemetryConsent.shared.isGranted
+                telemetryPersistence = TelemetryConsent.shared.persistence
+                groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
+                devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
+                #if os(iOS)
                 selectedAppIconChoice = appIconSwitcher.activeChoice
+                #endif
             }
-            #endif
-        }
-        .onChange(of: authManager.user?.id) { _, _ in
-            groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
-            devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
+            .onChange(of: scenePhase) { _, phase in
+                #if os(iOS)
+                if phase == .active {
+                    selectedAppIconChoice = appIconSwitcher.activeChoice
+                }
+                #endif
+            }
+            .onChange(of: authManager.user?.id) { _, _ in
+                groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
+                devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
+            }
         }
     }
 
@@ -832,36 +844,7 @@ struct PreferencesView: View {
                 .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
             }
             .buttonStyle(.plain)
-
-            NavigationLink {
-                AboutBainLuckView212A()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "questionmark.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("What a percentage means")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.primary)
-                        Text("How to read 64%, and why upsets happen")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .background(Color.cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
-            }
-            .buttonStyle(.plain)
+            .accessibilityIdentifier("preferences-about-row")
 
             if authManager.isAdmin {
                 NavigationLink {

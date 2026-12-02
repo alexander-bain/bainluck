@@ -110,26 +110,8 @@ final class PercentageExplainerAndEntertainmentFooter14225Tests: XCTestCase {
         let viewURL = Self.viewsDirectory.appendingPathComponent("AboutBainLuckView212A.swift")
         let source = try String(contentsOf: viewURL, encoding: .utf8)
 
-        // Source contracts for 536: A
-        XCTAssertTrue(source.contains(#".navigationTitle("What a percentage means")"#))
-        for forbiddenSource in [
-            "About Bain Luck",
-            "Combined from",
-            "Back to Discover",
-            "Discover",
-            "Done",
-            "AboutCopy12672.eyebrow",
-            "AboutCopy12672.heroTitle",
-            "AboutCopy12672.heroSubtitle",
-            "headerRow",
-            "taglineCard",
-            "bottomCTA",
-        ] {
-            XCTAssertFalse(
-                source.contains(forbiddenSource),
-                "AboutBainLuckView212A.swift must not contain '\(forbiddenSource)'"
-            )
-        }
+        // Worked 64% card remains verbatim inside WhatAPercentageMeansSection (#14343 folded it into AboutView).
+        XCTAssertTrue(source.contains(#"Text("What a percentage means")"#))
         for requiredWorkedCardSource in [
             #"Text("What \(AboutCopy12672.examplePercent) means")"#,
             #"Text("About 2 times out of 3 — not a sure thing.")"#,
@@ -142,20 +124,6 @@ final class PercentageExplainerAndEntertainmentFooter14225Tests: XCTestCase {
             )
         }
 
-        // Rendered OCR comparison on 390pt Light vs AboutView, plus Dark and AX5
-        let (_, aboutLines) = try renderAndRecognize(
-            AboutView().environmentObject(NavigationCoordinator()),
-            width: 390,
-            height: 1520,
-            colorScheme: .light,
-            size: .large
-        )
-        let aboutNormalizedLines = Set(
-            aboutLines
-                .map(normalizeLine)
-                .filter { $0.count > 2 && $0 != "64%" }
-        )
-
         let specs: [(name: String, height: CGFloat, scheme: ColorScheme, size: DynamicTypeSize)] = [
             ("light-390", 844, .light, .large),
             ("dark-390", 844, .dark, .large),
@@ -164,7 +132,7 @@ final class PercentageExplainerAndEntertainmentFooter14225Tests: XCTestCase {
 
         for spec in specs {
             let (image, lines) = try renderAndRecognize(
-                AboutBainLuckView212A(),
+                WhatAPercentageMeansSection().padding(.horizontal, 16),
                 width: 390,
                 height: spec.height,
                 colorScheme: spec.scheme,
@@ -173,15 +141,6 @@ final class PercentageExplainerAndEntertainmentFooter14225Tests: XCTestCase {
             try exportPNGIfRequested(image, name: spec.name)
 
             assertNoTruncationOrMidWordBreaks(in: lines, label: spec.name)
-
-            let normalizedLines = lines
-                .map(normalizeLine)
-                .filter { $0.count > 2 && $0 != "64%" }
-            let sharedWithAboutView = normalizedLines.filter { aboutNormalizedLines.contains($0) }
-            XCTAssertTrue(
-                sharedWithAboutView.isEmpty,
-                "\(spec.name) shared lines with AboutView: \(sharedWithAboutView)\nExplainer OCR:\n\(lines.joined(separator: "\n"))"
-            )
 
             let normalizedFull = normalizeLine(lines.joined(separator: " "))
             for requiredFragment in [
@@ -195,26 +154,6 @@ final class PercentageExplainerAndEntertainmentFooter14225Tests: XCTestCase {
                 XCTAssertTrue(
                     normalizedFull.contains(requiredFragment),
                     "\(spec.name) missing required fragment '\(requiredFragment)'\nOCR:\n\(lines.joined(separator: "\n"))"
-                )
-            }
-
-            for forbiddenFragment in [
-                "about bain luck",
-                "real score",
-                "back to discover",
-                "combined from",
-            ] {
-                XCTAssertFalse(
-                    normalizedFull.contains(forbiddenFragment),
-                    "\(spec.name) still rendered forbidden fragment '\(forbiddenFragment)'\nOCR:\n\(lines.joined(separator: "\n"))"
-                )
-            }
-
-            for aboutString in AboutCopy12672.allCopyStrings where aboutString != AboutCopy12672.examplePercent {
-                let normalizedAboutString = normalizeLine(aboutString)
-                XCTAssertFalse(
-                    normalizedFull.contains(normalizedAboutString),
-                    "\(spec.name) rendered AboutView copy '\(aboutString)'"
                 )
             }
         }

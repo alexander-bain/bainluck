@@ -10,10 +10,7 @@ nonisolated enum AboutCopy12672 {
     static let oneNumberTitle = "One number."
     static let oneNumberBody = "Every day, thousands of people commit to what they expect will happen. We read the prediction markets and the sportsbooks and blend them into a single chance for each outcome."
 
-    static let howToReadTitle = "How to read it."
-    static let howToReadBody = "64% means it happens about two times in three. It's the world's best guess, not a promise. Watch it move; the movement is the story."
     static let examplePercent = "64%"
-    static let exampleCaption = "Example: about 2 times in 3"
 
     static let notBettingTitle = "Not betting."
     static let notBettingBody = "No odds to decode, no bets to place, nothing to buy."
@@ -32,10 +29,7 @@ nonisolated enum AboutCopy12672 {
         heroLead,
         oneNumberTitle,
         oneNumberBody,
-        howToReadTitle,
-        howToReadBody,
         examplePercent,
-        exampleCaption,
         notBettingTitle,
         notBettingBody,
         keepScoreTitle,
@@ -84,23 +78,22 @@ struct AboutView: View {
             let usesTwoColumnGrid = proxy.size.width >= 680 && !dynamicTypeSize.isAccessibilitySize
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    WhatAPercentageMeansSection()
+                        .id("what-a-percentage-means")
+
                     heroSection
 
                     if usesTwoColumnGrid {
                         VStack(spacing: 16) {
                             HStack(alignment: .top, spacing: 16) {
                                 oneNumberCard
-                                howToReadCard
-                            }
-                            HStack(alignment: .top, spacing: 16) {
                                 notBettingCard
-                                keepScoreCard
                             }
+                            keepScoreCard
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 14) {
                             oneNumberCard
-                            howToReadCard
                             notBettingCard
                             keepScoreCard
                         }
@@ -311,69 +304,6 @@ struct AboutView: View {
                 .padding(.vertical, 3)
                 .background(DS.emerald.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-    }
-
-    private var howToReadCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(AboutCopy12672.howToReadTitle)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(DS.textPrimary)
-                    Spacer(minLength: 4)
-                    Text(AboutCopy12672.examplePercent)
-                        .font(.title2.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(DS.greenReadable)
-                        .accessibilityHidden(true)
-                }
-
-                Text(AboutCopy12672.howToReadBody)
-                    .font(.subheadline)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Capsule()
-                        .fill(DS.emeraldDark)
-                        .frame(height: 8)
-                    Capsule()
-                        .fill(DS.emeraldDark)
-                        .frame(height: 8)
-                    Capsule()
-                        .fill(DS.border)
-                        .frame(height: 8)
-                }
-
-                HStack {
-                    Text(AboutCopy12672.exampleCaption)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(DS.textSecondaryReadable)
-                    Spacer(minLength: 4)
-                    Text(AboutCopy12672.examplePercent)
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(DS.greenReadable)
-                }
-            }
-            .padding(12)
-            .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DS.border, lineWidth: 1)
-            )
-            .accessibilityHidden(true)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(DS.border, lineWidth: 1)
-        )
     }
 
     private var notBettingCard: some View {
