@@ -90,10 +90,18 @@ private let relationLabel: [String: String] = [
     "rival": "Rivals",
 ]
 
+enum PreferencesOnboardingDestination14217: String, Identifiable {
+    case checklist
+    case follow
+
+    var id: String { rawValue }
+}
+
 struct PreferencesView: View {
     @EnvironmentObject private var authManager: AuthManager
     @StateObject private var viewModel: PreferencesViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.followManager295A) private var followManager
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
@@ -126,7 +134,7 @@ struct PreferencesView: View {
     }
     #endif
     #endif
-    @State private var showOnboarding = false
+    @State private var activeOnboardingSheet: PreferencesOnboardingDestination14217? = nil
     @State private var showDeleteConfirmation = false
     @State private var isDeletingAccount = false
     /// Set when deletion SUCCEEDS. The reader is told in words that the
@@ -186,6 +194,9 @@ struct PreferencesView: View {
             #endif
             if authManager.isAuthenticated {
                 await viewModel.load()
+                if let favorites = viewModel.prefs?.favorites {
+                    followManager.mergeServerFavorites(favorites)
+                }
             }
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
         }
@@ -205,20 +216,46 @@ struct PreferencesView: View {
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
         }
         #if os(iOS)
-        .fullScreenCover(isPresented: $showOnboarding) {
-            OnboardingView(entryPoint: "preferences")
+        .fullScreenCover(item: $activeOnboardingSheet) { destination in
+            switch destination {
+            case .checklist:
+                OnboardingView(entryPoint: "preferences")
+                    .environmentObject(authManager)
+            case .follow:
+                FirstRunChecklistRootView364A(
+                    initialStep: .follow,
+                    standaloneStep: true,
+                    entryPoint: "preferences"
+                )
                 .environmentObject(authManager)
+            }
         }
         #else
-        .sheet(isPresented: $showOnboarding) {
-            OnboardingView(entryPoint: "preferences")
-                .environmentObject(authManager)
-                .frame(minWidth: 500, minHeight: 400)
+        .sheet(item: $activeOnboardingSheet) { destination in
+            Group {
+                switch destination {
+                case .checklist:
+                    OnboardingView(entryPoint: "preferences")
+                case .follow:
+                    FirstRunChecklistRootView364A(
+                        initialStep: .follow,
+                        standaloneStep: true,
+                        entryPoint: "preferences"
+                    )
+                }
+            }
+            .environmentObject(authManager)
+            .frame(minWidth: 500, minHeight: 400)
         }
         #endif
-        .onChange(of: showOnboarding) { _, isShowing in
-            if !isShowing {
-                Task { await viewModel.load() }
+        .onChange(of: activeOnboardingSheet) { _, newValue in
+            if newValue == nil, authManager.isAuthenticated {
+                Task {
+                    await viewModel.load()
+                    if let favorites = viewModel.prefs?.favorites {
+                        followManager.mergeServerFavorites(favorites)
+                    }
+                }
                 Task { await authManager.refreshProfile() }
             }
         }
@@ -455,7 +492,7 @@ struct PreferencesView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button {
-                showOnboarding = true
+                activeOnboardingSheet = .follow
             } label: {
                 Text("Follow your teams")
                     .font(.subheadline)
@@ -545,7 +582,7 @@ struct PreferencesView: View {
 
     private var editTeamsButton: some View {
         Button {
-            showOnboarding = true
+            activeOnboardingSheet = .follow
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "pencil.circle.fill")
@@ -823,7 +860,7 @@ struct PreferencesView: View {
     private var actionsSection: some View {
         VStack(spacing: 10) {
             Button {
-                showOnboarding = true
+                activeOnboardingSheet = .checklist
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.counterclockwise.circle.fill")

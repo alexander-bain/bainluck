@@ -108,4 +108,26 @@ final class DiscoverGuestFeedbackGateTests: XCTestCase {
         let count = await delayedFeedback(startedWith: .signedIn(userId: "reader"), changedTo: .signedIn(userId: "reader"))
         XCTAssertEqual(count, 1)
     }
+
+    func testCall71HidesGuestSwipeFeedbackUIAndHintAndNeverOpensSheetOnSwipe() {
+        XCTAssertFalse(Gate.showsSwipeFeedbackUI(current: .signedOut))
+        XCTAssertFalse(Gate.showsSwipeFeedbackUI(current: .resolving))
+        XCTAssertTrue(Gate.showsSwipeFeedbackUI(current: .signedIn(userId: "reader")))
+
+        XCTAssertFalse(Gate.shouldShowSwipeHint(authState: .signedOut, hasDismissedHint: false))
+        XCTAssertFalse(Gate.shouldShowSwipeHint(authState: .resolving, hasDismissedHint: false))
+        XCTAssertTrue(Gate.shouldShowSwipeHint(authState: .signedIn(userId: "reader"), hasDismissedHint: false))
+        XCTAssertFalse(Gate.shouldShowSwipeHint(authState: .signedIn(userId: "reader"), hasDismissedHint: true))
+
+        let states: [Auth] = [.resolving, .signedOut, .signedIn(userId: "a"), .signedIn(userId: "b")]
+        for startedWith in states {
+            for current in states {
+                XCTAssertEqual(
+                    Gate.allowsSwipeFeedback(startedWith: startedWith, current: current),
+                    Gate.allowsFeedback(startedWith: startedWith, current: current)
+                )
+                XCTAssertFalse(Gate.shouldOpenSignInSheetOnSwipe(startedWith: startedWith, current: current))
+            }
+        }
+    }
 }

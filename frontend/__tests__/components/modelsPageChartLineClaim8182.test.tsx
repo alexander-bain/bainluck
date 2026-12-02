@@ -187,10 +187,13 @@ describe("#8182 census — nothing below may pass by the page rendering less", (
     expect(cardSources(markup()).sort()).toEqual(["betting", "kalshi", "polymarket"]);
   });
 
-  it("still prints the number it printed before", () => {
+  it("still prints the matchup and omits open-game percentages on a completed game (#14212)", () => {
     const html = markup();
-    expect(html).toContain("94.2%");
     expect(html).toContain("Real Sociedad");
+    expect(html).toContain("Real Betis");
+    // #14212: completed games no longer print live/open-game percentages beside sources.
+    // Open-game percentage retention is covered in modelsPageSourceAge4970 and modelsPageSettled14212.
+    expect(html).not.toContain("94.2%");
   });
 });
 
