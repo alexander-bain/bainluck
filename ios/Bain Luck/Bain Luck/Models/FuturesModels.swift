@@ -285,6 +285,7 @@ nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     let resolutionDate: String?
     let updatedAt: String?
     let outcomeCount: Int?
+    @TolerantNumeric var previewOutcomeLimit: Int? = nil
     let bookmakers: [String]?
     let outcomes: [FuturesOutcome]
     let hookDescription: String?
@@ -345,6 +346,7 @@ nonisolated struct FuturesOutcome: Decodable, Identifiable, Sendable {
     @TolerantNumeric var contributingSources: [String]? = nil
     @TolerantNumeric var observedAt: String? = nil
     @TolerantNumeric var aggregationRule: String? = nil
+    @LenientDecode var sourceMark: SourceMark? = nil
     /// #698, resolved Polymarket markets only: what this row may say about its
     /// own result (`{"verdict","basis"}`). Absent on every other market and on
     /// older servers. Read only through ``SettledResultDisplay698``.
@@ -359,7 +361,7 @@ nonisolated struct FuturesOutcome: Decodable, Identifiable, Sendable {
         case rankChange24h = "rankChange24H"
         case probabilityChange24h = "probabilityChange24H"
         case openingProbability, openingAmericanOdds, isWinner, resolutionSource, lastUpdated
-        case contributingSources, observedAt, aggregationRule
+        case contributingSources, observedAt, aggregationRule, sourceMark
         case settlementDisplay, sortKey, isOut
     }
 }

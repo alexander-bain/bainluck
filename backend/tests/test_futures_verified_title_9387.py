@@ -507,7 +507,8 @@ async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, 
     detail_url = f"/api/futures/{ODDS_ID}"
 
     def top(payload):
-        return sorted(payload["outcomes"], key=lambda row: row["probability"] or -1, reverse=True)[:3]
+        priced = [row for row in payload["outcomes"] if row["probability"] is not None]
+        return sorted(priced, key=lambda row: (-row["probability"], row["id"]))[:5]
 
     def visible(rows):
         return [
@@ -541,6 +542,8 @@ async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, 
                 assert result.status_code == 200
                 detail_payload = result.json()
                 assert detail_payload["representation"] == VERIFIED
+                assert detail_payload["preview_outcome_limit"] == 5
+                assert len(top(detail_payload)) == 5
                 assert visible(top(detail_payload)) != visible(top(source))
                 assert redis.title is not None
                 # A new web worker has no in-process title verdict.
@@ -550,6 +553,7 @@ async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, 
                 assert sports.status_code == 200
                 assert sports.headers["x-feed-cache"] == "stale_hit"
                 item = sports.json()["items"][0]
+                assert item["data"]["preview_outcome_limit"] == 5
                 assert visible(item["data"]["top_outcomes"]) == visible(top(detail_payload))
                 assert item["headline"] is None
                 assert feed_db.execute.await_count == events_before

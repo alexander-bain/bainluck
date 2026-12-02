@@ -24,6 +24,7 @@ nonisolated struct MyStuffMarketItem295A: Identifiable, Sendable {
     let changePoints: Int?
     let movementNote: String?
     let sourceMark: SourceMark?
+    var pinnedPreview: FeedFuturesData? = nil
 }
 
 nonisolated struct MyStuffMovedEntry295A: Identifiable, Sendable {
@@ -527,7 +528,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                                 probability: prob,
                                 changePoints: moveInfo?.points,
                                 movementNote: moveInfo?.text,
-                                sourceMark: top.sourceMark ?? f.sourceMark
+                                sourceMark: top.sourceMark ?? f.sourceMark,
+                                pinnedPreview: f.previewOutcomeLimit == nil ? nil : f
                             )
                         )
                     }

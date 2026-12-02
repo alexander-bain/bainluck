@@ -732,7 +732,9 @@ private struct MyStuffLandingBody295A: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if dynamicTypeSize >= .xxxLarge {
+                if let preview = market.pinnedPreview {
+                    FuturesCardView(futures: preview)
+                } else if dynamicTypeSize >= .xxxLarge {
                     HStack(alignment: .top, spacing: 10) {
                         if market.logoUrl != nil || market.subjectName != nil {
                             TeamLogoView(

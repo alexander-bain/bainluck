@@ -19,11 +19,12 @@ from app.utils.futures_verified_title import (
     Composition,
     Refusal,
     SUPER_BOWL_2027_BOARD_ID,
+    SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
     parse_aware,
 )
 
 logger = logging.getLogger(__name__)
-_SHARED_KEY = f"sports:verified-title:v1:{SUPER_BOWL_2027_BOARD_ID}"
+_SHARED_KEY = f"sports:verified-title:v2:{SUPER_BOWL_2027_BOARD_ID}"
 _CACHE_OP_MS = 50
 
 
@@ -33,7 +34,7 @@ def _has_price(row: dict) -> bool:
 
 
 def _title_projection(verdict: Composition) -> dict | None:
-    """Build the same three rows for a local verdict and its shared copy."""
+    """Build one preview from the local verdict for both workers."""
     rows = []
     for outcome_id, fields in (verdict.display_overlay or {}).items():
         overlay = verdict.overlay.get(outcome_id)
@@ -50,8 +51,8 @@ def _title_projection(verdict: Composition) -> dict | None:
         rows.append({"id": outcome_id, **fields, "source_mark": mark, "movement": None})
     if not rows or not verdict.contributing_sources:
         return None
-    rows.sort(key=lambda row: row["probability"], reverse=True)
-    top = rows[:3]
+    rows.sort(key=lambda row: (-row["probability"], row["id"]))
+    top = rows[:SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT]
     clocks = [parse_aware(verdict.overlay[row["id"]].observed_at) for row in top]
     return {
         "top_outcomes": top,
@@ -96,7 +97,9 @@ async def _shared_title_projection(ttl: float) -> dict | None:
         rows = projection["top_outcomes"]
         sources = projection["sources"]
         if (
-            0 <= age < ttl and isinstance(rows, list) and 0 < len(rows) <= 3
+            0 <= age < ttl
+            and isinstance(rows, list)
+            and 0 < len(rows) <= SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT
             and isinstance(sources, list) and sources
             and all(isinstance(source, str) for source in sources)
             and all(isinstance(row, dict) and row.get("id") is not None
@@ -193,6 +196,7 @@ async def project_super_bowl_card(
         **data,
         **projection,
         "top_outcomes": top_outcomes,
+        "preview_outcome_limit": SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
         "source_count": len(projection["sources"]),
         "representation": "verified_title",
         "card_sum_reason": None,
