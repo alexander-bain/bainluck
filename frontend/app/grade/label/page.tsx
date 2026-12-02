@@ -15,7 +15,6 @@ import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
-  EXAMPLES_DONE_STORAGE_KEY,
   GRADER_NAME_STORAGE_KEY,
   batchDetailPath,
   batchFromSearch,
