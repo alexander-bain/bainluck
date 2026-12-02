@@ -13187,20 +13187,17 @@ async def search_events(
     query = query.offset(offset).limit(_page_limit)
 
     # Execute
-    if total_count == 0 and not degraded:
+    try:
+        result = await db.execute(query)
+        events = result.scalars().all()
+    except Exception as exc:  # noqa: BLE001
+        if not _is_query_timeout(exc):
+            raise
+        # LAT-P002/#1494 (1e): degrade the events page rather than 503 the request.
+        logger.warning("search event page timed out for %r", q)
+        await _recover_search_session(db, _deadline)
         events = []
-    else:
-        try:
-            result = await db.execute(query)
-            events = result.scalars().all()
-        except Exception as exc:  # noqa: BLE001
-            if not _is_query_timeout(exc):
-                raise
-            # LAT-P002/#1494 (1e): degrade the events page rather than 503 the request.
-            logger.warning("search event page timed out for %r", q)
-            await _recover_search_session(db, _deadline)
-            events = []
-            degraded.append("events")
+        degraded.append("events")
     _mark("event_page")
 
     # #2623: collapse the duplicate-fixture twins BEFORE anything downstream
