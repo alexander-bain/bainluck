@@ -2356,12 +2356,12 @@ def repair_openings_from_first_snapshot(self, scan: int = 50000):
 
 @celery_app.task(bind=True, soft_time_limit=900, time_limit=960, name="app.tasks.kalshi_cliff_drain")
 def kalshi_cliff_drain(self, limit: int = 400):
-    """#1586 (queue 355): fetch-now-or-never Kalshi price history.
+    """#1586 / #14296: backfill Kalshi candle history across live and archive tiers.
 
-    Oldest-first INSIDE the 86-day retention floor (both bounds — gotcha #41),
-    resumable through a Redis watermark so outcomes that yield nothing are
-    passed permanently instead of re-ground every run. ~7,800 markets cross the
-    cliff each week and nothing recovers them afterwards."""
+    Prioritizes uncovered outcomes nearest Kalshi's live historical cutoff via
+    ``/markets/candlesticks`` and recovers older settled cohorts from
+    ``/historical/markets/{ticker}/candlesticks``, advancing resumable Redis
+    watermarks per run."""
     import time as _time
 
     from app.tasks.kalshi_cliff import run_cliff_drain

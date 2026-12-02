@@ -1141,10 +1141,11 @@ async def run_cliff_drain(
     )
     if isinstance(expiring, int) and expiring > 0:
         notes.append(
-            f"IMMINENT LOSS (live tier): {expiring} uncovered outcome(s) are within "
+            f"LIVE-TIER BACKLOG: {expiring} uncovered outcome(s) are within "
             f"{AT_RISK_GRACE_DAYS}d of leaving Kalshi's live tier "
-            f"(cutoff {historical_cutoff.date().isoformat()}) and are AHEAD of "
-            f"the at-risk watermark; {hist_phrase}."
+            f"(cutoff {historical_cutoff.date().isoformat()}) and are ahead of "
+            f"the at-risk watermark — Kalshi's /historical/* archive holds "
+            f"them; {hist_phrase}."
         )
     elif isinstance(historical_only, int) and historical_only > 0:
         notes.append(
@@ -1265,20 +1266,19 @@ def _terminal(
     its watermark is ``failed`` even if it wrote snapshots, because the work it
     did will be done again and the progress it reports is fiction.
 
-    ``failed`` also covers the one condition on this rail that is a LOSS rather
-    than a backlog: unexamined outcomes within the grace window of the floor,
-    on a run whose at-risk pass was itself capped out. Both halves are
-    required. Rows left ahead of the cursor by a pass that ran out of ROWS is
-    a contradiction; rows left ahead of a pass that ran out of BUDGET is the
-    rail failing at the only job that has a deadline. An unmeasurable count is
-    ``None`` and never trips this — a missing probe is a finding, not a zero.
+    ``failed`` is reserved for real failures (unpersisted watermark or an
+    unhandled ``run_error``) so check-in alerts keep meaning a real fault.
+    Expiring outcomes left ahead of a capped at-risk pass are a backlog rather
+    than an unrecoverable loss because Kalshi's ``/historical/*`` archive still
+    serves settled candles past the live cutoff (#14296), so that state ends
+    ``partial`` rather than ``failed``.
     """
     if not checkpoint_ok:
         return "failed"
     if any(e.startswith("run_error") for e in errors):
         return "failed"
     if isinstance(at_risk_expiring, int) and at_risk_expiring > 0 and at_risk_cap_bound:
-        return "failed"
+        return "partial"
     if exhausted and run["outcomes_seen"] == 0:
         return "complete"
     if run["outcomes_seen"] == 0:

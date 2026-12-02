@@ -881,10 +881,10 @@ class TestAtRiskPass:
         assert band and band[0]["limit"] == 300
 
     @pytest.mark.asyncio
-    async def test_expiring_rows_left_by_a_capped_pass_are_a_FAILED_run(
+    async def test_expiring_rows_left_by_a_capped_pass_are_partial_backlog(
         self, monkeypatch
     ):
-        """The one condition here that is a LOSS and not a backlog."""
+        """A capped at-risk pass leaving rows near the live cutoff is a backlog, not a loss."""
         at_risk = _at_risk_cohort(
             [(200 + i, f"KX-{i}") for i in range(25)], age_days=84
         )
@@ -898,8 +898,12 @@ class TestAtRiskPass:
 
         assert result["saturation"]["at_risk_cap_bound"] is True
         assert result["at_risk"]["expiring_soon"] == 120
-        assert result["terminal"] == "failed"
-        assert any("IMMINENT LOSS" in n for n in result["notes"])
+        assert result["terminal"] == "partial"
+        backlog = [n for n in result["notes"] if "LIVE-TIER BACKLOG" in n]
+        assert len(backlog) == 1
+        assert "120 uncovered outcome(s)" in backlog[0]
+        assert "/historical/*" in backlog[0]
+        assert all("LOSS" not in n for n in result["notes"])
 
     @pytest.mark.asyncio
     async def test_a_backlog_the_pass_worked_through_is_not_a_failure(
@@ -995,12 +999,11 @@ class TestCeleryAlertingOnFailedVerdict:
 
         assert kalshi_cliff_drain(limit=10) == summary
 
-    def test_at_risk_imminent_loss_routes_through_run_cliff_drain_and_raises(
+    def test_at_risk_backlog_routes_through_run_cliff_drain_as_partial_without_raising(
         self, monkeypatch
     ):
-        """Real ``run_cliff_drain`` returning ``terminal='failed'`` on capped expiring rows."""
+        """Real ``run_cliff_drain`` returning ``terminal='partial'`` on capped live-tier backlog."""
         from app.tasks import kalshi_cliff_drain, redis_state
-        from app.utils.task_verdict import TaskFailedVerdictError
 
         recorded = []
         at_risk = _at_risk_cohort([(900 + i, f"KX-EXP-{i}") for i in range(25)], age_days=84)
@@ -1018,18 +1021,23 @@ class TestCeleryAlertingOnFailedVerdict:
             redis_state,
             "record_task_failure",
             lambda task_name, duration_ms, error, verdict="thrown", verdict_reason="", result_summary=None: recorded.append(
-                (task_name, verdict, result_summary)
+                ("failure", task_name, verdict, result_summary)
+            ),
+        )
+        monkeypatch.setattr(
+            redis_state,
+            "record_task_incomplete",
+            lambda task_name, duration_ms, verdict, verdict_reason, result_summary=None: recorded.append(
+                ("incomplete", task_name, verdict, result_summary)
             ),
         )
 
-        with pytest.raises(TaskFailedVerdictError):
-            kalshi_cliff_drain(limit=25)
+        result = kalshi_cliff_drain(limit=25)
 
-        assert len(recorded) == 1
-        assert recorded[0][0] == "kalshi_cliff_drain"
-        assert recorded[0][1] == "failed"
-        assert recorded[0][2]["terminal"] == "failed"
-        assert recorded[0][2]["at_risk"]["expiring_soon"] == 120
+        assert result["terminal"] == "partial"
+        assert result["at_risk"]["expiring_soon"] == 120
+        assert not any(entry[0] == "failure" for entry in recorded)
+        assert recorded == [("incomplete", "kalshi_cliff_drain", "partial", result)]
 
 
 class TestSaturation:
@@ -1245,12 +1253,11 @@ class TestSplitAtRiskAndDiagnosticProbes:
             for literal in ("47", "61", "68", "74", "86", "93"):
                 assert literal not in sql
 
-    def test_ahead_timeout_preserves_expiring_count_and_raises_alert(
+    def test_ahead_timeout_preserves_expiring_count_and_records_partial_backlog(
         self, monkeypatch
     ):
-        """A slow full-band ahead scan must not blind the <= 2d expiry alarm."""
+        """A slow full-band ahead scan must not blank the <= 2d expiring backlog count."""
         from app.tasks import kalshi_cliff_drain, redis_state
-        from app.utils.task_verdict import TaskFailedVerdictError
 
         at_risk = _at_risk_cohort(
             [(950 + i, f"KX-ISO-{i}") for i in range(25)], age_days=84
@@ -1271,18 +1278,16 @@ class TestSplitAtRiskAndDiagnosticProbes:
         monkeypatch.setattr(redis_state, "record_task_label", lambda *a, **k: None)
         monkeypatch.setattr(
             redis_state,
-            "record_task_failure",
-            lambda task_name, duration_ms, error, verdict="thrown", verdict_reason="", result_summary=None: recorded.append(
+            "record_task_incomplete",
+            lambda task_name, duration_ms, verdict, verdict_reason, result_summary=None: recorded.append(
                 (task_name, verdict, result_summary)
             ),
         )
 
-        with pytest.raises(TaskFailedVerdictError):
-            kalshi_cliff_drain(limit=25)
+        summary = kalshi_cliff_drain(limit=25)
 
         assert len(recorded) == 1
-        summary = recorded[0][2]
-        assert summary["terminal"] == "failed"
+        assert summary["terminal"] == "partial"
         assert summary["at_risk"]["expiring_soon"] == 120
         assert summary["at_risk"]["ahead"] is None
         assert "ahead_error" in summary["at_risk"]
@@ -1663,15 +1668,24 @@ class TestHistoricalCutoffRouting14296:
         from app.utils.kalshi_retention import OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS
 
         now = datetime.now(timezone.utc)
-        row = _Row(
+        old_row = _Row(
             2030,
             "KX-OLD-FALLBACK",
             now - timedelta(days=OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS + 5),
         )
+        young_row = _Row(
+            2031,
+            "KX-YOUNG-30D-FALLBACK",
+            now - timedelta(days=30),
+        )
         fakes = _install_fakes(
             monkeypatch,
-            rows=[row],
-            candles_by_ticker={},
+            rows=[old_row, young_row],
+            candles_by_ticker={
+                "KX-YOUNG-30D-FALLBACK": [
+                    {"t": 1_762_000_000, "yes_price": 0.45}
+                ]
+            },
             markets={},
             cutoff_error=RuntimeError("cutoff endpoint unavailable"),
             historical_candles_by_ticker={
@@ -1685,9 +1699,13 @@ class TestHistoricalCutoffRouting14296:
 
         assert res["window"]["cutoff_source"] == "fallback_constant"
         assert res["run"]["historical_tier_outcomes"] == 1
-        assert res["run"]["snapshots_created"] == 1
+        assert res["run"]["live_tier_outcomes"] == 1
+        assert res["run"]["snapshots_created"] == 2
         assert [c[0] for c in fakes["service"].historical_candle_calls] == [
             "KX-OLD-FALLBACK"
+        ]
+        assert [c[0] for c in fakes["service"].candle_calls] == [
+            "KX-YOUNG-30D-FALLBACK"
         ]
 
     @pytest.mark.asyncio
@@ -1715,7 +1733,7 @@ class TestHistoricalCutoffRouting14296:
         assert pass_binds[0]["live_upper"] > cutoff
 
     @pytest.mark.asyncio
-    async def test_imminent_loss_note_splits_live_expiring_and_historical_only(
+    async def test_live_tier_backlog_note_splits_live_expiring_and_historical_only(
         self, monkeypatch
     ):
         now = datetime.now(timezone.utc)
@@ -1733,13 +1751,15 @@ class TestHistoricalCutoffRouting14296:
 
         res = await drain.run_cliff_drain(limit=10, at_risk_limit=10)
 
-        assert res["terminal"] == "failed"
-        imminent = [n for n in res["notes"] if "IMMINENT LOSS" in n]
-        assert len(imminent) == 1
-        assert "120 uncovered outcome(s)" in imminent[0]
-        assert "6486 uncovered outcome(s)" in imminent[0]
-        assert "historical-only" in imminent[0]
-        assert "nothing recovers them afterwards" not in imminent[0]
+        assert res["terminal"] == "partial"
+        backlog = [n for n in res["notes"] if "LIVE-TIER BACKLOG" in n]
+        assert len(backlog) == 1
+        assert "120 uncovered outcome(s)" in backlog[0]
+        assert "/historical/*" in backlog[0]
+        assert "6486 uncovered outcome(s)" in backlog[0]
+        assert "historical-only" in backlog[0]
+        assert all("LOSS" not in n for n in res["notes"])
+        assert "nothing recovers them afterwards" not in backlog[0]
 
     @pytest.mark.asyncio
     async def test_default_hourly_run_skips_heavy_age_bands_and_crossed_7d(
