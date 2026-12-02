@@ -87,11 +87,10 @@ struct SportCategoryView: View {
         .navigationBarTitleDisplayMode(.large)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
+            if FollowSupportPolicy14244.supportsCategoryPageFollow(categoryKey: categoryKey) {
+                FollowToolbarItem295A(
                     subject: .league(slug: categoryKey, sportKey: categoryKey, name: categoryName),
-                    pageContextId: "sport-category:\(categoryKey)",
-                    compact: true
+                    pageContextId: "sport-category:\(categoryKey)"
                 )
             }
         }
@@ -133,10 +132,12 @@ struct SportCategoryView: View {
 
     private var categoryList: some View {
         List {
-            Section {
-                GameAlertsInlinePageSlot295A(contextId: "sport-category:\(categoryKey)")
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+            if FollowSupportPolicy14244.supportsCategoryPageFollow(categoryKey: categoryKey) {
+                Section {
+                    GameAlertsInlinePageSlot295A(contextId: "sport-category:\(categoryKey)")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             }
 
             if !viewModel.liveNow.isEmpty || !viewModel.leagueLiveGames.isEmpty {

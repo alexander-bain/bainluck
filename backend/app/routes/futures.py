@@ -1027,8 +1027,21 @@ def _clamp_movers_limit(limit: int) -> int:
     return max(1, min(int(limit), _MOVERS_MAX_LIMIT))
 
 
+_MOVERS_CANDIDATE_FACTOR = 10
+_MOVERS_CANDIDATE_MIN = 100
+_MOVERS_CANDIDATE_MAX = 250
+
+
 def _movers_market_pool_size(limit: int) -> int:
     return max(_MOVERS_POOL_MIN, min(_MOVERS_POOL_MAX, limit * _MOVERS_POOL_PER_ITEM))
+
+
+def _movers_candidate_limit(limit: int) -> int:
+    """Over-fetch raw candidates so stale/unbanked top rows do not starve valid dated movers."""
+    return max(
+        limit,
+        min(_MOVERS_CANDIDATE_MAX, max(_MOVERS_CANDIDATE_MIN, limit * _MOVERS_CANDIDATE_FACTOR)),
+    )
 
 
 def _build_movers_query(limit: int, *, pooled: bool):
@@ -1123,12 +1136,13 @@ async def build_and_cache_movers(
     """
     import json as _json
 
-    query = _build_movers_query(limit, pooled=_MOVERS_POOLED)
+    candidate_limit = _movers_candidate_limit(limit)
+    query = _build_movers_query(candidate_limit, pooled=_MOVERS_POOLED)
 
     result = await db.execute(query)
     outcomes = result.unique().scalars().all()
 
-    response = _movers_payload(outcomes, hours)
+    response = _movers_payload(outcomes, hours, limit=limit)
 
     if redis is not None:
         try:
@@ -1143,7 +1157,7 @@ async def build_and_cache_movers(
     return response
 
 
-def _movers_payload(outcomes, hours: int) -> dict:
+def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
     """Shape the response. The ONLY place this dict is spelled."""
     # #12658 / #14183: a per-write delta only nominates a candidate. Every venue
     # on /api/futures/movers must carry a fresh 24h dated basis before appearing
@@ -1157,6 +1171,10 @@ def _movers_payload(outcomes, hours: int) -> dict:
         )
         if chg is not None and chg != 0:
             verified_outcomes.append((o, float(chg)))
+    # #4079 test_8: preserve SQL's stored per-write probability_change_24h ordering
+    # and only filter + slice to limit (no dated re-ranking).
+    if limit is not None:
+        verified_outcomes = verified_outcomes[:limit]
     return {
         "movers": [
             {
