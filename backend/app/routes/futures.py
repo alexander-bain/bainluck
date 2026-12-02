@@ -9614,6 +9614,7 @@ async def get_futures_history(
             all_outcome_ids=_all_field_outcome_ids,
             cutoff=cutoff,
             hours=hours,
+            omit_over_sum_cap=_board_uses_scaled,
         )
         if _so_cache_res.hit:
             _hist_from_cache = True
@@ -9919,6 +9920,7 @@ async def get_futures_history(
                     all_outcome_ids=_all_field_outcome_ids,
                     cutoff=extended_cutoff,
                     hours=extended_hours,
+                    omit_over_sum_cap=_board_uses_scaled,
                 )
                 if _so_ext_cache.hit:
                     _ext_from_cache = True

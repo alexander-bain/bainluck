@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import pathlib
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -1180,12 +1179,7 @@ async def test_condition2_measure_compressed_bytes_realistic_180d_scopes_pg():
                 "so byte cap (<= 256 MiB payload) evicts oldest rows first"
             )
             lines.append("- Enforced global ceiling: <= 2,500 scopes AND <= 256 MiB compressed payload (< 512 MiB total relation)")
-
-            out_path = pathlib.Path(
-                "/Users/bain/.gemini/antigravity/brain/50ef0617-299c-4bf1-b2bf-7857bc018968/scratch/14002_order3_bytes.txt"
-            )
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text("\n".join(lines) + "\n")
+            logging.getLogger(__name__).info("\n%s", "\n".join(lines))
 
             assert max_scope_bytes < 2 * 1024 * 1024
             assert projected_2500_so50_mib < 256.0

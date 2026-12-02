@@ -22,10 +22,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import os
+
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesChartCache, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
+from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
+from app.utils.futures_chart_budget import ChartBudgetExceeded, run_budgeted_db_call
+from app.utils.futures_price_screen import withheld_price_outcome_ids
+from app.utils.market_staleness import stale_observation_keys
+from app.utils.outcome_display import board_uses_scaled_display, fresh_kalshi_no_bid_outcome_ids
 from app.utils.folded_futures_snapshots import (
     FoldedSnapshotPoint,
     expand_folded_snapshot_rows,
@@ -82,6 +90,38 @@ _LAST_PRUNE_REDIS_KEY = "futures_chart_cache:last_prune_ts"
 _LAST_READ_HASH_REDIS_KEY = "futures_chart_cache:last_read_touches"
 _READ_TOUCH_THROTTLE_FMT = "futures_chart_cache:read_touch:{market_id}:{scope_key}"
 _FILL_LOCK_KEY_FMT = "futures_chart_cache:fill_lock:{market_id}:{scope_key}"
+CHART_CACHE_ENABLED_ENV = "FUTURES_CHART_CACHE_ENABLED"
+CHART_CACHE_DISABLED_REDIS_KEY = "futures_chart_cache:disabled"
+_ENV_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+_REDIS_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def is_chart_cache_enabled() -> bool:
+    """Zero-release kill switch for ``futures_chart_cache`` reads and writes.
+
+    Disabled when ``FUTURES_CHART_CACHE_ENABLED`` is falsy (e.g. ``"0"``) or
+    when Redis key ``futures_chart_cache:disabled`` is truthy (e.g. ``"1"``).
+    Fails open if Redis is unreachable so Redis hiccups never silence caching.
+    """
+    env_raw = os.environ.get(CHART_CACHE_ENABLED_ENV)
+    if env_raw is not None and env_raw.strip().lower() in _ENV_FALSE_VALUES:
+        return False
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        rc = get_redis_client(socket_timeout=0.5, socket_connect_timeout=0.5)
+        raw = rc.get(CHART_CACHE_DISABLED_REDIS_KEY)
+        if raw is not None:
+            text_val = (
+                raw.decode("utf-8", errors="ignore")
+                if isinstance(raw, (bytes, bytearray))
+                else str(raw)
+            )
+            if text_val.strip().lower() in _REDIS_TRUE_VALUES:
+                return False
+    except Exception:  # noqa: BLE001 — fail open when Redis is unreachable
+        pass
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +144,7 @@ class CachedRowsPayload:
     target_timestamps: list[datetime]
     fold_sig: tuple[int, ...] | None = None
     global_extremes: dict[str, tuple[float, int]] | None = None
+    omit_over_sum_cap: bool = False
 
 
 @dataclass(slots=True)
@@ -282,6 +323,7 @@ def encode_cached_rows_payload(
     target_timestamps: Iterable[datetime] = (),
     fold_sig: Sequence[int] | None = None,
     global_extremes: Mapping[str, tuple[float, int]] | None = None,
+    omit_over_sum_cap: bool = False,
 ) -> bytes:
     """Serialize deduplicated raw snapshot rows + target timestamps into zlib JSON."""
     by_key: dict[tuple[int, int, str, int], Any] = {}
@@ -312,6 +354,8 @@ def encode_cached_rows_payload(
         doc["global_ext"] = {
             str(k): [float(val), int(ts_us_val)] for k, (val, ts_us_val) in global_extremes.items()
         }
+    if omit_over_sum_cap:
+        doc["omit_over_sum_cap"] = True
     return zlib.compress(
         json.dumps(doc, separators=(",", ":")).encode("utf-8"),
         level=6,
@@ -347,6 +391,7 @@ def decode_cached_rows_payload(blob: bytes | None) -> CachedRowsPayload:
         target_timestamps=target_ts,
         fold_sig=fold_sig,
         global_extremes=global_ext,
+        omit_over_sum_cap=bool(doc.get("omit_over_sum_cap", False)),
     )
 
 
@@ -547,8 +592,7 @@ _SLICE_MARKET_ROWS_SQL = text(
 # Single-pass seeded dense slice selector for exclusive multi-outcome scopes.
 # Returns kept bucket rows (is_carry_update=FALSE) AND end-of-slice carry rows
 # (is_carry_update=TRUE) in one statement bounded by SET LOCAL statement_timeout.
-_SEEDED_DENSE_SLICE_SQL = text(
-    """
+_SEEDED_DENSE_SLICE_SQL_TEMPLATE = """
     WITH seed_rows AS (
         SELECT
             0::bigint AS id,
@@ -651,7 +695,7 @@ _SEEDED_DENSE_SLICE_SQL = text(
             next_p,
             field_sum,
             probability / NULLIF(field_sum, 0.0) AS ratio,
-            CASE
+            CASE/*OMIT_OVER_SUM_CAP*/
                 WHEN field_sum > 0.0
                  AND field_sum <= 1.6
                  AND seen_outcomes >= :n_outcomes
@@ -850,7 +894,20 @@ _SEEDED_DENSE_SLICE_SQL = text(
         2::integer AS row_kind
     FROM global_winners g
     """
-)
+
+
+def _build_seeded_dense_slice_sql(*, omit_over_sum_cap: bool):
+    """Build seeded single-outcome dense slice SQL, optionally omitting >160% instants."""
+    omit_branch = (
+        "\n                WHEN field_sum > 1.6\n                 AND seen_outcomes >= :n_outcomes\n                THEN NULL"
+        if omit_over_sum_cap
+        else ""
+    )
+    return text(_SEEDED_DENSE_SLICE_SQL_TEMPLATE.replace("/*OMIT_OVER_SUM_CAP*/", omit_branch))
+
+
+_SEEDED_DENSE_SLICE_SQL = _build_seeded_dense_slice_sql(omit_over_sum_cap=False)
+_SEEDED_DENSE_SLICE_OMIT_OVER_CAP_SQL = _build_seeded_dense_slice_sql(omit_over_sum_cap=True)
 
 _CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
     """
@@ -1095,6 +1152,7 @@ async def mark_futures_chart_cache_dirty(
                     dense_mode=payload.dense_mode,
                     bucket_sec=payload.bucket_sec,
                     target_timestamps=kept_ts,
+                    omit_over_sum_cap=payload.omit_over_sum_cap,
                 )
                 row.rows_zlib = new_blob
                 row.row_count = len(kept_rows)
@@ -1108,6 +1166,8 @@ async def mark_futures_chart_cache_dirty(
 
 def enqueue_futures_chart_cache_fill(market_id: int, scope_key: str) -> bool:
     """Enqueue one Redis-deduped background fill for ``(market_id, scope_key)``."""
+    if not is_chart_cache_enabled():
+        return False
     lock_key = _FILL_LOCK_KEY_FMT.format(market_id=int(market_id), scope_key=str(scope_key))
     try:
         from app.tasks.redis_state import get_redis_client
@@ -1318,15 +1378,70 @@ async def _fetch_cache_straddling_rows(
     """Fetch folded keepers straddling ``effective_tail`` and (when earlier) ``cutoff_utc``."""
     if not outcome_ids or not session_is_postgres(db):
         return []
-    rows = await fetch_straddling_folded_rows(db, outcome_ids, effective_tail, live_rows)
+    rows = await run_budgeted_db_call(
+        db, lambda: fetch_straddling_folded_rows(db, outcome_ids, effective_tail, live_rows)
+    )
     if cutoff_utc is not None and cutoff_utc < effective_tail:
-        left_rows = await fetch_straddling_folded_rows(db, outcome_ids, cutoff_utc, live_rows)
+        left_rows = await run_budgeted_db_call(
+            db, lambda: fetch_straddling_folded_rows(db, outcome_ids, cutoff_utc, live_rows)
+        )
         if left_rows:
             seen_ids = {int(getattr(r, "id", 0) or 0) for r in rows}
             rows = list(rows) + [
                 r for r in left_rows if int(getattr(r, "id", 0) or 0) not in seen_ids
             ]
     return rows
+
+
+async def _resolve_market_omit_over_sum_cap(
+    db: AsyncSession,
+    market: Any,
+) -> bool:
+    """Resolve #14043 board scaling / over-160% cap omission policy without importing routes."""
+    if getattr(market, "mutually_exclusive", True) is False:
+        return False
+    raw_outcomes: list[Any] = []
+    market_dict = getattr(market, "__dict__", None)
+    if isinstance(market_dict, dict) and "_sa_instance_state" in market_dict:
+        if "outcomes" in market_dict and market_dict["outcomes"]:
+            raw_outcomes = list(market_dict["outcomes"])
+    else:
+        raw_outcomes = list(getattr(market, "outcomes", None) or ())
+    if not raw_outcomes and getattr(market, "id", None) is not None:
+        res = await db.execute(
+            select(FuturesOutcome).where(FuturesOutcome.market_id == market.id)
+        )
+        raw_outcomes = list(res.scalars().all())
+    if not raw_outcomes:
+        return False
+    outcomes = drop_duplicate_legs(raw_outcomes, lambda o: getattr(o, "external_id", None))
+    if not outcomes:
+        return False
+    withheld_ids = await withheld_price_outcome_ids(db, market)
+    stale_ids: set[int] = set()
+    if getattr(market, "status", None) == "open":
+        stale_ids = {
+            int(oid)
+            for oid in stale_observation_keys(
+                (getattr(o, "id", None), getattr(o, "last_updated", None)) for o in outcomes
+            )
+            if oid is not None
+        }
+        withheld_ids = withheld_ids | stale_ids
+    no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
+        market,
+        outcomes,
+        stale_outcome_ids=stale_ids,
+    )
+    return bool(
+        board_uses_scaled_display(
+            market,
+            outcomes,
+            withheld_ids=withheld_ids,
+            stale_outcome_ids=stale_ids,
+            no_bid_ids=no_bid_ids,
+        )
+    )
 
 
 def _seeded_sql_params_from_carry(carry_map: Mapping[tuple[int, str], dict[str, Any]]) -> dict[str, Any]:
@@ -1354,8 +1469,13 @@ async def read_cached_single_outcome_history(
     cutoff: datetime,
     hours: int,
     enqueue_on_miss: bool = True,
+    omit_over_sum_cap: bool | None = None,
 ) -> SingleOutcomeCacheReadResult:
     """Try reading cached prefix + live tail for a long single-outcome scope."""
+    if not is_chart_cache_enabled():
+        return SingleOutcomeCacheReadResult(
+            hit=False, reason="disabled", field_rows=[], target_ts=set()
+        )
     scope_key = single_outcome_scope_key(target_outcome_id, hours)
     fingerprint = compute_market_fingerprint(
         all_outcome_ids,
@@ -1365,9 +1485,9 @@ async def read_cached_single_outcome_history(
     now_utc = datetime.now(timezone.utc)
     cutoff_utc = ensure_utc(cutoff)
 
-    try:
+    async def _load_cache_row() -> FuturesChartCache | None:
         async with db.begin_nested():
-            row = (
+            return (
                 await db.execute(
                     select(FuturesChartCache).where(
                         FuturesChartCache.market_id == market.id,
@@ -1375,6 +1495,11 @@ async def read_cached_single_outcome_history(
                     )
                 )
             ).scalar_one_or_none()
+
+    try:
+        row = await run_budgeted_db_call(db, _load_cache_row)
+    except ChartBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 — graceful before migration or test stub
         logger.debug("futures_chart_cache read skipped (%s)", exc)
         return SingleOutcomeCacheReadResult(hit=False, reason="cache_unavailable", field_rows=[], target_ts=set())
@@ -1395,6 +1520,28 @@ async def read_cached_single_outcome_history(
 
     assert row is not None and row.tail_from is not None
     payload = decode_cached_rows_payload(row.rows_zlib)
+    me = getattr(market, "mutually_exclusive", True)
+    if (
+        payload.dense_mode
+        and me is not False
+        and omit_over_sum_cap is not None
+        and bool(payload.omit_over_sum_cap) != bool(omit_over_sum_cap)
+    ):
+        if enqueue_on_miss:
+            enqueue_futures_chart_cache_fill(market.id, scope_key)
+        return SingleOutcomeCacheReadResult(
+            hit=False, reason="omit_cap_mismatch", field_rows=[], target_ts=set()
+        )
+    effective_omit_cap = (
+        bool(omit_over_sum_cap)
+        if omit_over_sum_cap is not None
+        else bool(payload.omit_over_sum_cap)
+    )
+    dense_slice_sql = (
+        _SEEDED_DENSE_SLICE_OMIT_OVER_CAP_SQL
+        if effective_omit_cap
+        else _SEEDED_DENSE_SLICE_SQL
+    )
     tail_from_utc = ensure_utc(row.tail_from)
     upper_bound = max(now_utc, cutoff_utc)
     effective_tail = max(cutoff_utc, tail_from_utc)
@@ -1415,7 +1562,6 @@ async def read_cached_single_outcome_history(
         if cutoff_utc <= ensure_utc(ts) < tail_from_utc
     }
 
-    me = getattr(market, "mutually_exclusive", True)
     oid_list = [int(oid) for oid in all_outcome_ids]
     live_rows: list[Any] = []
     live_target_ts: set[datetime] = set()
@@ -1438,14 +1584,14 @@ async def read_cached_single_outcome_history(
         prefix_target_ts = {ts for ts in prefix_target_ts if ts >= left_end}
         left_upper = left_end - timedelta(microseconds=1)
         if me is False:
-            left_res = await db.execute(
-                _CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL,
-                {
-                    "target_oid": target_outcome_id,
-                    "cutoff": cutoff_utc,
-                    "upper_bound": left_upper,
-                    "bucket_sec": payload.bucket_sec,
-                },
+            left_non_excl_params = {
+                "target_oid": target_outcome_id,
+                "cutoff": cutoff_utc,
+                "upper_bound": left_upper,
+                "bucket_sec": payload.bucket_sec,
+            }
+            left_res = await run_budgeted_db_call(
+                db, lambda: db.execute(_CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL, left_non_excl_params)
             )
             for raw in left_res.all():
                 pt, is_ts = _point_from_non_excl_dense_tuple(raw)
@@ -1453,20 +1599,20 @@ async def read_cached_single_outcome_history(
                 if is_ts:
                     live_target_ts.add(ensure_utc(pt.captured_at))
         else:
-            left_res = await db.execute(
-                _SEEDED_DENSE_SLICE_SQL,
-                {
-                    "seed_oids": [],
-                    "seed_books": [],
-                    "seed_probs": [],
-                    "target_oid": target_outcome_id,
-                    "all_oids": oid_list,
-                    "slice_start": cutoff_utc,
-                    "slice_end": left_end,
-                    "upper_bound": left_upper,
-                    "bucket_sec": payload.bucket_sec,
-                    "n_outcomes": len(oid_list),
-                },
+            left_dense_params = {
+                "seed_oids": [],
+                "seed_books": [],
+                "seed_probs": [],
+                "target_oid": target_outcome_id,
+                "all_oids": oid_list,
+                "slice_start": cutoff_utc,
+                "slice_end": left_end,
+                "upper_bound": left_upper,
+                "bucket_sec": payload.bucket_sec,
+                "n_outcomes": len(oid_list),
+            }
+            left_res = await run_budgeted_db_call(
+                db, lambda: db.execute(dense_slice_sql, left_dense_params)
             )
             for raw in left_res.all():
                 pt, is_target_ts, row_kind = _point_from_dense_sql_tuple(raw)
@@ -1481,14 +1627,14 @@ async def read_cached_single_outcome_history(
                         live_target_ts.add(ensure_utc(pt.captured_at))
     if me is False:
         if payload.dense_mode and is_pg:
-            res = await db.execute(
-                _CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL,
-                {
-                    "target_oid": target_outcome_id,
-                    "cutoff": effective_tail,
-                    "upper_bound": upper_bound,
-                    "bucket_sec": payload.bucket_sec,
-                },
+            non_excl_tail_params = {
+                "target_oid": target_outcome_id,
+                "cutoff": effective_tail,
+                "upper_bound": upper_bound,
+                "bucket_sec": payload.bucket_sec,
+            }
+            res = await run_budgeted_db_call(
+                db, lambda: db.execute(_CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL, non_excl_tail_params)
             )
             for raw in res.all():
                 pt, is_ts = _point_from_non_excl_dense_tuple(raw)
@@ -1496,13 +1642,17 @@ async def read_cached_single_outcome_history(
                 if is_ts:
                     live_target_ts.add(ensure_utc(pt.captured_at))
         else:
-            live_rows, live_target_ts = await fetch_single_outcome_window_snapshots(
+            live_rows, live_target_ts = await run_budgeted_db_call(
                 db,
-                target_outcome_id=target_outcome_id,
-                all_outcome_ids=oid_list,
-                cutoff=effective_tail,
-                hours=hours,
-                mutually_exclusive=False,
+                lambda: fetch_single_outcome_window_snapshots(
+                    db,
+                    target_outcome_id=target_outcome_id,
+                    all_outcome_ids=oid_list,
+                    cutoff=effective_tail,
+                    hours=hours,
+                    mutually_exclusive=False,
+                    omit_over_sum_cap=effective_omit_cap,
+                ),
             )
             if not payload.dense_mode and len(prefix_target_ts | live_target_ts) > _SINGLE_OUTCOME_DENSE_THRESHOLD:
                 if enqueue_on_miss:
@@ -1518,20 +1668,24 @@ async def read_cached_single_outcome_history(
                 effective_tail=effective_tail,
                 live_rows=live_rows,
             )
+            max_ts_params = {
+                "all_oids": oid_list,
+                "cutoff": effective_tail,
+                "upper_bound": upper_bound,
+            }
             max_field_ts = (
-                await db.execute(
-                    _MAX_FIELD_TS_SQL,
-                    {"all_oids": oid_list, "cutoff": effective_tail, "upper_bound": upper_bound},
+                await run_budgeted_db_call(
+                    db, lambda: db.execute(_MAX_FIELD_TS_SQL, max_ts_params)
                 )
             ).scalar_one_or_none()
             if max_field_ts is not None:
                 mfts = ensure_utc(max_field_ts)
                 all_ts = prefix_target_ts | live_target_ts
                 if not all_ts or mfts > max(all_ts):
+                    latest_params = {"all_oids": oid_list, "max_ts": mfts}
                     latest_raw = (
-                        await db.execute(
-                            _LATEST_FIELD_ROW_SQL,
-                            {"all_oids": oid_list, "max_ts": mfts},
+                        await run_budgeted_db_call(
+                            db, lambda: db.execute(_LATEST_FIELD_ROW_SQL, latest_params)
                         )
                     ).first()
                     if latest_raw is not None:
@@ -1550,7 +1704,9 @@ async def read_cached_single_outcome_history(
                 "bucket_sec": payload.bucket_sec,
                 "n_outcomes": len(oid_list),
             }
-            res = await db.execute(_SEEDED_DENSE_SLICE_SQL, sql_params)
+            res = await run_budgeted_db_call(
+                db, lambda: db.execute(dense_slice_sql, sql_params)
+            )
             carry_tail_points: list[FoldedSnapshotPoint] = []
             for raw in res.all():
                 pt, is_target_ts, row_kind = _point_from_dense_sql_tuple(raw)
@@ -1594,13 +1750,17 @@ async def read_cached_single_outcome_history(
                 live_rows=live_rows,
             )
         else:
-            live_rows, live_target_ts = await fetch_single_outcome_window_snapshots(
+            live_rows, live_target_ts = await run_budgeted_db_call(
                 db,
-                target_outcome_id=target_outcome_id,
-                all_outcome_ids=oid_list,
-                cutoff=effective_tail,
-                hours=hours,
-                mutually_exclusive=me,
+                lambda: fetch_single_outcome_window_snapshots(
+                    db,
+                    target_outcome_id=target_outcome_id,
+                    all_outcome_ids=oid_list,
+                    cutoff=effective_tail,
+                    hours=hours,
+                    mutually_exclusive=me,
+                    omit_over_sum_cap=effective_omit_cap,
+                ),
             )
             if not payload.dense_mode and len(prefix_target_ts | live_target_ts) > _SINGLE_OUTCOME_DENSE_THRESHOLD:
                 if enqueue_on_miss:
@@ -1695,6 +1855,8 @@ async def read_cached_market_rows(
     enqueue_on_miss: bool = True,
 ) -> MarketRowsCacheReadResult:
     """Try reading cached unthinned prefix + live tail for a whole-market scope."""
+    if not is_chart_cache_enabled():
+        return MarketRowsCacheReadResult(hit=False, reason="disabled", rows=[])
     scope_key = market_scope_key(hours=hours, full_range=full_range)
     fingerprint = compute_market_fingerprint(
         all_outcome_ids,
@@ -1704,9 +1866,9 @@ async def read_cached_market_rows(
     now_utc = datetime.now(timezone.utc)
     cutoff_utc = ensure_utc(cutoff) if cutoff is not None else None
 
-    try:
+    async def _load_market_cache_row() -> FuturesChartCache | None:
         async with db.begin_nested():
-            row = (
+            return (
                 await db.execute(
                     select(FuturesChartCache).where(
                         FuturesChartCache.market_id == market.id,
@@ -1714,6 +1876,11 @@ async def read_cached_market_rows(
                     )
                 )
             ).scalar_one_or_none()
+
+    try:
+        row = await run_budgeted_db_call(db, _load_market_cache_row)
+    except ChartBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.debug("futures_chart_cache market read skipped (%s)", exc)
         return MarketRowsCacheReadResult(hit=False, reason="cache_unavailable", rows=[])
@@ -1752,7 +1919,7 @@ async def read_cached_market_rows(
     live_tail: list[Any] = []
     straddling: list[Any] = []
     if oid_list:
-        tail_res = await db.execute(
+        tail_stmt = (
             select(FuturesOddsSnapshot)
             .where(
                 FuturesOddsSnapshot.outcome_id.in_(oid_list),
@@ -1760,6 +1927,7 @@ async def read_cached_market_rows(
             )
             .order_by(FuturesOddsSnapshot.captured_at, FuturesOddsSnapshot.id)
         )
+        tail_res = await run_budgeted_db_call(db, lambda: db.execute(tail_stmt))
         live_tail = list(tail_res.scalars().all())
         if session_is_postgres(db):
             straddling = await _fetch_cache_straddling_rows(
@@ -1889,6 +2057,7 @@ async def _execute_single_outcome_slice(
     carry_map: dict[tuple[int, str], dict[str, Any]],
     sparse_hours: int | None = None,
     global_ext_out: dict[str, tuple[float, int]] | None = None,
+    omit_over_sum_cap: bool = False,
 ) -> tuple[list[Any], set[datetime], dict[tuple[int, str], dict[str, Any]]]:
     upper_bound = slice_end - timedelta(microseconds=1)
     updated_carry = dict(carry_map)
@@ -1946,6 +2115,7 @@ async def _execute_single_outcome_slice(
             cutoff=slice_start,
             hours=span_hours,
             mutually_exclusive=mutually_exclusive,
+            omit_over_sum_cap=omit_over_sum_cap,
         )
         rows = [r for r in rows if ensure_utc(r.captured_at) < slice_end]
         target_ts = {ensure_utc(ts) for ts in target_ts if ensure_utc(ts) < slice_end}
@@ -1961,7 +2131,12 @@ async def _execute_single_outcome_slice(
         "bucket_sec": bucket_sec,
         "n_outcomes": len(all_oids),
     }
-    res = await db.execute(_SEEDED_DENSE_SLICE_SQL, sql_params)
+    dense_sql = (
+        _SEEDED_DENSE_SLICE_OMIT_OVER_CAP_SQL
+        if omit_over_sum_cap
+        else _SEEDED_DENSE_SLICE_SQL
+    )
+    res = await db.execute(dense_sql, sql_params)
     kept_rows: list[FoldedSnapshotPoint] = []
     target_ts_set: set[datetime] = set()
     latest_carry_points: list[FoldedSnapshotPoint] = []
@@ -1998,12 +2173,30 @@ async def fill_futures_chart_cache_scope_async(
     now: datetime | None = None,
     statement_timeout_ms: int = SLICE_STATEMENT_TIMEOUT_MS,
     force_full_rebuild: bool = False,
+    omit_over_sum_cap: bool | None = None,
 ) -> dict[str, Any]:
     """Build or incrementally resume ``(market_id, scope_key)`` in <=14d committed slices.
 
     Returns a ``task_verdict``-compliant summary dictionary with explicit
     ``terminal`` (``"complete" | "partial" | "failed"``) and slice/timing metrics.
     """
+    if not is_chart_cache_enabled():
+        logger.info(
+            "futures_chart_cache kill switch active; skipping fill market=%s scope=%s",
+            market_id,
+            scope_key,
+        )
+        return {
+            "terminal": "complete",
+            "status": "ok",
+            "disabled": True,
+            "market_id": int(market_id),
+            "scope_key": scope_key,
+            "slices_completed": 0,
+            "fills_timed_out": 0,
+            "scopes_failed_after_3_tries": 0,
+            "db_statement_seconds": 0.0,
+        }
     parsed = parse_scope_key(scope_key)
     now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     t_run0 = time.monotonic()
@@ -2014,6 +2207,7 @@ async def fill_futures_chart_cache_scope_async(
     market = (
         await db.execute(
             select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
             .where(FuturesMarket.id == int(market_id))
         )
     ).scalar_one_or_none()
@@ -2198,6 +2392,20 @@ async def fill_futures_chart_cache_scope_async(
             )
         tail_from = bin_start_utc(now_utc, 3600)
 
+    effective_omit_over_sum_cap = (
+        bool(omit_over_sum_cap)
+        if omit_over_sum_cap is not None
+        else (
+            await _resolve_market_omit_over_sum_cap(db, market)
+            if (
+                parsed.scope_type == "outcome"
+                and dense_mode
+                and getattr(market, "mutually_exclusive", True) is not False
+            )
+            else False
+        )
+    )
+
     # Restore or reset slice accumulator depending on fingerprint & checkpoint validity.
     accumulated_rows: list[Any] = []
     accumulated_ts: set[datetime] = set()
@@ -2230,7 +2438,19 @@ async def fill_futures_chart_cache_scope_async(
                 and decoded.global_extremes is not None
                 and any(v[1] >= cursor_us for v in decoded.global_extremes.values())
             )
-            if decoded.dense_mode == dense_mode and not dirty_rewound_past_ext:
+            scale_mode_changed = (
+                parsed.scope_type == "outcome"
+                and dense_mode
+                and decoded.dense_mode
+                and bool(decoded.omit_over_sum_cap) != effective_omit_over_sum_cap
+            )
+            if scale_mode_changed:
+                force_full_rebuild = True
+            if (
+                decoded.dense_mode == dense_mode
+                and not dirty_rewound_past_ext
+                and not scale_mode_changed
+            ):
                 accumulated_rows = [
                     r
                     for r in decoded.rows
@@ -2274,6 +2494,7 @@ async def fill_futures_chart_cache_scope_async(
             bucket_sec=bucket_sec,
             target_timestamps=accumulated_ts,
             global_extremes=accumulated_global_ext if track_global_ext else None,
+            omit_over_sum_cap=effective_omit_over_sum_cap,
         )
         await _upsert_cache_row(
             db,
@@ -2334,6 +2555,7 @@ async def fill_futures_chart_cache_scope_async(
                     carry_map=carry_map,
                     sparse_hours=parsed.hours,
                     global_ext_out=slice_global_ext,
+                    omit_over_sum_cap=effective_omit_over_sum_cap,
                 )
             else:
                 slice_rows = await _execute_market_slice_query(
@@ -2413,7 +2635,12 @@ async def fill_futures_chart_cache_scope_async(
                     "rows_zlib": (
                         cur_row.rows_zlib
                         if cur_row is not None and cur_row.rows_zlib
-                        else encode_cached_rows_payload([], dense_mode=dense_mode, bucket_sec=bucket_sec)
+                        else encode_cached_rows_payload(
+                            [],
+                            dense_mode=dense_mode,
+                            bucket_sec=bucket_sec,
+                            omit_over_sum_cap=effective_omit_over_sum_cap,
+                        )
                     ),
                     "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
                     "built_at": cur_row.built_at if cur_row else None,
@@ -2502,6 +2729,7 @@ async def fill_futures_chart_cache_scope_async(
             target_timestamps=accumulated_ts,
             fold_sig=fold_sig,
             global_extremes=accumulated_global_ext if track_global_ext else None,
+            omit_over_sum_cap=effective_omit_over_sum_cap,
         )
         if len(next_blob) > MAX_SINGLE_ROW_ZLIB_BYTES:
             msg = f"exceeded MAX_SINGLE_ROW_ZLIB_BYTES ({len(next_blob)} > {MAX_SINGLE_ROW_ZLIB_BYTES})"
@@ -2582,6 +2810,7 @@ async def fill_futures_chart_cache_scope_async(
             target_timestamps=accumulated_ts,
             fold_sig=fold_sig,
             global_extremes=accumulated_global_ext if track_global_ext else None,
+            omit_over_sum_cap=effective_omit_over_sum_cap,
         )
         await _upsert_cache_row(
             db,
@@ -3023,6 +3252,24 @@ async def maintain_futures_chart_cache_async(
     force_prune: bool = False,
 ) -> dict[str, Any]:
     """Single 30-min beat coordinator: drift rebuilds, incremental refreshes, pre-warming, & 24h prune."""
+    if not is_chart_cache_enabled():
+        logger.info("futures_chart_cache kill switch active; skipping beat maintenance")
+        return {
+            "terminal": "complete",
+            "status": "ok",
+            "disabled": True,
+            "fills_started": 0,
+            "fills_finished": 0,
+            "charts_brought_back_in_step": 0,
+            "slices_completed": 0,
+            "fills_timed_out": 0,
+            "scopes_failed_after_3_tries": 0,
+            "db_statement_seconds": 0.0,
+            "elapsed_seconds": 0.0,
+            "pruned_rows": 0,
+            "table_rows": 0,
+            "table_bytes": 0,
+        }
     t0 = time.monotonic()
     now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     await flush_recorded_chart_cache_reads(db)

@@ -6,8 +6,11 @@ import ast
 import logging
 import pathlib
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import create_engine, delete, select, text, update
@@ -17,10 +20,13 @@ from sqlalchemy.orm import Session as _SASession
 
 from app.models.models import Base, FuturesChartCache, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
 from app.services.futures_chart_cache import (
+    CHART_CACHE_DISABLED_REDIS_KEY,
+    CHART_CACHE_ENABLED_ENV,
     CHART_CACHE_SCHEMA_VERSION,
     _merge_global_extremes,
     _merge_prefix_and_tail_rows,
     _quotes_match,
+    _resolve_market_omit_over_sum_cap,
     bin_start_utc,
     compute_market_fingerprint,
     decode_cached_rows_payload,
@@ -29,18 +35,23 @@ from app.services.futures_chart_cache import (
     encode_cached_rows_payload,
     encode_carry_state,
     enforce_futures_chart_cache_limits,
+    enqueue_futures_chart_cache_fill,
     fill_futures_chart_cache_scope_async,
+    is_chart_cache_enabled,
     is_statement_timeout,
     maintain_futures_chart_cache_async,
     mark_futures_chart_cache_dirty,
     market_is_settled_past_grace,
     market_scope_key,
     parse_scope_key,
+    read_cached_market_rows,
+    read_cached_single_outcome_history,
     single_outcome_bucket_seconds,
     single_outcome_scope_key,
     us_to_dt,
 )
 from app.utils.folded_futures_snapshots import FoldedSnapshotPoint
+from app.utils.futures_chart_budget import CURRENT_CHART_DEADLINE, ChartBudgetExceeded
 from app.utils.task_verdict import COMPLETE, FAILED, PARTIAL, verdict_for
 
 UTC = timezone.utc
@@ -718,3 +729,262 @@ async def test_condition3_sqlite_drift_detects_collapse_without_dirty_and_logs_s
         async with Session() as s:
             s2 = await maintain_futures_chart_cache_async(s, now=now)
             assert s2["charts_brought_back_in_step"] == 0
+
+
+
+class _NoDbAllowed:
+    async def execute(self, *args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("DB must not be queried when chart cache kill switch is active")
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        raise AssertionError("DB must not be queried when chart cache kill switch is active")
+        yield  # pragma: no cover
+
+
+class _ScalarResult:
+    def __init__(self, val):
+        self._val = val
+
+    def scalar_one_or_none(self):
+        return self._val
+
+
+class _CachedRowStubDb:
+    def __init__(self, cache_row):
+        self._cache_row = cache_row
+
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        yield
+
+    async def execute(self, *args, **kwargs):  # noqa: ANN002, ANN003
+        return _ScalarResult(self._cache_row)
+
+
+class _FakeQueryCanceledError(Exception):
+    sqlstate = "57014"
+
+
+class _BudgetTimeoutStubDb:
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        yield
+
+    async def rollback(self):
+        return None
+
+    async def execute(self, stmt, *args, **kwargs):  # noqa: ANN002, ANN003
+        if "statement_timeout" in str(stmt).lower():
+            return _ScalarResult(None)
+        raise _FakeQueryCanceledError("canceling statement due to statement timeout")
+
+
+@pytest.mark.asyncio
+async def test_chart_cache_zero_release_kill_switch_env_and_redis(monkeypatch):
+    """Both env var and Redis key disable readers/writers cleanly without DB calls."""
+    monkeypatch.delenv(CHART_CACHE_ENABLED_ENV, raising=False)
+
+    # Redis unreachable -> fail open.
+    def _broken_redis(**kwargs):  # noqa: ANN003
+        raise ConnectionError("redis unreachable")
+
+    with patch("app.tasks.redis_state.get_redis_client", _broken_redis):
+        assert is_chart_cache_enabled() is True
+
+    # Explicit env kill switch.
+    monkeypatch.setenv(CHART_CACHE_ENABLED_ENV, "0")
+    assert is_chart_cache_enabled() is False
+
+    # Env re-enabled, Redis key trips kill switch.
+    monkeypatch.delenv(CHART_CACHE_ENABLED_ENV, raising=False)
+
+    class _FakeRedis:
+        def __init__(self, store: dict[str, bytes]):
+            self._store = store
+
+        def get(self, key: str):
+            return self._store.get(key)
+
+    redis_store = {CHART_CACHE_DISABLED_REDIS_KEY: b"1"}
+    with patch("app.tasks.redis_state.get_redis_client", lambda **kw: _FakeRedis(redis_store)):
+        assert is_chart_cache_enabled() is False
+
+        market = SimpleNamespace(id=181, mutually_exclusive=True, source="kalshi", status="open")
+        cutoff = datetime(2026, 6, 1, tzinfo=UTC)
+        db = _NoDbAllowed()
+
+        so_res = await read_cached_single_outcome_history(
+            db,  # type: ignore[arg-type]
+            market=market,
+            target_outcome_id=10,
+            all_outcome_ids=[10, 11],
+            cutoff=cutoff,
+            hours=4320,
+            omit_over_sum_cap=True,
+        )
+        assert so_res.hit is False
+        assert so_res.reason == "disabled"
+
+        mkt_res = await read_cached_market_rows(
+            db,  # type: ignore[arg-type]
+            market=market,
+            all_outcome_ids=[10, 11],
+            cutoff=cutoff,
+            hours=720,
+        )
+        assert mkt_res.hit is False
+        assert mkt_res.reason == "disabled"
+        assert enqueue_futures_chart_cache_fill(181, single_outcome_scope_key(10, 4320)) is False
+
+        fill_res = await fill_futures_chart_cache_scope_async(db, 181, single_outcome_scope_key(10, 4320))  # type: ignore[arg-type]
+        assert fill_res["terminal"] == COMPLETE
+        assert fill_res["disabled"] is True
+
+        maint_res = await maintain_futures_chart_cache_async(db)  # type: ignore[arg-type]
+        assert maint_res["terminal"] == COMPLETE
+        assert maint_res["disabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_omit_over_sum_cap_payload_mismatch_and_board_scale_resolver(monkeypatch):
+    """Payload flag mismatches force a miss/enqueue; resolver mirrors #14043 withheld rules."""
+    monkeypatch.delenv(CHART_CACHE_ENABLED_ENV, raising=False)
+    default_decoded = decode_cached_rows_payload(
+        encode_cached_rows_payload([], dense_mode=True, bucket_sec=3600)
+    )
+    assert default_decoded.omit_over_sum_cap is False
+
+    scaled_blob = encode_cached_rows_payload(
+        [],
+        dense_mode=True,
+        bucket_sec=3600,
+        omit_over_sum_cap=True,
+    )
+    assert decode_cached_rows_payload(scaled_blob).omit_over_sum_cap is True
+
+    now_utc = datetime.now(UTC)
+    window_start = now_utc - timedelta(hours=4320)
+    tail_from = bin_start_utc(now_utc, 3600)
+    market = SimpleNamespace(id=181, mutually_exclusive=True, source="polymarket", status="open")
+    fp = compute_market_fingerprint([10, 11], mutually_exclusive=True, source="polymarket")
+    scope_key = single_outcome_scope_key(10, 4320)
+    cache_row = SimpleNamespace(
+        market_id=181,
+        scope_key=scope_key,
+        schema_version=CHART_CACHE_SCHEMA_VERSION,
+        market_fingerprint=fp,
+        fill_status="ready",
+        dirty=False,
+        window_cutoff=window_start - timedelta(hours=2),
+        watermark_captured_at=now_utc,
+        tail_from=tail_from,
+        rows_zlib=encode_cached_rows_payload([], dense_mode=True, bucket_sec=3600, omit_over_sum_cap=False),
+        carry_state_zlib=None,
+        last_read_at=now_utc,
+    )
+    enqueued: list[tuple[int, str]] = []
+    with (
+        patch("app.tasks.redis_state.get_redis_client", lambda **kw: SimpleNamespace(get=lambda k: None)),
+        patch(
+            "app.services.futures_chart_cache.enqueue_futures_chart_cache_fill",
+            side_effect=lambda mid, skey: enqueued.append((mid, skey)) or True,
+        ),
+    ):
+        res = await read_cached_single_outcome_history(
+            _CachedRowStubDb(cache_row),  # type: ignore[arg-type]
+            market=market,
+            target_outcome_id=10,
+            all_outcome_ids=[10, 11],
+            cutoff=window_start,
+            hours=4320,
+            enqueue_on_miss=True,
+            omit_over_sum_cap=True,
+        )
+    assert res.hit is False
+    assert res.reason == "omit_cap_mismatch"
+    assert enqueued == [(181, scope_key)]
+
+    # Verify _resolve_market_omit_over_sum_cap agrees with #14043 withheld rule.
+    stamp = now_utc - timedelta(hours=1)
+    outcomes = [
+        SimpleNamespace(
+            id=10,
+            external_id="o10",
+            name="A",
+            current_probability=0.55,
+            is_winner=None,
+            resolution_source=None,
+            last_updated=stamp,
+            yes_bid=None,
+            yes_ask=None,
+            last_price=None,
+        ),
+        SimpleNamespace(
+            id=11,
+            external_id="o11",
+            name="B",
+            current_probability=0.60,
+            is_winner=None,
+            resolution_source=None,
+            last_updated=stamp,
+            yes_bid=None,
+            yes_ask=None,
+            last_price=None,
+        ),
+    ]
+    mkt = SimpleNamespace(
+        id=181,
+        mutually_exclusive=True,
+        source="polymarket",
+        status="open",
+        outcomes=outcomes,
+    )
+    with patch(
+        "app.services.futures_chart_cache.withheld_price_outcome_ids",
+        new=AsyncMock(return_value=set()),
+    ):
+        assert await _resolve_market_omit_over_sum_cap(_NoDbAllowed(), mkt) is True  # type: ignore[arg-type]
+
+    with patch(
+        "app.services.futures_chart_cache.withheld_price_outcome_ids",
+        new=AsyncMock(return_value={11}),
+    ):
+        assert await _resolve_market_omit_over_sum_cap(_NoDbAllowed(), mkt) is False  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_chart_cache_readers_propagate_chart_budget_exceeded(monkeypatch):
+    """Under an active #14243 deadline, query timeouts raise ChartBudgetExceeded cleanly."""
+    monkeypatch.delenv(CHART_CACHE_ENABLED_ENV, raising=False)
+    market = SimpleNamespace(id=181, mutually_exclusive=True, source="kalshi", status="open")
+    cutoff = datetime(2026, 6, 1, tzinfo=UTC)
+    db = _BudgetTimeoutStubDb()
+    token = CURRENT_CHART_DEADLINE.set(time.monotonic() + 5.0)
+    try:
+        with patch("app.tasks.redis_state.get_redis_client", lambda **kw: SimpleNamespace(get=lambda k: None)):
+            with pytest.raises(ChartBudgetExceeded):
+                await read_cached_single_outcome_history(
+                    db,  # type: ignore[arg-type]
+                    market=market,
+                    target_outcome_id=10,
+                    all_outcome_ids=[10, 11],
+                    cutoff=cutoff,
+                    hours=4320,
+                )
+            with pytest.raises(ChartBudgetExceeded):
+                await read_cached_market_rows(
+                    db,  # type: ignore[arg-type]
+                    market=market,
+                    all_outcome_ids=[10, 11],
+                    cutoff=cutoff,
+                    hours=720,
+                )
+    finally:
+        CURRENT_CHART_DEADLINE.reset(token)
