@@ -390,66 +390,69 @@ def _decode_trending_payload(raw: Any) -> list[dict[str, Any]] | None:
     return items
 
 
-def read_cached_trending(rc: Any) -> list[dict[str, Any]] | None:
+def read_cached_trending(redis_client: Any) -> list[dict[str, Any]] | None:
     """Return cached resolved trending items if present and valid JSON."""
-    if rc is None:
+    if redis_client is None:
         return None
     try:
-        return _decode_trending_payload(rc.get(TRENDING_RESOLVED_CACHE_KEY))
+        return _decode_trending_payload(redis_client.get(TRENDING_RESOLVED_CACHE_KEY))
     except Exception:
         return None
 
 
-def read_last_good_trending(rc: Any) -> list[dict[str, Any]] | None:
+def read_last_good_trending(redis_client: Any) -> list[dict[str, Any]] | None:
     """Return the last-good resolved trending list from Redis if present."""
-    if rc is None:
+    if redis_client is None:
         return None
     try:
-        return _decode_trending_payload(rc.get(TRENDING_RESOLVED_LAST_GOOD_KEY))
+        return _decode_trending_payload(redis_client.get(TRENDING_RESOLVED_LAST_GOOD_KEY))
     except Exception:
         return None
 
 
-def write_cached_trending(rc: Any, items: list[dict[str, Any]]) -> None:
+def write_cached_trending(redis_client: Any, items: list[dict[str, Any]]) -> None:
     """Store resolved trending items for 10 minutes and persist non-empty last-good."""
-    if rc is None:
+    if redis_client is None:
         return
     try:
         payload = json.dumps(items)
-        if hasattr(rc, "setex"):
-            rc.setex(
+        if hasattr(redis_client, "setex"):
+            redis_client.setex(
                 TRENDING_RESOLVED_CACHE_KEY,
                 TRENDING_RESOLVED_CACHE_TTL_SECONDS,
                 payload,
             )
             if items:
-                rc.setex(
+                redis_client.setex(
                     TRENDING_RESOLVED_LAST_GOOD_KEY,
                     TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS,
                     payload,
                 )
-        elif hasattr(rc, "set"):
-            rc.set(
+        elif hasattr(redis_client, "set"):
+            redis_client.set(
                 TRENDING_RESOLVED_CACHE_KEY,
                 payload,
                 ex=TRENDING_RESOLVED_CACHE_TTL_SECONDS,
             )
             if items:
-                rc.set(
+                redis_client.set(
                     TRENDING_RESOLVED_LAST_GOOD_KEY,
                     payload,
                     ex=TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS,
                 )
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "search_trending: failed to write resolved trending cache",
+            exc_info=True,
+        )
 
 
-def try_acquire_trending_refresh_lock(rc: Any) -> bool:
+def try_acquire_trending_refresh_lock(redis_client: Any) -> bool:
     """Best-effort single-flight lock; falls back to True for minimal test doubles."""
-    if rc is None or not hasattr(rc, "set"):
+    if redis_client is None or not hasattr(redis_client, "set"):
         return True
     try:
-        acquired = rc.set(
+        acquired = redis_client.set(
             TRENDING_RESOLVED_LOCK_KEY,
             "1",
             nx=True,
@@ -460,10 +463,13 @@ def try_acquire_trending_refresh_lock(rc: Any) -> bool:
         return True
 
 
-def release_trending_refresh_lock(rc: Any) -> None:
-    if rc is None or not hasattr(rc, "delete"):
+def release_trending_refresh_lock(redis_client: Any) -> None:
+    if redis_client is None or not hasattr(redis_client, "delete"):
         return
     try:
-        rc.delete(TRENDING_RESOLVED_LOCK_KEY)
-    except Exception:
-        pass
+        redis_client.delete(TRENDING_RESOLVED_LOCK_KEY)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "search_trending: failed to release trending refresh lock",
+            exc_info=True,
+        )

@@ -5107,6 +5107,10 @@ jobs:
         id: db_14164_futures_snapshot_dedup_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh dedup14164 tests/integration/test_futures_snapshot_dedup_14164_pg.py
+      - name: "#14324 search trending entities resolver uses indexed SQL (real Postgres)"
+        id: db_14324_search_trending_entities_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh trending14324 tests/integration/test_search_trending_pg_14324.py
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.

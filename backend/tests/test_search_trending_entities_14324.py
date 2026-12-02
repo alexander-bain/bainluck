@@ -602,3 +602,89 @@ def test_read_window_for_warmer_remains_uncollapsed() -> None:
         raw_window = st.read_window(rc, 40)
     assert raw_window[0] == ("lafc", 5.0)
     assert {q for q, _ in raw_window} == {"lafc", "sta", "stanford"}
+
+
+@pytest.mark.asyncio
+async def test_empty_window_preserves_last_good_list(
+    db_session,
+) -> None:
+    """Fault 6: after a good list is stored, a window where nothing resolves
+    leaves `TRENDING_RESOLVED_LAST_GOOD_KEY` untouched rather than overwriting it.
+    """
+    await _seed_entities(db_session)
+    rc = FakeRedis({"boston celtics": 4, "lafc": 2})
+
+    warm = await _call_endpoint(rc, db_session)
+    assert warm == [
+        {"query": "Boston Celtics", "count": 4},
+        {"query": "LAFC", "count": 2},
+    ]
+
+    # Expire the 10-minute fresh cache and clear buckets so the next window resolves to [].
+    rc.delete(st.TRENDING_RESOLVED_CACHE_KEY)
+    rc._buckets.clear()
+
+    empty_now = await _call_endpoint(rc, db_session)
+    assert empty_now == []
+    assert st.read_last_good_trending(rc) == warm
+
+
+@pytest.mark.asyncio
+async def test_held_redis_lock_serves_last_good_without_calling_resolver(
+    db_session,
+) -> None:
+    """Fault 8: if a second process already holds the Redis refresh lock,
+    the endpoint serves the last-good list without calling the resolver.
+    """
+    await _seed_entities(db_session)
+    shared_kv: dict[str, str | bytes] = {}
+    rc_proc1 = FakeRedis({"boston celtics": 4, "lafc": 2})
+    rc_proc1._kv = shared_kv
+    warm = await _call_endpoint(rc_proc1, db_session)
+
+    # Cache expired; process 1 acquires and holds the distributed lock.
+    rc_proc1.delete(st.TRENDING_RESOLVED_CACHE_KEY)
+    rc_proc2 = FakeRedis({"boston celtics": 4, "lafc": 2})
+    rc_proc2._kv = shared_kv
+    assert st.try_acquire_trending_refresh_lock(rc_proc1) is True
+
+    resolver_calls = 0
+
+    async def _fail_if_called(*args, **kwargs):
+        nonlocal resolver_calls
+        resolver_calls += 1
+        raise AssertionError("resolver must not run while another process holds the lock")
+
+    with patch("app.tasks.redis_state.get_redis_client", lambda *a, **kw: rc_proc2), patch.object(
+        st, "_now", lambda: T0
+    ), patch.object(resolver_mod, "resolve_trending_rows", _fail_if_called):
+        payload = await get_trending_searches(db=db_session)
+
+    assert resolver_calls == 0
+    assert payload == {"trending": warm}
+
+
+@pytest.mark.asyncio
+async def test_cache_write_failure_logs_one_warning_line(
+    db_session,
+    caplog,
+) -> None:
+    """When Redis fails while storing the resolved cache, log one warning line
+    and still return the freshly resolved five.
+    """
+    await _seed_entities(db_session)
+
+    class WriteFailingRedis(FakeRedis):
+        def setex(self, key: str, seconds: int, value: str | bytes) -> bool:
+            raise RuntimeError("redis write timeout")
+
+    rc = WriteFailingRedis({"boston celtics": 4, "lafc": 2})
+    with caplog.at_level(logging.WARNING, logger="app.utils.search_trending"):
+        served = await _call_endpoint(rc, db_session)
+
+    assert served == [
+        {"query": "Boston Celtics", "count": 4},
+        {"query": "LAFC", "count": 2},
+    ]
+    assert len(caplog.records) == 1
+    assert "write" in caplog.records[0].getMessage().lower()
