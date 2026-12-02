@@ -906,6 +906,46 @@ nonisolated struct FirstRunSuggestion212A: Identifiable, Equatable, Sendable {
         }
     }
 
+    static func fromFollowedSubject(_ subject: FollowedSubject295A) -> FirstRunSuggestion212A {
+        let suggestionId: String
+        let kindLabel: String
+        switch subject.kind {
+        case .team:
+            if let tid = subject.teamId, tid > 0 {
+                suggestionId = "team:\(tid)"
+            } else {
+                suggestionId = subject.id
+            }
+            let resolvedSport = sportDisplayName(for: subject.sportKey)
+            kindLabel = resolvedSport.isEmpty ? "Team" : resolvedSport
+        case .league:
+            suggestionId = subject.id
+            let resolvedSport = sportDisplayName(for: subject.sportKey)
+            kindLabel = resolvedSport.isEmpty ? "League" : resolvedSport
+        case .set:
+            suggestionId = subject.id
+            kindLabel = "Set"
+        case .subject:
+            suggestionId = subject.slug.hasPrefix("family:") ? subject.slug : "family:\(subject.slug)"
+            kindLabel = plainSubjectKind(label: subject.name, rawCategory: subject.affinityCategory ?? "")
+        }
+
+        return FirstRunSuggestion212A(
+            id: suggestionId,
+            name: subject.name,
+            sportOrCategoryLabel: kindLabel,
+            contextLine: nil,
+            logoUrl: subject.logoUrl,
+            primaryColorHex: subject.primaryColor,
+            teamId: subject.teamId,
+            sportKey: subject.sportKey,
+            followedSubject: subject,
+            affinityCategory: subject.affinityCategory ?? DiscoverCategory.token(forSport: subject.sportKey),
+            marketId: subject.marketId,
+            matchKeywords: [subject.name, subject.searchQuery ?? ""].filter { !$0.isEmpty }
+        )
+    }
+
     private static func plainSubjectKind(label: String, rawCategory: String) -> String {
         let lowerLabel = label.lowercased()
         let lowerCat = rawCategory.lowercased()

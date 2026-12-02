@@ -1117,6 +1117,9 @@ struct FirstRunFollowStepView364A: View {
             .background(DS.surface)
         }
         .background(DS.surface)
+        .onAppear {
+            vm.syncFollowedSubjects(followManager.subjects)
+        }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
