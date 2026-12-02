@@ -1550,7 +1550,7 @@ struct EventAtlasFootballPeriodWinnersCardView11666: View {
         switch side {
         case .away: return awayColor
         case .home: return homeColor
-        case .tie: return .secondary
+        case .tie: return DS.textSecondaryReadable
         }
     }
 
@@ -1615,7 +1615,7 @@ struct EventAtlasFootballPeriodWinnersCardView11666: View {
                 if let verdict = leg.verdict {
                     Text(EventAtlasFootballCards11666.verdictBadgeText(verdict))
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(verdict == .won ? tint : .secondary)
+                        .foregroundStyle(verdict == .won ? tint : DS.textSecondaryReadable)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
@@ -1782,7 +1782,7 @@ struct EventAtlasFootballPairedMilestonesCardView11666: View {
                 if let verdict = slot.verdict {
                     Text(EventAtlasFootballCards11666.milestoneVerdictBadgeText(verdict))
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(verdict == .won ? tint : .secondary)
+                        .foregroundStyle(verdict == .won ? tint : DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel(EventAtlasFootballCards11666.milestoneVerdictAccessibilityLabel(verdict))
                 }

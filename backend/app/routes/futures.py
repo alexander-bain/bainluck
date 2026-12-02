@@ -27,6 +27,10 @@ from app.utils.futures_single_outcome_history import (
     fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
     session_is_postgres as _session_is_postgres,
 )
+from app.utils.folded_futures_snapshots import (
+    expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
+    fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
+)
 from app.utils.durable_venue_receipt import log_durable_venue_serve
 from app.utils.event_awards import (
     GRAMMY_TIE_LABEL,
@@ -1081,7 +1085,7 @@ def movers_cache_key(hours: int, limit: int) -> str:
     `limit` is clamped by the CALLER before it reaches here, so this function is
     a pure format and the clamp has exactly one home (`_clamp_movers_limit`).
     """
-    return f"bainluck:movers:{hours}:{limit}"
+    return f"bainluck:movers:v2:{hours}:{limit}"
 
 
 async def build_and_cache_movers(
@@ -1132,20 +1136,18 @@ async def build_and_cache_movers(
 
 def _movers_payload(outcomes, hours: int) -> dict:
     """Shape the response. The ONLY place this dict is spelled."""
-    # #12658: a per-write Polymarket delta only nominates a candidate. A dated
-    # basis must support the move before it may appear in the public list.
-    outcomes = [
-        o for o in outcomes
-        # #12658: a retained delta cannot advertise a move after its current
-        # price was withdrawn. This applies to every venue, including Kalshi.
-        if o.current_probability is not None
-        and (
-            getattr(o.market, "source", None) != "polymarket"
-            or reader_change_24h(
-                o.market, o.id, o.current_probability, o.probability_change_24h
-            ) not in (None, 0)
+    # #12658 / #14183: a per-write delta only nominates a candidate. Every venue
+    # on /api/futures/movers must carry a fresh 24h dated basis before appearing
+    # in the public movers list, matching the market detail route.
+    verified_outcomes = []
+    for o in outcomes:
+        if o.current_probability is None or _GARBAGE_OUTCOME_RE.match(o.name or ""):
+            continue
+        chg = dated_movement_points(
+            o.market, o.id, o.current_probability, o.probability_change_24h
         )
-    ]
+        if chg is not None and chg != 0:
+            verified_outcomes.append((o, float(chg)))
     return {
         "movers": [
             {
@@ -1162,14 +1164,7 @@ def _movers_payload(outcomes, hours: int) -> dict:
                 "market_id": o.market_id,
                 "market_name": o.market.name if o.market else None,
                 "current_probability": float(o.current_probability) if o.current_probability is not None else None,
-                # #10248 D5: a DataGolf leg serves its dated move, not a 90 s one.
-                "probability_change_24h": (
-                    float(chg)
-                    if (chg := reader_change_24h(
-                        o.market, o.id, o.current_probability, o.probability_change_24h
-                    ))
-                    else None
-                ),
+                "probability_change_24h": chg,
                 # ANNOTATED — queue 333, C272/B4 zero-read census (#1620).
                 # Deliberately present and deliberately unrendered. The standing
                 # no-price-format ruling bans odds SOLD AS A FEATURE, not odds NAMED
@@ -1182,8 +1177,7 @@ def _movers_payload(outcomes, hours: int) -> dict:
                 "rank": o.rank,
                 "rank_change_24h": o.rank_change_24h,
             }
-            for o in outcomes
-            if not _GARBAGE_OUTCOME_RE.match(o.name or "")
+            for o, chg in verified_outcomes
         ],
         # ANNOTATED — queue 333, C272/B4 zero-read census (#1620).
         # Request-echo: the window actually applied, which is not always the window
@@ -1221,9 +1215,12 @@ async def get_futures_movers(
         cached = redis.get(movers_cache_key(hours, limit))
         if cached:
             payload = _json.loads(cached)
-            # A worker on the previous release can still warm this shared key.
+            # A worker on the previous release can still warm a shared key.
             payload["movers"] = [
-                row for row in payload["movers"] if row.get("current_probability") is not None
+                row
+                for row in payload["movers"]
+                if row.get("current_probability") is not None
+                and row.get("probability_change_24h") not in (None, 0)
             ]
             return payload
     except Exception:
@@ -1526,6 +1523,7 @@ async def browse_futures(
     # search drop AFTER normalization, and browse has no basis step to sit either
     # side of.
     from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
+    from app.utils.futures_liveness import leg_is_graded
     from app.utils.futures_source_mark import mark_futures_card_rows
     from app.utils.outcome_display import (
         drop_dominant_field_outcomes,
@@ -1535,6 +1533,7 @@ async def browse_futures(
         is_placeholder_outcome_name,
         leader_pick_order,
         normalize_display_probs,
+        prefer_in_doubt_leader,
     )
 
     items = []
@@ -1621,6 +1620,13 @@ async def browse_futures(
         # "judge the number RENDERED" rule needs it, since the raw price is no
         # longer the rendered number once a leg is withheld.
         display_outcomes = []
+        graded_by_id = {
+            o.id: leg_is_graded(
+                getattr(o, "is_winner", None),
+                getattr(o, "resolution_source", None),
+            )
+            for o in sorted_outcomes
+        }
         _browse_threshold_label = market_threshold_label(market)
         _browse_market_name = getattr(market, "name", None)
         for o in sorted_outcomes:
@@ -1685,6 +1691,12 @@ async def browse_futures(
             for o in display_outcomes:
                 o["movement"] = None
         leader_pick_order(display_outcomes)
+        display_outcomes = prefer_in_doubt_leader(
+            display_outcomes,
+            market_is_open=getattr(market, "status", None) == "open",
+            mutually_exclusive=bool(getattr(market, "mutually_exclusive", False)),
+            is_graded_of=lambda o: graded_by_id.get(o["id"], False),
+        )
         top3 = display_outcomes[:3]
         mark_futures_card_rows(market, top3)
         items.append({
@@ -7968,6 +7980,23 @@ async def get_probability_timeline(
             cutoff = older_live.first
             actual_hours = full_range_hours_since(cutoff, now)
             _live_basis = FULL_RANGE_BASIS_LIVE
+    _timeline_bucket_seconds = 900 if in_play else 3600
+    if _session_is_postgres(db):
+        _timeline_straddling = await _fetch_straddling_folded_rows(
+            db, all_outcome_ids, cutoff, _timeline_rows
+        )
+        if _timeline_straddling:
+            _timeline_rows = list(_timeline_straddling) + _timeline_rows
+    if _timeline_rows:
+        _timeline_rows = _expand_folded_snapshot_rows(
+            _timeline_rows,
+            cutoff=cutoff,
+            upper_bound=now,
+            step_floor_seconds=_timeline_bucket_seconds,
+            max_points_per_run=max(
+                360, int((actual_hours * 3600) // _timeline_bucket_seconds) + 2
+            ),
+        )
     # #5898. This endpoint takes the MEDIAN across bookmakers per bucket, which
     # makes an unsupported row worse than one bad line: a demoted source still
     # decides a median by position, so a refused Polymarket midpoint can BE the
@@ -8069,8 +8098,25 @@ async def get_probability_timeline(
                 .order_by(FuturesOddsSnapshot.captured_at)
             )
             ext_result = await db.execute(ext_query)
+            _ext_timeline_rows = list(ext_result.scalars().all())
+            if _session_is_postgres(db):
+                _ext_straddling = await _fetch_straddling_folded_rows(
+                    db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
+                )
+                if _ext_straddling:
+                    _ext_timeline_rows = list(_ext_straddling) + _ext_timeline_rows
+            if _ext_timeline_rows:
+                _ext_timeline_rows = _expand_folded_snapshot_rows(
+                    _ext_timeline_rows,
+                    cutoff=extended_cutoff,
+                    upper_bound=now,
+                    step_floor_seconds=_timeline_bucket_seconds,
+                    max_points_per_run=max(
+                        360, int((extended_hours * 3600) // _timeline_bucket_seconds) + 2
+                    ),
+                )
             extended_snapshots = _drop_unsupported_snapshot_points(
-                list(ext_result.scalars().all()), charted_outcomes, _field_ids
+                _ext_timeline_rows, charted_outcomes, _field_ids
             )
             extended_venue_rows = venue.in_window(
                 extended_cutoff, extended_snapshots, top_outcome_id_list
@@ -9381,6 +9427,20 @@ async def get_futures_history(
             cutoff = older_live.first
             actual_hours = full_range_hours_since(cutoff)
             _live_basis = FULL_RANGE_BASIS_LIVE
+    if _single_outcome_target_ts is None:
+        if _session_is_postgres(db):
+            _hist_straddling = await _fetch_straddling_folded_rows(
+                db, _all_field_outcome_ids, cutoff, field_rows
+            )
+            if _hist_straddling:
+                field_rows = list(_hist_straddling) + field_rows
+        if field_rows:
+            field_rows = _expand_folded_snapshot_rows(
+                field_rows,
+                cutoff=cutoff,
+                upper_bound=datetime.now(timezone.utc),
+                max_points_per_run=min(max(360, int(actual_hours) // 2), 2160),
+            )
     # #5898 — filtered BEFORE the sparse-window decision below, never after. The
     # tiers ask "does this outcome have enough points to draw", and a refused
     # point is not a point: counting it can leave a chart thin rather than widen
@@ -9618,6 +9678,20 @@ async def get_futures_history(
                 )
                 ext_result = await db.execute(ext_query)
                 extended_field = list(ext_result.scalars().all())
+            if ext_target_ts is None:
+                if _session_is_postgres(db):
+                    _ext_hist_straddling = await _fetch_straddling_folded_rows(
+                        db, _all_field_outcome_ids, extended_cutoff, extended_field
+                    )
+                    if _ext_hist_straddling:
+                        extended_field = list(_ext_hist_straddling) + extended_field
+                if extended_field:
+                    extended_field = _expand_folded_snapshot_rows(
+                        extended_field,
+                        cutoff=extended_cutoff,
+                        upper_bound=datetime.now(timezone.utc),
+                        max_points_per_run=min(max(360, int(extended_hours) // 2), 2160),
+                    )
             # #7936 — SUPPORT-FILTER THE WHOLE EXTENDED FIELD, THEN SELECT, because
             # the selection is about to be re-derived and it needs to see every leg
             # this window can honestly draw, not just the ones the narrow window

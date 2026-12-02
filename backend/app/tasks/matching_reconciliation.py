@@ -603,8 +603,49 @@ async def check_event_espn_id_collision(session) -> dict:
     )
 
 
+async def _has_valid_source_external_unique_index(session) -> bool:
+    """Return True only when PG pg_catalog proves an active unique (source, external_id) index."""
+    from app.services.finished_event_history import session_supports_durable
+
+    if not session_supports_durable(session):
+        return False
+    row = (await session.execute(text(
+        """
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class t ON t.oid = i.indrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = current_schema()
+          AND t.relname = 'futures_markets'
+          AND t.relkind IN ('r', 'p')
+          AND i.indisunique IS TRUE
+          AND i.indisvalid IS TRUE
+          AND i.indisready IS TRUE
+          AND i.indpred IS NULL
+          AND i.indexprs IS NULL
+          AND i.indnkeyatts = 2
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY a.attname)
+              FROM unnest(i.indkey::smallint[]) WITH ORDINALITY AS k(attnum, ord)
+              JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+              WHERE k.ord <= i.indnkeyatts
+                AND NOT a.attisdropped
+          ) = ARRAY['external_id', 'source']::text[]
+        LIMIT 1
+        """
+    ))).first()
+    return row is not None
+
+
 async def check_market_multi_event(session) -> dict:
     """INVARIANTS (b): one market on two events. Open-scoped — see the module docstring."""
+    if await _has_valid_source_external_unique_index(session):
+        return _finding(
+            "market_multi_event", False, 0,
+            "0 open market(s) linked to more than one event "
+            "(enforced by valid unique index on futures_markets(source, external_id))",
+            [],
+        )
     rows = (await session.execute(text(
         """
         SELECT source, external_id, count(DISTINCT event_id) AS n

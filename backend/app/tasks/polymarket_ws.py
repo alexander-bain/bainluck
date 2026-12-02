@@ -3890,10 +3890,12 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
         OPEN_CONTRACT_MAX_QUEUE, OPEN_FLUSH_CHUNKS_PER_FLUSH,
         open_contract_asset_map_cooperatively,
         open_contract_event_candidates_cooperatively,
+        open_contract_markets_by_ids_stmt,
         open_contract_markets_stmt, open_contract_outcome_stmts,
         open_contract_prices_enabled, plan_flush_chunks, tokens_by_contract,
         OPEN_SCOPE_SLATE, open_contract_scope,
         open_contract_scope_markets_stmt,
+        merge_open_contract_admission,
         scope_open_contract_admission_cooperatively,
         OPEN_SCOPE_EARLY_REFRESH_MIN_S, OPEN_SCOPE_PRESENCE_CHECK_S,
         OPEN_SCOPE_QUIET_S, game_mirror_market_ids,
@@ -4136,6 +4138,117 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             admission, False, open_contract_event_bridge(candidates, admitted),
             False,
         )
+
+    async def read_held_open_contracts(slate, waiting_market_ids):
+        """Incrementally admit newly held market ids without full-catalog scan (#14141)."""
+        if not open_contract_prices_enabled():
+            return None, False, {}, False
+        slate_markets = set(slate["market_ids"])
+        slate_assets = set(slate["asset_ids"])
+        waiting = sorted({
+            int(mid) for mid in waiting_market_ids if mid not in slate_markets
+        })
+        try:
+            market_rows = []
+            legs = OpenContractLegs()
+            if waiting:
+                async with get_task_session() as session:
+                    market_rows = (
+                        await session.execute(
+                            open_contract_markets_by_ids_stmt(waiting)
+                        )
+                    ).all()
+                    stmts = open_contract_outcome_stmts(waiting)
+                    if len(stmts) <= 1:
+                        for stmt in stmts:
+                            await legs.add_rows_cooperatively(
+                                (await session.execute(stmt)).all()
+                            )
+                if len(stmts) > 1:
+                    import asyncio as _asyncio
+
+                    from app.tasks.polymarket_open_contracts import (
+                        OPEN_OUTCOME_CHUNK_PAUSE_S,
+                    )
+
+                    for chunk_index, stmt in enumerate(stmts):
+                        if chunk_index and OPEN_OUTCOME_CHUNK_PAUSE_S > 0:
+                            await _asyncio.sleep(OPEN_OUTCOME_CHUNK_PAUSE_S)
+                        async with get_task_session() as session:
+                            chunk_rows = (await session.execute(stmt)).all()
+                        await legs.add_rows_cooperatively(chunk_rows)
+            taken_assets = slate_assets | {
+                token
+                for token, mid in open_asset_to_market.items()
+                if mid not in slate_markets
+            }
+            delta = await open_contract_asset_map_cooperatively(
+                market_rows,
+                legs,
+                taken_assets,
+                slate_markets,
+                tokens_by_contract(
+                    slate["asset_to_outcome"],
+                    {
+                        oid: ext
+                        for pairs in slate["outcomes_by_market"].values()
+                        for oid, ext in pairs
+                    },
+                ),
+            )
+        except Exception:
+            logger.exception(
+                "Polymarket WS: incremental held open-contract read failed; "
+                "retaining current catalog"
+            )
+            return None, True, {}, False
+
+        if waiting:
+            open_scope_memory().seeds(
+                waiting, (), now=time.monotonic(), quiet_s=OPEN_SCOPE_QUIET_S,
+                expire=False,
+            )
+
+        merged = merge_open_contract_admission(
+            slate_assets=slate_assets,
+            slate_markets=slate_markets,
+            current_asset_to_outcome=open_asset_to_outcome,
+            current_asset_to_market=open_asset_to_market,
+            current_asset_mirrors=open_asset_mirrors,
+            current_complement_of=open_complement_of,
+            delta=delta,
+        )
+        kept_open_outcomes = (
+            set(merged.asset_to_outcome.values()) | set(merged.mirrored_outcomes())
+        )
+        kept_bridge = {
+            oid: eid
+            for oid, eid in event_id_by_outcome.items()
+            if oid in kept_open_outcomes and oid not in slate["market_by_outcome"]
+        }
+        bridge_failed = False
+        if market_rows:
+            candidates = await open_contract_event_candidates_cooperatively(
+                market_rows, delta
+            )
+            if candidates:
+                try:
+                    async with get_task_session() as session:
+                        bridged_events = (
+                            await session.execute(
+                                open_contract_bridge_event_stmt(candidates.values())
+                            )
+                        ).scalars().all()
+                    kept_bridge.update(
+                        open_contract_event_bridge(candidates, bridged_events)
+                    )
+                except Exception:
+                    logger.exception(
+                        "Polymarket WS: incremental held event-bridge read failed; "
+                        "streaming their prices without the event blend"
+                    )
+                    bridge_failed = True
+        return merged, False, kept_bridge, bridge_failed
 
     # Q504-b: see the Kalshi arm — reported before the slate work, so a stall in
     # the token top-up or the slate query is visible as an AGE rather than as a
@@ -8203,9 +8316,20 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
     stop_task = asyncio.create_task(stop.wait()) if stop is not None else None
     watch_task = held_task = None
     exit_reason = "consumer_exit"
+    next_full_refresh_at = None
     try:
         while True:
             cycle_started_at = time.monotonic()
+            cycle_full_deadline = (
+                cycle_started_at + SUBSCRIPTION_REFRESH_SECONDS
+                if next_full_refresh_at is None
+                else next_full_refresh_at
+            )
+            wait_timeout = (
+                SUBSCRIPTION_REFRESH_SECONDS
+                if next_full_refresh_at is None
+                else max(0.0, next_full_refresh_at - cycle_started_at)
+            )
             watch_task = asyncio.create_task(
                 watch_for_unadmitted_live_events(
                     load_unadmitted_live_event_ids,
@@ -8223,7 +8347,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                 {game_run_task, watch_task}
                 | ({held_task} if held_task is not None else set())
                 | ({stop_task} if stop_task is not None else set()),
-                timeout=SUBSCRIPTION_REFRESH_SECONDS,
+                timeout=wait_timeout,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if stop_task is not None and stop_task in done:
@@ -8243,9 +8367,8 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                         exc_info=watch_task.exception(),
                     )
                     remaining = max(
-                        0,
-                        SUBSCRIPTION_REFRESH_SECONDS
-                        - (time.monotonic() - cycle_started_at),
+                        0.0,
+                        cycle_full_deadline - time.monotonic(),
                     )
                     finished, _ = await asyncio.wait(
                         {game_run_task}
@@ -8293,13 +8416,27 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             # #10663: drop the previous refresh's source copies before the next
             # read builds one, so a read never overlaps two catalogs plus the maps.
             fresh_slate = fresh_open = None
+            # The last three guards are defensive: startup installs a full
+            # catalog before `watch_held_presence` wakes (`open_scope_installed`),
+            # `held_task` runs only under `slate`, and once past
+            # `cycle_full_deadline` any quick wake would immediately hit `wait_timeout=0`.
+            use_incremental_held = (
+                bool(held)
+                and not admitted
+                and open_scope_installed
+                and open_contract_scope() == OPEN_SCOPE_SLATE
+                and time.monotonic() < cycle_full_deadline
+            )
             async with catalog_boundary.reading_catalog():
                 try:
                     read_started = time.monotonic()
                     fresh_slate = await load_game_slate()
                     slate_read_s = time.monotonic() - read_started
                     read_started = time.monotonic()
-                    fresh_open = await read_catalog_open(fresh_slate)
+                    if use_incremental_held:
+                        fresh_open = await read_held_open_contracts(fresh_slate, held)
+                    else:
+                        fresh_open = await read_catalog_open(fresh_slate)
                     open_read_s = time.monotonic() - read_started
                     if fresh_open[1]:
                         stats["open_contract_admission_error"] = True
@@ -8325,6 +8462,9 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                         slate_read_s=slate_read_s,
                         open_read_s=open_read_s,
                     ),
+                )
+                next_full_refresh_at = (
+                    cycle_full_deadline if use_incremental_held else None
                 )
                 # Installed: the live maps own the catalog now.
                 fresh_slate = fresh_open = None

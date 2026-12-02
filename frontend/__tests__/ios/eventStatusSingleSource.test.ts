@@ -439,7 +439,7 @@ d("iOS reads one event-status vocabulary", () => {
       // Fixing one and not the other is the same mistake with the roles swapped.
       const card = readFileSync(join(IOS_ROOT, "Components/EventCardView.swift"), "utf8");
       expect(card).toMatch(
-        /private var isSuspended: Bool \{\n\s*EventState\.isSuspendedAndStarted\(\n\s*event\.status, commenceTime: event\.commenceTime\?\.asDate\)/
+        /private var isSuspended: Bool \{\n\s*(?:!silentWithinLive && )?EventState\.isSuspendedAndStarted\(\n\s*event\.status, commenceTime: event\.commenceTime\?\.asDate\)/
       );
       expect(detail()).toMatch(/EventState\.isSuspendedAndStarted\(\n\s*vm\.event\?\.status/);
     });
@@ -867,7 +867,7 @@ describe("#6381 — the hero stops denying a result the venue already gave us", 
     // Handing the flag to only one of them would fix 426 rows and leave 889.
     const code = read(DETAIL);
     expect(code).toMatch(
-      /StatusBadge\(\s*status: "suspended",\s*commenceTime: event\.commenceTime,(\s*period: event\.espn\?\.period,)?\s*venueSettled: event\.venueSettled == true(,\s*venueClosedNoWinner: event\.venueClosedNoWinner == true)?\)/,
+      /StatusBadge\(\s*status: "suspended",\s*commenceTime: event\.commenceTime,(\s*period: event\.espn\?\.period,)?\s*venueSettled: event\.venueSettled == true(,\s*venueClosedNoWinner: event\.venueClosedNoWinner == true)?(,\s*sportKey: event\.sport)?\)/,
     );
     // #8841 — the pregame arm also hands on `start_is_tbd`, AFTER the flag
     // this test is about; the served venue flag must still be passed verbatim.
@@ -973,7 +973,7 @@ describe("#5811 — the phone says a no-winner contest ended", () => {
 
   it("every surface that has the key hands it to the badge", () => {
     const detail = read("Views/EventDetailView.swift");
-    const passes = detail.match(/venueClosedNoWinner: event\.venueClosedNoWinner == true\)/g) ?? [];
+    const passes = detail.match(/venueClosedNoWinner: event\.venueClosedNoWinner == true(?:,\s*sportKey: event\.sport)?\)/g) ?? [];
     expect(passes.length).toBe(2); // the hero's suspended AND pregame arms
     expect(read("Components/EventCardView.swift")).toMatch(
       /venueClosedNoWinner: event\.venueClosedNoWinner == true/,
@@ -1048,9 +1048,8 @@ describe("#9208 — the phone says the authority's stoppage word", () => {
   it("the cards and the share image read the same helper", () => {
     const discover = read("Components/DiscoverEventCard.swift");
     expect(discover).toMatch(/authorityPeriod: event\.espn\?\.period\)\)/); // summary
-    expect(discover).toMatch(
-      /EventState\.authorityStoppageLabel\(event\.espn\?\.period\)\?\.uppercased\(\) \?\? "PAUSED"/,
-    );
+    expect(discover).toMatch(/EventState\.authorityStoppageLabel\(event\.espn\?\.period\)/);
+    expect(discover).not.toMatch(/\?\?\s*"PAUSED"/);
     expect(discover).toMatch(/authorityPeriod: event\.espn\?\.period\n\s*\)/); // share call
     expect(read("Components/EventCardView.swift")).toMatch(
       /date: formattedDateString,\s*authorityPeriod: event\.espn\?\.period\)/,

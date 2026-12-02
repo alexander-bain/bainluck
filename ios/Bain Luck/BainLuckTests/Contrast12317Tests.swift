@@ -145,4 +145,71 @@ final class Contrast12317Tests: XCTestCase {
             "Google Sign-In button reverted to low-contrast blue"
         )
     }
+
+    func testGameStoriesAndFirstRunChecklistInksMeetWCAGAAInLightAndDark() {
+        let lightCard = Color(red: 1.0, green: 1.0, blue: 1.0)
+        let darkCard = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0)
+        for (name, ink) in [
+            ("NFLFinishCardView9483.winnerBadgeInk", NFLFinishCardView9483.winnerBadgeInk),
+            ("NFLEventCardDeckView9483.openerInk", NFLEventCardDeckView9483.openerInk),
+            ("DS.textSecondaryReadable", DS.textSecondaryReadable),
+            ("DS.blueReadable", DS.blueReadable),
+            ("DS.greenReadable", DS.greenReadable),
+        ] {
+            XCTAssertGreaterThanOrEqual(
+                contrast(ink, against: lightCard, isDark: false),
+                4.5,
+                "\(name) failed Light WCAG AA"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(ink, against: darkCard, isDark: true),
+                4.5,
+                "\(name) failed Dark WCAG AA"
+            )
+        }
+    }
+
+    func testGameChartGutterTeamInksClearWCAGAAInLightAndDark() {
+        let lightCard = Color(red: 1.0, green: 1.0, blue: 1.0)
+        let darkCard = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0)
+        // Commanders (#5a1414 / #ffb612) vs Cowboys (#002a5c / #b0b7bc) from bainluck://events/14781697
+        let lightHexes = TeamTextContrast.surfaceColorHexes(
+            awayHex: "#5a1414",
+            homeHex: "#002a5c",
+            awaySecondaryHex: "#ffb612",
+            homeSecondaryHex: "#b0b7bc",
+            colorScheme: .light,
+            checkHueFamily: true
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(Color(hex: lightHexes.away), against: lightCard, isDark: false),
+            4.5,
+            "Commanders chart gutter ink failed Light WCAG AA"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(Color(hex: lightHexes.home), against: lightCard, isDark: false),
+            4.5,
+            "Cowboys chart gutter ink failed Light WCAG AA"
+        )
+
+        let darkHexes = TeamTextContrast.surfaceColorHexes(
+            awayHex: "#5a1414",
+            homeHex: "#002a5c",
+            awaySecondaryHex: "#ffb612",
+            homeSecondaryHex: "#b0b7bc",
+            colorScheme: .dark,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio,
+            checkHueFamily: true
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(Color(hex: darkHexes.away), against: darkCard, isDark: true),
+            4.5,
+            "Commanders chart gutter ink failed Dark WCAG AA"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(Color(hex: darkHexes.home), against: darkCard, isDark: true),
+            4.5,
+            "Cowboys chart gutter ink failed Dark WCAG AA"
+        )
+    }
 }

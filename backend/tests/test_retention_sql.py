@@ -30,7 +30,7 @@ def simulate_sql_collapse(rows, value_key="home_win_probability"):
     1. LAG() to get prev_value
     2. IS DISTINCT FROM comparison (NULL-safe)
     3. Cumulative SUM for run groups
-    4. MIN(id) for keeper, MAX(valid_until/captured_at) for last_time,
+    4. Earliest (captured_at, id) for keeper, MAX(valid_until/captured_at) for last_time,
        SUM(reading_count) for total readings
 
     Returns (keeper_ids_with_stats, ids_to_delete) where
@@ -91,7 +91,7 @@ def simulate_sql_collapse(rows, value_key="home_win_probability"):
     for run_group, members in groups.items():
         if len(members) <= 1:
             continue
-        keeper_id = min(m["id"] for m in members)
+        keeper_id = min(members, key=lambda m: (m["captured_at"], m["id"]))["id"]
         last_time = max(m.get("valid_until") or m["captured_at"] for m in members)
         total_readings = sum(m.get("reading_count", 1) or 1 for m in members)
         keeper_stats[keeper_id] = {
@@ -400,7 +400,11 @@ class TestEvidenceContractScope:
         asyncio.run(_collapse_partition_sql(session, _TABLE_CONFIG[table_key], 123, cutoff))
         assert len(session.executions) == 3
         assert all("evidence_span" not in sql for sql, _ in session.executions)
-        assert any("MIN(id) AS keeper_id" in sql for sql, _ in session.executions)
+        assert any(
+            "(ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id" in sql
+            for sql, _ in session.executions
+        )
+        assert all("MIN(id)" not in sql for sql, _ in session.executions)
 
     def test_winprob_pass_is_one_collapse_statement_plus_the_bridge(self):
         session = _RecordingSession()

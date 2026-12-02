@@ -577,7 +577,39 @@ class TestEnforcementScope:
             # when this week's post is on #12221; a post that did not land is
             # `failed`. Terminal comes from `grouping_sentinel._terminal`.
             "grouping_sentinel",
+            # #14164: nightly snapshot collapse passes (odds, winprob, futures).
+            "collapse_snapshots:odds",
+            "collapse_snapshots:winprob",
+            "collapse_snapshots:futures",
+            # #13081: Live Activity push-to-start dispatch sweep.
+            "deliver_activitykit_starts",
         }
+
+    def test_deliver_activitykit_starts_truncation_is_loud_partial(self):
+        # Even if a spoofed status/terminal claims ok, fewer scanned than matched
+        # forces PARTIAL so bounded caps never read GREEN when live pinned games wait.
+        verdict = verdict_for(
+            "deliver_activitykit_starts",
+            {
+                "status": "ok",
+                "terminal": "ok",
+                "events_scanned": 50,
+                "events_matched": 55,
+            },
+        )
+        assert verdict.verdict == PARTIAL
+        assert verdict.authoritative is True
+        assert verdict.blocks_success is True
+        assert verdict.reason == "units:events_scanned=50/55"
+
+    def test_deliver_activitykit_starts_complete_when_untruncated_or_empty(self):
+        for summary in (
+            {"status": "ok", "terminal": "ok", "events_scanned": 0, "events_matched": 0},
+            {"status": "ok", "terminal": "ok", "events_scanned": 12, "events_matched": 12},
+        ):
+            verdict = verdict_for("deliver_activitykit_starts", summary)
+            assert verdict.verdict == COMPLETE
+            assert verdict.is_green is True
 
     def test_enforced_task_partial_blocks_success(self):
         verdict = verdict_for(

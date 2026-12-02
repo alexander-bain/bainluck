@@ -1,0 +1,4006 @@
+{
+  "slate_id": "size-pairs-v1",
+  "version": "v1",
+  "scorer_commit": "7079b33c33ed7ea0ef047a2a95a254a7aa91518a",
+  "pass_threshold": 90,
+  "same_tolerance": 10.0,
+  "control_gap_threshold": 25.0,
+  "control_pairs_count": 35,
+  "non_control_pairs_count": 65,
+  "scoring_note": "35 of 100 pairs are >= 25.0 pts apart (controls); passing at 90/100 requires at least 55/65 on the non-obvious pairs. \"About the same\" agrees when abs(a.size_score - b.size_score) <= 10.0.",
+  "generated_at": "2026-11-30T21:28:58.878461+00:00",
+  "pairs": [
+    {
+      "id": "sp-001",
+      "index": 1,
+      "kind": "game",
+      "a": {
+        "key": "event:15354955",
+        "title": "Rockford IceHogs at Milwaukee Admirals",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Milwaukee Admirals",
+          "away_team": "Rockford IceHogs"
+        },
+        "size_score": 10.2
+      },
+      "b": {
+        "key": "event:15350257",
+        "title": "Northwestern State Demons at Ecclesia Royals",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Ecclesia Royals",
+          "away_team": "Northwestern State Demons"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-002",
+      "index": 2,
+      "kind": "game",
+      "a": {
+        "key": "event:15344973",
+        "title": "Juventus at Como",
+        "subtitle": "Serie A",
+        "meta": {
+          "sport_key": "soccer_italy_serie_a",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_italy_serie_a",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Como",
+          "away_team": "Juventus"
+        },
+        "size_score": 40.3
+      },
+      "b": {
+        "key": "event:15356471",
+        "title": "Frisch Auf G\u00f6ppingen at TVB Stuttgart",
+        "subtitle": "German Handball Bundesliga",
+        "meta": {
+          "sport_key": "handball_germany_bundesliga",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "handball_germany_bundesliga",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "TVB Stuttgart",
+          "away_team": "Frisch Auf G\u00f6ppingen"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-003",
+      "index": 3,
+      "kind": "market",
+      "a": {
+        "key": "market:57574250",
+        "title": "Fed Decision in December?",
+        "subtitle": "Economics",
+        "meta": {
+          "category": "Economics",
+          "outcome_count": 5
+        },
+        "signals": {
+          "volume": 76980842.530517,
+          "volume_24h": 6229533.908877,
+          "source_count": 1
+        },
+        "size_score": 78.9
+      },
+      "b": {
+        "key": "market:56759237",
+        "title": "Pro Football: 2026-27 Special Teams/Defensive Touchdowns Team Leader",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 32
+        },
+        "signals": {
+          "volume": 13200.023943,
+          "volume_24h": 82.14,
+          "source_count": 2
+        },
+        "size_score": 53.2
+      }
+    },
+    {
+      "id": "sp-004",
+      "index": 4,
+      "kind": "game",
+      "a": {
+        "key": "event:15356409",
+        "title": "Denver Nuggets at Detroit Pistons",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Detroit Pistons",
+          "away_team": "Denver Nuggets"
+        },
+        "size_score": 87.6
+      },
+      "b": {
+        "key": "event:15350813",
+        "title": "Tarleton State Texans at Randall Saints",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Randall Saints",
+          "away_team": "Tarleton State Texans"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-005",
+      "index": 5,
+      "kind": "game",
+      "a": {
+        "key": "event:15355766",
+        "title": "Los Angeles Clippers at Golden State Warriors",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": true,
+          "home_team": "Golden State Warriors",
+          "away_team": "Los Angeles Clippers"
+        },
+        "size_score": 86.3
+      },
+      "b": {
+        "key": "event:15355992",
+        "title": "Carolina Hurricanes at New York Rangers",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "New York Rangers",
+          "away_team": "Carolina Hurricanes"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-006",
+      "index": 6,
+      "kind": "market",
+      "a": {
+        "key": "market:9459614",
+        "title": "Men's 2027 College Basketball Champion",
+        "subtitle": "Basketball",
+        "meta": {
+          "category": "Basketball",
+          "outcome_count": 74
+        },
+        "signals": {
+          "volume": 36344534.160000004,
+          "volume_24h": 664568.38,
+          "source_count": 1
+        },
+        "size_score": 75.6
+      },
+      "b": {
+        "key": "market:56933330",
+        "title": "Pro Football: 2026-27 AP Comeback Player of the Year Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 6
+        },
+        "signals": {
+          "volume": 17766.673364000006,
+          "volume_24h": 154.11,
+          "source_count": 2
+        },
+        "size_score": 54.5
+      }
+    },
+    {
+      "id": "sp-007",
+      "index": 7,
+      "kind": "game",
+      "a": {
+        "key": "event:15354937",
+        "title": "Rochester Americans at Toronto Marlies",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Toronto Marlies",
+          "away_team": "Rochester Americans"
+        },
+        "size_score": 10.2
+      },
+      "b": {
+        "key": "event:15353323",
+        "title": "HSV Hamburg at MT Melsungen",
+        "subtitle": "German Handball Bundesliga",
+        "meta": {
+          "sport_key": "handball_germany_bundesliga",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "handball_germany_bundesliga",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "MT Melsungen",
+          "away_team": "HSV Hamburg"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-008",
+      "index": 8,
+      "kind": "game",
+      "a": {
+        "key": "event:15355878",
+        "title": "Lule\u00e5 HF at \u00d6rebro HK",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "\u00d6rebro HK",
+          "away_team": "Lule\u00e5 HF"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15350250",
+        "title": "Georgia State Panthers at Mercer Bears",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Mercer Bears",
+          "away_team": "Georgia State Panthers"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-009",
+      "index": 9,
+      "kind": "team",
+      "a": {
+        "key": "team:new-mexico-lobos",
+        "title": "New Mexico Lobos",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      },
+      "b": {
+        "key": "team:bryant-bulldogs",
+        "title": "Bryant Bulldogs",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            6.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-010",
+      "index": 10,
+      "kind": "team",
+      "a": {
+        "key": "team:maryland-eastern-shore-hawks",
+        "title": "Maryland Eastern Shore Hawks",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            40.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 32.5
+      },
+      "b": {
+        "key": "team:liberty-flames",
+        "title": "Liberty Flames",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            25.3,
+            34.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 29.6
+      }
+    },
+    {
+      "id": "sp-011",
+      "index": 11,
+      "kind": "team",
+      "a": {
+        "key": "team:chicago-bulls",
+        "title": "Chicago Bulls",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "game_count": 8
+        },
+        "signals": {
+          "game_sizes": [
+            87.0,
+            88.3,
+            86.3,
+            86.3,
+            88.3,
+            88.3,
+            86.6,
+            88.6
+          ],
+          "sport_key": "basketball_nba"
+        },
+        "size_score": 87.7
+      },
+      "b": {
+        "key": "team:malm\u00f6-redhawks",
+        "title": "Malm\u00f6 Redhawks",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "game_count": 4
+        },
+        "signals": {
+          "game_sizes": [
+            10.2,
+            10.2,
+            10.2,
+            10.2
+          ],
+          "sport_key": "icehockey_sweden_hockey_league"
+        },
+        "size_score": 10.2
+      }
+    },
+    {
+      "id": "sp-012",
+      "index": 12,
+      "kind": "game",
+      "a": {
+        "key": "event:15354963",
+        "title": "Providence Bruins at Lehigh Valley Phantoms",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Lehigh Valley Phantoms",
+          "away_team": "Providence Bruins"
+        },
+        "size_score": 10.2
+      },
+      "b": {
+        "key": "event:15350753",
+        "title": "Gonzaga Bulldogs at Eastern Oregon Mountaineers",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Eastern Oregon Mountaineers",
+          "away_team": "Gonzaga Bulldogs"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-013",
+      "index": 13,
+      "kind": "market",
+      "a": {
+        "key": "market:56933331",
+        "title": "Pro Football: 2026-27 AP Offensive Player of the Year Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 42
+        },
+        "signals": {
+          "volume": 67724.11040800001,
+          "volume_24h": 4009.881875,
+          "source_count": 2
+        },
+        "size_score": 60.3
+      },
+      "b": {
+        "key": "market:70733306",
+        "title": "Pro Football: 2026-27 QBR Leader",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 36
+        },
+        "signals": {
+          "volume": 18848.501825,
+          "volume_24h": null,
+          "source_count": 2
+        },
+        "size_score": 54.8
+      }
+    },
+    {
+      "id": "sp-014",
+      "index": 14,
+      "kind": "team",
+      "a": {
+        "key": "team:texas-longhorns",
+        "title": "Texas Longhorns",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            43.8,
+            43.8,
+            43.5
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 43.8
+      },
+      "b": {
+        "key": "team:memphis-tigers",
+        "title": "Memphis Tigers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.3,
+            40.2,
+            40.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 40.0
+      }
+    },
+    {
+      "id": "sp-015",
+      "index": 15,
+      "kind": "game",
+      "a": {
+        "key": "event:15354094",
+        "title": "Los Angeles Clippers at Phoenix Suns",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Phoenix Suns",
+          "away_team": "Los Angeles Clippers"
+        },
+        "size_score": 87.0
+      },
+      "b": {
+        "key": "event:15353041",
+        "title": "Ipswich Town at Coventry City",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "soccer_epl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Coventry City",
+          "away_team": "Ipswich Town"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-016",
+      "index": 16,
+      "kind": "team",
+      "a": {
+        "key": "team:philadelphia-76ers",
+        "title": "Philadelphia 76ers",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "game_count": 8
+        },
+        "signals": {
+          "game_sizes": [
+            87.0,
+            86.3,
+            86.3,
+            86.6,
+            86.3,
+            88.3,
+            88.3,
+            88.3
+          ],
+          "sport_key": "basketball_nba"
+        },
+        "size_score": 86.8
+      },
+      "b": {
+        "key": "team:rice-owls",
+        "title": "Rice Owls",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            25.0,
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-017",
+      "index": 17,
+      "kind": "market",
+      "a": {
+        "key": "market:40533",
+        "title": "2027 Pro Football Champion",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 32
+        },
+        "signals": {
+          "volume": 279793401.4,
+          "volume_24h": 4338861.57,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:70733304",
+        "title": "Pro Football: 2026-27 Interceptions Leader",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 9
+        },
+        "signals": {
+          "volume": 18150.684813,
+          "volume_24h": null,
+          "source_count": 2
+        },
+        "size_score": 54.6
+      }
+    },
+    {
+      "id": "sp-018",
+      "index": 18,
+      "kind": "game",
+      "a": {
+        "key": "event:15354052",
+        "title": "Atlanta Hawks at Miami Heat",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Miami Heat",
+          "away_team": "Atlanta Hawks"
+        },
+        "size_score": 87.0
+      },
+      "b": {
+        "key": "event:15350827",
+        "title": "San Francisco Dons at UNLV Runnin' Rebels",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "UNLV Runnin' Rebels",
+          "away_team": "San Francisco Dons"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-019",
+      "index": 19,
+      "kind": "market",
+      "a": {
+        "key": "market:70732924",
+        "title": "UEFA Champions League: 2027 Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 36
+        },
+        "signals": {
+          "volume": 82469393.560228,
+          "volume_24h": 89634.732179,
+          "source_count": 1
+        },
+        "size_score": 79.2
+      },
+      "b": {
+        "key": "market:9962834",
+        "title": "NCAA Football: 2027 National Champion",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 85
+        },
+        "signals": {
+          "volume": 1762732.834855,
+          "volume_24h": 13169.293956,
+          "source_count": 1
+        },
+        "size_score": 62.5
+      }
+    },
+    {
+      "id": "sp-020",
+      "index": 20,
+      "kind": "team",
+      "a": {
+        "key": "team:vancouver-whitecaps-fc",
+        "title": "Vancouver Whitecaps FC",
+        "subtitle": "MLS",
+        "meta": {
+          "sport_key": "soccer_usa_mls",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            40.5,
+            40.5
+          ],
+          "sport_key": "soccer_usa_mls"
+        },
+        "size_score": 40.5
+      },
+      "b": {
+        "key": "team:racing-club-de-avellaneda",
+        "title": "Racing Club de Avellaneda",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            6.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-021",
+      "index": 21,
+      "kind": "market",
+      "a": {
+        "key": "market:52755651",
+        "title": "2027 Pro Basketball Champion",
+        "subtitle": "Basketball",
+        "meta": {
+          "category": "Basketball",
+          "outcome_count": 30
+        },
+        "signals": {
+          "volume": 73720375.72,
+          "volume_24h": 771990.61,
+          "source_count": 1
+        },
+        "size_score": 78.7
+      },
+      "b": {
+        "key": "market:6173044",
+        "title": "Oscar Winner: Best Picture",
+        "subtitle": "Entertainment",
+        "meta": {
+          "category": "Entertainment",
+          "outcome_count": 41
+        },
+        "signals": {
+          "volume": 14232692.77,
+          "volume_24h": 91767.04,
+          "source_count": 1
+        },
+        "size_score": 71.5
+      }
+    },
+    {
+      "id": "sp-022",
+      "index": 22,
+      "kind": "market",
+      "a": {
+        "key": "market:6173044",
+        "title": "Oscar Winner: Best Picture",
+        "subtitle": "Entertainment",
+        "meta": {
+          "category": "Entertainment",
+          "outcome_count": 41
+        },
+        "signals": {
+          "volume": 14232692.77,
+          "volume_24h": 91767.04,
+          "source_count": 1
+        },
+        "size_score": 71.5
+      },
+      "b": {
+        "key": "market:73189978",
+        "title": "How many votes will Schumer get on the first Senate leader ballot?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 8
+        },
+        "signals": {
+          "volume": 239224.53,
+          "volume_24h": 106018.06,
+          "source_count": 1
+        },
+        "size_score": 60.3
+      }
+    },
+    {
+      "id": "sp-023",
+      "index": 23,
+      "kind": "market",
+      "a": {
+        "key": "market:108326",
+        "title": "2028 U.S. Presidential Election winner?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 53
+        },
+        "signals": {
+          "volume": 113746453.11,
+          "volume_24h": 439387.68,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:70733308",
+        "title": "Pro Football: 2026-27 Interceptions Leader (Team)",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 32
+        },
+        "signals": {
+          "volume": 19237.964346,
+          "volume_24h": 88.9,
+          "source_count": 2
+        },
+        "size_score": 54.8
+      }
+    },
+    {
+      "id": "sp-024",
+      "index": 24,
+      "kind": "game",
+      "a": {
+        "key": "event:15344990",
+        "title": "Tottenham Hotspur at Sunderland",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_epl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Sunderland",
+          "away_team": "Tottenham Hotspur"
+        },
+        "size_score": 61.6
+      },
+      "b": {
+        "key": "event:15350833",
+        "title": "Lamar Cardinals at Louisiana-Monroe Warhawks",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Louisiana-Monroe Warhawks",
+          "away_team": "Lamar Cardinals"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-025",
+      "index": 25,
+      "kind": "game",
+      "a": {
+        "key": "event:15354853",
+        "title": "Toronto Raptors at San Antonio Spurs",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "San Antonio Spurs",
+          "away_team": "Toronto Raptors"
+        },
+        "size_score": 87.0
+      },
+      "b": {
+        "key": "event:15352412",
+        "title": "Manchester United at Newcastle United",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "soccer_epl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Newcastle United",
+          "away_team": "Manchester United"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-026",
+      "index": 26,
+      "kind": "market",
+      "a": {
+        "key": "market:113318",
+        "title": "Largest Company end of December 2026?",
+        "subtitle": "Economics",
+        "meta": {
+          "category": "Economics",
+          "outcome_count": 28
+        },
+        "signals": {
+          "volume": 12314245.480015999,
+          "volume_24h": 201500.22055199998,
+          "source_count": 1
+        },
+        "size_score": 70.9
+      },
+      "b": {
+        "key": "market:234",
+        "title": "College Football Big 12 Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 16
+        },
+        "signals": {
+          "volume": 4232626.96,
+          "volume_24h": 5057.83,
+          "source_count": 1
+        },
+        "size_score": 66.3
+      }
+    },
+    {
+      "id": "sp-027",
+      "index": 27,
+      "kind": "team",
+      "a": {
+        "key": "team:penn-quakers",
+        "title": "Penn Quakers",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            4.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 4.0
+      },
+      "b": {
+        "key": "team:south-carolina-gamecocks",
+        "title": "South Carolina Gamecocks",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            6.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-028",
+      "index": 28,
+      "kind": "game",
+      "a": {
+        "key": "event:15352418",
+        "title": "Sunderland at Liverpool",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "soccer_epl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Liverpool",
+          "away_team": "Sunderland"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15344985",
+        "title": "Getafe at Espanyol",
+        "subtitle": "La Liga",
+        "meta": {
+          "sport_key": "soccer_spain_la_liga",
+          "status": "live"
+        },
+        "signals": {
+          "sport_key": "soccer_spain_la_liga",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Espanyol",
+          "away_team": "Getafe"
+        },
+        "size_score": 42.9
+      }
+    },
+    {
+      "id": "sp-029",
+      "index": 29,
+      "kind": "team",
+      "a": {
+        "key": "team:los-angeles-rams",
+        "title": "Los Angeles Rams",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            90.3
+          ],
+          "sport_key": "americanfootball_nfl"
+        },
+        "size_score": 90.3
+      },
+      "b": {
+        "key": "team:georgia-st-panthers",
+        "title": "Georgia St Panthers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-030",
+      "index": 30,
+      "kind": "team",
+      "a": {
+        "key": "team:toronto-raptors",
+        "title": "Toronto Raptors",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "game_count": 7
+        },
+        "signals": {
+          "game_sizes": [
+            87.0,
+            86.3,
+            86.3,
+            86.6,
+            86.3,
+            88.3,
+            88.3
+          ],
+          "sport_key": "basketball_nba"
+        },
+        "size_score": 86.6
+      },
+      "b": {
+        "key": "team:loyola-marymount-lions",
+        "title": "Loyola Marymount Lions",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            41.5,
+            26.3,
+            28.1
+          ],
+          "sport_key": "basketball_ncaab"
+        },
+        "size_score": 28.1
+      }
+    },
+    {
+      "id": "sp-031",
+      "index": 31,
+      "kind": "game",
+      "a": {
+        "key": "event:15344971",
+        "title": "Napoli at Sassuolo",
+        "subtitle": "Serie A",
+        "meta": {
+          "sport_key": "soccer_italy_serie_a",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_italy_serie_a",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Sassuolo",
+          "away_team": "Napoli"
+        },
+        "size_score": 42.9
+      },
+      "b": {
+        "key": "event:15356346",
+        "title": "Hamilton Hammers at Utica Comets",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Utica Comets",
+          "away_team": "Hamilton Hammers"
+        },
+        "size_score": 10.0
+      }
+    },
+    {
+      "id": "sp-032",
+      "index": 32,
+      "kind": "team",
+      "a": {
+        "key": "team:bryant-bulldogs",
+        "title": "Bryant Bulldogs",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            6.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 6.0
+      },
+      "b": {
+        "key": "team:binghamton-bearcats",
+        "title": "Binghamton Bearcats",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            25.0,
+            34.3
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-033",
+      "index": 33,
+      "kind": "game",
+      "a": {
+        "key": "event:15300208",
+        "title": "Arizona State Sun Devils at Arizona Wildcats",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_ncaaf",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": true,
+          "home_team": "Arizona Wildcats",
+          "away_team": "Arizona State Sun Devils"
+        },
+        "size_score": 48.5
+      },
+      "b": {
+        "key": "event:15356341",
+        "title": "Chicago Wolves at Iowa Wild",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Iowa Wild",
+          "away_team": "Chicago Wolves"
+        },
+        "size_score": 10.0
+      }
+    },
+    {
+      "id": "sp-034",
+      "index": 34,
+      "kind": "market",
+      "a": {
+        "key": "market:31834253",
+        "title": "Champions League Winner",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 36
+        },
+        "signals": {
+          "volume": 7075097.2,
+          "volume_24h": 82538.86,
+          "source_count": 1
+        },
+        "size_score": 68.5
+      },
+      "b": {
+        "key": "market:70733307",
+        "title": "Pro Football: 2026-27 Sacks Leader (Team)",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 32
+        },
+        "signals": {
+          "volume": 27543.037351,
+          "volume_24h": null,
+          "source_count": 2
+        },
+        "size_score": 56.4
+      }
+    },
+    {
+      "id": "sp-035",
+      "index": 35,
+      "kind": "team",
+      "a": {
+        "key": "team:los-angeles-kings",
+        "title": "Los Angeles Kings",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "game_count": 7
+        },
+        "signals": {
+          "game_sizes": [
+            66.8,
+            58.4,
+            62.0,
+            61.6,
+            58.8,
+            58.8,
+            62.0
+          ],
+          "sport_key": "icehockey_nhl"
+        },
+        "size_score": 61.6
+      },
+      "b": {
+        "key": "team:maryland-eastern-shore-hawks",
+        "title": "Maryland Eastern Shore Hawks",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            40.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 32.5
+      }
+    },
+    {
+      "id": "sp-036",
+      "index": 36,
+      "kind": "game",
+      "a": {
+        "key": "event:15355475",
+        "title": "Minnesota Wild at Chicago Blackhawks",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Chicago Blackhawks",
+          "away_team": "Minnesota Wild"
+        },
+        "size_score": 58.8
+      },
+      "b": {
+        "key": "event:15344971",
+        "title": "Napoli at Sassuolo",
+        "subtitle": "Serie A",
+        "meta": {
+          "sport_key": "soccer_italy_serie_a",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_italy_serie_a",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Sassuolo",
+          "away_team": "Napoli"
+        },
+        "size_score": 42.9
+      }
+    },
+    {
+      "id": "sp-037",
+      "index": 37,
+      "kind": "game",
+      "a": {
+        "key": "event:15351041",
+        "title": "Purdue Boilermakers at Indiana Hoosiers",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_ncaaf",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": true,
+          "home_team": "Indiana Hoosiers",
+          "away_team": "Purdue Boilermakers"
+        },
+        "size_score": 46.8
+      },
+      "b": {
+        "key": "event:15354551",
+        "title": "San Jose Barracuda at Tucson Roadrunners",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Tucson Roadrunners",
+          "away_team": "San Jose Barracuda"
+        },
+        "size_score": 10.2
+      }
+    },
+    {
+      "id": "sp-038",
+      "index": 38,
+      "kind": "team",
+      "a": {
+        "key": "team:byu-cougars",
+        "title": "BYU Cougars",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 4
+        },
+        "signals": {
+          "game_sizes": [
+            40.0,
+            43.8,
+            40.0,
+            40.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 40.0
+      },
+      "b": {
+        "key": "team:vermont-catamounts",
+        "title": "Vermont Catamounts",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 4
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            25.0,
+            25.0,
+            25.3
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-039",
+      "index": 39,
+      "kind": "market",
+      "a": {
+        "key": "market:8122712",
+        "title": "Coach of the Year Winner?",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 33
+        },
+        "signals": {
+          "volume": 9367523.14,
+          "volume_24h": 243197.09,
+          "source_count": 1
+        },
+        "size_score": 69.7
+      },
+      "b": {
+        "key": "market:234",
+        "title": "College Football Big 12 Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 16
+        },
+        "signals": {
+          "volume": 4232626.96,
+          "volume_24h": 5057.83,
+          "source_count": 1
+        },
+        "size_score": 66.3
+      }
+    },
+    {
+      "id": "sp-040",
+      "index": 40,
+      "kind": "market",
+      "a": {
+        "key": "market:181",
+        "title": "College Football National Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 53
+        },
+        "signals": {
+          "volume": 100503078.24,
+          "volume_24h": 1611744.6199999999,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:180",
+        "title": "Conference to Win the National Championship",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 5
+        },
+        "signals": {
+          "volume": 277368.09,
+          "volume_24h": 2496.02,
+          "source_count": 1
+        },
+        "size_score": 54.4
+      }
+    },
+    {
+      "id": "sp-041",
+      "index": 41,
+      "kind": "team",
+      "a": {
+        "key": "team:columbus-crew-sc",
+        "title": "Columbus Crew SC",
+        "subtitle": "MLS",
+        "meta": {
+          "sport_key": "soccer_usa_mls",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            42.7,
+            40.5
+          ],
+          "sport_key": "soccer_usa_mls"
+        },
+        "size_score": 41.6
+      },
+      "b": {
+        "key": "team:stonehill-skyhawks",
+        "title": "Stonehill Skyhawks",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            26.3,
+            28.1
+          ],
+          "sport_key": "basketball_ncaab"
+        },
+        "size_score": 27.2
+      }
+    },
+    {
+      "id": "sp-042",
+      "index": 42,
+      "kind": "game",
+      "a": {
+        "key": "event:15356550",
+        "title": "Vegas Golden Knights at Los Angeles Kings",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Los Angeles Kings",
+          "away_team": "Vegas Golden Knights"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15350816",
+        "title": "Indiana State Sycamores at SIUE Cougars",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "SIUE Cougars",
+          "away_team": "Indiana State Sycamores"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-043",
+      "index": 43,
+      "kind": "market",
+      "a": {
+        "key": "market:31834253",
+        "title": "Champions League Winner",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 36
+        },
+        "signals": {
+          "volume": 7075097.2,
+          "volume_24h": 82538.86,
+          "source_count": 1
+        },
+        "size_score": 68.5
+      },
+      "b": {
+        "key": "market:180",
+        "title": "Conference to Win the National Championship",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 5
+        },
+        "signals": {
+          "volume": 277368.09,
+          "volume_24h": 2496.02,
+          "source_count": 1
+        },
+        "size_score": 54.4
+      }
+    },
+    {
+      "id": "sp-044",
+      "index": 44,
+      "kind": "team",
+      "a": {
+        "key": "team:tennessee-st-tigers",
+        "title": "Tennessee St Tigers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            43.8
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 43.8
+      },
+      "b": {
+        "key": "team:champion-christian-college-tigers",
+        "title": "Champion Christian College Tigers",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            4.0,
+            6.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 5.0
+      }
+    },
+    {
+      "id": "sp-045",
+      "index": 45,
+      "kind": "game",
+      "a": {
+        "key": "event:15356550",
+        "title": "Vegas Golden Knights at Los Angeles Kings",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Los Angeles Kings",
+          "away_team": "Vegas Golden Knights"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15349772",
+        "title": "McNeese State Cowboys at Champion Christian College Tigers",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Champion Christian College Tigers",
+          "away_team": "McNeese State Cowboys"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-046",
+      "index": 46,
+      "kind": "game",
+      "a": {
+        "key": "event:15355878",
+        "title": "Lule\u00e5 HF at \u00d6rebro HK",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "\u00d6rebro HK",
+          "away_team": "Lule\u00e5 HF"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15350249",
+        "title": "Appalachian State Mountaineers at Carolina Bruins",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Carolina Bruins",
+          "away_team": "Appalachian State Mountaineers"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-047",
+      "index": 47,
+      "kind": "game",
+      "a": {
+        "key": "event:15344963",
+        "title": "RB Leipzig at SC Freiburg",
+        "subtitle": "Bundesliga",
+        "meta": {
+          "sport_key": "soccer_germany_bundesliga",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_germany_bundesliga",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "SC Freiburg",
+          "away_team": "RB Leipzig"
+        },
+        "size_score": 42.9
+      },
+      "b": {
+        "key": "event:15352981",
+        "title": "Texas State Bobcats at Utah State Aggies",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_ncaaf",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": true,
+          "home_team": "Utah State Aggies",
+          "away_team": "Texas State Bobcats"
+        },
+        "size_score": 39.4
+      }
+    },
+    {
+      "id": "sp-048",
+      "index": 48,
+      "kind": "market",
+      "a": {
+        "key": "market:108444",
+        "title": "2028 Republican presidential nominee",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 67
+        },
+        "signals": {
+          "volume": 112559335.69,
+          "volume_24h": 469008.74,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:70733308",
+        "title": "Pro Football: 2026-27 Interceptions Leader (Team)",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 32
+        },
+        "signals": {
+          "volume": 19237.964346,
+          "volume_24h": 88.9,
+          "source_count": 2
+        },
+        "size_score": 54.8
+      }
+    },
+    {
+      "id": "sp-049",
+      "index": 49,
+      "kind": "game",
+      "a": {
+        "key": "event:15355655",
+        "title": "Boston Celtics at San Antonio Spurs",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": true,
+          "home_team": "San Antonio Spurs",
+          "away_team": "Boston Celtics"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15354144",
+        "title": "San Diego Gulls at Colorado Eagles",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Colorado Eagles",
+          "away_team": "San Diego Gulls"
+        },
+        "size_score": 10.2
+      }
+    },
+    {
+      "id": "sp-050",
+      "index": 50,
+      "kind": "game",
+      "a": {
+        "key": "event:15356348",
+        "title": "Hershey Bears at Lehigh Valley Phantoms",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Lehigh Valley Phantoms",
+          "away_team": "Hershey Bears"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15349776",
+        "title": "Kansas City Roos at Peru State College Bobcats",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Peru State College Bobcats",
+          "away_team": "Kansas City Roos"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-051",
+      "index": 51,
+      "kind": "market",
+      "a": {
+        "key": "market:31615",
+        "title": "NFC Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 16
+        },
+        "signals": {
+          "volume": 21976801.19,
+          "volume_24h": 375433.3,
+          "source_count": 1
+        },
+        "size_score": 73.4
+      },
+      "b": {
+        "key": "market:70150913",
+        "title": "120th Congress: Will Jeffries be elected Speaker on the first ballot?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 1
+        },
+        "signals": {
+          "volume": 345493.59,
+          "volume_24h": 330.81,
+          "source_count": 1
+        },
+        "size_score": 55.4
+      }
+    },
+    {
+      "id": "sp-052",
+      "index": 52,
+      "kind": "team",
+      "a": {
+        "key": "team:florida-int'l-golden-panthers",
+        "title": "Florida Int'l Golden Panthers",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 4
+        },
+        "signals": {
+          "game_sizes": [
+            41.2,
+            41.2,
+            41.2,
+            41.2
+          ],
+          "sport_key": "basketball_ncaab"
+        },
+        "size_score": 41.2
+      },
+      "b": {
+        "key": "team:portland-pilots",
+        "title": "Portland Pilots",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            40.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 32.5
+      }
+    },
+    {
+      "id": "sp-053",
+      "index": 53,
+      "kind": "game",
+      "a": {
+        "key": "event:15355718",
+        "title": "Denver Nuggets at Toronto Raptors",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": true,
+          "home_team": "Toronto Raptors",
+          "away_team": "Denver Nuggets"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15350218",
+        "title": "VMI Keydets at UNCG Spartans",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "UNCG Spartans",
+          "away_team": "VMI Keydets"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-054",
+      "index": 54,
+      "kind": "market",
+      "a": {
+        "key": "market:30684132",
+        "title": "Next French Presidential Election: who will advance to the 2nd round?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 38
+        },
+        "signals": {
+          "volume": 692356.725616,
+          "volume_24h": 6644.580193,
+          "source_count": 1
+        },
+        "size_score": 58.4
+      },
+      "b": {
+        "key": "market:70733304",
+        "title": "Pro Football: 2026-27 Interceptions Leader",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 9
+        },
+        "signals": {
+          "volume": 18150.684813,
+          "volume_24h": null,
+          "source_count": 2
+        },
+        "size_score": 54.6
+      }
+    },
+    {
+      "id": "sp-055",
+      "index": 55,
+      "kind": "team",
+      "a": {
+        "key": "team:wisconsin-badgers",
+        "title": "Wisconsin Badgers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 5
+        },
+        "signals": {
+          "game_sizes": [
+            40.2,
+            40.0,
+            40.2,
+            40.0,
+            43.8
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 40.2
+      },
+      "b": {
+        "key": "team:boston-univ.-terriers",
+        "title": "Boston Univ. Terriers",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            26.3,
+            26.3,
+            26.6
+          ],
+          "sport_key": "basketball_ncaab"
+        },
+        "size_score": 26.3
+      }
+    },
+    {
+      "id": "sp-056",
+      "index": 56,
+      "kind": "team",
+      "a": {
+        "key": "team:vanderbilt-commodores",
+        "title": "Vanderbilt Commodores",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            43.8,
+            45.3,
+            43.8
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 43.8
+      },
+      "b": {
+        "key": "team:xavier-musketeers",
+        "title": "Xavier Musketeers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            25.0,
+            25.3
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-057",
+      "index": 57,
+      "kind": "team",
+      "a": {
+        "key": "team:south-alabama-jaguars",
+        "title": "South Alabama Jaguars",
+        "subtitle": "Men's College Basketball",
+        "meta": {
+          "sport_key": "basketball_ncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            43.0,
+            43.0,
+            28.1
+          ],
+          "sport_key": "basketball_ncaab"
+        },
+        "size_score": 43.0
+      },
+      "b": {
+        "key": "team:hsg-wetzlar",
+        "title": "HSG Wetzlar",
+        "subtitle": "German Handball Bundesliga",
+        "meta": {
+          "sport_key": "handball_germany_bundesliga",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            4.0,
+            4.0
+          ],
+          "sport_key": "handball_germany_bundesliga"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-058",
+      "index": 58,
+      "kind": "market",
+      "a": {
+        "key": "market:112895",
+        "title": "Democratic Presidential Nominee 2028",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 59
+        },
+        "signals": {
+          "volume": 1335062129.60132,
+          "volume_24h": 520173.46794,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:56933330",
+        "title": "Pro Football: 2026-27 AP Comeback Player of the Year Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 6
+        },
+        "signals": {
+          "volume": 17766.673364000006,
+          "volume_24h": 154.11,
+          "source_count": 2
+        },
+        "size_score": 54.5
+      }
+    },
+    {
+      "id": "sp-059",
+      "index": 59,
+      "kind": "game",
+      "a": {
+        "key": "event:15344986",
+        "title": "Liverpool at Everton",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_epl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Everton",
+          "away_team": "Liverpool"
+        },
+        "size_score": 58.8
+      },
+      "b": {
+        "key": "event:15300208",
+        "title": "Arizona State Sun Devils at Arizona Wildcats",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_ncaaf",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": true,
+          "home_team": "Arizona Wildcats",
+          "away_team": "Arizona State Sun Devils"
+        },
+        "size_score": 48.5
+      }
+    },
+    {
+      "id": "sp-060",
+      "index": 60,
+      "kind": "team",
+      "a": {
+        "key": "team:nebraska-cornhuskers",
+        "title": "Nebraska Cornhuskers",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            47.0,
+            48.5
+          ],
+          "sport_key": "americanfootball_ncaaf"
+        },
+        "size_score": 47.8
+      },
+      "b": {
+        "key": "team:buffalo-bulls",
+        "title": "Buffalo Bulls",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            39.1,
+            37.3
+          ],
+          "sport_key": "americanfootball_ncaaf"
+        },
+        "size_score": 38.2
+      }
+    },
+    {
+      "id": "sp-061",
+      "index": 61,
+      "kind": "market",
+      "a": {
+        "key": "market:108326",
+        "title": "2028 U.S. Presidential Election winner?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 53
+        },
+        "signals": {
+          "volume": 113746453.11,
+          "volume_24h": 439387.68,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:30684132",
+        "title": "Next French Presidential Election: who will advance to the 2nd round?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 38
+        },
+        "signals": {
+          "volume": 692356.725616,
+          "volume_24h": 6644.580193,
+          "source_count": 1
+        },
+        "size_score": 58.4
+      }
+    },
+    {
+      "id": "sp-062",
+      "index": 62,
+      "kind": "team",
+      "a": {
+        "key": "team:oklahoma-sooners",
+        "title": "Oklahoma Sooners",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 5
+        },
+        "signals": {
+          "game_sizes": [
+            43.8,
+            45.5,
+            42.0,
+            43.5,
+            43.8
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 43.8
+      },
+      "b": {
+        "key": "team:milwaukee-panthers",
+        "title": "Milwaukee Panthers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-063",
+      "index": 63,
+      "kind": "team",
+      "a": {
+        "key": "team:edmonton-oilers",
+        "title": "Edmonton Oilers",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "game_count": 9
+        },
+        "signals": {
+          "game_sizes": [
+            66.8,
+            58.4,
+            58.4,
+            61.6,
+            61.6,
+            61.6,
+            58.8,
+            62.0,
+            58.8
+          ],
+          "sport_key": "icehockey_nhl"
+        },
+        "size_score": 61.6
+      },
+      "b": {
+        "key": "team:james-madison-dukes",
+        "title": "James Madison Dukes",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 6
+        },
+        "signals": {
+          "game_sizes": [
+            42.0,
+            25.0,
+            25.3,
+            25.0,
+            40.0,
+            40.2
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 32.6
+      }
+    },
+    {
+      "id": "sp-064",
+      "index": 64,
+      "kind": "team",
+      "a": {
+        "key": "team:byu-cougars",
+        "title": "BYU Cougars",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 4
+        },
+        "signals": {
+          "game_sizes": [
+            40.0,
+            43.8,
+            40.0,
+            40.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 40.0
+      },
+      "b": {
+        "key": "team:florida-gulf-coast-eagles",
+        "title": "Florida Gulf Coast Eagles",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            43.8,
+            43.8
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 43.8
+      }
+    },
+    {
+      "id": "sp-065",
+      "index": 65,
+      "kind": "game",
+      "a": {
+        "key": "event:15356342",
+        "title": "Texas Stars at Milwaukee Admirals",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Milwaukee Admirals",
+          "away_team": "Texas Stars"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15350832",
+        "title": "Georgetown Hoyas at Massachusetts-Lowell River Hawks",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Massachusetts-Lowell River Hawks",
+          "away_team": "Georgetown Hoyas"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-066",
+      "index": 66,
+      "kind": "market",
+      "a": {
+        "key": "market:31615",
+        "title": "NFC Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 16
+        },
+        "signals": {
+          "volume": 21976801.19,
+          "volume_24h": 375433.3,
+          "source_count": 1
+        },
+        "size_score": 73.4
+      },
+      "b": {
+        "key": "market:8122712",
+        "title": "Coach of the Year Winner?",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 33
+        },
+        "signals": {
+          "volume": 9367523.14,
+          "volume_24h": 243197.09,
+          "source_count": 1
+        },
+        "size_score": 69.7
+      }
+    },
+    {
+      "id": "sp-067",
+      "index": 67,
+      "kind": "market",
+      "a": {
+        "key": "market:112897",
+        "title": "Presidential Election Winner 2028",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 59
+        },
+        "signals": {
+          "volume": 748463835.490385,
+          "volume_24h": 519951.756604,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:10228658",
+        "title": "Prime Minister of Israel after the 2026 election?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 21
+        },
+        "signals": {
+          "volume": 12976384.23,
+          "volume_24h": 178746.88999999998,
+          "source_count": 1
+        },
+        "size_score": 71.1
+      }
+    },
+    {
+      "id": "sp-068",
+      "index": 68,
+      "kind": "team",
+      "a": {
+        "key": "team:jacksonville-state-gamecocks",
+        "title": "Jacksonville State Gamecocks",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      },
+      "b": {
+        "key": "team:ut-arlington-mavericks",
+        "title": "UT Arlington Mavericks",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            6.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-069",
+      "index": 69,
+      "kind": "game",
+      "a": {
+        "key": "event:15354052",
+        "title": "Atlanta Hawks at Miami Heat",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Miami Heat",
+          "away_team": "Atlanta Hawks"
+        },
+        "size_score": 87.0
+      },
+      "b": {
+        "key": "event:15355011",
+        "title": "Tampa Bay Lightning at Florida Panthers",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Florida Panthers",
+          "away_team": "Tampa Bay Lightning"
+        },
+        "size_score": 58.4
+      }
+    },
+    {
+      "id": "sp-070",
+      "index": 70,
+      "kind": "market",
+      "a": {
+        "key": "market:70733099",
+        "title": "US announces end of Iranian blockade by...?",
+        "subtitle": "Geopolitics",
+        "meta": {
+          "category": "Geopolitics",
+          "outcome_count": 6
+        },
+        "signals": {
+          "volume": 55911440.419722,
+          "volume_24h": 232907.64183900002,
+          "source_count": 1
+        },
+        "size_score": 77.5
+      },
+      "b": {
+        "key": "market:10228658",
+        "title": "Prime Minister of Israel after the 2026 election?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 21
+        },
+        "signals": {
+          "volume": 12976384.23,
+          "volume_24h": 178746.88999999998,
+          "source_count": 1
+        },
+        "size_score": 71.1
+      }
+    },
+    {
+      "id": "sp-071",
+      "index": 71,
+      "kind": "market",
+      "a": {
+        "key": "market:31616",
+        "title": "AFC Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 16
+        },
+        "signals": {
+          "volume": 18364328.22,
+          "volume_24h": 534492.9500000001,
+          "source_count": 1
+        },
+        "size_score": 72.6
+      },
+      "b": {
+        "key": "market:31834308",
+        "title": "La Liga Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 20
+        },
+        "signals": {
+          "volume": 1498900.97,
+          "volume_24h": 4844.92,
+          "source_count": 1
+        },
+        "size_score": 61.8
+      }
+    },
+    {
+      "id": "sp-072",
+      "index": 72,
+      "kind": "game",
+      "a": {
+        "key": "event:15344991",
+        "title": "Manchester City at Arsenal",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_epl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Arsenal",
+          "away_team": "Manchester City"
+        },
+        "size_score": 62.0
+      },
+      "b": {
+        "key": "event:15350818",
+        "title": "Tulsa Golden Hurricane at Haskell Jayhawks",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Haskell Jayhawks",
+          "away_team": "Tulsa Golden Hurricane"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-073",
+      "index": 73,
+      "kind": "game",
+      "a": {
+        "key": "event:15355266",
+        "title": "Iowa Wild at Grand Rapids Griffins",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "suspended"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Grand Rapids Griffins",
+          "away_team": "Iowa Wild"
+        },
+        "size_score": 10.2
+      },
+      "b": {
+        "key": "event:15350835",
+        "title": "Cleveland State Vikings at Youngstown State Penguins",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Youngstown State Penguins",
+          "away_team": "Cleveland State Vikings"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-074",
+      "index": 74,
+      "kind": "team",
+      "a": {
+        "key": "team:texas-southern-tigers",
+        "title": "Texas Southern Tigers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 5
+        },
+        "signals": {
+          "game_sizes": [
+            43.8,
+            25.0,
+            25.0,
+            25.0,
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      },
+      "b": {
+        "key": "team:mcneese-state-cowboys",
+        "title": "McNeese State Cowboys",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            4.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-075",
+      "index": 75,
+      "kind": "market",
+      "a": {
+        "key": "market:113289",
+        "title": "Trump out as President before 2027?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 1
+        },
+        "signals": {
+          "volume": 15905213.298948001,
+          "volume_24h": 44531.33773699999,
+          "source_count": 1
+        },
+        "size_score": 72.0
+      },
+      "b": {
+        "key": "market:73189978",
+        "title": "How many votes will Schumer get on the first Senate leader ballot?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 8
+        },
+        "signals": {
+          "volume": 239224.53,
+          "volume_24h": 106018.06,
+          "source_count": 1
+        },
+        "size_score": 60.3
+      }
+    },
+    {
+      "id": "sp-076",
+      "index": 76,
+      "kind": "game",
+      "a": {
+        "key": "event:15343928",
+        "title": "Northern Illinois Huskies at San Jose State Spartans",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "americanfootball_ncaaf",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "San Jose State Spartans",
+          "away_team": "Northern Illinois Huskies"
+        },
+        "size_score": 28.3
+      },
+      "b": {
+        "key": "event:15350247",
+        "title": "Bryant Bulldogs at Vassar Brewers",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Vassar Brewers",
+          "away_team": "Bryant Bulldogs"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-077",
+      "index": 77,
+      "kind": "game",
+      "a": {
+        "key": "event:15355875",
+        "title": "Timr\u00e5 IK at Fr\u00f6lunda HC",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Fr\u00f6lunda HC",
+          "away_team": "Timr\u00e5 IK"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15356566",
+        "title": "SCARZ at Fennel",
+        "subtitle": "Esports",
+        "meta": {
+          "sport_key": "esports_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "esports_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": true,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Fennel",
+          "away_team": "SCARZ"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-078",
+      "index": 78,
+      "kind": "game",
+      "a": {
+        "key": "event:15356548",
+        "title": "Dallas Stars at Seattle Kraken",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Seattle Kraken",
+          "away_team": "Dallas Stars"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15353315",
+        "title": "Real Madrid at Real Sociedad",
+        "subtitle": "La Liga",
+        "meta": {
+          "sport_key": "soccer_spain_la_liga",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "soccer_spain_la_liga",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Real Sociedad",
+          "away_team": "Real Madrid"
+        },
+        "size_score": 46.5
+      }
+    },
+    {
+      "id": "sp-079",
+      "index": 79,
+      "kind": "team",
+      "a": {
+        "key": "team:bologna",
+        "title": "Bologna",
+        "subtitle": "Serie A",
+        "meta": {
+          "sport_key": "soccer_italy_serie_a",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            40.5,
+            42.9
+          ],
+          "sport_key": "soccer_italy_serie_a"
+        },
+        "size_score": 41.7
+      },
+      "b": {
+        "key": "team:eastern-kentucky-colonels",
+        "title": "Eastern Kentucky Colonels",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.3,
+            43.5,
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.3
+      }
+    },
+    {
+      "id": "sp-080",
+      "index": 80,
+      "kind": "team",
+      "a": {
+        "key": "team:umbc-retrievers",
+        "title": "UMBC Retrievers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.0,
+            25.3,
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      },
+      "b": {
+        "key": "team:belleville-senators",
+        "title": "Belleville Senators",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "game_count": 5
+        },
+        "signals": {
+          "game_sizes": [
+            10.2,
+            10.2,
+            10.2,
+            10.2,
+            10.2
+          ],
+          "sport_key": "icehockey_ahl"
+        },
+        "size_score": 10.2
+      }
+    },
+    {
+      "id": "sp-081",
+      "index": 81,
+      "kind": "game",
+      "a": {
+        "key": "event:15184633",
+        "title": "Tennessee Titans at Jacksonville Jaguars",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_nfl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": true,
+          "home_team": "Jacksonville Jaguars",
+          "away_team": "Tennessee Titans"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15355130",
+        "title": "Sweden at France",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "live"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "France",
+          "away_team": "Sweden"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-082",
+      "index": 82,
+      "kind": "team",
+      "a": {
+        "key": "team:roosevelt-lakers",
+        "title": "Roosevelt Lakers",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            34.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 34.0
+      },
+      "b": {
+        "key": "team:bradley-braves",
+        "title": "Bradley Braves",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            4.0
+          ],
+          "sport_key": "basketball_other"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-083",
+      "index": 83,
+      "kind": "market",
+      "a": {
+        "key": "market:112897",
+        "title": "Presidential Election Winner 2028",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 59
+        },
+        "signals": {
+          "volume": 748463835.490385,
+          "volume_24h": 519951.756604,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:56759237",
+        "title": "Pro Football: 2026-27 Special Teams/Defensive Touchdowns Team Leader",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 32
+        },
+        "signals": {
+          "volume": 13200.023943,
+          "volume_24h": 82.14,
+          "source_count": 2
+        },
+        "size_score": 53.2
+      }
+    },
+    {
+      "id": "sp-084",
+      "index": 84,
+      "kind": "team",
+      "a": {
+        "key": "team:kansas-city-chiefs",
+        "title": "Kansas City Chiefs",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            90.3,
+            90.6
+          ],
+          "sport_key": "americanfootball_nfl"
+        },
+        "size_score": 90.4
+      },
+      "b": {
+        "key": "team:western-illinois-leathernecks",
+        "title": "Western Illinois Leathernecks",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 3
+        },
+        "signals": {
+          "game_sizes": [
+            25.3,
+            25.0,
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-085",
+      "index": 85,
+      "kind": "game",
+      "a": {
+        "key": "event:15344963",
+        "title": "RB Leipzig at SC Freiburg",
+        "subtitle": "Bundesliga",
+        "meta": {
+          "sport_key": "soccer_germany_bundesliga",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_germany_bundesliga",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "SC Freiburg",
+          "away_team": "RB Leipzig"
+        },
+        "size_score": 42.9
+      },
+      "b": {
+        "key": "event:15355209",
+        "title": "Mexico at Brazil",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Brazil",
+          "away_team": "Mexico"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-086",
+      "index": 86,
+      "kind": "market",
+      "a": {
+        "key": "market:129037",
+        "title": "Pro Football: 2027 Champion",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 33
+        },
+        "signals": {
+          "volume": 75926619.093216,
+          "volume_24h": 181630.24604,
+          "source_count": 1
+        },
+        "size_score": 78.8
+      },
+      "b": {
+        "key": "market:56952726",
+        "title": "Liga MX: 2026-27 Largest Goal Differential",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 19
+        },
+        "signals": {
+          "volume": 19946.660322,
+          "volume_24h": null,
+          "source_count": 2
+        },
+        "size_score": 55.0
+      }
+    },
+    {
+      "id": "sp-087",
+      "index": 87,
+      "kind": "game",
+      "a": {
+        "key": "event:15354445",
+        "title": "Denver Nuggets at Philadelphia 76ers",
+        "subtitle": "NBA",
+        "meta": {
+          "sport_key": "basketball_nba",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_nba",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Philadelphia 76ers",
+          "away_team": "Denver Nuggets"
+        },
+        "size_score": 87.0
+      },
+      "b": {
+        "key": "event:15355993",
+        "title": "Columbus Blue Jackets at Pittsburgh Penguins",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Pittsburgh Penguins",
+          "away_team": "Columbus Blue Jackets"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-088",
+      "index": 88,
+      "kind": "game",
+      "a": {
+        "key": "event:15355992",
+        "title": "Carolina Hurricanes at New York Rangers",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "New York Rangers",
+          "away_team": "Carolina Hurricanes"
+        },
+        "size_score": 66.8
+      },
+      "b": {
+        "key": "event:15344965",
+        "title": "Bayer Leverkusen at Borussia Dortmund",
+        "subtitle": "Bundesliga",
+        "meta": {
+          "sport_key": "soccer_germany_bundesliga",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "soccer_germany_bundesliga",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Borussia Dortmund",
+          "away_team": "Bayer Leverkusen"
+        },
+        "size_score": 40.5
+      }
+    },
+    {
+      "id": "sp-089",
+      "index": 89,
+      "kind": "game",
+      "a": {
+        "key": "event:15176004",
+        "title": "New Orleans Saints at Cincinnati Bengals",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_nfl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": true,
+          "home_team": "Cincinnati Bengals",
+          "away_team": "New Orleans Saints"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15352408",
+        "title": "Crystal Palace at Chelsea",
+        "subtitle": "English Premier League",
+        "meta": {
+          "sport_key": "soccer_epl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "soccer_epl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Chelsea",
+          "away_team": "Crystal Palace"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-090",
+      "index": 90,
+      "kind": "market",
+      "a": {
+        "key": "market:20569230",
+        "title": "NBA: 2027 Champion",
+        "subtitle": "Basketball",
+        "meta": {
+          "category": "Basketball",
+          "outcome_count": 30
+        },
+        "signals": {
+          "volume": 44263994.260143,
+          "volume_24h": 734464.979112,
+          "source_count": 1
+        },
+        "size_score": 76.5
+      },
+      "b": {
+        "key": "market:5869749",
+        "title": "Oscar Winner: Best Actor",
+        "subtitle": "Entertainment",
+        "meta": {
+          "category": "Entertainment",
+          "outcome_count": 25
+        },
+        "signals": {
+          "volume": 2239587.16,
+          "volume_24h": 20683.37,
+          "source_count": 1
+        },
+        "size_score": 63.5
+      }
+    },
+    {
+      "id": "sp-091",
+      "index": 91,
+      "kind": "market",
+      "a": {
+        "key": "market:31834301",
+        "title": "English Premier League Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 20
+        },
+        "signals": {
+          "volume": 6415649.19,
+          "volume_24h": 19028.64,
+          "source_count": 1
+        },
+        "size_score": 68.1
+      },
+      "b": {
+        "key": "market:61056094",
+        "title": "2027 The Masters Champion",
+        "subtitle": "Golf",
+        "meta": {
+          "category": "Golf",
+          "outcome_count": 52
+        },
+        "signals": {
+          "volume": 3106335.16,
+          "volume_24h": 120332.32,
+          "source_count": 1
+        },
+        "size_score": 64.9
+      }
+    },
+    {
+      "id": "sp-092",
+      "index": 92,
+      "kind": "game",
+      "a": {
+        "key": "event:15356407",
+        "title": "Calgary Wranglers at Ontario Reign",
+        "subtitle": "AHL Hockey",
+        "meta": {
+          "sport_key": "icehockey_ahl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_ahl",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Ontario Reign",
+          "away_team": "Calgary Wranglers"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15349776",
+        "title": "Kansas City Roos at Peru State College Bobcats",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "Peru State College Bobcats",
+          "away_team": "Kansas City Roos"
+        },
+        "size_score": 4.0
+      }
+    },
+    {
+      "id": "sp-093",
+      "index": 93,
+      "kind": "team",
+      "a": {
+        "key": "team:south-florida-bulls",
+        "title": "South Florida Bulls",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            43.8
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 43.8
+      },
+      "b": {
+        "key": "team:long-beach-state-beach",
+        "title": "Long Beach State Beach",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 1
+        },
+        "signals": {
+          "game_sizes": [
+            25.0
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 25.0
+      }
+    },
+    {
+      "id": "sp-094",
+      "index": 94,
+      "kind": "game",
+      "a": {
+        "key": "event:15176003",
+        "title": "Atlanta Falcons at Minnesota Vikings",
+        "subtitle": "NFL",
+        "meta": {
+          "sport_key": "americanfootball_nfl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_nfl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": true,
+          "home_team": "Minnesota Vikings",
+          "away_team": "Atlanta Falcons"
+        },
+        "size_score": 88.3
+      },
+      "b": {
+        "key": "event:15356001",
+        "title": "Philadelphia Flyers at Toronto Maple Leafs",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 2,
+          "has_kalshi": true,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Toronto Maple Leafs",
+          "away_team": "Philadelphia Flyers"
+        },
+        "size_score": 66.8
+      }
+    },
+    {
+      "id": "sp-095",
+      "index": 95,
+      "kind": "market",
+      "a": {
+        "key": "market:70732924",
+        "title": "UEFA Champions League: 2027 Champion",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 36
+        },
+        "signals": {
+          "volume": 82469393.560228,
+          "volume_24h": 89634.732179,
+          "source_count": 1
+        },
+        "size_score": 79.2
+      },
+      "b": {
+        "key": "market:56952764",
+        "title": "Liga MX: 2026-27 Most Clean Sheets (GK)",
+        "subtitle": "Soccer",
+        "meta": {
+          "category": "Soccer",
+          "outcome_count": 16
+        },
+        "signals": {
+          "volume": 3545.320491,
+          "volume_24h": null,
+          "source_count": 2
+        },
+        "size_score": 47.5
+      }
+    },
+    {
+      "id": "sp-096",
+      "index": 96,
+      "kind": "team",
+      "a": {
+        "key": "team:oklahoma-state-cowboys",
+        "title": "Oklahoma State Cowboys",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            47.0,
+            46.8
+          ],
+          "sport_key": "americanfootball_ncaaf"
+        },
+        "size_score": 46.9
+      },
+      "b": {
+        "key": "team:utah-state-aggies",
+        "title": "Utah State Aggies",
+        "subtitle": "Women's College Basketball",
+        "meta": {
+          "sport_key": "basketball_wncaab",
+          "game_count": 2
+        },
+        "signals": {
+          "game_sizes": [
+            43.8,
+            43.5
+          ],
+          "sport_key": "basketball_wncaab"
+        },
+        "size_score": 43.6
+      }
+    },
+    {
+      "id": "sp-097",
+      "index": 97,
+      "kind": "game",
+      "a": {
+        "key": "event:15355021",
+        "title": "San Jose Sharks at Colorado Avalanche",
+        "subtitle": "NHL",
+        "meta": {
+          "sport_key": "icehockey_nhl",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "icehockey_nhl",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Colorado Avalanche",
+          "away_team": "San Jose Sharks"
+        },
+        "size_score": 61.6
+      },
+      "b": {
+        "key": "event:15352767",
+        "title": "Kansas Jayhawks at Oklahoma State Cowboys",
+        "subtitle": "College Football (FBS)",
+        "meta": {
+          "sport_key": "americanfootball_ncaaf",
+          "status": "completed"
+        },
+        "signals": {
+          "sport_key": "americanfootball_ncaaf",
+          "pregame_bookmaker_count": 1,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": true,
+          "home_team": "Oklahoma State Cowboys",
+          "away_team": "Kansas Jayhawks"
+        },
+        "size_score": 46.8
+      }
+    },
+    {
+      "id": "sp-098",
+      "index": 98,
+      "kind": "market",
+      "a": {
+        "key": "market:113289",
+        "title": "Trump out as President before 2027?",
+        "subtitle": "Politics",
+        "meta": {
+          "category": "Politics",
+          "outcome_count": 1
+        },
+        "signals": {
+          "volume": 15905213.298948001,
+          "volume_24h": 44531.33773699999,
+          "source_count": 1
+        },
+        "size_score": 72.0
+      },
+      "b": {
+        "key": "market:70733302",
+        "title": "Pro Football: 2026-27 Scrimmage Touchdowns Leader",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 55
+        },
+        "signals": {
+          "volume": 38425.402371000004,
+          "volume_24h": 96.49,
+          "source_count": 2
+        },
+        "size_score": 57.8
+      }
+    },
+    {
+      "id": "sp-099",
+      "index": 99,
+      "kind": "game",
+      "a": {
+        "key": "event:15355879",
+        "title": "V\u00e4xj\u00f6 Lakers at R\u00f6gle BK",
+        "subtitle": "Swedish Hockey League",
+        "meta": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "icehockey_sweden_hockey_league",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": false,
+          "has_espn": false,
+          "home_team": "R\u00f6gle BK",
+          "away_team": "V\u00e4xj\u00f6 Lakers"
+        },
+        "size_score": 10.0
+      },
+      "b": {
+        "key": "event:15350828",
+        "title": "Dayton Flyers at Loyola Maryland Greyhounds",
+        "subtitle": "Basketball",
+        "meta": {
+          "sport_key": "basketball_other",
+          "status": "scheduled"
+        },
+        "signals": {
+          "sport_key": "basketball_other",
+          "pregame_bookmaker_count": 0,
+          "has_kalshi": false,
+          "has_polymarket": true,
+          "has_espn": false,
+          "home_team": "Loyola Maryland Greyhounds",
+          "away_team": "Dayton Flyers"
+        },
+        "size_score": 6.0
+      }
+    },
+    {
+      "id": "sp-100",
+      "index": 100,
+      "kind": "market",
+      "a": {
+        "key": "market:181",
+        "title": "College Football National Championship Winner",
+        "subtitle": "Football",
+        "meta": {
+          "category": "Football",
+          "outcome_count": 53
+        },
+        "signals": {
+          "volume": 100503078.24,
+          "volume_24h": 1611744.6199999999,
+          "source_count": 1
+        },
+        "size_score": 80.0
+      },
+      "b": {
+        "key": "market:61056094",
+        "title": "2027 The Masters Champion",
+        "subtitle": "Golf",
+        "meta": {
+          "category": "Golf",
+          "outcome_count": 52
+        },
+        "signals": {
+          "volume": 3106335.16,
+          "volume_24h": 120332.32,
+          "source_count": 1
+        },
+        "size_score": 64.9
+      }
+    }
+  ]
+}

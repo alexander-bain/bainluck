@@ -806,3 +806,407 @@ class TestFableReviewBlockers11937:
             "statement_timeout" in sql and params == {"ms": "250ms"}
             for sql, params in executed
         )
+
+    async def test_load_pregame_bookmaker_counts_accepts_prebound_commence_times(self):
+        session, sports = _new_sqlite_session()
+        db = _AsyncShim(session)
+
+        kickoff = datetime(2027, 4, 10, 18, 0, tzinfo=timezone.utc)
+        ev = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Fordham Rams",
+            away_team_name="Hofstra Pride",
+            commence_time=kickoff,
+            status="live",
+        )
+        session.add(ev)
+        session.flush()
+        for idx in range(6):
+            session.add(
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker=f"bk_{idx:02d}",
+                    captured_at=kickoff - timedelta(minutes=30),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                )
+            )
+        session.add(
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="live_only",
+                captured_at=kickoff + timedelta(minutes=15),
+                home_win_probability=0.80,
+                away_win_probability=0.20,
+            )
+        )
+        session.commit()
+
+        from_db = await load_pregame_bookmaker_counts(db, [ev.id])
+        from_bound = await load_pregame_bookmaker_counts(
+            db, [ev.id], commence_by_id={ev.id: kickoff}
+        )
+        assert from_db[ev.id] == 6
+        assert from_bound[ev.id] == 6
+
+    async def test_live_sports_redis_cache_skips_prestart_hits_started_and_fails_open(
+        self, monkeypatch, caplog
+    ):
+        import logging
+        import app.routes.feed as feed_mod
+        from app.utils import request_cache as _rc
+        from app.utils import size_score as _ss
+
+        session, sports = _new_sqlite_session()
+        db = _AsyncShim(session)
+        now_utc = datetime.now(timezone.utc)
+
+        started_ev = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Fordham Rams",
+            away_team_name="Hofstra Pride",
+            commence_time=now_utc - timedelta(hours=1),
+            status="live",
+            win_probability_sources={"betting": 0.55, "espn": 0.56},
+            espn_win_prob_home=0.56,
+        )
+        prestart_ev = Event(
+            sport_id=sports["nba"].id,
+            home_team_name="Boston Celtics",
+            away_team_name="Miami Heat",
+            commence_time=now_utc + timedelta(hours=1),
+            status="live",
+            win_probability_sources={"betting": 0.65},
+        )
+        session.add_all([started_ev, prestart_ev])
+        session.flush()
+        for idx in range(5):
+            session.add(
+                OddsSnapshot(
+                    event_id=started_ev.id,
+                    bookmaker=f"bk_{idx}",
+                    captured_at=started_ev.commence_time - timedelta(minutes=10),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                )
+            )
+        session.commit()
+
+        store: dict[str, str] = {}
+
+        class _FakePipeline:
+            def __init__(self):
+                self._ops: list[tuple[str, str, int | None]] = []
+
+            def set(self, key, val, ex=None):
+                self._ops.append((key, val, ex))
+
+            async def execute(self):
+                for key, val, _ex in self._ops:
+                    store[key] = val
+                return [True] * len(self._ops)
+
+        class _FakeRedis:
+            async def mget(self, keys):
+                return [store.get(k) for k in keys]
+
+            def pipeline(self, transaction=False):
+                return _FakePipeline()
+
+        fake_redis = _FakeRedis()
+
+        async def _get_redis():
+            return fake_redis
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", _get_redis)
+
+        started_key = feed_mod._live_pregame_cache_key(
+            started_ev.id, started_ev.commence_time
+        )
+        prestart_key = feed_mod._live_pregame_cache_key(
+            prestart_ev.id, prestart_ev.commence_time
+        )
+        assert started_key is not None and prestart_key is not None
+
+        feed_items = [
+            {
+                "type": "event",
+                "data": {
+                    "id": started_ev.id,
+                    "status": "live",
+                    "commence_time": started_ev.commence_time.isoformat(),
+                },
+            },
+            {
+                "type": "event",
+                "data": {
+                    "id": prestart_ev.id,
+                    "status": "live",
+                    "commence_time": prestart_ev.commence_time.isoformat(),
+                },
+            },
+        ]
+
+        caplog.set_level(logging.INFO)
+        first = await feed_mod._load_live_sports_size_scores(db, feed_items)
+        assert started_ev.id in first and prestart_ev.id in first
+        assert started_key in store
+        assert store[started_key] == "5"
+        assert prestart_key not in store
+
+        # Second call: started_ev hits cache; ONLY prestart_ev should query DB pregame counts.
+        queried_ids: list[list[int]] = []
+        orig_load = _ss.load_pregame_bookmaker_counts
+
+        async def _spy_load(spy_db, event_ids, **kwargs):
+            queried_ids.append(list(event_ids))
+            return await orig_load(spy_db, event_ids, **kwargs)
+
+        monkeypatch.setattr(_ss, "load_pregame_bookmaker_counts", _spy_load)
+        second = await feed_mod._load_live_sports_size_scores(db, feed_items)
+        assert second == first
+        assert queried_ids == [[prestart_ev.id]]
+        assert any(
+            "cache_hits=1" in r.message and "cache_misses=1" in r.message
+            for r in caplog.records
+        )
+
+        # Third call when ONLY started_ev is live: 0 snapshot queries total.
+        queried_ids.clear()
+        third = await feed_mod._load_live_sports_size_scores(db, [feed_items[0]])
+        assert third[started_ev.id] == first[started_ev.id]
+        assert queried_ids == []
+
+        # Degraded Redis still fails open cleanly.
+        class _BrokenRedis:
+            async def mget(self, _keys):
+                raise RuntimeError("redis down")
+
+        async def _get_broken_redis():
+            return _BrokenRedis()
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", _get_broken_redis)
+        fourth = await feed_mod._load_live_sports_size_scores(db, [feed_items[0]])
+        assert fourth[started_ev.id] == first[started_ev.id]
+
+    async def test_load_pregame_bookmaker_counts_sqlite_counts_exact_start_and_excludes_post_start(
+        self,
+    ):
+        session, sports = _new_sqlite_session()
+        db = _AsyncShim(session)
+
+        kickoff = datetime(2027, 4, 10, 18, 0, tzinfo=timezone.utc)
+        ev = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Fordham Rams",
+            away_team_name="Hofstra Pride",
+            commence_time=kickoff,
+            status="live",
+        )
+        session.add(ev)
+        session.flush()
+        session.add_all(
+            [
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker="pre_bk",
+                    captured_at=kickoff - timedelta(minutes=1),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                ),
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker="exact_start_bk",
+                    captured_at=kickoff,
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                ),
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker="post_start_bk",
+                    captured_at=kickoff + timedelta(seconds=1),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                ),
+            ]
+        )
+        session.commit()
+
+        counts = await load_pregame_bookmaker_counts(db, [ev.id])
+        assert counts == {ev.id: 2}
+
+    async def test_live_sports_cache_guards_prestart_read_ttl_negative_zero_and_start_move(
+        self, monkeypatch
+    ):
+        import app.routes.feed as feed_mod
+        from app.utils import request_cache as _rc
+        from app.utils import size_score as _ss
+
+        session, sports = _new_sqlite_session()
+        db = _AsyncShim(session)
+        now_utc = datetime(2027, 4, 10, 19, 0, tzinfo=timezone.utc)
+
+        class _FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now_utc if tz is not None else now_utc.replace(tzinfo=None)
+
+        monkeypatch.setattr(feed_mod, "datetime", _FixedDateTime)
+
+        started_ev = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Fordham Rams",
+            away_team_name="Hofstra Pride",
+            commence_time=now_utc - timedelta(hours=1),
+            status="live",
+            win_probability_sources={"betting": 0.55},
+        )
+        prestart_ev = Event(
+            sport_id=sports["nba"].id,
+            home_team_name="Boston Celtics",
+            away_team_name="Miami Heat",
+            commence_time=now_utc + timedelta(minutes=20),
+            status="live",
+            win_probability_sources={"betting": 0.65},
+        )
+        zero_books_ev = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Yale Bulldogs",
+            away_team_name="Harvard Crimson",
+            commence_time=now_utc - timedelta(minutes=45),
+            status="live",
+            win_probability_sources={"espn": 0.52},
+            espn_win_prob_home=0.52,
+        )
+        session.add_all([started_ev, prestart_ev, zero_books_ev])
+        session.flush()
+        for idx in range(5):
+            session.add(
+                OddsSnapshot(
+                    event_id=started_ev.id,
+                    bookmaker=f"bk_{idx}",
+                    captured_at=started_ev.commence_time - timedelta(minutes=10),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                )
+            )
+        session.commit()
+
+        store: dict[str, str] = {}
+        set_ttls: list[tuple[str, str, int | None]] = []
+
+        class _FakePipeline:
+            def set(self, key, val, ex=None):
+                set_ttls.append((key, val, ex))
+                store[key] = val
+
+            async def execute(self):
+                return [True]
+
+        class _FakeRedis:
+            async def mget(self, keys):
+                return [store.get(k) for k in keys]
+
+            def pipeline(self, transaction=False):
+                return _FakePipeline()
+
+        async def _get_redis():
+            return _FakeRedis()
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", _get_redis)
+
+        queried_ids: list[list[int]] = []
+        orig_load = _ss.load_pregame_bookmaker_counts
+
+        async def _spy_load(spy_db, event_ids, **kwargs):
+            queried_ids.append(list(event_ids))
+            return await orig_load(spy_db, event_ids, **kwargs)
+
+        monkeypatch.setattr(_ss, "load_pregame_bookmaker_counts", _spy_load)
+
+        # 1) Pre-started game with bogus cached value must NOT use cache on READ.
+        prestart_key = feed_mod._live_pregame_cache_key(
+            prestart_ev.id, prestart_ev.commence_time
+        )
+        assert prestart_key is not None
+        store[prestart_key] = "99"
+        await feed_mod._load_live_sports_size_scores(
+            db,
+            [
+                {
+                    "type": "event",
+                    "data": {
+                        "id": prestart_ev.id,
+                        "status": "live",
+                        "commence_time": prestart_ev.commence_time.isoformat(),
+                    },
+                }
+            ],
+        )
+        assert queried_ids == [[prestart_ev.id]]
+
+        # 2) Negative cached count must be rejected on READ; fallback queries DB.
+        started_key = feed_mod._live_pregame_cache_key(
+            started_ev.id, started_ev.commence_time
+        )
+        assert started_key is not None
+        store[started_key] = "-3"
+        assert await feed_mod._read_cached_live_pregame_counts(
+            {started_ev.id: int(started_ev.commence_time.timestamp())}
+        ) == {}
+        queried_ids.clear()
+        await feed_mod._load_live_sports_size_scores(
+            db,
+            [
+                {
+                    "type": "event",
+                    "data": {
+                        "id": started_ev.id,
+                        "status": "live",
+                        "commence_time": started_ev.commence_time.isoformat(),
+                    },
+                },
+                {
+                    "type": "event",
+                    "data": {
+                        "id": zero_books_ev.id,
+                        "status": "live",
+                        "commence_time": zero_books_ev.commence_time.isoformat(),
+                    },
+                },
+            ],
+        )
+        # 3) Write must pass positive TTL and must NOT cache 0-count game.
+        assert store.get(started_key) == "5"
+        assert any(
+            k == started_key and ex == feed_mod.LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS
+            for k, _v, ex in set_ttls
+        )
+        zero_key = feed_mod._live_pregame_cache_key(
+            zero_books_ev.id, zero_books_ev.commence_time
+        )
+        assert zero_key not in store
+
+        # 4) Moving start time later misses the old key and re-queries DB.
+        started_ev.commence_time = now_utc - timedelta(minutes=15)
+        session.commit()
+        queried_ids.clear()
+        await feed_mod._load_live_sports_size_scores(
+            db,
+            [
+                {
+                    "type": "event",
+                    "data": {
+                        "id": started_ev.id,
+                        "status": "live",
+                        "commence_time": started_ev.commence_time.isoformat(),
+                    },
+                }
+            ],
+        )
+        assert queried_ids == [[started_ev.id]]
+        moved_key = feed_mod._live_pregame_cache_key(
+            started_ev.id, started_ev.commence_time
+        )
+        assert moved_key != started_key
+        assert store.get(moved_key) == "5"

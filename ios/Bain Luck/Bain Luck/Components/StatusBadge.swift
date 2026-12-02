@@ -40,6 +40,8 @@ struct StatusBadge: View {
     /// (`EventDetailView`, `SearchView`, `TeamDetailView`) keep their badge.
     var gameCardPlain182: Bool = false
     var gameCardLeadingDot: Bool = true
+    /// #14177 (Decision 520: A) — optional sport key for silent-game live window.
+    var sportKey: String? = nil
 
     /// #7019 — THE ONLY THING ON THIS VIEW THAT EVER CHANGES BY ITSELF.
     ///
@@ -69,8 +71,26 @@ struct StatusBadge: View {
     /// #4880 — the join, the meaningless-clock guard and the equality case all
     /// moved to `PeriodLabel.liveStatusText`, because five other surfaces print
     /// the same pair and only this one had any of the rules.
+    private var sourceStoppage: String? {
+        EventState.authoritySourceStoppageLabel(period)
+    }
+
+    private var silentWithinLive: Bool {
+        EventState.isSilentWithinLiveWindow(
+            status,
+            commenceTime: commenceTime?.asDate,
+            sportKey: sportKey,
+            venueSettled: venueSettled,
+            venueClosedNoWinner: venueClosedNoWinner,
+            authorityPeriod: period,
+            now: clock.now
+        )
+    }
+
     private var liveText: String {
-        PeriodLabel.liveStatusText(period: period, gameClock: gameClock) ?? "LIVE"
+        if silentWithinLive { return "LIVE" }
+        if let sourceStoppage { return sourceStoppage }
+        return PeriodLabel.liveStatusText(period: period, gameClock: gameClock) ?? "LIVE"
     }
 
     /// The arms are an if/else chain rather than a `switch` on purpose: the
@@ -79,7 +99,7 @@ struct StatusBadge: View {
     /// vocabulary going stale; a badge is the last place a second copy belongs.
     @ViewBuilder
     var body: some View {
-        if status == "live" {
+        if status == "live" || silentWithinLive {
             HStack(spacing: 4) {
                 Circle()
                     .fill(.red)

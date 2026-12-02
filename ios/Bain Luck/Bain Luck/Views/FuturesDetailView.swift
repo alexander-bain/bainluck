@@ -441,7 +441,6 @@ struct FuturesDetailView: View {
                 Text(leader.name)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(3)
                     .minimumScaleFactor(0.92)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -459,7 +458,6 @@ struct FuturesDetailView: View {
             Text(market.name)
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.white)
-                .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Share button

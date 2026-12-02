@@ -143,9 +143,11 @@ describe("#5257 the hero does not forecast a match nobody reported", () => {
     // The ship.
     expect(html).not.toContain(PROJECTION);
     expect(html).not.toContain("data-projected-cell=");
-    // The card is still the one that made the claim — this asserts the fix
-    // landed on the page under test and not on some other branch.
-    expect(html).toContain(SUSPENDED_BADGE);
+    // The card is still the one that made the claim — and under #14177 (520: A),
+    // a silent aged-out row with no score-source stoppage reads "Ended · no result
+    // reported" instead of fabricating "Suspended".
+    expect(html).toContain(ENDED_NO_RESULT_BADGE);
+    expect(html).not.toContain(SUSPENDED_BADGE);
   });
 
   it("prints no projected final on a scheduled event long past its own kickoff", () => {
@@ -195,7 +197,7 @@ describe("#5257 the hero does not forecast a match nobody reported", () => {
     // The hero prints the short team name, not the full one.
     expect(html).toContain("Giants");
     expect(html).toContain("Wiz");
-    expect(html).toContain(SUSPENDED_BADGE);
+    expect(html).toContain(ENDED_NO_RESULT_BADGE);
     expect(html.length).toBeGreaterThan(2000);
   });
 });

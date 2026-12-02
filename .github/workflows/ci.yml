@@ -25,15 +25,15 @@ on:
   push:
     branches: [master, 'integrator/compose-**']
 
-# Ruling 394 Change 3 + Decide 76:
+# Ruling 394 Change 3 + Decide 76 + #14175:
 # - PRs share one cancellable group per PR (`ci-pr-<number>`).
 # - Compose pushes share one serial non-cancelling group per ref.
-# - Master pushes use per-commit workflow groups (`ci-push-master-<sha>`) so
-#   rapid batch merges do NOT queue their fast `deploy` behind a prior run's
-#   22-minute full suite (`heroku-deploy` serializes the actual Heroku push, and
-#   beside-release full-suite jobs supersede in-flight mid-batch runs via their
-#   own `ci-master-full-*` job concurrency groups so the full suite runs once,
-#   never four times).
+# - Master pushes use per-commit workflow groups (`ci-push-master-<sha>`) with
+#   no shared `ci-master-full-*` job concurrency groups so out-of-order queue
+#   starts never let an older merge cancel the head commit's run.
+# - Superseded master commits skip heavy downstream jobs and deploys via
+#   commit-ancestry (`ci-master-superseded.sh`) in change-scope and fast-gate;
+#   `heroku-deploy` serializes actual Heroku pushes with `cancel-in-progress: false`.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/master' && format('ci-push-master-{0}', github.sha) || format('ci-push-{0}', github.ref)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -60,6 +60,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       scope: ${{ steps.decide.outputs.scope }}
+      superseded: ${{ steps.head_check.outputs.superseded }}
       quarantine: ${{ steps.quarantine.outputs.ids }}
       native_tests: ${{ steps.decide.outputs.native_tests }}
       reuse: ${{ steps.prior.outputs.reuse }}
@@ -142,6 +143,10 @@ jobs:
           # `|| echo full` is the last fail-safe: if the script cannot run at
           # all, we run everything.
           SCOPE="$(bash .github/scripts/ci-change-scope.sh "$BASE" "$HEAD" || echo full)"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/master" ] && [ "${BASE_RESOLVED:-0}" != "1" ] && [ "$SCOPE" != "full" ]; then
+            echo "master push with unresolved deploy base (scope=$SCOPE) — defaulting to full"
+            SCOPE=full
+          fi
           NATIVE_TESTS=""
           case "$SCOPE" in
             full|frontend) ;;
@@ -250,9 +255,22 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
+      - name: Check whether master head moved past this commit (#14175)
+        id: head_check
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            SUP="$(bash .github/scripts/ci-master-superseded.sh '${{ github.sha }}' || echo false)"
+            [ "$SUP" = "true" ] || SUP=false
+          else
+            SUP=false
+          fi
+          echo "superseded=$SUP" >> "$GITHUB_OUTPUT"
+          echo "master superseded: $SUP"
   fast-gate:
     needs: change-scope
     runs-on: ubuntu-latest
+    outputs:
+      superseded: ${{ steps.head_check.outputs.superseded }}
     env:
       # #12252 item 2: open `Flaky:` issues; their failures warn, not fail (conftest).
       CI_QUARANTINE: ${{ needs.change-scope.outputs.quarantine }}
@@ -318,6 +336,21 @@ jobs:
               raise SystemExit('No selected tests or missing startup smoke test')
           subprocess.run([sys.executable, '-m', 'pytest', *tests, '-q'], cwd='backend', check=True)
           PYCODE
+      - name: Check whether master head moved past this commit (#14175)
+        id: head_check
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            if [ "${{ needs.change-scope.outputs.superseded }}" = "true" ]; then
+              SUP=true
+            else
+              SUP="$(bash .github/scripts/ci-master-superseded.sh '${{ github.sha }}' || echo false)"
+              [ "$SUP" = "true" ] || SUP=false
+            fi
+          else
+            SUP=false
+          fi
+          echo "superseded=$SUP" >> "$GITHUB_OUTPUT"
+          echo "master superseded: $SUP"
 
   backend-tests:
     # #10708: `native-backend-readers` is in `needs` so that, on a native
@@ -328,11 +361,8 @@ jobs:
     # itself needs change-scope). It never reads the scope, so the matrix always
     # expands and the per-leg contexts always exist.
     needs: [change-scope, fast-gate, native-backend-readers]
-    if: ${{ !cancelled() && needs.fast-gate.result == 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && needs.fast-gate.result == 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.fast-gate.outputs.superseded == 'true') }}
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && format('ci-master-full-backend-tests-{0}', matrix.shard) || format('ci-run-{0}-backend-tests-{1}', github.run_id, matrix.shard) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' }}
     env:
       # #12252 item 2: open `Flaky:` issues; their failures warn, not fail (conftest).
       CI_QUARANTINE: ${{ needs.change-scope.outputs.quarantine }}
@@ -529,11 +559,8 @@ jobs:
     # #5007 — this proves the SHARD PARTITION is complete, so it is meaningful
     # only when the shards run. Skipped with them, never independently.
     needs: change-scope
-    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
+    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'ci-master-full-shard-completeness' || format('ci-run-{0}-shard-completeness', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     defaults:
       run:
         working-directory: backend
@@ -635,11 +662,8 @@ jobs:
     # #5007 — the recall rail exercises backend search. A candidate confined to
     # `frontend/` and touching no cross-tier path cannot change what it measures.
     needs: change-scope
-    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
+    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && format('ci-master-full-db-{0}', matrix.group) || format('ci-run-{0}-db-{1}', github.run_id, matrix.group) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     defaults:
       run:
         working-directory: backend
@@ -5079,6 +5103,10 @@ jobs:
         id: db_14002_futures_history_single_outcome_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh hist14002 tests/integration/test_route_futures_history_single_outcome_14002_pg.py
+      - name: "#14164 exact-copy futures snapshot dedup (real Postgres)"
+        id: db_14164_futures_snapshot_dedup_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh dedup14164 tests/integration/test_futures_snapshot_dedup_14164_pg.py
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
@@ -5114,12 +5142,9 @@ jobs:
   # or turns a run red. Skipped when nothing is quarantined.
   flaky-canary:
     needs: change-scope
-    if: ${{ !cancelled() && needs.change-scope.result == 'success' && needs.change-scope.outputs.quarantine != '[]' && needs.change-scope.outputs.quarantine != '' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && needs.change-scope.result == 'success' && needs.change-scope.outputs.quarantine != '[]' && needs.change-scope.outputs.quarantine != '' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true') }}
     continue-on-error: true
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'ci-master-full-flaky-canary' || format('ci-run-{0}-flaky-canary', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     timeout-minutes: 20
     defaults:
       run:
@@ -5164,11 +5189,8 @@ jobs:
         run: bash ../.github/scripts/flaky-canary.sh
   search-recall:
     needs: [change-scope, database-integration, backend-tests]
-    if: ${{ !cancelled() && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled')) }}
+    if: ${{ !cancelled() && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || needs.backend-tests.result == 'skipped')) }}
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'ci-master-full-search-recall' || format('ci-run-{0}-search-recall', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     steps:
       - name: Every database integration group passed
         env:
@@ -5194,11 +5216,8 @@ jobs:
   frontend-build:
     needs: [change-scope, fast-gate]
     # #10708: a pure-ios/ candidate cannot reach the frontend build.
-    if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
+    if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || needs.fast-gate.outputs.superseded == 'true'))
     runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'ci-master-full-frontend-build' || format('ci-run-{0}-frontend-build', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     defaults:
       run:
         working-directory: frontend
@@ -5438,7 +5457,7 @@ jobs:
           # `|| echo true` is the last fail-safe: if the script itself cannot run,
           # we release.
           REQUIRED="$(bash .github/scripts/heroku-release-required.sh \
-                        "$BASE" '${{ github.sha }}' || echo true)"
+                        "$BASE" '${{ github.sha }}' "$BASE_STATUS" || echo true)"
           case "$REQUIRED" in
             true|false) ;;
             *) echo "unparseable decision '$REQUIRED' — defaulting to release"; REQUIRED=true ;;
@@ -5459,7 +5478,7 @@ jobs:
     # release-required while the full suite runs beside it in parallel.
     # KEEP THIS CONDITION ON ONE LINE (ciTriggerCoverage.contract.test.js).
     needs: [change-scope, fast-gate, release-required]
-    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && needs.release-required.outputs.wait_full == 'false' && needs.change-scope.result == 'success' && (needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend') && needs.fast-gate.result == 'success'
+    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && needs.release-required.outputs.wait_full == 'false' && needs.change-scope.result == 'success' && (needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend') && needs.fast-gate.result == 'success' && needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'
     runs-on: ubuntu-latest
     # THRU-F: the group SERIALIZES releases; it must not KILL one mid-release.
     concurrency:
@@ -5525,7 +5544,7 @@ jobs:
     # unclassifiable changes, or unresolved base).
     # KEEP THIS CONDITION ON ONE LINE (ciTriggerCoverage.contract.test.js).
     needs: [change-scope, fast-gate, backend-tests, shard-completeness, database-integration, frontend-build, e2e-contract, release-required]
-    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && !(needs.release-required.outputs.wait_full == 'false' && (needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend')) && needs.change-scope.result == 'success' && needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || (needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && needs.frontend-build.result == 'success'))
+    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && !(needs.release-required.outputs.wait_full == 'false' && (needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend')) && needs.change-scope.result == 'success' && needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || (needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && needs.frontend-build.result == 'success')) && needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'
     runs-on: ubuntu-latest
     concurrency:
       group: heroku-deploy

@@ -120,13 +120,71 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
 
     // MARK: - Swipe: one card
 
-    /// #9644: a guest's attempted swipe invites sign-in, keeps the same card,
-    /// and lets the reader dismiss the invitation and resume browsing.
+    /// #9644 + #14193 Part 2a (Call 71): a guest's horizontal swipe (left or
+    /// right) never opens a sign-in sheet, never paints "More/Less like this",
+    /// never opens the card, and keeps the "Shape your feed" hint hidden.
     func testAGuestHorizontalSwipeKeepsTheCardAndInvitesSignIn() throws {
-        try assertGuestFeedbackInvitesSignIn { _, card in card.swipeLeft() }
+        let app = UITestLaunch.launchApp()
+        let signedIn = try Self.isSignedInForFeedback(in: app)
+        try XCTSkipIf(
+            signedIn,
+            "NOT WALKED: guest horizontal swipe check requires a signed-out simulator; this one is signed in."
+        )
+        _ = try JourneyPrecondition.firstCard(in: app)
+        let cards = JourneyPrecondition.cards(in: app)
+        JourneyPrecondition.settle(cards)
+        let target = cards.firstMatch
+        let signature = Self.signature(of: target)
+        try XCTSkipIf(signature.isEmpty, "NOT WALKED: the first card has no identifying text.")
+
+        XCTAssertFalse(
+            app.staticTexts["Shape your feed"].exists,
+            "Signed-out guests must not see the 'Shape your feed' swipe hint banner."
+        )
+
+        target.swipeRight()
+        XCTAssertFalse(
+            app.staticTexts["More like this"].exists,
+            "Guest right swipe must not show 'More like this'."
+        )
+        XCTAssertFalse(
+            app.buttons["Sign in with Apple"].waitForExistence(timeout: 2),
+            "Call 71: guest right swipe must not open a sign-in sheet."
+        )
+        XCTAssertFalse(
+            app.navigationBars["My Stuff"].exists,
+            "Call 71: guest right swipe must not open My Stuff."
+        )
+        XCTAssertTrue(
+            app.navigationBars["Discover"].exists,
+            "Guest right swipe must stay on Discover without opening the card."
+        )
+
+        target.swipeLeft()
+        XCTAssertFalse(
+            app.staticTexts["Less like this"].exists,
+            "Guest left swipe must not show 'Less like this'."
+        )
+        XCTAssertFalse(
+            app.buttons["Sign in with Apple"].waitForExistence(timeout: 2),
+            "Call 71: guest left swipe must not open a sign-in sheet."
+        )
+        XCTAssertFalse(
+            app.navigationBars["My Stuff"].exists,
+            "Call 71: guest left swipe must not open My Stuff."
+        )
+        XCTAssertTrue(
+            app.navigationBars["Discover"].exists,
+            "Guest left swipe must stay on Discover without opening the card."
+        )
+
+        JourneyPrecondition.settle(cards)
+        let retained = cards.allElementsBoundByIndex.first { Self.signature(of: $0) == signature }
+        XCTAssertNotNil(retained, "Guest swipe removed the card instead of leaving it intact.")
+        XCTAssertTrue(retained?.isHittable == true, "The retained guest card cannot be touched after swipe.")
     }
 
-    /// The long-press feedback entry point must use the same invitation gate.
+    /// The long-press feedback entry point (explicit menu action) keeps the invitation gate.
     func testAGuestLessLikeThisKeepsTheCardAndInvitesSignIn() throws {
         try assertGuestFeedbackInvitesSignIn { app, card in
             card.press(forDuration: 1)
@@ -159,6 +217,11 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
 
         let signIn = app.buttons["Sign in with Apple"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10), "Guest feedback did not present the existing sign-in invitation.")
+        var scrollAttempts = 0
+        while !signIn.isHittable, scrollAttempts < 3 {
+            app.swipeUp()
+            scrollAttempts += 1
+        }
         XCTAssertTrue(signIn.isHittable, "The sign-in invitation exists but its auth controls are not reachable.")
         XCTAssertTrue(app.buttons["Sign in with Google"].exists, "The existing Google sign-in option is missing.")
 

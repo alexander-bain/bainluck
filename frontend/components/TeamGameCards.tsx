@@ -9,6 +9,7 @@ import { isGameLive, teamResult } from "@/lib/teamGames";
 import { teamShortNames } from "@/lib/teamShortName";
 import { teamTextColor } from "@/lib/teamColors";
 import {
+  authoritySourceStoppageLabel,
   authorityStoppageLabel,
   formatScheduledGameLabel,
   formatTbdStartLabel,
@@ -280,7 +281,7 @@ export function RecentGameCard({
           game.away_score,
           game.home_score,
           game.is_home ? "home-away" : "away-home",
-          authorityStoppageLabel(game.stoppage),
+          authorityStoppageLabel(game.stoppage) ?? authoritySourceStoppageLabel(game.stoppage),
         )
       : null;
 

@@ -2223,7 +2223,12 @@ def free_background_slots(
 #: priority lane (`discover_base,scout_nightly,background`); the 09:25 UTC
 #: missing-report watchdog runs on `heavy`. Assembled census:
 #: `explicit 116 implicit 38 total 154`.
-BACKGROUND_BEAT_COUNT = 154
+#: 🔴 RE-DERIVED at speed/retention-collapse-watermark-14164 (2026-12-01,
+#: Decision 68 / #14185): 154 -> 153, explicit UNMOVED at 116, fall-through
+#: 38 -> 37 (`collapse-futures-snapshots-daily` removed until charts read
+#: `valid_until`). Census over assembled `beat_schedule`:
+#: `explicit 116 implicit 37 total 153`.
+BACKGROUND_BEAT_COUNT = 153
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

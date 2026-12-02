@@ -541,9 +541,26 @@ def orientation_agrees(
 #: `betting` object carries. A key outside this set is a shape nobody has
 #: checked, so the reading is refused rather than guessed at.
 _FLIPPABLE_READING_KEYS = frozenset(
-    {"value", "observed_value", "updated_at", "eligibility", "observed_basis", "price_read"}
+    {
+        "value",
+        "observed_value",
+        "updated_at",
+        "eligibility",
+        "observed_basis",
+        "price_read",
+        "predictor_last_modified",
+    }
 )
-_NON_ORIENTED_SOURCE_KEYS: frozenset[str] = frozenset({"live_state_changed_at"})
+_NON_ORIENTED_SOURCE_KEYS: frozenset[str] = frozenset(
+    {
+        "live_state_changed_at",
+        "espn_not_started_at",
+        "statpal_later_session_start",
+        "deep_straggler_asked_at",
+        "unstarted_recovery_asked_at",
+        "espn_stopped_at",
+    }
+)
 _ORIENTED_READING_KEYS = ("value", "observed_value")
 
 

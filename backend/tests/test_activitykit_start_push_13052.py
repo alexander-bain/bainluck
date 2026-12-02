@@ -385,7 +385,128 @@ def test_kickoff_query_compiles_pg_array_contains_for_gin_index():
     sql = str(
         build_kickoff_event_ids_query(now=_T0).compile(dialect=postgresql.dialect())
     )
+    normalized = " ".join(sql.split())
     assert "push_devices.pinned_event_ids @> ARRAY[events.id]" in sql
     assert "push_devices.la_start_token IS NOT NULL" in sql
     assert "push_devices.platform !=" in sql
+    assert "FROM user_pins, events" not in normalized
+    assert "JOIN user_pins ON user_pins.user_id = push_devices.user_id" in normalized
+    assert "ORDER BY events.commence_time DESC, events.id DESC" in normalized
+
+
+@pytest.mark.asyncio
+async def test_dispatch_logs_token_free_line_per_start_and_marks_truncation_partial(caplog):
+    import logging
+
+    dev_ok = uuid4()
+    dev_err = uuid4()
+    token_ok = "12" * 32
+    token_err = "34" * 32
+    jwt_secret = "header.payload.signature-secret"
+    targets = [
+        StartTarget(dev_ok, "production", True, "1.0.8", token_ok),
+        StartTarget(dev_err, "sandbox", False, "1.0.8", token_err),
+    ]
+
+    class _ExplodingTransportPool(_FakeTransportPool):
+        def for_env(self, apns_env: str):
+            if apns_env == "sandbox":
+                class _Boom:
+                    async def send(self, command, *, activity_token: str, provider_token: str):
+                        raise RuntimeError(f"boom {activity_token} {provider_token}")
+
+                return _Boom()
+            return super().for_env(apns_env)
+
+    live_detail = {
+        "id": 9901,
+        "home_team": "Boston Celtics",
+        "away_team": "New York Knicks",
+        "status": "live",
+        "home_score": 4,
+        "away_score": 2,
+        "score_observed_at": (_T0 - timedelta(seconds=10)).isoformat(),
+        "hero_probability": 0.62,
+        "hero_probability_observed_at": (_T0 - timedelta(seconds=15)).isoformat(),
+    }
+
+    async def _truncated_finder(_db, _ts):
+        return [9901], 55
+
+    async def _reader(_db, event_id: int):
+        return {**live_detail, "id": event_id}
+
+    async def _jwt():
+        return jwt_secret
+
+    caplog.set_level(logging.INFO, logger="app.services.activitykit_start_dispatch")
+    pool = _ExplodingTransportPool(
+        outcomes_by_env={"production": [APNsResult("accepted", "apns_accepted")]}
+    )
+    with (
+        patch(
+            "app.services.activitykit_start_dispatch.kickoff_plan",
+            new=AsyncMock(return_value=KickoffPlan(start=targets, alert=[], next_after=None)),
+        ),
+        patch(
+            "app.services.activitykit_start_dispatch._active_device_ids_for_event",
+            new=AsyncMock(return_value=set()),
+        ),
+    ):
+        summary = await dispatch_kickoff_starts(
+            _dummy_sessions(_DummyDB()),
+            pool,
+            _jwt,
+            _MemoryDedup(),
+            now=_T0,
+            detail_reader=_reader,
+            candidate_finder=_truncated_finder,
+        )
+
+    assert summary.events_scanned == 1
+    assert summary.events_matched == 55
+    assert summary.events_truncated == 54
+    as_dict = summary.as_dict()
+    assert as_dict["status"] == "partial"
+    assert as_dict["terminal"] == "partial"
+    assert as_dict["events_matched"] == 55
+    assert as_dict["events_truncated"] == 54
+
+    sent_lines = [
+        rec.getMessage()
+        for rec in caplog.records
+        if "activitykit_start_sent" in rec.getMessage()
+    ]
+    assert len(sent_lines) == 2
+    assert "event_id=9901" in sent_lines[0] and "outcome=accepted" in sent_lines[0]
+    assert "event_id=9901" in sent_lines[1] and "outcome=retry_exception" in sent_lines[1]
+    assert "truncated live candidates: scanned=1 matched=55 truncated=54" in caplog.text
+    for forbidden in (token_ok, token_err, jwt_secret):
+        assert forbidden not in caplog.text
+
+
+def test_deliver_activitykit_starts_raises_on_truncation_verdict_and_allows_skipped():
+    from app.services.activitykit_start_dispatch import StartDispatchSummary
+    from app.tasks import deliver_activitykit_starts
+
+    # Spoofed terminal='ok' with events_scanned < events_matched still fails Celery task verdict.
+    spoofed = StartDispatchSummary(events_scanned=50, events_matched=55).as_dict() | {
+        "status": "ok",
+        "terminal": "ok",
+    }
+    with (
+        patch(
+            "app.tasks.activitykit_start.run_activitykit_start_dispatch",
+            new=AsyncMock(return_value=spoofed),
+        ),
+        pytest.raises(RuntimeError, match="units:events_scanned=50/55"),
+    ):
+        deliver_activitykit_starts()
+
+    # Disabled runs return skipped/UNKNOWN cleanly without raising.
+    with patch(
+        "app.tasks.activitykit_start.run_activitykit_start_dispatch",
+        new=AsyncMock(return_value={"status": "disabled", "terminal": "skipped"}),
+    ):
+        assert deliver_activitykit_starts() == {"status": "disabled", "terminal": "skipped"}
 

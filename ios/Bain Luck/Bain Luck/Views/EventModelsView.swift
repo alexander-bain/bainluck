@@ -5,8 +5,19 @@ struct EventModelsView: View {
 
     @State private var event: EventDetail?
     @State private var history: EventHistoryResponse?
-    @State private var loading = true
+    @State private var loading: Bool
     @State private var error: String?
+
+    init(
+        eventId: Int,
+        preloadedEvent: EventDetail? = nil,
+        preloadedHistory: EventHistoryResponse? = nil
+    ) {
+        self.eventId = eventId
+        _event = State(initialValue: preloadedEvent)
+        _history = State(initialValue: preloadedHistory)
+        _loading = State(initialValue: preloadedEvent == nil || preloadedHistory == nil)
+    }
 
     var body: some View {
         Group {
@@ -30,11 +41,15 @@ struct EventModelsView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .task { await load() }
+        .task {
+            guard event == nil || history == nil else { return }
+            await load()
+        }
     }
 
     @ViewBuilder
     private func content(_ event: EventDetail) -> some View {
+        let isFinished = EventState.isFinished(event.status)
         ScrollView {
             VStack(spacing: 16) {
                 Text("\(event.homeTeam) vs \(event.awayTeam)")
@@ -42,10 +57,8 @@ struct EventModelsView: View {
                     .padding(.top)
 
                 ForEach(sources, id: \.key) { source in
-                    sourceCard(source)
+                    sourceCard(source, isFinished: isFinished)
                 }
-
-                explanationCard
             }
             .padding(.horizontal)
             .padding(.bottom, 32)
@@ -63,7 +76,7 @@ struct EventModelsView: View {
         }.sorted { ($0.info.displayName ?? "") < ($1.info.displayName ?? "") }
     }
 
-    private func sourceCard(_ source: (key: String, info: WinProbSourceInfo, value: Double?)) -> some View {
+    private func sourceCard(_ source: (key: String, info: WinProbSourceInfo, value: Double?), isFinished: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Circle()
@@ -79,16 +92,10 @@ struct EventModelsView: View {
                         .background(Color.systemGray5, in: Capsule())
                 }
                 Spacer()
-                if let value = source.value {
+                if !isFinished, let value = source.value {
                     Text(formatProbability(value))
                         .font(.title3.weight(.bold).monospacedDigit())
                 }
-            }
-
-            if let methodology = source.info.methodology, !methodology.isEmpty {
-                Text(methodology)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             if let attribution = source.info.attribution, !attribution.isEmpty {
@@ -99,18 +106,6 @@ struct EventModelsView: View {
         }
         .padding()
         .background(Color.systemGray6, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var explanationCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Why multiple sources?", systemImage: "info.circle")
-                .font(.subheadline.weight(.semibold))
-            Text("Prediction markets reflect collective expectations. Statistical models compute from game state alone. Comparing them reveals when the market and the math disagree.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding()
-        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func load() async {

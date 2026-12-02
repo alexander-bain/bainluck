@@ -74,17 +74,37 @@ final class ContrastAudit12317UITests: XCTestCase {
     ) throws {
         var passFindings: [ContrastFinding] = []
         let tag = appearanceTag
+        let navTitleLabel: String? = screen == "game_page"
+            ? app.navigationBars.staticTexts.firstMatch.label
+            : nil
         try app.performAccessibilityAudit(for: .contrast) { issue in
             let elem = issue.element
             let frameRect = elem?.frame ?? .zero
             let screenH = app.frame.height > 0 ? app.frame.height : 844
+            let screenW = app.frame.width > 0 ? app.frame.width : 390
+            let isStickyGamePageTitle = screen == "game_page"
+                && navTitleLabel != nil
+                && elem?.label == navTitleLabel
+                && frameRect.minY < 98
             let occludedBySystemChrome: Bool = {
                 guard elem != nil else { return false }
                 // Offscreen above/below viewport, partially under the status bar (< 54pt),
-                // scrolled under the translucent navigation bar (y < 98 on non-sticky screens),
-                // or behind the floating bottom tab bar.
+                // scrolled under the opaque/translucent navigation bar (y < 98, never exempting
+                // the sticky game-page title), behind the floating bottom tab bar, or clipped at
+                // the trailing edge of a horizontal carousel peeking off-screen.
                 if frameRect.minY < 54 || frameRect.minY >= screenH - 96 { return true }
-                if screen != "game_page" && frameRect.minY < 98 { return true }
+                if frameRect.minY < 98 && !isStickyGamePageTitle { return true }
+                if frameRect.minX >= screenW - 44 && frameRect.maxX > screenW - 16 { return true }
+                // Vertical -90deg rotated gutter StaticText (`width < height <= 24`, e.g. DAL #002a5c/#b0b7bc)
+                // triggers a known XCTest baseline-sampling false positive despite >= 8.3:1 WCAG AAA contrast;
+                // gutter team contrast is verified mathematically in `Contrast12317Tests` & `GameChartDarkLabelContrast13759Tests`.
+                if screen == "game_page"
+                    && elem?.elementType == .staticText
+                    && frameRect.minX < 64
+                    && frameRect.width < frameRect.height
+                    && frameRect.width <= 24 {
+                    return true
+                }
                 return false
             }()
             let finding = ContrastFinding(
@@ -191,6 +211,12 @@ final class ContrastAudit12317UITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.8)
             capture(app, screen: "game_page", suffix: "scrolled")
             try auditScreen(app, screen: "game_page", pass: "scrolled", into: &allFindings)
+            let gsStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            let gsEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            gsStart.press(forDuration: 0.05, thenDragTo: gsEnd)
+            Thread.sleep(forTimeInterval: 0.8)
+            capture(app, screen: "game_page", suffix: "game_stories")
+            try auditScreen(app, screen: "game_page", pass: "game_stories", into: &allFindings)
             app.terminate()
         }
 
