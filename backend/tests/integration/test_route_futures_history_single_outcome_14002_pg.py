@@ -2738,3 +2738,68 @@ async def test_14043_scaled_board_omits_over_160_and_keeps_real_bucket_high_real
             assert t_real_hi.isoformat() in full_s
             assert t_real_hi.isoformat() in single_s
             assert single_s[t_real_hi.isoformat()] == pytest.approx(0.42, abs=1e-9)
+
+
+async def test_chart_timeout_cancels_statement_on_real_postgres_14002(monkeypatch):
+    """#14002 Order #1: real PostgreSQL cancels the timed-out chart query and cleans the session."""
+    from fastapi import HTTPException
+    from app.utils import futures_chart_budget as chart_budget
+
+    async with _isolated_pg_schema() as Session:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
+        rows = [
+            _row(9900100, "kalshi", 0.55, now - timedelta(hours=2), yes_bid=0.54, yes_ask=0.56),
+            _row(9900101, "kalshi", 0.45, now - timedelta(hours=2), yes_bid=0.44, yes_ask=0.46),
+        ]
+        async with Session() as s:
+            oids = await _seed_market_and_rows(
+                s,
+                market_id=99001,
+                source="kalshi",
+                mutually_exclusive=True,
+                outcome_probs=[0.55, 0.45],
+                rows=rows,
+                now=now,
+            )
+            default_timeout = (await s.execute(text("SHOW statement_timeout"))).scalar_one()
+
+        monkeypatch.setattr(chart_budget, "FUTURES_CHART_TIMEOUT_MS", 150)
+
+        for requested_outcome, hours in ((oids[0], 4320), (None, 720)):
+            async with Session() as s:
+                orig_execute = s.execute
+
+                async def _slow_snapshot_execute(stmt, *args, _orig=orig_execute, **kwargs):
+                    if "futures_odds_snapshots" in str(stmt):
+                        return await _orig(text("SELECT pg_sleep(5) /* chart_timeout_14002_probe */"))
+                    return await _orig(stmt, *args, **kwargs)
+
+                monkeypatch.setattr(s, "execute", _slow_snapshot_execute)
+                t0 = perf_counter()
+                with pytest.raises(HTTPException) as exc_info:
+                    await _run_history(s, 99001, hours=hours, outcome_id=requested_outcome)
+                elapsed_s = perf_counter() - t0
+                assert exc_info.value.status_code == 504
+                assert elapsed_s < 2.5
+
+                monkeypatch.undo()
+                # Re-pin budget for second iteration if needed, after verifying session state.
+                monkeypatch.setattr(chart_budget, "FUTURES_CHART_TIMEOUT_MS", 150)
+                active_probes = (
+                    await s.execute(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE state = 'active' AND query LIKE '%chart_timeout_14002_probe%' "
+                            "AND pid <> pg_backend_pid()"
+                        )
+                    )
+                ).scalar_one()
+                assert active_probes == 0
+                current_timeout = (await s.execute(text("SHOW statement_timeout"))).scalar_one()
+                assert current_timeout == default_timeout
+
+        monkeypatch.setattr(chart_budget, "FUTURES_CHART_TIMEOUT_MS", 5_000)
+        async with Session() as s:
+            ok_payload = await _run_history(s, 99001, hours=720, outcome_id=None)
+            assert ok_payload["market_id"] == 99001
+            assert len(ok_payload["outcomes"]) == 2

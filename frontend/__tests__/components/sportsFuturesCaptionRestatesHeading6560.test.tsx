@@ -143,6 +143,16 @@ function captionRestatesHeading(caption: string, name: string): boolean {
   return nameWords.length > 0 && nameWords.every((w) => capWords.has(w));
 }
 
+const CAPTURED_AT = new Date("2026-09-16T15:08:00Z");
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: CAPTURED_AT });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("#6560 — the caption under the heading does not restate it", () => {
   test.each(SERVED)(
     "$label — the served reason restates the heading and the rendered caption does not",

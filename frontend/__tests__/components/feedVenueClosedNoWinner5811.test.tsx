@@ -97,6 +97,14 @@ afterAll(() => {
   }
 });
 
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date(CAPTURED_AT) });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("A · the sentence", () => {
   test("venueSettledSummary: the key alone ends the contest with no winner", () => {
     expect(venueSettledSummary(false, null, true)).toBe(VENUE_CLOSED_NO_WINNER_LABEL);

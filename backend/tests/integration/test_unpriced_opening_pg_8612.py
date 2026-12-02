@@ -128,6 +128,7 @@ def _run(slices: int = 1, now_epoch: float | None = None):
     import app.tasks as tasks_mod
     import app.tasks.base as base_mod
     import app.tasks.futures_movers_warm as warm_mod
+    import app.tasks.redis_state as redis_state_mod
     from app.tasks import update_max_movement
 
     class _Ctx:
@@ -152,8 +153,19 @@ def _run(slices: int = 1, now_epoch: float | None = None):
         tasks_mod.OPENING_BOOK_SLICES,
         tasks_mod._time.time,
     )
+    redis_bookkeeping = (
+        "touch_worker_liveness",
+        "record_task_started",
+        "record_task_label",
+        "record_task_success",
+        "record_task_incomplete",
+        "record_task_failure",
+    )
+    real_redis = {name: getattr(redis_state_mod, name) for name in redis_bookkeeping}
     base_mod.get_task_session = lambda: _Ctx()
     warm_mod.warm_futures_movers = _no_warm
+    for name in redis_bookkeeping:
+        setattr(redis_state_mod, name, lambda *a, **k: None)
     tasks_mod.OPENING_BOOK_SLICES = slices
     if now_epoch is not None:
         tasks_mod._time.time = lambda: now_epoch
@@ -166,6 +178,8 @@ def _run(slices: int = 1, now_epoch: float | None = None):
             tasks_mod.OPENING_BOOK_SLICES,
             tasks_mod._time.time,
         ) = real
+        for name, orig in real_redis.items():
+            setattr(redis_state_mod, name, orig)
 
 
 async def _metadata(market_ids):

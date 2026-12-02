@@ -210,6 +210,14 @@ const AUTHORITY = "lib/gameTimeLabel.ts";
 const PERMITTED = [AUTHORITY];
 
 describe("#1717 — one formatting authority for 'Resolves <date>'", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date(NOW) });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it("the futures card and the tournament card produce the IDENTICAL string", () => {
     // The same wire value, through the two independent call paths a reader sees
     // side by side on the landing page.

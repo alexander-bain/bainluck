@@ -149,6 +149,7 @@ class _Recording:
 def sweep(monkeypatch):
     import app.tasks.base as base_mod
     import app.tasks.futures_movers_warm as warm_mod
+    import app.tasks.redis_state as redis_state_mod
     from app.tasks import update_max_movement
 
     session = _Recording()
@@ -165,6 +166,15 @@ def sweep(monkeypatch):
 
     monkeypatch.setattr(base_mod, "get_task_session", lambda: _Ctx())
     monkeypatch.setattr(warm_mod, "warm_futures_movers", _warm)
+    for fn_name in (
+        "touch_worker_liveness",
+        "record_task_started",
+        "record_task_label",
+        "record_task_success",
+        "record_task_incomplete",
+        "record_task_failure",
+    ):
+        monkeypatch.setattr(redis_state_mod, fn_name, lambda *a, **k: None)
     result = update_max_movement.run()
     return result, session.calls
 

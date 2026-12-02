@@ -332,6 +332,9 @@ final class FollowManager295A: ObservableObject {
     private let defaults: UserDefaults
     private let teamSync: TeamFavoriteSync?
     private var isAuthenticated: Bool = false
+    /// #14244: Previously saved unsupported category follows preserved verbatim in
+    /// `UserDefaults` whenever `save()` runs, while staying hidden from `subjects`.
+    private var preservedIgnoredSubjects: [FollowedSubject295A] = []
 
     init(
         defaults: UserDefaults = .standard,
@@ -341,7 +344,8 @@ final class FollowManager295A: ObservableObject {
         self.defaults = defaults
         self.teamSync = teamSync
         if let initialSubjects {
-            self.subjects = initialSubjects
+            self.subjects = initialSubjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+            self.preservedIgnoredSubjects = initialSubjects.filter { !FollowSupportPolicy14244.isSupportedForMyStuff($0) }
             save()
         } else {
             load()
@@ -402,6 +406,9 @@ final class FollowManager295A: ObservableObject {
     @MainActor
     @discardableResult
     func toggle(_ subject: FollowedSubject295A) -> Bool {
+        guard FollowSupportPolicy14244.isSupportedForMyStuff(subject) else {
+            return false
+        }
         if let idx = subjects.firstIndex(where: { $0.matches(subject) }) {
             let removed = subjects.remove(at: idx)
             if let tid = removed.teamId, tid > 0 {
@@ -472,13 +479,15 @@ final class FollowManager295A: ObservableObject {
         guard let data = defaults.data(forKey: Self.subjectsPrefName),
               let decoded = try? JSONDecoder().decode([FollowedSubject295A].self, from: data) else {
             subjects = []
+            preservedIgnoredSubjects = []
             return
         }
-        subjects = decoded
+        subjects = decoded.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+        preservedIgnoredSubjects = decoded.filter { !FollowSupportPolicy14244.isSupportedForMyStuff($0) }
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(subjects) else { return }
+        guard let data = try? JSONEncoder().encode(subjects + preservedIgnoredSubjects) else { return }
         defaults.set(data, forKey: Self.subjectsPrefName)
     }
 }
