@@ -286,7 +286,7 @@ class TestBeatScheduleCompleteness:
         "heartbeat",
         "collapse-odds-snapshots-daily",
         "collapse-winprob-snapshots-daily",
-        "collapse-futures-snapshots-daily",
+        # Decision 68 (#14185): `collapse-futures-snapshots-daily` stays off until charts read `valid_until`.
         "sync-rosters-nba",
         "sync-rosters-nfl",
         "sync-rosters-nhl",

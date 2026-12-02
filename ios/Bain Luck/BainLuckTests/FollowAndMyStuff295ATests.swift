@@ -1469,4 +1469,52 @@ final class FollowAndMyStuff295ATests: XCTestCase {
         XCTAssertEqual(idlessManager.subjects.count, 1, "mergeServerFavorites must backfill teamId without duplicating id-less follow")
         XCTAssertEqual(idlessManager.subjects.first?.teamId, 4201)
     }
+
+    func testGameAlertsOfferCardPromisesPinnedGamesOnly14190() throws {
+        XCTAssertEqual(
+            GameAlertsOfferCard295A.bodyCopy(for: "Boston Celtics"),
+            "Pin a Boston Celtics game to know when it starts, gets close late, or finishes. No account needed."
+        )
+        XCTAssertEqual(
+            GameAlertsOfferCard295A.bodyCopy(for: nil),
+            "Pin a game to know when it starts, gets close late, or finishes. No account needed."
+        )
+
+        let defaults = makeIsolatedDefaults()
+        let controller = GameAlertsPromptController295A(defaults: defaults, requestPermissionHandler: {})
+        XCTAssertTrue(controller.offerInlineOnPage(contextId: "team-page:boston-celtics", subjectName: "Boston Celtics"))
+
+        let env = ProcessInfo.processInfo.environment
+        let exportDir = env["EXPORT_14190_RENDER_DIR"] ?? env["TEST_RUNNER_EXPORT_14190_RENDER_DIR"] ?? env["SIMCTL_CHILD_EXPORT_14190_RENDER_DIR"] ?? ""
+        if !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+        }
+
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let rendered = renderInWindow(width: 390, height: 420, scheme: scheme) {
+                VStack(alignment: .leading, spacing: 16) {
+                    GameAlertsInlinePageSlot295A(contextId: "team-page:boston-celtics")
+                    GameAlertsOfferCard295A(subjectName: nil, onTurnOn: {}, onNotNow: {})
+                }
+                .padding(16)
+                .frame(width: 390, alignment: .leading)
+                .background(DS.surface)
+                .environment(\.gameAlertsPrompt295A, controller)
+            }
+
+            if !exportDir.isEmpty {
+                let url = URL(fileURLWithPath: exportDir, isDirectory: true)
+                    .appendingPathComponent("14190-alerts-card-\(tag)-390.png")
+                try rendered.pngData()?.write(to: url)
+            }
+
+            let ocr = recognizeText(in: rendered)
+            XCTAssertTrue(ocr.contains("Want game alerts"), "Missing heading in \(ocr)")
+            XCTAssertTrue(ocr.contains("Pin a Boston Celtics game"), "Missing pin instruction for followed team in \(ocr)")
+            XCTAssertTrue(ocr.contains("Pin a game"), "Missing generic pin instruction in \(ocr)")
+            XCTAssertTrue(ocr.contains("starts") && ocr.contains("close late") && ocr.contains("finishes"), "Missing alert trigger labels in \(ocr)")
+            XCTAssertFalse(ocr.localizedCaseInsensitiveContains("games you follow"), "Followed-team promise must not appear in \(ocr)")
+            XCTAssertFalse(ocr.localizedCaseInsensitiveContains("follow or pin"), "'follow or pin' must not appear in \(ocr)")
+        }
+    }
 }

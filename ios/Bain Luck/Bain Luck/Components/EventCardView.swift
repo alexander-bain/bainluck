@@ -59,55 +59,21 @@ struct EventCardView: View {
     private let scoreToPregameGutter: CGFloat = 18
     private let pregameToNowGap: CGFloat = 10
 
-    private var isLive: Bool { event.status == "live" }
+    private var silentWithinLive: Bool {
+        EventState.isSilentWithinLiveWindow(of: event)
+    }
+
+    private var isLive: Bool { event.status == "live" || silentWithinLive }
     private var isFinished: Bool { EventState.isFinished(event.status) }
-    /// live/048 + CERT-786 — the branch this card did not have.
-    ///
-    /// #4021 — and the CLOCK is part of the test. `suspended` is a status, not a
-    /// phase: event 416569 (Ohio State @ Texas) carried it four days BEFORE
-    /// kick-off, which handed a game nobody had played the settled treatment —
-    /// "No result reported" where its countdown belongs. `isScheduled` below
-    /// excludes `isSuspended`, so narrowing this one predicate is what hands a
-    /// future-dated row back to the pregame arm it belongs in. Changed here as
-    /// well as on the event page deliberately: #4002 exists because this card and
-    /// that page held separate opinions about `suspended`, and fixing one of them
-    /// would be the same mistake with the roles swapped.
     private var isSuspended: Bool {
-        EventState.isSuspendedAndStarted(
+        !silentWithinLive && EventState.isSuspendedAndStarted(
             event.status, commenceTime: event.commenceTime?.asDate)
     }
-    /// `isScheduled` was the card's default arm, and it was the only one of the
-    /// three that did not actually test the status it names: anything not live
-    /// and not finished was "scheduled", so a suspended match took the whole
-    /// pregame treatment — a START TIME for a match already played. Narrowed to
-    /// exclude the state it was mislabelling; the trailing clause is kept for
-    /// nil/unknown statuses, which have no better home.
     private var isScheduled: Bool {
         !isSuspended && (event.status == "scheduled" || (!isLive && !isFinished))
     }
-    /// #6010 — whether the per-side slot may print a LIVE reading at all.
-    ///
-    /// The slot used to ask `isFinished`, and a suspended row is not finished, so
-    /// it took the live arm and printed `current_odds` — the stale blend CERT-792
-    /// ruled off this card. The bar (`probabilityBar`), the start time and the
-    /// score dim had each been given the suspended branch one at a time; the
-    /// NUMBER never got it, which is the loudest element on the card still saying
-    /// it. Production specimen (live/210, 2026-09-13 22:21Z), Torino v AS Roma
-    /// `15297959`, suspended and scoreless: `current_odds` home **0.1525**
-    /// captured **2026-09-05**, `opening_odds` home **0.2514**. Web prints 25/75
-    /// in grey after ux's `18eaceac8`; this card printed **15%/85%** semibold in
-    /// team colour, an eight-day-old in-play blend wearing the styling of a price.
-    ///
-    /// It is `canStillBeGraded` and not a fourth inline copy of the status test,
-    /// because "may we print a forecast?" is the question that helper was lifted
-    /// out to answer (#4018) and a blend IS a forecast. The four states fall out
-    /// of it rather than being enumerated: scheduled and live can still be graded
-    /// and keep the live arm untouched; finished and suspended-and-started cannot
-    /// and take the pre-match one. Note the CLOCK travels with it — a suspended
-    /// row dated in the future is still pregame (#4021) and still prints its
-    /// current line.
     private var canStillBeGraded: Bool {
-        EventState.canStillBeGraded(
+        silentWithinLive || EventState.canStillBeGraded(
             event.status, commenceTime: event.commenceTime?.asDate)
     }
 
@@ -325,7 +291,8 @@ struct EventCardView: View {
             // #5811 — served on `/api/feed`, so the card can say it.
             venueClosedNoWinner: event.venueClosedNoWinner == true,
             gameCardPlain182: true,
-            gameCardLeadingDot: leadingDot
+            gameCardLeadingDot: leadingDot,
+            sportKey: event.sport
         )
     }
 
@@ -714,7 +681,7 @@ struct EventCardView: View {
     }
 
     private var hasDrawableScore250A: Bool {
-        event.scoreSourceUnavailable != true && (event.awayScore != nil || event.homeScore != nil)
+        !silentWithinLive && event.scoreSourceUnavailable != true && (event.awayScore != nil || event.homeScore != nil)
     }
 
     var compactHeadersForTest250A: CompactGameCard12616.ColumnHeaders {
@@ -764,7 +731,7 @@ struct EventCardView: View {
                     avatar: event.avatar(home: false),
                     color: awayColor,
                     record: event.awayTeamData?.record,
-                    score: (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil,
+                    score: !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil,
                     won: awayWon,
                     side: .away
                 )
@@ -778,7 +745,7 @@ struct EventCardView: View {
                     avatar: event.avatar(home: true),
                     color: homeColor,
                     record: event.homeTeamData?.record,
-                    score: (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil,
+                    score: !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil,
                     won: homeWon,
                     side: .home
                 )
@@ -853,8 +820,8 @@ struct EventCardView: View {
             }
             return false
         }()
-        let awayScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
-        let homeScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
+        let awayScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
+        let homeScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
 
         return VStack(spacing: 6) {
             if stacked {
@@ -1233,8 +1200,8 @@ struct EventCardView: View {
         let stacked = usesAccessibilityGrowth466A
             ? axLayout466A.usesStackedRow
             : threeWayNeedsStackedRow13121(cardWidth: effectiveWidth)
-        let awayScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
-        let homeScore = (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
+        let awayScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.awayScore : nil
+        let homeScore = !silentWithinLive && (isLive || isFinished || isSuspended) && event.scoreSourceUnavailable != true ? event.homeScore : nil
 
         VStack(spacing: 6) {
             if stacked {

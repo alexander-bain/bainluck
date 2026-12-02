@@ -24,6 +24,7 @@ struct DiscoverRoundupCardView: View {
     @Environment(\.discoverNarrowTwoColumn13914) private var isNarrowTwoColumn
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
+    @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
 
     private var isDark: Bool {
         colorScheme == .dark
@@ -52,15 +53,16 @@ struct DiscoverRoundupCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let ref = collectionRef, let onOpenCollection {
-                Button {
-                    onOpenCollection(ref)
-                } label: {
-                    cardSurface
-                }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: model.hasAnySourceMark ? .contain : .combine)
-                .accessibilityLabel(model.accessibilitySummary)
-                .accessibilityAddTraits(.isButton)
+                cardSurface
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard tapGuard?.allowsTap() != false else { return }
+                        onOpenCollection(ref)
+                    }
+                    .accessibilityElement(children: model.hasAnySourceMark ? .contain : .combine)
+                    .accessibilityLabel(model.accessibilitySummary)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier("discover.roundup.card.\(ref.slug)")
             } else {
                 cardSurface
                     .accessibilityElement(children: model.hasAnySourceMark ? .contain : .combine)

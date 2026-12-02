@@ -62,6 +62,7 @@ import {
   NO_PROBABILITY_YET_250A,
   NO_RECENT_PROBABILITY_250A,
   isUnavailableProbabilityCellText250A,
+  resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
   type HeadlineColumnSpec199,
@@ -70,6 +71,7 @@ import {
   type HeadlineModel199,
   type HeadlinePhase199,
   type HeadlineRowRole199,
+  type WithheldAwayEventInput250A,
 } from "@/lib/headlineModel199";
 
 export {
@@ -77,6 +79,7 @@ export {
   NO_PROBABILITY_YET_250A,
   NO_RECENT_PROBABILITY_250A,
   isUnavailableProbabilityCellText250A,
+  resolveWithheldAwayCellLabel250A,
   type HeadlineBottomBar199,
   type HeadlineColumnRole199,
   type HeadlineColumnSpec199,
@@ -85,71 +88,8 @@ export {
   type HeadlineModel199,
   type HeadlinePhase199,
   type HeadlineRowRole199,
+  type WithheldAwayEventInput250A,
 };
-
-function pairHasNonComplementAway250A(
-  away: unknown,
-  home: unknown,
-  draw: unknown,
-  sport: string | null | undefined,
-): boolean {
-  if (isUsableProb(draw)) return true;
-  if (!isUsableProb(away) || !isUsableProb(home)) return false;
-  return !awayIsTheComplement(away, home, sport);
-}
-
-function hasPriorAwayProbability250A(event: EventDetailResponse): boolean {
-  const pre = event.prematch_odds as
-    | { away_probability?: number | null; home_probability?: number | null; draw_probability?: number | null }
-    | null
-    | undefined;
-  if (pre && pairHasNonComplementAway250A(pre.away_probability, pre.home_probability, pre.draw_probability, event.sport)) {
-    return true;
-  }
-  const open = event.opening_odds as
-    | { away_probability?: number | null; home_probability?: number | null; draw_probability?: number | null }
-    | null
-    | undefined;
-  if (open && pairHasNonComplementAway250A(open.away_probability, open.home_probability, open.draw_probability, event.sport)) {
-    return true;
-  }
-  const hist = (event as {
-    history?: Array<{
-      away_probability?: number | null;
-      home_probability?: number | null;
-      draw_probability?: number | null;
-    }>;
-  }).history;
-  if (Array.isArray(hist)) {
-    for (const pt of hist) {
-      if (pt && pairHasNonComplementAway250A(pt.away_probability, pt.home_probability, pt.draw_probability, event.sport)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * Ruling 250: A — when a draw-priced game prints a real home probability without
- * a draw probability, the away cell may not stay blank: print "No probability yet"
- * before the match has started or held an away reading, and "No recent probability"
- * after.
- */
-export function resolveWithheldAwayCellLabel250A(
-  event: EventDetailResponse,
-  phase: HeadlinePhase199,
-  nowMs: number,
-): string {
-  const commenceMs = event.commence_time ? Date.parse(event.commence_time) : Number.NaN;
-  const started =
-    phase === "during" ||
-    event.status === "live" ||
-    (Number.isFinite(commenceMs) && commenceMs <= nowMs);
-  return started || hasPriorAwayProbability250A(event)
-    ? NO_RECENT_PROBABILITY_250A
-    : NO_PROBABILITY_YET_250A;
-}
 
 export const NO_LIVE_SCORE_TOURNAMENT_LINE_250A = "No live score for this tournament.";
 export const NO_LIVE_SCORE_GAME_LINE_250A = "No live score for this game.";
@@ -914,6 +854,8 @@ export interface ResolveEventPageHeadline199Input {
   venueVoided: boolean;
   venueSettledSentence: string | null;
   stoppageLabel: string | null;
+  sourceStoppageLabel?: string | null;
+  silentWithinLive?: boolean;
   startClock: "clock" | "tbd" | "pending";
   pregameStateLabel?: string | null;
   liveClockLabel: string | null;
@@ -973,16 +915,19 @@ export function resolveEventPageHeadline199(
   const awayAbbr = event.away_team_data?.abbreviation ?? null;
   const homeAbbr = event.home_team_data?.abbreviation ?? null;
 
+  const hasSourceStoppage = Boolean(input.sourceStoppageLabel);
+  const silentWithinLive = Boolean(input.silentWithinLive);
   const isNoResultEnded =
     !input.isFinished &&
+    !silentWithinLive &&
     (input.venueVoided ||
       input.venueSettledSentence !== null ||
-      (input.isSuspended && event.status !== "suspended"));
+      (input.isSuspended && !input.stoppageLabel && !hasSourceStoppage));
 
   const phase: HeadlinePhase199 =
     input.isFinished || isNoResultEnded
       ? "after"
-      : input.effectivelyLive || input.isLive || input.isSuspended
+      : silentWithinLive || input.effectivelyLive || input.isLive || input.isSuspended
         ? "during"
         : "before";
 
@@ -1235,24 +1180,31 @@ export function resolveEventPageHeadline199(
 
   // ── PHASE 2: DURING (`Score · Proj. · Now` + bar + single grey line) ─────
   if (phase === "during") {
-    const isLiveActive = input.effectivelyLive;
+    const isLiveActive = silentWithinLive || input.effectivelyLive;
     const liveBadgeText = isLiveActive
-      ? normalizeLiveBadgeClock199({ event, liveClockLabel: input.liveClockLabel })
+      ? silentWithinLive
+        ? "LIVE"
+        : input.sourceStoppageLabel ||
+          normalizeLiveBadgeClock199({ event, liveClockLabel: input.liveClockLabel })
       : null;
     const plainMetaText = isLiveActive
       ? null
       : input.stoppageLabel
         ? `${leagueLabel} · ${sanitizeBannedWords199(input.stoppageLabel)}`
-        : event.status === "suspended"
-          ? `${leagueLabel} · Suspended`
+        : input.sourceStoppageLabel
+          ? `${leagueLabel} · ${input.sourceStoppageLabel}`
           : `${leagueLabel} · Ended · no result reported`;
 
     const isTennis = isTennisSport199(event.sport);
     const isScoreless = isMMASport199(event.sport) || isBoxingSport199(event.sport);
-    const scoreUnavailable = isLiveActive && event.score_source_unavailable === true;
+    const scoreUnavailable =
+      silentWithinLive || (isLiveActive && event.score_source_unavailable === true);
     const omitsScoreColumn = isScoreless || scoreUnavailable;
-    const noLiveScoreNotice = resolveScoreUnavailableNotice250A(event, isLiveActive);
-    const hasProjCol = carriesProjectedScoreColumn199(event.sport) && !scoreUnavailable;
+    const noLiveScoreNotice = silentWithinLive
+      ? null
+      : resolveScoreUnavailableNotice250A(event, isLiveActive);
+    const hasProjCol =
+      !silentWithinLive && carriesProjectedScoreColumn199(event.sport) && !scoreUnavailable;
     const hasValidScore =
       !scoreUnavailable &&
       input.heroScorePairPresent &&

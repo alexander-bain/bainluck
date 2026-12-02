@@ -99,19 +99,22 @@ export interface FinishedSplit {
  * Games only. A settled FUTURES market is not a result a reader watched and it
  * belongs to Top Markets and to the freshness guard, exactly as before.
  */
-export function partitionFinishedGames(items: FeedItem[]): FinishedSplit {
+export function partitionFinishedGames(
+  items: FeedItem[],
+  now: number = Date.now(),
+): FinishedSplit {
   const finished: FeedItem[] = [];
   const rest: FeedItem[] = [];
   for (const item of items) {
-    if (isFinishedGame(item)) finished.push(item);
+    if (isFinishedGame(item, now)) finished.push(item);
     else rest.push(item);
   }
   return { finished, rest };
 }
 
-function isFinishedGame(item: FeedItem): boolean {
+function isFinishedGame(item: FeedItem, now: number = Date.now()): boolean {
   if (item.type !== "event") return false;
-  return feedEventSectionKey(item.data as FeedEventData) === "finished";
+  return feedEventSectionKey(item.data as FeedEventData, now) === "finished";
 }
 
 export interface FinishedSection {
