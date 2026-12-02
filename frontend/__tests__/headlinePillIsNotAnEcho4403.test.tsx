@@ -146,6 +146,16 @@ function captionText(html: string): string | null {
   return m ? m[1] : null;
 }
 
+const CAPTURED_AT = new Date("2026-09-09T12:00:00Z");
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: CAPTURED_AT });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("#4403 the rendered header row", () => {
   test("an echo pill is dropped and the category NAME is printed in full", () => {
     const html = card(ECHO_PILL, REASON);

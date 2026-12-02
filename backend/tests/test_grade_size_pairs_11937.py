@@ -390,3 +390,110 @@ def test_frozen_size_pairs_v1_recomputes_every_score_from_stored_signals():
                     kind="market",
                 )
             assert recomputed == float(item["size_score"]), f"{p['id']} {side} drifted: {recomputed} != {item['size_score']}"
+
+
+async def test_size_pairs_left_right_flip_keeps_bigger_item_blind_14093(monkeypatch):
+    """#14093: both sides occur and the bigger item sits on either side <= 60/100 times."""
+    monkeypatch.setattr(admin, "_check_admin_secret", lambda *a, **k: True)
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    raw = admin.load_size_pairs()["pairs"]
+    by_id = {p["id"]: p for p in raw}
+
+    out = await admin.get_size_pairs(
+        _request(),
+        slate="size-pairs-v1",
+        secret=None,
+        db=FakeDB(),
+    )
+    served = out["pairs"]
+    assert len(served) == 100
+
+    a_on_left = 0
+    a_on_right = 0
+    bigger_on_left = 0
+    bigger_on_right = 0
+    for item in served:
+        src = by_id[item["id"]]
+        a_title = str(src["a"]["title"])
+        b_title = str(src["b"]["title"])
+        a_score = float(src["a"]["size_score"])
+        b_score = float(src["b"]["size_score"])
+        bigger_title = a_title if a_score > b_score else b_title
+
+        left_title = item["left"]["title"]
+        right_title = item["right"]["title"]
+        if left_title == a_title and right_title == b_title:
+            a_on_left += 1
+        elif left_title == b_title and right_title == a_title:
+            a_on_right += 1
+        else:
+            raise AssertionError(f"{item['id']} titles did not match pair a/b")
+
+        if left_title == bigger_title:
+            bigger_on_left += 1
+        else:
+            bigger_on_right += 1
+
+    assert a_on_left > 0
+    assert a_on_right > 0
+    assert a_on_left + a_on_right == 100
+    assert bigger_on_left <= 60
+    assert bigger_on_right <= 60
+
+
+async def test_get_size_pair_picks_exact_pass_threshold_90_passes_and_89_fails_14093(monkeypatch):
+    """#14093: exactly 90/100 agreeing picks passes (>= 90), and 89/100 fails."""
+    monkeypatch.setattr(admin, "_check_admin_secret", lambda *a, **k: True)
+    pairs = admin.load_size_pairs()["pairs"]
+    assert len(pairs) == 100
+    now = datetime.now(timezone.utc)
+
+    def _rows_with_agrees(target_agrees: int) -> list[RankingGrade]:
+        rows: list[RankingGrade] = []
+        for idx, p in enumerate(pairs):
+            a_score = float(p["a"]["size_score"])
+            b_score = float(p["b"]["size_score"])
+            bigger = "a" if a_score > b_score else "b"
+            smaller = "b" if bigger == "a" else "a"
+            meaning = bigger if idx < target_agrees else smaller
+            rows.append(
+                RankingGrade(
+                    id=idx + 1,
+                    slate_id="size-pairs-v1",
+                    surface=admin.SURFACE_SIZE_PAIRS,
+                    grader="Alex",
+                    expert=True,
+                    position=int(p["index"]),
+                    item_key=f"size-pair:{p['id']}",
+                    grade=admin._SIZE_PAIR_TO_DB_GRADE[meaning],
+                    graded_at=now,
+                )
+            )
+        return rows
+
+    pass_out = await admin.get_size_pair_picks(
+        _request(),
+        slate_id="size-pairs-v1",
+        grader="Alex",
+        days=30,
+        secret=None,
+        db=FakeDB(rows=_rows_with_agrees(90)),
+    )
+    assert pass_out["pass_threshold"] == 90
+    assert pass_out["summary"]["graded_count"] == 100
+    assert pass_out["summary"]["agree_count"] == 90
+    assert pass_out["summary"]["passes"] is True
+    assert pass_out["summary"]["by_grader"]["Alex"]["passes"] is True
+
+    fail_out = await admin.get_size_pair_picks(
+        _request(),
+        slate_id="size-pairs-v1",
+        grader="Alex",
+        days=30,
+        secret=None,
+        db=FakeDB(rows=_rows_with_agrees(89)),
+    )
+    assert fail_out["summary"]["graded_count"] == 100
+    assert fail_out["summary"]["agree_count"] == 89
+    assert fail_out["summary"]["passes"] is False
+    assert fail_out["summary"]["by_grader"]["Alex"]["passes"] is False

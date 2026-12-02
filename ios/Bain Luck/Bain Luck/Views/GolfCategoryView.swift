@@ -31,13 +31,10 @@ struct GolfCategoryView: View {
         .navigationBarTitleDisplayMode(.large)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .league(slug: "golf", sportKey: "golf", name: "Golf"),
-                    pageContextId: "league:golf",
-                    compact: true
-                )
-            }
+            FollowToolbarItem295A(
+                subject: .league(slug: "golf", sportKey: "golf", name: "Golf"),
+                pageContextId: "league:golf"
+            )
         }
         .task {
             await vm.load()

@@ -51,13 +51,10 @@ struct TournamentHubView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                FollowButton295A(
-                    subject: .set(slug: slug, setKind: .tournament, name: displayName),
-                    pageContextId: "tournament-hub:\(slug)",
-                    compact: true
-                )
-            }
+            FollowToolbarItem295A(
+                subject: .set(slug: slug, setKind: .tournament, name: displayName),
+                pageContextId: "tournament-hub:\(slug)"
+            )
         }
         .task {
             await vm.load()

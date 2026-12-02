@@ -465,7 +465,7 @@ private struct MyStuffLandingBody295A: View {
                     && !isShowingInitialLoadingPlaceholder
                     && !isWaitingForSessionOrFeed14107
                     && !landingVM.loading
-                    && (!followManager.subjects.isEmpty || !pinManager.savedPins.isEmpty) {
+                    && (!displayedFollowedSubjects.isEmpty || !pinManager.savedPins.isEmpty) {
                     EarnedSignInCard212A(
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
@@ -513,9 +513,13 @@ private struct MyStuffLandingBody295A: View {
 
     // MARK: - Top Following + Pins Strip
 
+    private var displayedFollowedSubjects: [FollowedSubject295A] {
+        followManager.subjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+    }
+
     @ViewBuilder
     private var followingAndPinsStrip: some View {
-        if !followManager.subjects.isEmpty || !pinManager.savedPins.isEmpty {
+        if !displayedFollowedSubjects.isEmpty || !pinManager.savedPins.isEmpty {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     followingAndPinsStripItems(fullWidthWrapping: true)
@@ -532,7 +536,7 @@ private struct MyStuffLandingBody295A: View {
 
     @ViewBuilder
     private func followingAndPinsStripItems(fullWidthWrapping: Bool) -> some View {
-        ForEach(followManager.subjects) { subject in
+        ForEach(displayedFollowedSubjects) { subject in
             Button {
                 path.append(subject.route)
             } label: {
@@ -560,7 +564,7 @@ private struct MyStuffLandingBody295A: View {
                             .font(.system(size: sectionIconSize12312, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
-                    Text(MyStuffLandingView295A.disambiguatedChipLabel(for: subject, in: followManager.subjects))
+                    Text(MyStuffLandingView295A.disambiguatedChipLabel(for: subject, in: displayedFollowedSubjects))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(fullWidthWrapping ? nil : 1)

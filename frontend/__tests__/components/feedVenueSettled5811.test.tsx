@@ -90,6 +90,14 @@ afterAll(() => {
   }
 });
 
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date(CAPTURED_AT) });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("A · CONTROL — the corpus is the shape every arm assumes", () => {
   test("both bouts are scoreless `suspended` rows with the keys absent as captured", () => {
     for (const id of [SETTLED_ID, VOID_ID]) {
