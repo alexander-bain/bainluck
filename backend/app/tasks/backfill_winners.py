@@ -18,7 +18,7 @@ import math
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update, text, func
+from sqlalchemy import select, update, text, func, or_
 
 from app.models import FuturesMarket, FuturesOutcome
 from app.tasks.base import get_task_session, tag_task_session
@@ -1490,10 +1490,12 @@ async def _backfill_kalshi_winners(
         "events_found": 0,
         "winners_set": 0,
         "losers_set": 0,
+        "unchanged_skipped": 0,
         "not_found": 0,
         "no_result": 0,
         "api_miss": 0,
         "api_errors": 0,
+        "commit_errors": 0,
         "fresh_selected": 0,
         "fresh_graded": 0,
         # #1853 band 7 — never-graded markets nearest the purge. Its own
@@ -1721,6 +1723,7 @@ async def _backfill_kalshi_winners(
 
     if not tickers:
         logger.info("Kalshi winner backfill: nothing to do")
+        stats["terminal"] = "complete"
         return stats
 
     logger.info(
@@ -1772,6 +1775,8 @@ async def _backfill_kalshi_winners(
             return
         _expiring_written = k
 
+    committed_batches = 0
+    fatal_error = False
     service = KalshiAPIService()
     try:
         sem = asyncio.Semaphore(5)
@@ -1831,6 +1836,17 @@ async def _backfill_kalshi_winners(
                 if outcome == "read":
                     archived[event_ticker] = legs
 
+            pre_commit_counts = (
+                stats["winners_set"],
+                stats["losers_set"],
+                stats["unchanged_skipped"],
+                stats["not_found"],
+                stats["fresh_graded"],
+                stats["expiring_graded"],
+                stats["archive_graded"],
+                stats["status_resolved"],
+                stats.get("ungraded_price_withdrawn", 0),
+            )
             async with get_task_session() as session:
                 for event_ticker, event_data in results:
                     stats["tickers_queried"] += 1
@@ -1945,6 +1961,8 @@ async def _backfill_kalshi_winners(
                     # Collected here and written once after the loop, in the
                     # shape the three sibling graders already use for their own
                     # bulk writes.
+                    yes_tickers: list[str] = []
+                    no_tickers: list[str] = []
                     withdraw_tickers: list[str] = []
 
                     for market_data in nested:
@@ -1993,56 +2011,116 @@ async def _backfill_kalshi_winners(
                                 withdraw_tickers.append(ticker)
                             continue
 
-                        if not dry_run:
+                        if is_winner:
+                            yes_tickers.append(ticker)
+                        else:
+                            no_tickers.append(ticker)
+
+                    # #14183: batch each event's explicit yes/no grades (at most
+                    # one UPDATE per side) and skip rows whose settlement,
+                    # resolution_source, terminal price, and odds are unchanged
+                    # while preserving corrections and price_changed_at stamps.
+                    if not dry_run:
+                        for grade_winner, raw_side_tickers in (
+                            (True, yes_tickers),
+                            (False, no_tickers),
+                        ):
+                            side_tickers = list(dict.fromkeys(raw_side_tickers))
+                            if not side_tickers:
+                                continue
+                            target_prob = 1.0 if grade_winner else 0.0
                             updated = await session.execute(
                                 update(FuturesOutcome)
                                 .where(
-                                    FuturesOutcome.external_id == ticker,
+                                    FuturesOutcome.external_id.in_(side_tickers),
                                     FuturesOutcome.market_id.in_(
                                         select(FuturesMarket.id).where(
                                             FuturesMarket.source == "kalshi",
                                             FuturesMarket.external_id == event_ticker,
                                         )
                                     ),
+                                    or_(
+                                        FuturesOutcome.is_winner.is_distinct_from(
+                                            grade_winner
+                                        ),
+                                        FuturesOutcome.resolution_source.is_distinct_from(
+                                            "api_settlement"
+                                        ),
+                                        FuturesOutcome.current_probability.is_distinct_from(
+                                            target_prob
+                                        ),
+                                        FuturesOutcome.current_american_odds.is_not(
+                                            None
+                                        ),
+                                    ),
                                 )
                                 .values(
-                                    is_winner=is_winner,
+                                    is_winner=grade_winner,
                                     resolution_source="api_settlement",
                                     last_updated=func.now(),
                                     # #5246 / CERT-2637: this is a LIVE grader.
-                                    **settled_price_values(is_winner),
+                                    **settled_price_values(grade_winner),
                                     price_changed_at=price_changed_at_value(
                                         FuturesOutcome.current_probability,
                                         FuturesOutcome.price_changed_at,
-                                        1.0 if is_winner else 0.0,
+                                        target_prob,
                                     ),
                                 )
                             )
-                            if updated.rowcount > 0:
-                                if is_winner:
-                                    stats["winners_set"] += updated.rowcount
+                            changed = updated.rowcount or 0
+                            if changed > 0:
+                                if grade_winner:
+                                    stats["winners_set"] += changed
                                 else:
-                                    stats["losers_set"] += updated.rowcount
+                                    stats["losers_set"] += changed
                                 # #4057: the recency band's OWN receipt. The shared
                                 # winners/losers counters cannot answer "did the
                                 # thing that settled tonight get graded tonight" —
                                 # they are dominated by the 71k-ticker tail.
                                 if event_ticker in fresh_set:
-                                    stats["fresh_graded"] += updated.rowcount
+                                    stats["fresh_graded"] += changed
                                 # #1853: band 7's receipt, same shape.
                                 if event_ticker in expiring_set:
-                                    stats["expiring_graded"] += updated.rowcount
-                            else:
-                                stats["not_found"] += 1
-                                samples = stats.setdefault("not_found_samples", [])
-                                if len(samples) < 5:
-                                    samples.append(
-                                        {
-                                            "event_ticker": event_ticker,
-                                            "market_ticker": ticker,
-                                            "result": result,
-                                        }
+                                    stats["expiring_graded"] += changed
+                            if changed < len(side_tickers):
+                                existing_res = await session.execute(
+                                    select(FuturesOutcome.external_id).where(
+                                        FuturesOutcome.external_id.in_(side_tickers),
+                                        FuturesOutcome.market_id.in_(
+                                            select(FuturesMarket.id).where(
+                                                FuturesMarket.source == "kalshi",
+                                                FuturesMarket.external_id
+                                                == event_ticker,
+                                            )
+                                        ),
                                     )
+                                )
+                                found_ids = {
+                                    row[0] for row in (existing_res.all() or [])
+                                }
+                                missing = [
+                                    t for t in side_tickers if t not in found_ids
+                                ]
+                                unchanged = max(
+                                    0, (len(side_tickers) - len(missing)) - changed
+                                )
+                                stats["unchanged_skipped"] += unchanged
+                                if missing:
+                                    stats["not_found"] += len(missing)
+                                    samples = stats.setdefault(
+                                        "not_found_samples", []
+                                    )
+                                    result_label = "yes" if grade_winner else "no"
+                                    for missing_ticker in missing:
+                                        if len(samples) >= 5:
+                                            break
+                                        samples.append(
+                                            {
+                                                "event_ticker": event_ticker,
+                                                "market_ticker": missing_ticker,
+                                                "result": result_label,
+                                            }
+                                        )
 
                     # --- #7987: AND A LEG IT ANSWERED ON A NUMBER KEEPS NO PRICE ---
                     #
@@ -2160,13 +2238,36 @@ async def _backfill_kalshi_winners(
                         if resolved.rowcount > 0:
                             stats["status_resolved"] += resolved.rowcount
 
+                commit_ok = True
                 if not dry_run:
-                    await session.commit()
+                    try:
+                        await session.commit()
+                        committed_batches += 1
+                    except Exception as commit_err:
+                        commit_ok = False
+                        await session.rollback()
+                        (
+                            stats["winners_set"],
+                            stats["losers_set"],
+                            stats["unchanged_skipped"],
+                            stats["not_found"],
+                            stats["fresh_graded"],
+                            stats["expiring_graded"],
+                            stats["archive_graded"],
+                            stats["status_resolved"],
+                            prior_withdrawn,
+                        ) = pre_commit_counts
+                        if "ungraded_price_withdrawn" in stats:
+                            stats["ungraded_price_withdrawn"] = prior_withdrawn
+                        stats["commit_errors"] += 1
+                        err_msg = f"commit batch {batch_start}: {commit_err}"
+                        stats["errors"].append(err_msg)
+                        logger.warning("Kalshi winner backfill %s", err_msg)
 
             # #1853: only now, with this batch fetched and committed, may band 7's
             # cursor step past its rows. A failed read keeps its batch reachable
             # even though healthy siblings have still been graded (#12365).
-            if not stats["api_errors"]:
+            if commit_ok and not stats["api_errors"] and not stats["commit_errors"]:
                 _advance_expiring_cursor(batch_start + len(batch))
 
             logger.info(
@@ -2179,10 +2280,22 @@ async def _backfill_kalshi_winners(
             )
 
     except Exception as e:
+        fatal_error = True
         stats["errors"].append(str(e))
         logger.error("Kalshi winner backfill error: %s", e)
     finally:
         await service.close()
+
+    if fatal_error:
+        stats["terminal"] = "failed"
+    elif stats["tickers_queried"] > 0 and stats["api_errors"] >= stats["tickers_queried"]:
+        stats["terminal"] = "failed"
+    elif stats["commit_errors"] > 0 and committed_batches == 0:
+        stats["terminal"] = "failed"
+    elif stats["api_errors"] > 0 or stats["commit_errors"] > 0 or stats["errors"]:
+        stats["terminal"] = "partial"
+    else:
+        stats["terminal"] = "complete"
 
     logger.info(
         "Kalshi winner backfill: %d queried, %d found, %d api_miss, "
