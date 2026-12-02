@@ -30,7 +30,7 @@ async def _run(args: argparse.Namespace) -> int:
     if args.input_json:
         payload = json.loads(Path(args.input_json).read_text())
     else:
-        admin_secret = args.admin_secret or os.getenv("ADMIN_TOKEN")
+        admin_secret = args.admin_secret or os.getenv("ADMIN_TOKEN") or os.getenv("ADMIN_SECRET")
         if not admin_secret:
             raise SystemExit("ADMIN_TOKEN or --admin-secret is required")
         payload = fetch_debug_payload(

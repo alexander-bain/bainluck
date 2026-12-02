@@ -170,8 +170,8 @@ def fetch_debug_payload(
             "include_events": "false",
             "include_futures": "true",
             "debug": "true",
-            "secret": admin_secret,
         },
+        headers={"Authorization": f"Bearer {admin_secret}"},
         timeout=timeout,
     )
     response.raise_for_status()

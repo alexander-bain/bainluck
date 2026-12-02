@@ -3012,7 +3012,7 @@ def snapshot_discover_ground_truth_diagnostics(self, limit: int = 50):
         persist_diagnostic_rows,
     )
 
-    admin_secret = os.getenv("ADMIN_TOKEN")
+    admin_secret = os.getenv("ADMIN_TOKEN") or os.getenv("ADMIN_SECRET")
     if not admin_secret:
         return {"status": "skipped", "reason": "ADMIN_TOKEN missing"}
 

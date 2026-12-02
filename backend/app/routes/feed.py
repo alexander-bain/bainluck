@@ -10584,10 +10584,13 @@ def _normalize_feed_probabilities(
         if row is not None:
             # The feed's pre-existing unknown-semantics band (#8224) stays
             # here; detail/league/search require a known one-winner field.
-            o["probability"] = (
+            scaled_prob = (
                 _scale_display_probability(row["probability"], scale)
                 if mutually_exclusive is None
                 else row["probability"]
+            )
+            o["probability"] = (
+                float(scaled_prob) if scaled_prob is not None else None
             )
             if "rendered_percent" in row:
                 o["rendered_percent"] = row["rendered_percent"]
@@ -10596,7 +10599,10 @@ def _normalize_feed_probabilities(
                 # two-row preview can treat them as complementary sides.
                 o["rendered_percent"] = rendered_percent(row["probability"])
         elif mutually_exclusive is None:
-            o["probability"] = _scale_display_probability(o.get("probability"), scale)
+            fallback_prob = _scale_display_probability(o.get("probability"), scale)
+            o["probability"] = (
+                float(fallback_prob) if fallback_prob is not None else None
+            )
     return top_outcomes
 
 

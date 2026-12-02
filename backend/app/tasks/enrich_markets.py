@@ -6,13 +6,15 @@ Runs nightly to enrich FuturesMarket rows with:
 2. hook_description — LLM-generated 1-sentence hook explaining why the market is interesting
 """
 
-import os
-import logging
 import asyncio
-import re
 import json
+import logging
+import math
+import os
+import re
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -1933,12 +1935,39 @@ async def enrich_cu_v2_profiles(limit: int = 125):
     return stats
 
 
+def _finite_float_or_none(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def _sanitize_for_prompt_json(value: Any) -> Any:
+    """Coerce Decimal, non-finite floats, and dates so strict json.dumps never fails."""
+    if value is None or isinstance(value, (bool, str, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Decimal):
+        return _finite_float_or_none(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): _sanitize_for_prompt_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_for_prompt_json(v) for v in value]
+    return value
+
+
 def _compact_feed_item_for_llm(
     item: dict[str, Any], profile: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     data = item.get("data") or {}
     top = data.get("top_outcomes") or []
-    leader_prob = top[0].get("probability") if top else None
+    leader_prob = _finite_float_or_none(top[0].get("probability") if top else None)
 
     is_extreme = False
     if leader_prob is not None:
@@ -1965,7 +1994,7 @@ def _compact_feed_item_for_llm(
         compact["cu_profile"] = True
     else:
         compact["cu_profile"] = False
-    return compact
+    return _sanitize_for_prompt_json(compact)
 
 
 # Fallback few-shots when no human verdicts exist yet in discover_review_decisions.
@@ -2063,9 +2092,9 @@ def _assemble_judge_prompt(
         "Return JSON only: "
         "{\"reviews\":[{\"id\":123,\"grade\":1-5,\"action\":\"keep|promote|downrank|investigate\","
         "\"reason\":\"short reason\"}]}\n\n"
-        f"Top cards:\n{json.dumps(compact, separators=(',', ':'))}\n\n"
+        f"Top cards:\n{json.dumps(_sanitize_for_prompt_json(compact), separators=(',', ':'), allow_nan=False)}\n\n"
         f"Polymarket email highlights missing from top feed:\n"
-        f"{json.dumps(email_misses[:10], separators=(',', ':'))}"
+        f"{json.dumps(_sanitize_for_prompt_json(email_misses[:10]), separators=(',', ':'), allow_nan=False)}"
     )
 
 
