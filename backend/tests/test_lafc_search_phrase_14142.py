@@ -1,6 +1,6 @@
 """Search and typeahead reach ESPN's LAFC row when a reader types 'Los Angeles FC' (#14142).
 
-Production check (`2026-12-02T08:04Z` before fix):
+Production check (`#14142#issuecomment-7339149040` before fix):
 - `?q=LAFC` and `?q=St.+Louis` both return ESPN-anchored `15355810`
   (`St. Louis CITY SC` vs `LAFC`, `espn_id='401933735'`).
 - `?q=Los%20Angeles%20FC` returned ONLY `15355871` (`St. Louis CITY SC` vs
@@ -12,7 +12,7 @@ Production check (`2026-12-02T08:04Z` before fix):
 from __future__ import annotations
 
 import inspect
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,7 +33,7 @@ from app.utils.event_twin_fold import fold_twin_events
 from app.utils.name_normalization import expand_search_terms
 from app.utils.search_match_class import query_names_participant
 
-_KICKOFF = datetime(2026, 12, 3, 1, 30, tzinfo=timezone.utc)
+_KICKOFF = (datetime.now(timezone.utc) + timedelta(hours=12)).replace(second=0, microsecond=0)
 
 
 def _event(
