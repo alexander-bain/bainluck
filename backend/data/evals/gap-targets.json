@@ -1,7 +1,19 @@
 {
-  "as_of": "2026-11-27",
+  "as_of": "2026-12-01",
   "project_id": "PVT_kwHOC0ai9c4Bp5gq",
   "gaps": {
+    "at-least-once": {
+      "issue": 14070,
+      "target": "2026-12-07"
+    },
+    "pages-open-fast": {
+      "issue": 14074,
+      "target": null
+    },
+    "search-finds-it": {
+      "issue": 14073,
+      "target": null
+    },
     "combined-probability": {
       "issue": 11850,
       "target": "2026-12-21"
@@ -21,6 +33,18 @@
     "ranking-grades": {
       "issue": 12095,
       "target": "2026-12-21"
+    },
+    "biggest-first": {
+      "issue": 11937,
+      "target": "2026-12-04"
+    },
+    "discover-mix": {
+      "issue": 14075,
+      "target": "2026-12-11"
+    },
+    "numbers-fresh": {
+      "issue": 14076,
+      "target": "2026-12-11"
     },
     "matching-audit": {
       "issue": 12516,

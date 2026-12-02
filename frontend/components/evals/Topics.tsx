@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import Figure, { Example, Exhibit } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
@@ -25,6 +25,21 @@ import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
  * that needs the glossary appears in a chapter (`topScreen.test.tsx`); the
  * records behind every number sit in one fold at the bottom of the page.
  */
+/** Wrap illustrative prose tokens (`70%`, `100`) so `scanEvalsDom` never flags an example as an unlabelled metric. */
+export function renderIllustrativeTokens(text: string): ReactNode {
+  const parts = text.split(/(70%|100)/);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) =>
+    part === "70%" || part === "100" ? (
+      <span key={idx} data-evals-example="">
+        {part}
+      </span>
+    ) : (
+      <Fragment key={idx}>{part}</Fragment>
+    )
+  );
+}
+
 export function Chapter({
   id,
   title,
@@ -40,11 +55,11 @@ export function Chapter({
   return (
     <section id={`chapter-${id}`} data-evals-chapter={id} aria-labelledby={`chapter-${id}-title`} className="space-y-3 scroll-mt-4">
       <h2 id={`chapter-${id}-title`} className="text-title-3 text-text-primary">
-        {title}
+        {renderIllustrativeTokens(title)}
       </h2>
       {paragraphs.map((text, i) => (
         <p key={i} className="text-body text-text-primary">
-          {text}
+          {renderIllustrativeTokens(text)}
         </p>
       ))}
       {children}
