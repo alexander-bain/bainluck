@@ -96,6 +96,7 @@ from app.utils.futures_verified_title import (
     CONTRIBUTOR_SOURCES as VERIFIED_TITLE_SOURCES,
     SOURCE as REPRESENTATION_SOURCE,
     VERIFIED_TITLE as REPRESENTATION_VERIFIED_TITLE,
+    KANSAS_SENATE_MARKET_IDS,
     NFL_TITLE,
     SUPER_BOWL_2027_ALIAS_ID,
     SUPER_BOWL_2027_BOARD_ID,
@@ -105,6 +106,7 @@ from app.utils.futures_verified_title import (
     Member,
     OutcomeOverlay,
     Refusal,
+    compose_kansas_senate_settlement,
     compose_members,
     compose_outcomes,
     member_of,
@@ -5111,7 +5113,12 @@ async def get_futures_market(
         )
         detail["outcome_count"] = len(detail["outcomes"])
     elif representation == REPRESENTATION_VERIFIED_TITLE:
-        verdict = await _resolve_verified_title(db, market)
+        if market_id in KANSAS_SENATE_MARKET_IDS and market.status == "resolved":
+            verdict = await _load_kansas_senate_settlement(db, market, detail["outcomes"])
+            if isinstance(verdict, Composition):
+                detail["bookmakers"] = verdict.contributing_sources
+        else:
+            verdict = await _resolve_verified_title(db, market)
         _apply_verified_title_to_detail(detail, verdict, market)
         if market_id == SUPER_BOWL_2027_ALIAS_ID and (
             getattr(verdict, "canonical_market_id", None) == SUPER_BOWL_2027_BOARD_ID
@@ -5227,6 +5234,26 @@ def _verified_title_market_stmt(*, outcome_team: bool = False):
     if outcome_team:
         outcomes = outcomes.selectinload(FuturesOutcome.team)
     return select(FuturesMarket).options(outcomes, selectinload(FuturesMarket.sport))
+
+
+async def _load_kansas_senate_settlement(
+    db: AsyncSession, market: FuturesMarket, outcomes: list[dict]
+) -> Composition | Refusal:
+    peer_id = next(other for other in KANSAS_SENATE_MARKET_IDS if other != market.id)
+    try:
+        result = await db.execute(_verified_title_market_stmt().where(FuturesMarket.id == peer_id))
+        peer = result.unique().scalar_one_or_none()
+        if peer is None:
+            return Refusal("settled_pair_not_proved")
+        return compose_kansas_senate_settlement(
+            _verified_title_facts(market),
+            _verified_title_facts(peer),
+            outcomes,
+            _format_market_detail(peer, normalize_numbers=False)["outcomes"],
+        )
+    except Exception:
+        logger.warning("Kansas Senate result peer unavailable for %s", market.id, exc_info=True)
+        return Refusal("resolver_error")
 
 
 def _is_current_2027_super_bowl(market: FuturesMarket) -> bool:
