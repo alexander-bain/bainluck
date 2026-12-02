@@ -9482,6 +9482,7 @@ async def get_futures_history(
     # said were closed. The union is composed in one place so this route cannot
     # disagree with the page about which rows are refused.
     from app.utils.outcome_display import (
+        board_uses_scaled_display,
         display_field_is_complete,
         fresh_kalshi_no_bid_outcome_ids,
     )
@@ -9505,6 +9506,13 @@ async def get_futures_history(
         charted_outcomes,
         withheld_ids=_withheld_ids,
         stale_outcome_ids=_stale_outcome_ids,
+    )
+    _board_uses_scaled = board_uses_scaled_display(
+        market,
+        charted_outcomes,
+        withheld_ids=_withheld_ids,
+        stale_outcome_ids=_stale_outcome_ids,
+        no_bid_ids=_no_bid_ids,
     )
 
     # #7546 — THE SELECTION IS MADE BELOW, AFTER THE FIELD READ, AND NOT HERE.
@@ -9564,6 +9572,7 @@ async def get_futures_history(
             hours=hours,
             mutually_exclusive=getattr(market, "mutually_exclusive", True),
             timings=_so_timings,
+            omit_over_sum_cap=_board_uses_scaled,
         )
     else:
         snapshot_query = (
@@ -9835,6 +9844,7 @@ async def get_futures_history(
                     hours=extended_hours,
                     mutually_exclusive=getattr(market, "mutually_exclusive", True),
                     timings=_so_ext_timings,
+                    omit_over_sum_cap=_board_uses_scaled,
                 )
             else:
                 ext_query = (
@@ -10138,6 +10148,7 @@ async def get_futures_history(
             carry_until=_cleared_until,
         ),
         no_bid_outcome_ids=_no_bid_ids,
+        omit_over_sum_cap=_board_uses_scaled,
     )
     if _so_timings is not None:
         _so_t_build0 = perf_counter()

@@ -252,8 +252,18 @@ _NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
     """
 )
 
-_SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
-    """
+def _build_dense_single_pass_sql(*, omit_over_sum_cap: bool):
+    """Build the single-pass dense query, optionally masking over-160% instants."""
+    omit_branch = (
+        """
+                WHEN field_sum > 1.6
+                 AND seen_outcomes >= :n_outcomes
+                THEN NULL"""
+        if omit_over_sum_cap
+        else ""
+    )
+    return text(
+        f"""
     WITH raw_rows AS MATERIALIZED (
         SELECT
             id,
@@ -308,7 +318,7 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
             yes_bid,
             field_sum,
             probability / NULLIF(field_sum, 0.0) AS ratio,
-            CASE
+            CASE{omit_branch}
                 WHEN field_sum > 0.0
                  AND field_sum <= 1.6
                  AND seen_outcomes >= :n_outcomes
@@ -428,7 +438,11 @@ _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = text(
         r.captured_at DESC,
         r.id DESC
     """
-)
+    )
+
+
+_SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL = _build_dense_single_pass_sql(omit_over_sum_cap=False)
+_SINGLE_OUTCOME_DENSE_OMIT_OVER_CAP_SQL = _build_dense_single_pass_sql(omit_over_sum_cap=True)
 
 
 def session_is_postgres(db: AsyncSession) -> bool:
@@ -483,6 +497,7 @@ async def fetch_single_outcome_window_snapshots(
     hours: int,
     mutually_exclusive: bool | None = True,
     timings: dict[str, int] | None = None,
+    omit_over_sum_cap: bool = False,
     deadline: float | None = None,
 ) -> tuple[list[_SingleOutcomeSnapshotRow], set[datetime]]:
     """Fetch bounded snapshot context for a single-outcome long chart (#14002).
@@ -805,10 +820,15 @@ async def fetch_single_outcome_window_snapshots(
 
     t_field = perf_counter()
     try:
+        stmt = (
+            _SINGLE_OUTCOME_DENSE_OMIT_OVER_CAP_SQL
+            if omit_over_sum_cap
+            else _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL
+        )
         res = await _exec(
             db,
             deadline,
-            _SINGLE_OUTCOME_DENSE_SINGLE_PASS_SQL,
+            stmt,
             {
                 "target_oid": target_outcome_id,
                 "all_oids": all_outcome_ids,
