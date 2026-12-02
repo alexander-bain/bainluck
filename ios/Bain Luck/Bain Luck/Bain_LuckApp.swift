@@ -97,6 +97,11 @@ struct Bain_LuckApp: App {
         WatchTelemetryReceiver.shared.start()
         // #12309 — Apple's diagnostics, forwarded only under the grant above.
         MetricKitSubscriber12309.shared.start()
+        #if canImport(ActivityKit)
+        // #13081 — start observing ActivityKit push-started Live Activities at launch,
+        // even if launched headless into the background by an APNs start push.
+        LiveActivityPushStartCoordinator254A.shared.start()
+        #endif
         #endif
         // Subscribe to FCM registration tokens. After `configure()`, by
         // requirement — the delegate is ignored before it (#1159).

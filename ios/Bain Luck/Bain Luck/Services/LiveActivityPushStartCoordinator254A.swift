@@ -2,6 +2,7 @@
 import ActivityKit
 import Foundation
 import SwiftUI
+import UIKit
 
 /// #13052 / Rulings 177: A, 178: B, 254: A — registers the phone's ActivityKit push-to-start token
 /// and current pins with `PUT /api/devices/{device_id}` (no account required), claims the device on
@@ -23,11 +24,61 @@ import SwiftUI
         }
     }
 
+    private final class BackgroundTaskGuard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var identifier: UIBackgroundTaskIdentifier = .invalid
+        private var ended = false
+
+        func setIdentifier(_ id: UIBackgroundTaskIdentifier) {
+            lock.lock()
+            identifier = id
+            let shouldEndNow = ended && id != .invalid
+            if shouldEndNow { identifier = .invalid }
+            lock.unlock()
+            if shouldEndNow {
+                Task { @MainActor in
+                    UIApplication.shared.endBackgroundTask(id)
+                }
+            }
+        }
+
+        func endIfNeeded() {
+            lock.lock()
+            guard !ended else {
+                lock.unlock()
+                return
+            }
+            ended = true
+            let id = identifier
+            identifier = .invalid
+            lock.unlock()
+            guard id != .invalid else { return }
+            Task { @MainActor in
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        }
+    }
+
+    private static func runWithUIKitBackgroundTask(
+        name: String,
+        work: @MainActor () async -> Void
+    ) async {
+        let guardBox = BackgroundTaskGuard()
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: name) {
+            guardBox.endIfNeeded()
+        }
+        guardBox.setIdentifier(taskID)
+        defer { guardBox.endIfNeeded() }
+        await work()
+    }
+
     private let identityStore: any DeviceIdentityStoring254A
     private let transport: any PushDeviceTransport254A
     private let gameAlertsPreference: GameAlertsPreference13083
     private let preferenceCenter: NotificationCenter
     private let initialNotificationTokenProvider: () -> String?
+    private let isInBackground: @MainActor () -> Bool
+    private let backgroundTaskRunner: @MainActor (_ name: String, _ work: @MainActor () async -> Void) async -> Void
     private let apnsEnv: String
     private let osMajor: Int
     private let appVersion: String?
@@ -37,6 +88,7 @@ import SwiftUI
     private var laStartToken: String?
     private var pinnedEventIDs: [Int] = []
     private var pinnedMarketIDs: [Int] = []
+    private var hasReceivedPins = false
     private var lastSyncedState: PushDeviceState254A?
     private var hasSyncedOnce = false
     private var sessionBearer: String?
@@ -53,7 +105,9 @@ import SwiftUI
             transport: PushDeviceClient254A(),
             gameAlertsPreference: .shared,
             preferenceCenter: .default,
-            initialNotificationTokenProvider: { NotificationManager.shared.deviceToken }
+            initialNotificationTokenProvider: { NotificationManager.shared.deviceToken },
+            isInBackground: { UIApplication.shared.applicationState == .background },
+            backgroundTaskRunner: Self.runWithUIKitBackgroundTask
         )
     }
 
@@ -63,6 +117,10 @@ import SwiftUI
         gameAlertsPreference: GameAlertsPreference13083? = nil,
         preferenceCenter: NotificationCenter = .default,
         initialNotificationTokenProvider: @escaping () -> String? = { nil },
+        isInBackground: @escaping @MainActor () -> Bool = { false },
+        backgroundTaskRunner: @escaping @MainActor (_ name: String, _ work: @MainActor () async -> Void) async -> Void = { _, work in
+            await work()
+        },
         apnsEnv: String = PushDeviceState254A.defaultAPNsEnvironment,
         osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
         appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
@@ -72,10 +130,28 @@ import SwiftUI
         self.gameAlertsPreference = gameAlertsPreference ?? .shared
         self.preferenceCenter = preferenceCenter
         self.initialNotificationTokenProvider = initialNotificationTokenProvider
+        self.isInBackground = isInBackground
+        self.backgroundTaskRunner = backgroundTaskRunner
         self.apnsEnv = apnsEnv
         self.osMajor = osMajor
         self.appVersion = appVersion
     }
+
+    var isStartedForTesting: Bool { started }
+
+    #if DEBUG
+    func resetForLaunchObservationTest13081() {
+        startTokenTask?.cancel()
+        startTokenTask = nil
+        activityUpdatesTask?.cancel()
+        activityUpdatesTask = nil
+        if let observer = gameAlertsPrefObserver {
+            preferenceCenter.removeObserver(observer)
+            gameAlertsPrefObserver = nil
+        }
+        started = false
+    }
+    #endif
 
     /// True if this coordinator has registered an active push-started Live Activity on this phone.
     func hasDeviceRegisteredActivity(eventID: Int) -> Bool {
@@ -130,6 +206,7 @@ import SwiftUI
     }
 
     func updatePins(eventIDs: Set<Int>, marketIDs: Set<Int>) async {
+        hasReceivedPins = true
         pinnedEventIDs = PushDeviceState254A.normalizePinIDs(Array(eventIDs))
         pinnedMarketIDs = PushDeviceState254A.normalizePinIDs(Array(marketIDs))
         await syncDeviceIfNeeded()
@@ -179,48 +256,55 @@ import SwiftUI
     func registerPushStartedActivityToken(id: String, eventID: Int, tokenData: Data) async {
         let hex = PushDeviceState254A.hexToken(from: tokenData)
         guard !hex.isEmpty, eventID > 0 else { return }
-        // Ensure the parent `push_devices` row exists before referencing it via `X-Device-Id`.
-        if !hasSyncedOnce {
-            await syncDeviceIfNeeded(forceEvenWithoutStartToken: true)
+        if let existing = trackedActivities[id], existing.revoked || existing.lastRegisteredToken == hex {
+            return
         }
-        let track = trackedActivities[id] ?? {
-            let created = ActivityTrack(eventID: eventID)
-            trackedActivities[id] = created
-            return created
-        }()
-        guard !track.revoked, track.lastRegisteredToken != hex else { return }
-        let idCred = resolveIdentity()
+        await backgroundTaskRunner("bainluck.activitykit.register") { [self] in
+            // Only create the parent `push_devices` row when pins have loaded or the app is in
+            // the foreground; a cold background wake after a push-to-start already has its row
+            // on the server and must not overwrite `pinned_event_ids` with `[]`.
+            if !hasSyncedOnce && !(isInBackground() && !hasReceivedPins) {
+                await syncDeviceIfNeeded(forceEvenWithoutStartToken: true)
+            }
+            let track = trackedActivities[id] ?? {
+                let created = ActivityTrack(eventID: eventID)
+                trackedActivities[id] = created
+                return created
+            }()
+            guard !track.revoked, track.lastRegisteredToken != hex else { return }
+            let idCred = resolveIdentity()
 
-        do {
-            let meta = try await transport.mutateActivityRegistration(
-                id: id,
-                eventID: eventID,
-                token: hex,
-                version: track.version,
-                mutationID: UUID(),
-                identity: idCred
-            )
-            track.version = meta.version
-            track.lastRegisteredToken = hex
-        } catch PushDeviceClientError254A.conflict {
-            // Reconcile server version once and retry PUT.
-            if let current = try? await transport.readActivityRegistration(id: id, identity: idCred),
-               current.isActive, current.eventID == eventID {
-                track.version = current.version
-                if let meta = try? await transport.mutateActivityRegistration(
+            do {
+                let meta = try await transport.mutateActivityRegistration(
                     id: id,
                     eventID: eventID,
                     token: hex,
                     version: track.version,
                     mutationID: UUID(),
                     identity: idCred
-                ) {
-                    track.version = meta.version
-                    track.lastRegisteredToken = hex
+                )
+                track.version = meta.version
+                track.lastRegisteredToken = hex
+            } catch PushDeviceClientError254A.conflict {
+                // Reconcile server version once and retry PUT.
+                if let current = try? await transport.readActivityRegistration(id: id, identity: idCred),
+                   current.isActive, current.eventID == eventID {
+                    track.version = current.version
+                    if let meta = try? await transport.mutateActivityRegistration(
+                        id: id,
+                        eventID: eventID,
+                        token: hex,
+                        version: track.version,
+                        mutationID: UUID(),
+                        identity: idCred
+                    ) {
+                        track.version = meta.version
+                        track.lastRegisteredToken = hex
+                    }
                 }
+            } catch {
+                // Non-fatal: will retry on next token emission or foreground activation.
             }
-        } catch {
-            // Non-fatal: will retry on next token emission or foreground activation.
         }
     }
 
@@ -230,31 +314,33 @@ import SwiftUI
         track.revoked = true
         track.tokenTask?.cancel()
         track.stateTask?.cancel()
-        let idCred = resolveIdentity()
-        do {
-            let meta = try await transport.mutateActivityRegistration(
-                id: id,
-                eventID: eventID,
-                token: nil,
-                version: track.version,
-                mutationID: UUID(),
-                identity: idCred
-            )
-            track.version = meta.version
-        } catch PushDeviceClientError254A.conflict {
-            if let current = try? await transport.readActivityRegistration(id: id, identity: idCred),
-               current.isActive, current.eventID == eventID {
-                _ = try? await transport.mutateActivityRegistration(
+        await backgroundTaskRunner("bainluck.activitykit.revoke") { [self] in
+            let idCred = resolveIdentity()
+            do {
+                let meta = try await transport.mutateActivityRegistration(
                     id: id,
                     eventID: eventID,
                     token: nil,
-                    version: current.version,
+                    version: track.version,
                     mutationID: UUID(),
                     identity: idCred
                 )
+                track.version = meta.version
+            } catch PushDeviceClientError254A.conflict {
+                if let current = try? await transport.readActivityRegistration(id: id, identity: idCred),
+                   current.isActive, current.eventID == eventID {
+                    _ = try? await transport.mutateActivityRegistration(
+                        id: id,
+                        eventID: eventID,
+                        token: nil,
+                        version: current.version,
+                        mutationID: UUID(),
+                        identity: idCred
+                    )
+                }
+            } catch {
+                // Best-effort revocation; server registration also carries a bounded horizon.
             }
-        } catch {
-            // Best-effort revocation; server registration also carries a bounded horizon.
         }
     }
 
@@ -308,6 +394,10 @@ import SwiftUI
     }
 
     private func syncDeviceIfNeeded(forceEvenWithoutStartToken: Bool = false) async {
+        // #13081 — During a cold background wake before `PinManager` supplies the
+        // phone's pins, skip `PUT /api/devices/{device_id}` so we never overwrite
+        // server-stored `pinned_event_ids` / `pinned_market_ids` with `[]`.
+        if isInBackground() && !hasReceivedPins { return }
         let effectiveNotificationToken = gameAlertsPreference.effectiveNotificationToken(rawToken: rawNotificationToken)
         // Sync whenever either push token is active, we already own a device row (so turning
         // "Game alerts" off clears `notification_token` immediately even without a start token),

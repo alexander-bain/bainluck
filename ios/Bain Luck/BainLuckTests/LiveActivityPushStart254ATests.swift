@@ -1,5 +1,6 @@
 #if os(iOS) && canImport(ActivityKit)
 import Foundation
+import UIKit
 import XCTest
 @testable import Bain_Luck
 
@@ -228,6 +229,85 @@ final class LiveActivityPushStart254ATests: XCTestCase {
         XCTAssertNil(transport.mutateCalls[2].token)
         XCTAssertEqual(transport.mutateCalls[2].version, 4)
         XCTAssertFalse(coordinator.hasDeviceRegisteredActivity(eventID: 4201))
+    }
+
+    func testAppLaunchStartsCoordinatorBeforeAnySwiftUIViewTask13081() throws {
+        let coordinator = LiveActivityPushStartCoordinator254A.shared
+        coordinator.resetForLaunchObservationTest13081()
+        XCTAssertFalse(coordinator.isStartedForTesting)
+
+        let delegate = BainLuckAppDelegate()
+        let ok = delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil)
+        XCTAssertTrue(ok)
+        XCTAssertTrue(
+            coordinator.isStartedForTesting,
+            "BainLuckAppDelegate didFinishLaunchingWithOptions must start LiveActivityPushStartCoordinator254A"
+        )
+
+        let testFile = URL(fileURLWithPath: #filePath)
+        let repoRoot = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let appURL = repoRoot.appendingPathComponent("ios/Bain Luck/Bain Luck/Bain_LuckApp.swift")
+        let appSource = try String(contentsOf: appURL, encoding: .utf8)
+        let initRange = try XCTUnwrap(appSource.range(of: "init() {"))
+        let bodyRange = try XCTUnwrap(appSource.range(of: "var body: some Scene"))
+        let initSlice = String(appSource[initRange.lowerBound..<bodyRange.lowerBound])
+        XCTAssertTrue(
+            initSlice.contains("LiveActivityPushStartCoordinator254A.shared.start()"),
+            "Bain_LuckApp.init() must start LiveActivityPushStartCoordinator254A before WindowGroup scenes mount"
+        )
+    }
+
+    func testColdBackgroundWakeRegistersActivityTokenInsideBackgroundTaskWithoutWipingServerPins13081() async {
+        let store = MemoryIdentityStore()
+        let transport = MockPushDeviceTransport()
+        var inBackground = true
+        var recordedBackgroundTaskNames: [String] = []
+
+        let coordinator = LiveActivityPushStartCoordinator254A(
+            identityStore: store,
+            transport: transport,
+            isInBackground: { inBackground },
+            backgroundTaskRunner: { name, work in
+                recordedBackgroundTaskNames.append(name)
+                await work()
+            },
+            apnsEnv: "production",
+            osMajor: 26,
+            appVersion: "1.0.8"
+        )
+
+        // Cold background wake before SwiftUI / PinManager sends any pins:
+        // start-token refresh must NOT overwrite server pins with `[]`.
+        await coordinator.receiveStartToken(Data([0xDE, 0xAD, 0xBE, 0xEF]))
+        XCTAssertEqual(transport.putCalls.count, 0)
+
+        // Push-started Live Activity emits an update token while still in background:
+        // registers directly via PUT /api/activitykit/registrations/{id} inside a UIKit
+        // background task, without sending an empty PUT /api/devices call.
+        await coordinator.registerPushStartedActivityToken(
+            id: "act-bg-1",
+            eventID: 4201,
+            tokenData: Data([0xAB, 0xCD, 0xEF, 0x01])
+        )
+        XCTAssertEqual(recordedBackgroundTaskNames, ["bainluck.activitykit.register"])
+        XCTAssertEqual(transport.putCalls.count, 0)
+        XCTAssertEqual(transport.mutateCalls.count, 1)
+        XCTAssertEqual(transport.mutateCalls[0].id, "act-bg-1")
+        XCTAssertEqual(transport.mutateCalls[0].eventID, 4201)
+        XCTAssertEqual(transport.mutateCalls[0].token, "abcdef01")
+        XCTAssertTrue(coordinator.hasDeviceRegisteredActivity(eventID: 4201))
+
+        // Once foregrounded and PinManager supplies pins, PUT /api/devices syncs the real pin list.
+        inBackground = false
+        await coordinator.updatePins(eventIDs: [4201], marketIDs: [])
+        await coordinator.foregroundActivated()
+        XCTAssertEqual(transport.putCalls.count, 1)
+        XCTAssertEqual(transport.putCalls[0].state.pinnedEventIDs, [4201])
+        XCTAssertEqual(transport.putCalls[0].state.laStartToken, "deadbeef")
     }
 }
 #endif
