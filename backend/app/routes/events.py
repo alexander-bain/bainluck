@@ -18697,8 +18697,7 @@ def _mover_chips(rows, *, limit: int = _SUGGESTION_MOVERS_LIMIT) -> list[dict]:
     Each row is an outcome carrying `.name`, `.market_id`, `.probability_change_24h`
     and a loaded `.market`; the market may carry a loaded `.event`.
     """
-    # #10248 D5. Function-local: the module's top-level imports are reserved.
-    from app.utils.futures_market_snapshot import reader_change_24h
+    from app.utils.futures_market_snapshot import dated_movement_points
 
     chips: list[dict] = []
     seen_market_ids: set = set()
@@ -18747,9 +18746,9 @@ def _mover_chips(rows, *, limit: int = _SUGGESTION_MOVERS_LIMIT) -> list[dict]:
         # family. `_points` is the house display formatter those two now share —
         # it takes the ABSOLUTE magnitude, drops the trailing zero and says
         # "1 point" singular, so the sign stays out here where the chip wants it.
-        # #10248 D5: the query SELECTS on the stored column; the chip PRINTS, so
-        # a DataGolf leg's chip states its dated move or is not shown.
-        change = reader_change_24h(
+        # #12658: the stored delta nominates candidates. Use the same dated
+        # reading as the movers list and market detail to label the chip.
+        change = dated_movement_points(
             market,
             getattr(outcome, "id", None),
             getattr(outcome, "current_probability", None),

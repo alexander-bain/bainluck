@@ -30,19 +30,60 @@ because the lane holding the formatter fixes the last surface of its own family.
 Not a licence to sweep the route file.
 """
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from app.routes.events import _mover_chips
+from app.utils.futures_market_snapshot import DATED_BASIS_METADATA_KEY
 
 
 def _row(name, *, market_name="EPL Playmaker Award", market_id=1, change=0.5):
     """The shape `_mover_chips` walks: an outcome with a loaded market."""
+    observed_at = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
     return SimpleNamespace(
+        id=market_id,
         name=name,
         market_id=market_id,
+        current_probability=(1 + change) / 2,
         probability_change_24h=change,
-        market=SimpleNamespace(id=market_id, name=market_name, event=None),
+        market=SimpleNamespace(
+            id=market_id,
+            name=market_name,
+            event=None,
+            market_metadata={
+                DATED_BASIS_METADATA_KEY: {str(market_id): [(1 - change) / 2, observed_at]},
+            },
+        ),
     )
+
+
+def test_a_stored_kalshi_change_needs_a_dated_reading():
+    market = SimpleNamespace(
+        name="Top 3 Fantasy RB",
+        source="kalshi",
+        market_metadata={},
+    )
+    outcome = SimpleNamespace(
+        id=222327650,
+        name="Jahmyr Gibbs",
+        market_id=59165052,
+        current_probability=0.15,
+        probability_change_24h=-0.71,
+        market=market,
+    )
+    assert _mover_chips([outcome]) == []
+
+    observed_at = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
+    market.market_metadata[DATED_BASIS_METADATA_KEY] = {
+        str(outcome.id): [0.25, observed_at],
+    }
+    assert _mover_chips([outcome]) == [
+        {
+            "query": "Jahmyr Gibbs",
+            "label": "Falling -10 points — Top 3 Fantasy RB",
+            "market_id": 59165052,
+        }
+    ]
 
 
 def _label(change, *, name="Rayan Cherki", market_id=1):

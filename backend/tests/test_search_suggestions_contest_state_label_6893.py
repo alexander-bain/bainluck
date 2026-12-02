@@ -53,6 +53,7 @@ reaches for the structural rule reddens this file.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -62,6 +63,7 @@ from app.routes.events import (
     _mover_chips,
     _suggestion_entity_name,
 )
+from app.utils.futures_market_snapshot import DATED_BASIS_METADATA_KEY
 
 #: Phrase-shaped outcome names that survived BOTH display gates on 2026-09-18
 #: and name a state of the contest rather than a competitor. The complete set
@@ -91,11 +93,21 @@ _ENTITY_CONTROLS = (
 
 def _row(name, *, market_name, market_id=61317583, change=-0.989, event=None):
     """One ranked mover outcome, in the shape `_mover_chips` consumes."""
+    observed_at = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
     return SimpleNamespace(
+        id=market_id,
         name=name,
         market_id=market_id,
+        current_probability=(1 + change) / 2,
         probability_change_24h=change,
-        market=SimpleNamespace(id=market_id, name=market_name, event=event),
+        market=SimpleNamespace(
+            id=market_id,
+            name=market_name,
+            event=event,
+            market_metadata={
+                DATED_BASIS_METADATA_KEY: {str(market_id): [(1 - change) / 2, observed_at]},
+            },
+        ),
     )
 
 
