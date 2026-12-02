@@ -164,11 +164,42 @@ final class EventPropsMatrixMounted10236Tests: XCTestCase {
     /// whole-frame reading of the drawn "58% — 42%" came back "58 - - 42"
     /// (Root inspected the pixels: both percent signs are drawn), so the row
     /// is read again on its own, one team's half at a time.
+    ///
+    /// #14171 — at AX5 the wrapped home row sits slightly below `h / 2` while
+    /// still inside the hero card above the "Win Probability" section heading,
+    /// so we bound the hero band by the rendered "Win Probability" heading
+    /// rather than assuming the entire hero ends above mid-screen.
     private func heroRow(_ image: CGImage, numbers: [String]) throws -> CGRect? {
         let w = CGFloat(image.width), h = CGFloat(image.height)
-        let boxes = try observations(image).filter { line in numbers.contains { line.text.contains($0) } }
-            .map { CGRect(x: $0.box.minX * w, y: (1 - $0.box.maxY) * h, width: $0.box.width * w, height: $0.box.height * h) }
-            .filter { $0.minY < h / 2 }
+        let pixelObs = try observations(image).map { obs in
+            (
+                text: obs.text,
+                rect: CGRect(
+                    x: obs.box.minX * w,
+                    y: (1 - obs.box.maxY) * h,
+                    width: obs.box.width * w,
+                    height: obs.box.height * h
+                )
+            )
+        }
+        let chartTopY = pixelObs
+            .filter { $0.rect.minY > h * 0.15 }
+            .compactMap { item -> CGFloat? in
+                let normalized = item.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if normalized.contains("win probability") || normalized == "win" || normalized == "probability" {
+                    return item.rect.minY
+                }
+                return nil
+            }
+            .min()
+        let heroBottomLimit = chartTopY.map { min($0, h * 0.85) } ?? (h * 0.65)
+        let matched = pixelObs.filter { item in
+            item.rect.maxY <= heroBottomLimit && numbers.contains { item.text.contains($0) }
+        }
+        guard numbers.allSatisfy({ number in matched.contains { $0.text.contains(number) } }) else {
+            return nil
+        }
+        let boxes = matched.map(\.rect)
         guard let first = boxes.first else { return nil }
         let row = boxes.dropFirst().reduce(first) { $0.union($1) }
         return row.insetBy(dx: -24, dy: -16).intersection(CGRect(x: 0, y: 0, width: w, height: h))
@@ -265,10 +296,12 @@ final class EventPropsMatrixMounted10236Tests: XCTestCase {
             // number whose percent sign is clipped, are both refused.
             let bottomHalf = CGRect(x: row.minX, y: row.midY, width: row.width, height: row.height / 2)
             let missing = try heroHalves(covering(first, bottomHalf), row: row)
+            XCTAssertTrue(missing.top.contains("58.0%"), "\(name): masking bottom row disturbed top 58.0%: \(missing)")
             XCTAssertFalse(missing.bottom.contains("42.0%"), "\(name): a missing 42.0% still read: \(missing)")
             let topTrailingSign = CGRect(x: row.maxX - 140, y: row.minY, width: 140, height: row.height / 2)
             let clipped = try heroHalves(covering(first, topTrailingSign), row: row)
             XCTAssertFalse(clipped.top.contains("58.0%"), "\(name): a clipped 58.0% still read: \(clipped)")
+            XCTAssertTrue(clipped.bottom.contains("42.0%"), "\(name): clipping top % disturbed bottom 42.0%: \(clipped)")
             print("Hero row read (#10796): \(name) \(hero) | missing \(missing) | clipped \(clipped)")
             let at = try XCTUnwrap(all.firstIndex { $0.contains { $0.contains("Live Player") } },
                                    "\(name): the matrix is on the page: \(all)")
