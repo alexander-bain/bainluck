@@ -5,14 +5,27 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.routes.events import _build_game_markets
+from app.routes import events
 from app.utils.game_prop_sources import blend_nba_prop_rows
 from app.utils.source_mark import no_source_mark, quote_source_mark, settled_source_mark
 from tests.test_event_props_matrix_10236 import _db, _event, _market, _outcome
 
 
 @pytest.fixture
-def page():
+def frozen_clock(monkeypatch):
+    now = datetime(2026, 12, 2, 2, 38, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(events, "datetime", FrozenDateTime)
+    return now
+
+
+@pytest.fixture
+def page(frozen_clock):
     async def build(
         *,
         stat="Assists",
@@ -26,7 +39,7 @@ def page():
         poly_lag_minutes=2,
         over_hit=True,
     ):
-        now = datetime.now(timezone.utc).replace(microsecond=0)
+        now = frozen_clock
         commence = now + timedelta(hours=-4 if finished else -1 if live else 1)
         status = "completed" if finished else "live" if live else "scheduled"
         event = _event(status=status, commence=commence)
@@ -89,7 +102,7 @@ def page():
             if under_only
             else [kalshi_leg, poly_over, poly_under]
         )
-        payload, _, _ = await _build_game_markets(
+        payload, _, _ = await events._build_game_markets(
             event.id, _db(event, [kalshi, poly], outcomes, observations)
         )
         return payload, observations
@@ -146,7 +159,9 @@ async def test_the_live_row_grid_and_script_use_the_same_current_quotes(
     (row,) = payload["player_props"]
     (script,) = payload["props_script"]
     grid = next(
-        q for q in payload["during_player_props"]["rows"] if q["predicate"]["side"] == "over"
+        q
+        for q in payload["during_player_props"]["rows"]
+        if q["predicate"]["side"] == "over"
     )
     assert row["over_probability"] == probability
     assert script["current"] == probability
@@ -300,17 +315,20 @@ def test_same_player_and_count_on_different_stats_do_not_fold(quotes):
     ],
 )
 def test_nba_current_quotes_apply_the_live_recency_rule(
-    quotes, live, kalshi_lag, poly_lag, sources, probability
+    quotes, frozen_clock, live, kalshi_lag, poly_lag, sources, probability
 ):
     quote, markets = quotes
-    now = datetime(2026, 12, 2, 2, 38, tzinfo=timezone.utc)
     kalshi = quote("kalshi", 51)
     poly = quote("polymarket", 52)
     for leg, lag, current, pregame in (
         (kalshi, kalshi_lag, 0.875, 0.485),
         (poly, poly_lag, 0.465, 0.465),
     ):
-        stamp = (now - timedelta(minutes=lag)).isoformat() if lag is not None else None
+        stamp = (
+            (frozen_clock - timedelta(minutes=lag)).isoformat()
+            if lag is not None
+            else None
+        )
         leg.update(
             observed_at=stamp,
             over_probability=current,
