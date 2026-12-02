@@ -124,6 +124,7 @@ SPORT_MAX_DURATIONS = {
     "boxing": 3.0,
     "golf": 8.0,  # Round can be long
     "lacrosse": 3.0,
+    "cricket_test_match": 120.0,  # 5-day Test match (#14178)
     # Default for unknown sports
     "default": 4.0,
 }

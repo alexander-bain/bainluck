@@ -160,6 +160,11 @@ from functools import lru_cache
 from typing import Any, Iterable, Optional
 
 from app.utils.aggregation import parse_source_entry
+from app.utils.cricket_test_days import (
+    MULTIDAY_TEST_SPORT_KEYS,
+    is_same_multiday_test_day,
+    squash_multiday_team,
+)
 from app.utils.kalshi_occurrence_start import (
     _is_orm_instance,
     loaded_sport_key,
@@ -1068,6 +1073,16 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
         corner_flips.update(combat_flips)
     except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
         logger.exception("twin fold: combat claim merge failed; serving groups")
+
+    # #14178 — multi-day cricket Test matches where The Odds API re-mints a
+    # fresh id per play day at the same daily session hour.
+    try:
+        grouped = _merge_multiday_cricket_test_matches(
+            grouped,
+            forced_loser_ids=forced_loser_ids,
+        )
+    except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
+        logger.exception("twin fold: multiday cricket test merge failed; serving groups")
 
     # Keyed on the PYTHON object, not on `.id`: the fold must survive a caller
     # that hands it two hydrated rows carrying the same primary key, and must
@@ -4121,6 +4136,102 @@ def _merge_same_orientation_disjoint_anchor_twins(
         merged_into[loser_idx] = winner_idx
         if forced_loser_ids is not None:
             forced_loser_ids.update(id(member) for member in loser_members)
+
+    if not merged_into:
+        return clusters
+
+    out: dict[int, list] = {}
+    for index, members in enumerate(clusters):
+        target = merged_into.get(index, index)
+        out.setdefault(target, []).extend(members)
+    return list(out.values())
+
+
+def _multiday_cricket_cluster_key(members: list) -> Optional[tuple[str, str, str]]:
+    """Return ``(sport_key, squashed_away, squashed_home)`` if every row is an
+    unconflicted ``cricket_test_match`` row anchored with an ``odds_api`` id."""
+    sport_key = loaded_sport_key(members[0])
+    if sport_key not in MULTIDAY_TEST_SPORT_KEYS:
+        return None
+    away0 = squash_multiday_team(getattr(members[0], "away_team_name", None))
+    home0 = squash_multiday_team(getattr(members[0], "home_team_name", None))
+    if not away0 or not home0 or away0 == home0:
+        return None
+    for m in members:
+        if loaded_sport_key(m) != sport_key:
+            return None
+        if not getattr(m, "external_id", None):
+            return None
+        if getattr(m, "espn_id", None) or getattr(m, "statpal_fixture_id", None):
+            return None
+        if getattr(m, "commence_time", None) is None:
+            return None
+        if (
+            squash_multiday_team(getattr(m, "away_team_name", None)) != away0
+            or squash_multiday_team(getattr(m, "home_team_name", None)) != home0
+        ):
+            return None
+    return (sport_key, away0, home0)
+
+
+def _merge_multiday_cricket_test_matches(
+    clusters: list[list],
+    *,
+    forced_loser_ids: Optional[set[int]] = None,
+) -> list[list]:
+    """Fold multi-day ``cricket_test_match`` continuation rows onto Day 1 (#14178).
+
+    The Odds API mints a fresh ``external_id`` on Days 2..5 when overnight Test
+    lines reopen at stumps for the next day's session clock. Anchors strictly to
+    the Day 1 cluster (``[16h .. 4d4h]`` from Day 1 within ``±2h`` time-of-day),
+    never chaining past a 5-day Test window so consecutive Tests in a series
+    stay separate.
+    """
+    candidates_by_pair: dict[tuple[str, str, str], list[int]] = {}
+    for index, members in enumerate(clusters):
+        key = _multiday_cricket_cluster_key(members)
+        if key is not None:
+            candidates_by_pair.setdefault(key, []).append(index)
+
+    if not candidates_by_pair:
+        return clusters
+
+    merged_into: dict[int, int] = {}
+    for indices in candidates_by_pair.values():
+        if len(indices) < 2:
+            continue
+        ordered_indices = sorted(
+            indices,
+            key=lambda idx: min(
+                (m.commence_time, getattr(m, "id", 0) or 0) for m in clusters[idx]
+            ),
+        )
+        i = 0
+        while i < len(ordered_indices):
+            day1_idx = ordered_indices[i]
+            day1_members = clusters[day1_idx]
+            day1_anchor = min(
+                day1_members,
+                key=lambda m: (m.commence_time, getattr(m, "id", 0) or 0),
+            )
+            j = i + 1
+            while j < len(ordered_indices):
+                cand_idx = ordered_indices[j]
+                cand_members = clusters[cand_idx]
+                if not all(
+                    is_same_multiday_test_day(day1_anchor.commence_time, m.commence_time)
+                    for m in cand_members
+                ):
+                    j += 1
+                    continue
+                if _objectively_different_games(day1_members, cand_members):
+                    j += 1
+                    continue
+                merged_into[cand_idx] = day1_idx
+                if forced_loser_ids is not None:
+                    forced_loser_ids.update(id(m) for m in cand_members)
+                ordered_indices.pop(j)
+            i += 1
 
     if not merged_into:
         return clusters

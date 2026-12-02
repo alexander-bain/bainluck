@@ -21502,6 +21502,56 @@ async def resolve_served_event(
                 event = canonical
                 event_id = canonical_id
 
+    # ── Arm 3 (#14178): Days 2..5 of a multi-day cricket Test resolve to Day 1 ─
+    from app.utils.cricket_test_days import (
+        MULTIDAY_TEST_MAX_SPAN,
+        MULTIDAY_TEST_MIN_GAP,
+        MULTIDAY_TEST_SPORT_KEYS,
+    )
+    from app.utils.kalshi_occurrence_start import loaded_sport_key
+
+    if (
+        event_id == requested_id
+        and loaded_sport_key(event) in MULTIDAY_TEST_SPORT_KEYS
+        and getattr(event, "commence_time", None) is not None
+        and getattr(event, "sport_id", None) is not None
+    ):
+        try:
+            candidates = list(
+                (
+                    await db.execute(
+                        select(Event)
+                        .options(selectinload(Event.sport))
+                        .where(
+                            and_(
+                                Event.id != event_id,
+                                Event.sport_id == event.sport_id,
+                                Event.commence_time.between(
+                                    event.commence_time - MULTIDAY_TEST_MAX_SPAN,
+                                    event.commence_time - MULTIDAY_TEST_MIN_GAP,
+                                ),
+                            )
+                        )
+                        .order_by(Event.commence_time.asc(), Event.id.asc())
+                        .limit(20)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if candidates:
+                fold = fold_twin_events([*candidates, event])
+                survivor_id = fold.survivor_of.get(event_id)
+                if survivor_id is not None and survivor_id != event_id:
+                    canonical = next(
+                        (c for c in candidates if c.id == survivor_id), None
+                    )
+                    if canonical is not None:
+                        event = canonical
+                        event_id = survivor_id
+        except Exception:  # noqa: BLE001 — serve requested row on fold failure
+            logger.exception("event detail: multiday cricket resolve failed for %s", event_id)
+
     return ServedEvent(requested_id=requested_id, event_id=event_id, event=event)
 
 
@@ -37159,7 +37209,13 @@ async def get_event_odds_history(
     #
     # Skipped entirely for an untagged event, where the picker is a no-op over
     # one id: the common page pays one `len()`, not a `Counter` over 3,000 rows.
-    if len(oriented_series_ids) > 1:
+    from app.utils.cricket_test_days import MULTIDAY_TEST_SPORT_KEYS as _MULTIDAY_SPORTS
+    from app.utils.kalshi_occurrence_start import loaded_sport_key as _loaded_sport_key
+
+    if (
+        len(oriented_series_ids) > 1
+        and _loaded_sport_key(event) not in _MULTIDAY_SPORTS
+    ):
         series_row_by_bookmaker = series_row_for_each_source(
             Counter((s.bookmaker, s.event_id) for s in snapshots), event_id
         )
