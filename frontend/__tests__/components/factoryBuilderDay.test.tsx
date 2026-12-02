@@ -4,6 +4,15 @@ import { defaultNames } from "@/app/factory/builderNames";
 import type { Change } from "@/app/factory/types";
 
 const at = "2026-12-02T18:35:00Z";
+
+beforeAll(() => {
+  jest.useFakeTimers().setSystemTime(new Date(at));
+});
+
+afterAll(() => {
+  jest.useRealTimers();
+});
+
 const live: Change = {
   number: 14277, builder: "B", title: "Engineering title", station: "Live", line: "Server",
   side_track: false, unsure: false, reasons: [], timing: "reported",
