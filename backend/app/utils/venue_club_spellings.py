@@ -156,6 +156,11 @@ LEAGUE_CLUB_SPELLINGS: dict[str, dict[str, str]] = {
     "soccer_greece_super_league": {
         "Olympiacos": "Olympiakos Piraeus",
     },
+    # #14142: MLS St. Louis CITY SC vs LAFC (ESPN 15355810) / Los Angeles FC
+    # (Odds API 15355871); single-token "LAFC" stays scoped to soccer_usa_mls.
+    "soccer_usa_mls": {
+        "Los Angeles FC": "LAFC",
+    },
 }
 
 
