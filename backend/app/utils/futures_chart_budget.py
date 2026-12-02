@@ -101,9 +101,6 @@ async def safe_rollback(db: "AsyncSession") -> None:
         logger.debug("futures_chart_rollback_ignored: %s", type(exc).__name__)
 
 
-_safe_rollback = safe_rollback
-
-
 async def run_bounded_db_stage(
     db: "AsyncSession",
     deadline: float,
