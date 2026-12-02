@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from httpx import ASGITransport, AsyncClient
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.routes import events as events_route
+from app.routes import feed as feed_route
 from app.utils import game_markets_cache as gmc
 from app.utils import game_markets_json as gmj
 from app.utils import principal_independent_cache as pic
@@ -51,7 +53,7 @@ async def test_http_game_markets_stores_compressed_memo_and_serves_byte_identica
     _clear_gm()
     rc = _FakeRedis()
     builds = 0
-    when = datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc)
+    when = (datetime.now(timezone.utc) - timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
 
     async def _fake_build(event_id, db):
         nonlocal builds
@@ -192,7 +194,7 @@ async def test_pic_compressed_l1_namespaces_compress_isolate_and_avoid_deepcopy(
     pic.clear_shared_builds()
     monkeypatch.setenv("FEED_SHARED_BUILD_CROSS_WORKER", "0")
     try:
-        when = datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc)
+        when = (datetime.now(timezone.utc) - timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
         payload = {
             "rows": [
                 {
@@ -247,3 +249,79 @@ async def test_pic_compressed_l1_namespaces_compress_isolate_and_avoid_deepcopy(
         assert isinstance(pic._store["sports_metadata"][sm_key][1], dict)
     finally:
         pic.clear_shared_builds()
+
+
+@pytest.mark.asyncio
+async def test_pic_peek_shared_build_materializes_compressed_l1(monkeypatch):
+    pic.clear_shared_builds()
+    monkeypatch.setenv("FEED_SHARED_BUILD_CROSS_WORKER", "0")
+    try:
+        payload = {"rows": [{"id": 7, "prob": Decimal("0.42")}]}
+        await pic.get_or_build("market_load", ("peek",), AsyncMock(return_value=copy.deepcopy(payload)))
+        assert isinstance(pic._store["market_load"][("peek",)][1], pic._CompressedL1Entry)
+        peeked = pic.peek_shared_build("market_load")
+        assert isinstance(peeked, dict)
+        assert peeked == payload
+    finally:
+        pic.clear_shared_builds()
+
+
+def test_expunge_helpers_release_async_session_rows_and_ignore_non_sessions():
+    r1, r2 = object(), object()
+    db_session = MagicMock(spec=AsyncSession)
+    events_route._expunge_orm_rows(db_session, [r1, r2])
+    assert db_session.expunge.call_args_list == [call(r1), call(r2)]
+
+    db_session2 = MagicMock(spec=AsyncSession)
+    feed_route._expunge_feed_orm_rows(db_session2, [r1, r2])
+    assert db_session2.expunge.call_args_list == [call(r1), call(r2)]
+
+    # Plain non-AsyncSession test doubles must no-op without raising.
+    events_route._expunge_orm_rows(object(), [r1])
+    feed_route._expunge_feed_orm_rows(object(), [r1])
+
+
+@pytest.mark.asyncio
+async def test_rebuild_game_markets_writes_compressed_memo_and_resets_http_only():
+    _clear_gm()
+    rc = _FakeRedis()
+    fake_session = AsyncMock()
+
+    class _SessionCM:
+        async def __aenter__(self):
+            return fake_session
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    built_body = {
+        "event_id": 15176005,
+        "status": "completed",
+        "totals": [],
+        "player_props": [{"market_name": f"Line {i}", "notes": "shared " * 8} for i in range(60)],
+        "spreads": [],
+        "matchups": [],
+        "other": [],
+        "pace": None,
+        "props_script": [],
+    }
+    try:
+        assert events_route._GAME_MARKETS_HTTP_ONLY.get() is False
+        with (
+            patch("app.services.database.async_session_maker", return_value=_SessionCM()),
+            patch.object(gmc, "get_client", return_value=rc),
+            patch.object(gmc, "compute_watermark", AsyncMock(return_value=None)),
+            patch.object(
+                events_route,
+                "_build_game_markets",
+                AsyncMock(return_value=(built_body, "completed", [])),
+            ),
+        ):
+            await events_route._rebuild_game_markets(15176005)
+        assert isinstance(
+            events_route._game_markets_cache[15176005][3],
+            events_route._CompressedGameMarketsMemo,
+        )
+        assert events_route._GAME_MARKETS_HTTP_ONLY.get() is False
+    finally:
+        _clear_gm()
