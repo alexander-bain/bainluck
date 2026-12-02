@@ -17,8 +17,12 @@ from starlette.requests import Request
 
 from app.routes import feed as feed_route
 from app.routes.admin_utils import _check_admin_auth, _check_admin_secret
-from app.tasks import snapshot_discover_ground_truth_diagnostics
-from app.tasks.enrich_markets import (
+from app.tasks import (
+    discover_llm_eval,
+    evaluate_discover_with_llm as evaluate_discover_with_llm_task,
+    snapshot_discover_ground_truth_diagnostics,
+)
+from app.tasks.discover_llm_eval import (
     _assemble_judge_prompt,
     _compact_feed_item_for_llm,
     evaluate_discover_with_llm,
@@ -45,51 +49,83 @@ def _starlette_request(*, query_string: bytes = b"", headers: list[tuple[bytes, 
     return Request(scope)
 
 
-def test_normalize_feed_probabilities_coerces_decimal_to_float():
-    """Unscaled mutually-exclusive feed rows must emit float probabilities, never Decimal."""
+def test_decimal_feed_rows_preserved_for_feed_and_sanitized_for_discover_eval():
+    """Feed rows keep Decimal types while Discover LLM eval sanitizes them and routes through Celery."""
     outcomes = [
         SimpleNamespace(
             id=1,
-            name="Candidate A",
-            current_probability=Decimal("0.4250"),
+            name="Threshold A",
+            current_probability=Decimal("0.3000"),
             probability_change_24h=Decimal("0.0100"),
             is_winner=None,
             resolution_source=None,
             last_updated=datetime(2025, 5, 18, 12, 0, tzinfo=UTC),
-            yes_bid=Decimal("0.4200"),
-            yes_ask=Decimal("0.4300"),
-            last_price=Decimal("0.4250"),
         ),
         SimpleNamespace(
             id=2,
-            name="Candidate B",
-            current_probability=Decimal("0.5750"),
+            name="Threshold B",
+            current_probability=Decimal("0.6000"),
             probability_change_24h=Decimal("-0.0100"),
             is_winner=None,
             resolution_source=None,
             last_updated=datetime(2025, 5, 18, 12, 0, tzinfo=UTC),
-            yes_bid=Decimal("0.5700"),
-            yes_ask=Decimal("0.5800"),
-            last_price=Decimal("0.5750"),
         ),
     ]
-    market = SimpleNamespace(id=77, name="Sample Championship", source="polymarket")
+    market = SimpleNamespace(
+        id=77,
+        name="Sample Ladder",
+        source="kalshi",
+        mutually_exclusive=False,
+    )
     top_outcomes = [
-        {"id": 1, "name": "Candidate A", "probability": Decimal("0.4250")},
-        {"id": 2, "name": "Candidate B", "probability": Decimal("0.5750")},
+        {"id": 1, "name": "Threshold A", "probability": Decimal("0.3000")},
+        {"id": 2, "name": "Threshold B", "probability": Decimal("0.6000")},
     ]
 
     normalized = feed_route._normalize_feed_probabilities(
         top_outcomes,
         outcomes,
-        "Sample Championship",
-        mutually_exclusive=True,
+        "Sample Ladder",
+        mutually_exclusive=False,
         field_complete=True,
         market=market,
     )
 
-    assert [type(row["probability"]) for row in normalized] == [float, float]
-    assert json.loads(json.dumps(normalized, allow_nan=False))[0]["probability"] == pytest.approx(0.425)
+    assert [type(row["probability"]) for row in normalized] == [Decimal, Decimal]
+    assert [row["probability"] for row in normalized] == [Decimal("0.3000"), Decimal("0.6000")]
+    compact = _compact_feed_item_for_llm(
+        {
+            "score": Decimal("88.00"),
+            "headline": "Threshold B leads",
+            "context_summary": "Steady trading.",
+            "data": {
+                "id": 77,
+                "name": "Sample Ladder",
+                "llm_sport_category": "economics",
+                "status": "open",
+                "top_outcomes": normalized,
+            },
+        },
+        None,
+    )
+    assert [type(row["probability"]) for row in compact["top_outcomes"]] == [float, float]
+    prompt = _assemble_judge_prompt("May 18, 2025", "LIVE: nba (1).", "- ex", [compact], [])
+    assert '"probability":0.3' in prompt
+
+    called_with: list[int] = []
+
+    async def _fake_eval(limit: int = 50):
+        called_with.append(limit)
+        return {"graded": 1, "proposals": 0, "email_misses": 0, "errors": 0}
+
+    with (
+        patch.object(discover_llm_eval, "evaluate_discover_with_llm", side_effect=_fake_eval),
+        patch("app.tasks._tracked_run", side_effect=lambda _name, coro: asyncio.run(coro)),
+    ):
+        res = evaluate_discover_with_llm_task.run(limit=12)
+
+    assert called_with == [12]
+    assert res["graded"] == 1
 
 
 def test_judge_prompt_serializes_decimal_nonfinite_and_dates_safely():
@@ -222,13 +258,13 @@ async def test_evaluate_discover_with_llm_handles_decimal_feed_items():
 
     with (
         patch("app.services.llm._get_client", return_value=object()),
-        patch("app.tasks.enrich_markets.get_task_session", _fake_session),
+        patch("app.tasks.discover_llm_eval.get_task_session", _fake_session),
         patch("app.routes.feed._score_futures", return_value=[decimal_item]),
         patch(
             "app.utils.polymarket_email_ground_truth.load_polymarket_email_ground_truth_report_from_env",
             return_value={"items": []},
         ),
-        patch("app.tasks.enrich_markets.complete_chat", return_value=fake_llm_resp) as chat_mock,
+        patch("app.tasks.discover_llm_eval.complete_chat", return_value=fake_llm_resp) as chat_mock,
     ):
         stats = await evaluate_discover_with_llm(limit=10)
 
