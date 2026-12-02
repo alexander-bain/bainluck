@@ -1216,7 +1216,7 @@ struct FuturesAtlasHeadlineCard192A: View {
                 .accessibilityLabel("Market and provenance details")
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize > .large {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(header.marketTitle)
                         .font(.headline.weight(.bold))
@@ -1237,7 +1237,6 @@ struct FuturesAtlasHeadlineCard192A: View {
                     Text(header.marketTitle)
                         .font(.headline.weight(.bold))
                         .foregroundStyle(DS.textPrimary)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
                     if let allFieldLabel {
@@ -1292,7 +1291,7 @@ struct FuturesAtlasHeadlineCard192A: View {
         let logoURL = timelineMeta?.logoSmall
         let servedAbbreviation = timelineMeta?.abbreviation
 
-        if dynamicTypeSize.isAccessibilitySize {
+        if dynamicTypeSize >= .xxLarge {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     contenderMark(
@@ -1416,7 +1415,7 @@ struct FuturesAtlasHeaderCardView11666: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(header.eyebrow.uppercased())
                         .font(.caption2.weight(.semibold))
@@ -1492,7 +1491,7 @@ struct FuturesAtlasHeaderCardView11666: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(header.primaryDisplay.primaryLabel)
@@ -1605,7 +1604,7 @@ struct FuturesAtlasHeaderCardView11666: View {
             Divider()
                 .overlay(DS.border)
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 8) {
                     if let recorded = header.recordedAtText {
                         Text(recorded)
@@ -1718,7 +1717,7 @@ struct FuturesAtlasBodyCardView11666: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize >= .xxLarge {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(bodyModel.sectionTitle)
                         .font(.subheadline.weight(.semibold))
@@ -1819,7 +1818,7 @@ struct FuturesAtlasBodyCardView11666: View {
             let right = rows[1]
 
             VStack(alignment: .leading, spacing: 10) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 10) {
                         duelSideCard(left, isLeading: true)
                         duelSideCard(right, isLeading: false)
@@ -1922,7 +1921,7 @@ struct FuturesAtlasBodyCardView11666: View {
             onSelectOutcome(row.id)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xxLarge {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             if showRank && row.displayValue != .out {
