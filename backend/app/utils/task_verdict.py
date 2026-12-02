@@ -704,6 +704,8 @@ ENFORCED_TASKS = frozenset({
     # (`events_scanned < events_matched`, `terminal: "partial"`) is loud via both
     # the `_UNIT_PAIRS` check and explicit `terminal` rather than reading GREEN.
     "deliver_activitykit_starts",
+    # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
+    "enforce_search_log_retention",
 })
 
 

@@ -585,6 +585,8 @@ class TestEnforcementScope:
             "update_max_movement",
             # #13081: Live Activity push-to-start dispatch sweep.
             "deliver_activitykit_starts",
+            # #12031: 90-day search_query_logs retention pass.
+            "enforce_search_log_retention",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

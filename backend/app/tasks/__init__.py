@@ -2714,6 +2714,35 @@ def backfill_canonical_keys(self, limit: int = 500):
 
 @celery_app.task(
     bind=True,
+    soft_time_limit=180,
+    time_limit=210,
+    name="app.tasks.enforce_search_log_retention",
+)
+def enforce_search_log_retention(
+    self,
+    retention_days: int = 90,
+    dry_run: bool = True,
+    max_days: int = 14,
+):
+    """Aggregate and purge search_query_logs older than 90 days (#12031).
+
+    Not scheduled on Beat and gated by SEARCH_LOG_RETENTION_ENABLED=1 when
+    dry_run=False so the first deleting pass awaits the owner's line.
+    """
+    from app.tasks.search_query_retention import _enforce_search_log_retention
+
+    return _tracked_run(
+        "enforce_search_log_retention",
+        _enforce_search_log_retention(
+            retention_days=retention_days,
+            dry_run=dry_run,
+            max_days=max_days,
+        ),
+    )
+
+
+@celery_app.task(
+    bind=True,
     name="app.tasks.backfill_market_shapes",
     time_limit=660,
     soft_time_limit=600,

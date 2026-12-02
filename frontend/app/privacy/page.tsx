@@ -13,7 +13,7 @@ export default function PrivacyPage() {
       <div className="space-y-3 pb-6 border-b border-surface-border">
         <h1 className="text-title-1 text-text-primary">Privacy Policy</h1>
         <p className="text-text-secondary">
-          Last updated: May 17, 2026
+          Last updated: December 2, 2026
         </p>
       </div>
 
@@ -144,6 +144,21 @@ export default function PrivacyPage() {
               our servers so they sync across devices. For anonymous users,
               preferences are stored locally in your browser (localStorage) and
               are not transmitted to our servers.
+            </p>
+          </div>
+
+          {/* Search Queries */}
+          <div className="bg-surface-card border border-surface-border rounded-xl p-4">
+            <h3 className="font-semibold text-text-primary mb-2">
+              Search Queries
+            </h3>
+            <p className="text-sm text-text-secondary leading-relaxed">
+              When you search on Bain Luck, we log the search text, how many
+              results matched, and which result led, alongside your account or
+              anonymous session identifier if present, to improve search quality.
+              Raw search text is kept for 90 days, then aggregated into daily
+              counts and the raw entries (including any account or session
+              identifier) are deleted.
             </p>
           </div>
         </div>
@@ -364,9 +379,11 @@ export default function PrivacyPage() {
         </h2>
         <p className="text-text-secondary leading-relaxed">
           Your prediction history, account information, and preferences are
-          retained for as long as your account is active. Anonymized analytics
-          data is retained in aggregate by Google Analytics per their standard
-          retention policies.
+          retained for as long as your account is active. Raw search query logs
+          are kept for 90 days, after which they are aggregated into daily
+          counts and the raw text is deleted. Anonymized analytics data is
+          retained in aggregate by Google Analytics per their standard retention
+          policies.
         </p>
         <div className="bg-surface-card border border-surface-border rounded-xl p-4">
           <h3 className="font-semibold text-text-primary mb-2 text-sm">
