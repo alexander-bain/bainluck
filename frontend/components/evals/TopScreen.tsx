@@ -367,7 +367,6 @@ function WatchersCard({ list }: { list: WatcherList }) {
 }
 
 export const PROGRAM_TOP_PLANNED_KEYS = [
-  "at-least-once",
   "pages-open-fast",
   "search-finds-it",
 ] as const;
@@ -533,7 +532,7 @@ function ProgramTopSection({
             {" "}held and linked across{" "}
             <Figure truth={coverage.truth} value={String(coverage.games)}>{String(coverage.games)}</Figure>
             {" "}games.{" "}
-            <span className="whitespace-nowrap">Source {coverage.truth.source.label}</span>
+            <span className="whitespace-nowrap">Source {coverage.truth.source.label}.</span>
           </p>
         </li>
 

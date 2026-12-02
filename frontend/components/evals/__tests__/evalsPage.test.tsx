@@ -71,6 +71,7 @@ import { familyView, loadScoreboard, type Scoreboard } from "@/lib/evals/scorebo
 import EXAM_RAW from "@/lib/evals/data/twin-exam-2026-11-05.json";
 import { RELATIONS, loadExam } from "@/lib/evals/twinExam";
 import { loadWatchers, type WatcherList } from "@/lib/evals/watchers";
+import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { EVALS_SOURCES } from "@/lib/evals/sources";
 import { pacificDayLabel, type MeasuredTruth } from "@/lib/evals/truth";
 import { scanEvalsDom } from "@/lib/evals/scanEvalsDom";
@@ -194,7 +195,7 @@ describe("/evals S1 renders the shell", () => {
     expect(rows.map((r) => r.getAttribute("data-gap-id"))).toEqual(GAPS.map((g) => g.id));
     expect(rows).toHaveLength(11);
     const allProgramPlanned = [...PROGRAM_TOP_PLANNED_KEYS, ...PROGRAM_PLANNED_KEYS] as const;
-    expect(allProgramPlanned).toHaveLength(8);
+    expect(allProgramPlanned).toHaveLength(7);
     const expectedIds = Array.from(
       new Set([...GAPS.map((g) => g.id), ...allProgramPlanned])
     ).sort();
@@ -219,7 +220,6 @@ describe("/evals S1 renders the shell", () => {
       }
     }
     const expectedPlans: Record<(typeof allProgramPlanned)[number], string> = {
-      "at-least-once": PROGRAM_TOP_COPY.coveragePlan,
       "pages-open-fast": PROGRAM_TOP_COPY.speedPlan,
       "search-finds-it": PROGRAM_TOP_COPY.searchPlan,
       "matching-audit": PROGRAM_TOP_COPY.plannedRows["matching-audit"].plan,
@@ -253,7 +253,7 @@ describe("/evals S1 renders the shell", () => {
     }
   });
 
-  it("program top calibration & code rows render chips, dynamic error, and dated watchers reporting (#14082)", async () => {
+  it("program top rows show live calibration, dated coverage and code checks (#14082)", async () => {
     const firstPayload = calibrationFixture();
     const firstExpected = forwardRecordView(firstPayload).proof!;
     freezeClockAt(firstPayload.generated_at as string);
@@ -268,9 +268,12 @@ describe("/evals S1 renders the shell", () => {
     expect(calRow1?.textContent).toContain(firstExpected.errorText);
 
     const coverageRow = page1.querySelector('[data-evals-program-row="at-least-once"]');
-    const coverageTarget = GAP_TARGETS.gaps["at-least-once"].target!;
-    expect(coverageRow?.querySelector("time")?.getAttribute("dateTime")).toBe(coverageTarget);
-    expect(coverageRow?.querySelector("time")?.textContent).toBe(pacificDayLabel(`${coverageTarget}T12:00:00Z`));
+    const coverageChip = coverageRow?.querySelector('[data-truth-chip][data-truth="last_run"]');
+    expect(coverageChip?.getAttribute("data-as-of")).toBe(KALSHI_NBA_COVERAGE.truth.asOf);
+    expect(coverageChip?.querySelector("a")?.getAttribute("href")).toBe(
+      KALSHI_NBA_COVERAGE.truth.source.href
+    );
+    expect(coverageRow?.hasAttribute("data-planned-item")).toBe(false);
 
     const codeRow = page1.querySelector('[data-evals-program-row="code-checks"]');
     expect(codeRow?.querySelector('[data-truth-chip][data-truth="last_run"]')?.getAttribute("data-as-of")).toBeTruthy();
