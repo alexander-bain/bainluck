@@ -1032,6 +1032,33 @@ struct SearchView: View {
         )
     }
 
+    @ViewBuilder
+    private func searchNavRow<Content: View>(
+        route: Route,
+        analyticsType: String,
+        position: Int,
+        showChevron: Bool = true,
+        @ViewBuilder label: () -> Content
+    ) -> some View {
+        Button {
+            trackSearchTap(type: analyticsType, position: position)
+            path.append(route)
+        } label: {
+            HStack(spacing: 8) {
+                label()
+                if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+    }
+
     private func searchResults(_ results: SearchResponse) -> some View {
         List {
             // Tournament hubs the query names, above everything else.
@@ -1045,12 +1072,13 @@ struct SearchView: View {
             if !hubs.isEmpty {
                 Section {
                     ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
-                        NavigationLink(value: Route.tournamentHub(slug: hub.slug, name: hub.title)) {
+                        searchNavRow(
+                            route: .tournamentHub(slug: hub.slug, name: hub.title),
+                            analyticsType: "tournament",
+                            position: idx
+                        ) {
                             searchTournamentRow(hub)
                         }
-                        .simultaneousGesture(TapGesture().onEnded {
-                            trackSearchTap(type: "tournament", position: idx)
-                        })
                         .macKeyboardRow(.tournamentHub(slug: hub.slug, name: hub.title), in: keyboardSelection)
                     }
                 } header: {
@@ -1067,12 +1095,13 @@ struct SearchView: View {
             if !collectionEntries.isEmpty {
                 Section {
                     ForEach(Array(collectionEntries.enumerated()), id: \.element.id) { idx, entry in
-                        NavigationLink(value: entry.route) {
+                        searchNavRow(
+                            route: entry.route,
+                            analyticsType: "collection",
+                            position: idx
+                        ) {
                             SearchCollectionRow(entry: entry)
                         }
-                        .simultaneousGesture(TapGesture().onEnded {
-                            trackSearchTap(type: "collection", position: idx)
-                        })
                         .macKeyboardRow(entry.route, in: keyboardSelection)
                         .macResultMenu(entry.route)
                     }
@@ -1103,12 +1132,13 @@ struct SearchView: View {
                 Section {
                     ForEach(Array(teams.enumerated()), id: \.element.id) { idx, team in
                         if let slug = team.slug {
-                            NavigationLink(value: Route.teamDetail(slug: slug)) {
+                            searchNavRow(
+                                route: .teamDetail(slug: slug),
+                                analyticsType: "team",
+                                position: idx
+                            ) {
                                 searchTeamRow(team)
                             }
-                            .simultaneousGesture(TapGesture().onEnded {
-                                trackSearchTap(type: "team", position: idx)
-                            })
                             .macKeyboardRow(.teamDetail(slug: slug), in: keyboardSelection)
                         }
                     }
@@ -1156,12 +1186,14 @@ struct SearchView: View {
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     } else {
                         ForEach(Array(results.results.enumerated()), id: \.element.id) { idx, event in
-                            NavigationLink(value: Route.eventDetail(id: event.id)) {
+                            searchNavRow(
+                                route: .eventDetail(id: event.id),
+                                analyticsType: "event",
+                                position: idx,
+                                showChevron: false
+                            ) {
                                 searchEventCard183A(event)
                             }
-                            .simultaneousGesture(TapGesture().onEnded {
-                                trackSearchTap(type: "event", position: idx)
-                            })
                             .macKeyboardRow(.eventDetail(id: event.id), in: keyboardSelection)
                             .macResultMenu(.eventDetail(id: event.id))
                         }
@@ -1196,21 +1228,23 @@ struct SearchView: View {
 
             ForEach(Array(families.enumerated()), id: \.element.id) { famIdx, family in
                 Section {
-                    NavigationLink(value: Route.futuresDetail(id: family.headline.id)) {
+                    searchNavRow(
+                        route: .futuresDetail(id: family.headline.id),
+                        analyticsType: "futures",
+                        position: famIdx
+                    ) {
                         searchFamilyRow(family.headline, prominent: true)
                     }
-                    .simultaneousGesture(TapGesture().onEnded {
-                        trackSearchTap(type: "futures", position: famIdx)
-                    })
                     .macKeyboardRow(.futuresDetail(id: family.headline.id), in: keyboardSelection)
                     .macResultMenu(.futuresDetail(id: family.headline.id))
                     ForEach(Array(family.members.enumerated()), id: \.element.id) { memIdx, member in
-                        NavigationLink(value: Route.futuresDetail(id: member.id)) {
+                        searchNavRow(
+                            route: .futuresDetail(id: member.id),
+                            analyticsType: "futures",
+                            position: memIdx + 1
+                        ) {
                             searchFamilyRow(member, prominent: false)
                         }
-                        .simultaneousGesture(TapGesture().onEnded {
-                            trackSearchTap(type: "futures", position: memIdx + 1)
-                        })
                         .macKeyboardRow(.futuresDetail(id: member.id), in: keyboardSelection)
                         .macResultMenu(.futuresDetail(id: member.id))
                     }
@@ -1254,12 +1288,13 @@ struct SearchView: View {
                 Section {
                     ForEach(Array(concepts.enumerated()), id: \.element.id) { idx, concept in
                         if let marketId = concept.marketId {
-                            NavigationLink(value: Route.futuresDetail(id: marketId)) {
+                            searchNavRow(
+                                route: .futuresDetail(id: marketId),
+                                analyticsType: "event_concept",
+                                position: idx
+                            ) {
                                 searchConceptRow(concept)
                             }
-                            .simultaneousGesture(TapGesture().onEnded {
-                                trackSearchTap(type: "event_concept", position: idx)
-                            })
                             .macKeyboardRow(.futuresDetail(id: marketId), in: keyboardSelection)
                             .macResultMenu(.futuresDetail(id: marketId))
                         }
@@ -1293,12 +1328,13 @@ struct SearchView: View {
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     } else {
                         ForEach(Array(flatFutures.enumerated()), id: \.element.id) { idx, market in
-                            NavigationLink(value: Route.futuresDetail(id: market.id)) {
+                            searchNavRow(
+                                route: .futuresDetail(id: market.id),
+                                analyticsType: "futures",
+                                position: idx
+                            ) {
                                 searchFuturesRow(market)
                             }
-                            .simultaneousGesture(TapGesture().onEnded {
-                                trackSearchTap(type: "futures", position: idx)
-                            })
                             .macKeyboardRow(.futuresDetail(id: market.id), in: keyboardSelection)
                             .macResultMenu(.futuresDetail(id: market.id))
                         }
