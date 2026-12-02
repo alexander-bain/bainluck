@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -224,3 +225,44 @@ async def test_search_events_phase_a_early_release_gate(monkeypatch, query, expe
     assert captured["at_parallel_spawn"] is expected_early_set
     assert captured["at_event_count"] is expected_early_set
     assert captured["gate_obj"].is_set() is True
+
+
+@pytest.mark.asyncio
+async def test_search_events_rewrites_futures_outcome_match_for_single_club_word(monkeypatch):
+    """Owed on #14263 (#14216): prove `_can_resolved_team_rewrite_futures` drives futures rewrite."""
+    from app.dependencies.auth import get_optional_user
+    from app.main import app
+    from app.services.database import get_db, get_db_rw
+
+    monkeypatch.setenv("BYPASS_RATE_LIMITS", "1")
+
+    def _on_execute(_stmt, sql: str):
+        if "SELECT teams.name, sports.key AS sport_key" in sql and "FROM teams" in sql:
+            res = _empty_result()
+            res.all.return_value = [
+                SimpleNamespace(name="New York Yankees", sport_key="baseball_mlb")
+            ]
+            return res
+        return None
+
+    recorded_db = _RecordingDB(on_execute=_on_execute)
+
+    async def _override_db():
+        yield recorded_db
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+    app.dependency_overrides[get_optional_user] = lambda: None
+    try:
+        with patch("app.tasks.redis_state.get_redis_client", side_effect=RuntimeError("no redis")):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+                resp = await http.get("/api/events/search", params={"q": "yank"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    futures_sqls = [sql for sql in recorded_db.executed_sqls if "futures_markets" in sql]
+    assert futures_sqls, "expected futures_markets queries"
+    assert any("yankees" in sql.lower() for sql in futures_sqls), (
+        "resolved-team rewrite must inject resolved club word ('yankees') into futures_markets query"
+    )
