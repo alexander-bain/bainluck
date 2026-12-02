@@ -14,7 +14,7 @@ export default function LiveToday({ shipped, names }: {
   const seen = new Set<number>();
   const rows = newest.flatMap(change => {
     const copy = change.live_today;
-    if (seen.has(change.number) || typeof copy?.text !== "string" || !copy.text.trim()) {
+    if (seen.has(change.number) || typeof copy?.text !== "string" || !copy.text.trim() || copy.text.length > 140) {
       return [];
     }
     seen.add(change.number);

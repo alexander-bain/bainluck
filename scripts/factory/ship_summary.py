@@ -163,6 +163,7 @@ def reader_facing(pull):
 
 
 def area_text(files):
+    files = [file for file in files if not is_test_file(file)]
     for words, area in (
         (("team_futures", "team-futures"), "team lists"),
         (("golf",), "golf charts"),
@@ -202,7 +203,4 @@ def add_live_today(floor, snapshot):
             }
             continue
         copy = (pull.get("reader_copy") or {}) if pull.get("title_trusted") else {}
-        title = REFERENCE.sub("", public_title(pull["title"]))
-        title = re.sub(r"\(\s*(?:part of\s*)?\)", "", title, flags=re.I)
-        title = " ".join(title.split()).strip(" :·–—-")
-        change["live_today"] = {"text": copy.get("reader") or title or area_text(pull["files"])}
+        change["live_today"] = {"text": copy.get("reader") or area_text(pull["files"])}

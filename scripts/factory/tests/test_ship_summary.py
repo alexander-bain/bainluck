@@ -50,10 +50,10 @@ class ShipSummaryTests(unittest.TestCase):
         }
         self.assertTrue({14016, 14024, 14027, 14015}.isdisjoint(visible))
         self.assertEqual(len(visible), 14)
-        self.assertEqual(visible[14037], "Factory: show stuck only for overdue releases")
+        self.assertEqual(visible[14037], "A change to the Factory.")
         self.assertTrue(all("#" not in text for text in visible.values()))
 
-    def test_template_sentence_wins_and_blank_template_uses_public_title(self):
+    def test_template_sentence_wins_and_blank_template_uses_plain_area(self):
         template = (Path(__file__).resolve().parents[3] / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
         template_line, = (line for line in template.splitlines() if line.startswith("What a reader sees:"))
         self.assertIn("in your own words", template_line)
@@ -69,17 +69,27 @@ class ShipSummaryTests(unittest.TestCase):
         change = next(c for c in floor["changes"] if c["number"] == 14004)
         add_live_today(floor, {"pulls": pulls})
         self.assertEqual(change["live_today"]["text"], "You can read long names on a small screen.")
-        expected_title = "fix(golf): align finished chart end window to finished-winner window"
         example["title_trusted"] = False
         add_live_today(floor, {"pulls": pulls})
-        self.assertEqual(change["live_today"]["text"], expected_title)
+        self.assertEqual(change["live_today"]["text"], "A change to golf charts.")
         example["title_trusted"] = True
         example["reader_copy"] = copy_fields(template + "\nSHIP: The chart shows Sunday.")
         add_live_today(floor, {"pulls": pulls})
-        self.assertEqual(change["live_today"]["text"], expected_title)
-        example["title"] = "Read long names (part of #13426)"
-        add_live_today(floor, {"pulls": pulls})
-        self.assertEqual(change["live_today"]["text"], "Read long names")
+        self.assertEqual(change["live_today"]["text"], "A change to golf charts.")
+
+    def test_titles_with_a_ruling_or_a_call_never_become_live_copy(self):
+        floor, pulls, _ = self.setup_floor()
+        example = next(pull for pull in pulls if pull["number"] == 14004)
+        example["reader_copy"] = {}
+        example["files"] = ["frontend/app/search/page.tsx", "backend/tests/test_golf_dates.py"]
+        change = next(c for c in floor["changes"] if c["number"] == 14004)
+        for title in ("Explain a percentage (536: A, #14280)",
+                      "Remove the legend row [Call 80, follow-up to #14276]"):
+            with self.subTest(title=title):
+                example["title"] = title
+                change["title"] = title
+                add_live_today(floor, {"pulls": pulls})
+                self.assertEqual(change["live_today"]["text"], "A change to search.")
 
     def test_plain_copy_rejects_routes_code_names_files_http_and_long_lines(self):
         for text in (
