@@ -61,6 +61,10 @@ def _event(
         away_score=None,
         opening_home_prob=None,
         opening_away_prob=None,
+        home_team=None,
+        away_team=None,
+        home_team_id=None,
+        away_team_id=None,
     )
 
 
@@ -287,3 +291,115 @@ def test_routes_wire_club_phrase_arms_and_admissions() -> None:
         if isinstance(v, str)
     ]
     assert any("%lafc%" in p for p in arm_params)
+
+
+def _typeahead_route_db(
+    *,
+    upcoming_candidates: list[SimpleNamespace],
+    fallback_candidates: list[SimpleNamespace] = (),
+):
+    """Session double filtering Event-table queries by bound SQL `%token%` patterns."""
+    db = AsyncMock()
+    db.begin_nested = AsyncMock(return_value=AsyncMock())
+
+    def _result(rows=()):
+        r = MagicMock()
+        r.scalars.return_value.all.return_value = list(rows)
+        r.scalars.return_value.unique.return_value.all.return_value = list(rows)
+        r.fetchall.return_value = []
+        r.all.return_value = list(rows)
+        r.scalar.return_value = 0
+        r.scalar_one_or_none.return_value = None
+        r.first.return_value = None
+        r.mappings.return_value.all.return_value = []
+        return r
+
+    def _matches_sql(row: SimpleNamespace, values: list[str]) -> bool:
+        haystack = f"{row.home_team_name} {row.away_team_name}".lower()
+        has_lafc = any("lafc" in v for v in values)
+        has_phrase = all(w in " ".join(values) for w in ("los", "angeles", "fc"))
+        if "lafc" in haystack and "los angeles fc" not in haystack:
+            return has_lafc
+        if "los angeles fc" in haystack:
+            return has_phrase or has_lafc
+        return False
+
+    async def execute(stmt, *a, **k):
+        sql = str(stmt).lower()
+        if sql.lstrip().startswith("select events."):
+            params = stmt.compile().params
+            values = [str(v).lower() for v in params.values() if isinstance(v, str)]
+            # Upcoming `event_query` allows `suspended` (3 statuses), while `_next_match_query`
+            # checks `["live", "scheduled"]` and `_last_match_query` checks `["completed", "closed"]`.
+            is_upcoming = any(v == "suspended" for v in params.values())
+            pool = upcoming_candidates if is_upcoming else fallback_candidates
+            matched = [row for row in pool if _matches_sql(row, values)]
+            return _result(matched)
+        return _result()
+
+    db.execute = AsyncMock(side_effect=execute)
+    return db
+
+
+async def _run_typeahead_lafc(db) -> dict:
+    rc = MagicMock()
+    rc.get.return_value = None
+    request = MagicMock()
+    request.headers = {}
+    with (
+        patch("app.tasks.redis_state.get_redis_client", return_value=rc),
+        patch("app.routes.events._record_trending", new=MagicMock()),
+        patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
+    ):
+        return await ev.typeahead_search(
+            q="Los Angeles FC",
+            debug_evidence=False,
+            debug_timing=False,
+            db=db,
+            request=request,
+        )
+
+
+@pytest.mark.asyncio
+async def test_typeahead_route_los_angeles_fc_returns_15355810_from_upcoming_and_kills_recall_fault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up guard owed on #14142: driving `typeahead_search` proves `_ta_club_phrase_arms`."""
+    espn_row = _event(15355810, "St. Louis CITY SC", "LAFC", espn_id="401933735")
+    odds_row = _event(15355871, "St. Louis CITY SC", "Los Angeles FC")
+
+    payload = await _run_typeahead_lafc(
+        _typeahead_route_db(upcoming_candidates=[odds_row, espn_row])
+    )
+    event_ids = [s["event_id"] for s in payload["suggestions"] if s.get("type") == "event"]
+    assert event_ids == [15355810]
+
+    # Unwiring `_ta_club_phrase_arms` makes the route miss 15355810 and return 15355871.
+    monkeypatch.setattr(ev, "_club_phrase_event_arms", lambda terms: [])
+    broken = await _run_typeahead_lafc(
+        _typeahead_route_db(upcoming_candidates=[odds_row, espn_row])
+    )
+    broken_ids = [s["event_id"] for s in broken["suggestions"] if s.get("type") == "event"]
+    assert broken_ids == [15355871]
+
+
+@pytest.mark.asyncio
+async def test_typeahead_route_los_angeles_fc_admits_15355810_from_next_match_and_kills_admission_fault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Driving `typeahead_search` when the game sits in `_next_match_query` proves `_ta_club_phrase_admissions`."""
+    espn_row = _event(15355810, "St. Louis CITY SC", "LAFC", espn_id="401933735")
+
+    payload = await _run_typeahead_lafc(
+        _typeahead_route_db(upcoming_candidates=[], fallback_candidates=[espn_row])
+    )
+    event_ids = [s["event_id"] for s in payload["suggestions"] if s.get("type") == "event"]
+    assert event_ids == [15355810]
+
+    # Unwiring `_ta_club_phrase_admissions` makes `_ta_names_participant` discard 15355810.
+    monkeypatch.setattr(ev, "_club_phrase_event_admissions", lambda terms: [])
+    broken = await _run_typeahead_lafc(
+        _typeahead_route_db(upcoming_candidates=[], fallback_candidates=[espn_row])
+    )
+    broken_ids = [s["event_id"] for s in broken["suggestions"] if s.get("type") == "event"]
+    assert broken_ids == []
