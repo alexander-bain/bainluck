@@ -420,9 +420,17 @@ def test_unresolved_health_on_overtaken_server_commit_forces_full_and_release_re
     # forwards `"$BASE_STATUS"`, so `deploy-after-full` and full shards carry C2 out.
     wf = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
     scope_run = next(s for s in wf["jobs"]["change-scope"]["steps"] if s.get("id") == "decide")["run"]
-    assert 'BASE_RESOLVED:-0}" != "1"' in scope_run and "SCOPE=full" in scope_run
+    unresolved_scope_block = (
+        'if [ "${{ github.event_name }}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/master" ] '
+        '&& [ "${BASE_RESOLVED:-0}" != "1" ] && [ "$SCOPE" != "full" ]; then\n'
+        '  echo "master push with unresolved deploy base (scope=$SCOPE) — defaulting to full"\n'
+        "  SCOPE=full\n"
+        "fi"
+    )
+    assert unresolved_scope_block in scope_run
     rel_run = next(s for s in wf["jobs"]["release-required"]["steps"] if s.get("id") == "decide")["run"]
-    assert '"$BASE" \'${{ github.sha }}\' "$BASE_STATUS"' in rel_run
+    rel_run_norm = " ".join(rel_run.replace("\\\n", " ").split())
+    assert 'bash .github/scripts/heroku-release-required.sh "$BASE" \'${{ github.sha }}\' "$BASE_STATUS"' in rel_run_norm
 
     states = _evaluate_ci_graph(
         wf,
