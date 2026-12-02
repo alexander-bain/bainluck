@@ -28,6 +28,7 @@ async def run_maintain_futures_chart_cache() -> dict[str, Any]:
             "errors": [f"{type(exc).__name__}: {str(exc)[:200]}"],
             "fills_started": 0,
             "fills_finished": 0,
+            "charts_brought_back_in_step": 0,
             "slices_completed": 0,
             "fills_timed_out": 0,
             "scopes_failed_after_3_tries": 0,

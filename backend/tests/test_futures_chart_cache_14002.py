@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import ast
+import logging
 import pathlib
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, delete, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session as _SASession
@@ -18,7 +18,9 @@ from sqlalchemy.orm import Session as _SASession
 from app.models.models import Base, FuturesChartCache, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
 from app.services.futures_chart_cache import (
     CHART_CACHE_SCHEMA_VERSION,
-    MAX_FAIL_STREAK,
+    _merge_global_extremes,
+    _merge_prefix_and_tail_rows,
+    _quotes_match,
     bin_start_utc,
     compute_market_fingerprint,
     decode_cached_rows_payload,
@@ -480,3 +482,239 @@ async def test_slice_halving_three_fail_streak_and_ruling_519_eviction(monkeypat
                 await s.execute(text("SELECT COUNT(*) FROM futures_odds_snapshots"))
             ).scalar_one()
             assert snap_count == 1
+
+
+def test_codec_fold_sig_and_global_extremes_roundtrip_and_merge():
+    """Verify ``fold_sig`` and ``global_extremes`` roundtrip + exact SQL tie-breaking."""
+    t0 = datetime(2025, 5, 1, 8, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(hours=12)
+    t2 = t0 + timedelta(hours=24)
+    pts = [
+        FoldedSnapshotPoint(
+            id=21,
+            outcome_id=9,
+            bookmaker="kalshi",
+            probability=0.64,
+            captured_at=t0,
+            american_odds=-177,
+            yes_bid=0.63,
+            yes_ask=0.65,
+            last_price=0.64,
+        )
+    ]
+    blob = encode_cached_rows_payload(
+        pts,
+        dense_mode=True,
+        bucket_sec=129600,
+        target_timestamps=[t0, t1],
+        fold_sig=(40, 2, 120, 999, 1746086400),
+        global_extremes={
+            "max_p": (0.88, dt_to_us(t1)),
+            "min_p": (0.12, dt_to_us(t0)),
+        },
+    )
+    decoded = decode_cached_rows_payload(blob)
+    assert decoded.fold_sig == (40, 2, 120, 999, 1746086400)
+    assert decoded.global_extremes == {
+        "max_p": (0.88, dt_to_us(t1)),
+        "min_p": (0.12, dt_to_us(t0)),
+    }
+
+    # Earlier captured_at breaks exact ties in both max_* and min_* metrics.
+    merged = _merge_global_extremes(
+        {"max_p": (0.88, dt_to_us(t1)), "min_fs": (1.02, dt_to_us(t2))},
+        {"max_p": (0.88, dt_to_us(t0)), "min_fs": (1.01, dt_to_us(t1))},
+    )
+    assert merged["max_p"] == (0.88, dt_to_us(t0))
+    assert merged["min_fs"] == (1.01, dt_to_us(t1))
+
+
+def test_condition2_quotes_match_and_superseded_merge_matrix():
+    """Condition 2: drop only exact-quote prefix rows inside a live keeper's span."""
+    t0 = datetime(2025, 6, 1, 0, 0, tzinfo=UTC)
+    keeper = FoldedSnapshotPoint(
+        id=100,
+        outcome_id=1,
+        bookmaker="kalshi",
+        probability=0.50,
+        captured_at=t0 + timedelta(hours=1),
+        american_odds=100,
+        yes_bid=0.49,
+        yes_ask=0.51,
+        last_price=0.50,
+        valid_until=t0 + timedelta(hours=10),
+        reading_count=10,
+    )
+
+    # Boundaries + interior exact duplicates MUST drop.
+    exact_rows = [
+        FoldedSnapshotPoint(
+            id=9001,
+            outcome_id=1,
+            bookmaker="kalshi",
+            probability=0.50,
+            captured_at=t0 + timedelta(hours=1),
+            american_odds=100,
+            yes_bid=0.49,
+            yes_ask=0.51,
+            last_price=0.50,
+        ),
+        FoldedSnapshotPoint(
+            id=9002,
+            outcome_id=1,
+            bookmaker="kalshi",
+            probability=0.50,
+            captured_at=t0 + timedelta(hours=5),
+            american_odds=100,
+            yes_bid=0.49,
+            yes_ask=0.51,
+            last_price=0.50,
+        ),
+        FoldedSnapshotPoint(
+            id=9003,
+            outcome_id=1,
+            bookmaker="kalshi",
+            probability=0.50,
+            captured_at=t0 + timedelta(hours=10),
+            american_odds=100,
+            yes_bid=0.49,
+            yes_ask=0.51,
+            last_price=0.50,
+        ),
+    ]
+
+    # Planted non-matching / out-of-span rows MUST survive.
+    survivors = [
+        FoldedSnapshotPoint(id=9101, outcome_id=1, bookmaker="kalshi", probability=0.77, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=0.49, yes_ask=0.51, last_price=0.50),
+        FoldedSnapshotPoint(id=9102, outcome_id=1, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=0.41, yes_ask=0.51, last_price=0.50),
+        FoldedSnapshotPoint(id=9103, outcome_id=1, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=0.49, yes_ask=0.55, last_price=0.50),
+        FoldedSnapshotPoint(id=9104, outcome_id=1, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=0.49, yes_ask=0.51, last_price=0.48),
+        FoldedSnapshotPoint(id=9105, outcome_id=1, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=105, yes_bid=0.49, yes_ask=0.51, last_price=0.50),
+        FoldedSnapshotPoint(id=9106, outcome_id=1, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=None, yes_ask=0.51, last_price=0.50),
+        FoldedSnapshotPoint(id=9107, outcome_id=1, bookmaker="polymarket", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=0.49, yes_ask=0.51, last_price=0.50),
+        FoldedSnapshotPoint(id=9108, outcome_id=2, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=0.49, yes_ask=0.51, last_price=0.50),
+        FoldedSnapshotPoint(id=9109, outcome_id=1, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=11), american_odds=100, yes_bid=0.49, yes_ask=0.51, last_price=0.50),
+        FoldedSnapshotPoint(id=9110, outcome_id=1, bookmaker="kalshi", probability=0.50, captured_at=t0 + timedelta(hours=4), american_odds=100, yes_bid=0.49, yes_ask=0.51, last_price=0.50, valid_until=t0 + timedelta(hours=12), reading_count=3),
+    ]
+
+    assert _quotes_match(exact_rows[0], keeper) is True
+    for s_row in survivors[:6]:
+        assert _quotes_match(s_row, keeper) is False
+
+    dropped: list = []
+    merged = _merge_prefix_and_tail_rows(
+        [*exact_rows, *survivors], [], [keeper], dropped_out=dropped
+    )
+    assert [r.id for r in dropped] == [9001, 9002, 9003]
+    merged_ids = {r.id for r in merged}
+    assert keeper.id in merged_ids
+    for exact in exact_rows:
+        assert exact.id not in merged_ids
+    for s_row in survivors:
+        assert s_row.id in merged_ids
+
+
+async def test_condition3_sqlite_drift_detects_collapse_without_dirty_and_logs_step_count(caplog):
+    """Condition 3 (unit): detect un-dirtied prefix collapse, rebuild once, log count."""
+    async with _sqlite_session_maker() as Session:
+        now = datetime(2025, 7, 15, 12, 0, tzinfo=UTC)
+        async with Session() as s:
+            m = FuturesMarket(
+                id=502,
+                source="kalshi",
+                external_id="m-502",
+                name="Drift Refresh 502",
+                status="open",
+                mutually_exclusive=True,
+                volume=5000,
+            )
+            o = FuturesOutcome(
+                id=5021,
+                market_id=502,
+                external_id="o-5021",
+                name="Contender 1",
+                current_probability=0.5,
+                last_updated=now,
+            )
+            s.add_all([m, o])
+            snaps = [
+                FuturesOddsSnapshot(
+                    id=50200 + idx,
+                    outcome_id=5021,
+                    bookmaker="kalshi",
+                    probability=0.5,
+                    captured_at=now - timedelta(hours=60 - idx * 3),
+                    reading_count=1,
+                )
+                for idx in range(4)
+            ]
+            snaps.append(
+                FuturesOddsSnapshot(
+                    id=50210,
+                    outcome_id=5021,
+                    bookmaker="kalshi",
+                    probability=0.55,
+                    captured_at=now - timedelta(hours=1),
+                    reading_count=1,
+                )
+            )
+            s.add_all(snaps)
+            await s.commit()
+
+        async with Session() as s:
+            fill_res = await fill_futures_chart_cache_scope_async(s, 502, "market:h720", now=now)
+            assert fill_res["terminal"] == "complete"
+            s0 = await maintain_futures_chart_cache_async(s, now=now)
+            assert s0["charts_brought_back_in_step"] == 0
+            # First maintenance pre-warms market:h4320 and outcome:5021:h4320 too (3 total charts).
+            assert s0["table_rows"] == 3
+
+        # Simulate retention collapse in < tail_from WITHOUT marking FuturesChartCache.dirty.
+        async with Session() as s:
+            await s.execute(
+                update(FuturesOddsSnapshot)
+                .where(FuturesOddsSnapshot.id == 50200)
+                .values(reading_count=4, valid_until=now - timedelta(hours=51))
+            )
+            await s.execute(
+                delete(FuturesOddsSnapshot).where(FuturesOddsSnapshot.id.in_([50201, 50202, 50203]))
+            )
+            await s.commit()
+
+            rows_before = (
+                await s.execute(
+                    select(FuturesChartCache).where(FuturesChartCache.market_id == 502)
+                )
+            ).scalars().all()
+            assert rows_before and all(not r.dirty for r in rows_before)
+
+        with caplog.at_level(logging.INFO, logger="app.services.futures_chart_cache"):
+            async with Session() as s:
+                s1 = await maintain_futures_chart_cache_async(s, now=now)
+                assert s1["terminal"] == "complete"
+                assert s1["charts_brought_back_in_step"] == 3
+                assert "'charts_brought_back_in_step': 3" in caplog.text
+
+        async with Session() as s:
+            row_after = (
+                await s.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == 502,
+                        FuturesChartCache.scope_key == "market:h720",
+                    )
+                )
+            ).scalar_one()
+            decoded = decode_cached_rows_payload(row_after.rows_zlib)
+            assert [r.id for r in decoded.rows] == [50200, 50210]
+            assert decoded.rows[0].reading_count == 4
+            assert decoded.fold_sig == (
+                2,
+                1,
+                5,
+                50200,
+                int((now - timedelta(hours=51)).timestamp()),
+            )
+
+        async with Session() as s:
+            s2 = await maintain_futures_chart_cache_async(s, now=now)
+            assert s2["charts_brought_back_in_step"] == 0

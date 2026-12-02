@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import pathlib
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from unittest.mock import AsyncMock, patch
@@ -23,10 +24,13 @@ from app.models.models import (
     FuturesOutcome,
 )
 from app.routes import futures as futures_route
+from app.services import futures_chart_cache as futures_cc_service
 from app.services.futures_chart_cache import (
-    CHART_CACHE_SCHEMA_VERSION,
     bin_start_utc,
+    decode_cached_rows_payload,
+    encode_cached_rows_payload,
     enforce_futures_chart_cache_limits,
+    ensure_utc,
     fill_futures_chart_cache_scope_async,
     maintain_futures_chart_cache_async,
     mark_futures_chart_cache_dirty,
@@ -34,10 +38,11 @@ from app.services.futures_chart_cache import (
     read_cached_market_rows,
     read_cached_single_outcome_history,
     select_futures_chart_cache_candidates,
-    single_outcome_bucket_seconds,
     single_outcome_scope_key,
 )
 from app.tasks.retention import _TABLE_CONFIG, _collapse_partition_sql
+from app.utils import futures_single_outcome_history as futures_so_hist
+from app.utils.folded_futures_snapshots import FoldedSnapshotPoint
 from app.utils.kalshi_archive_reader import ArchiveHistory
 
 DB_URL = (
@@ -524,98 +529,557 @@ async def test_planted_faults_live_tail_fingerprint_and_late_historical_write_pg
             assert res_fp.reason == "fingerprint_mismatch"
 
 
-async def test_condition1_before_and_after_nightly_collapse_without_dirty_mark_pg():
-    """Condition 1 (#14185): verify cached-before-fold vs live-after-fold WITHOUT retention dirty mark."""
-    async with _isolated_pg_schema() as Session:
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=10)
-        # Seed a 500-instant series (180d, ~8.5h spacing) including flat runs older than 48h.
-        async with Session() as s:
-            market = FuturesMarket(
-                id=8401,
-                source="odds_api",
-                external_id="m-8401",
-                name="Collapse Condition 1 Market",
-                category="championship",
-                status="open",
-                mutually_exclusive=True,
-                volume=500_000,
+def _extract_history_series(payload: dict, outcome_id: int) -> list[tuple[datetime, float]]:
+    for o in payload["outcomes"]:
+        if o["outcome_id"] == outcome_id:
+            return sorted(
+                (ensure_utc(datetime.fromisoformat(pt["timestamp"])), float(pt["probability"]))
+                for pt in o["history"]
             )
-            s.add(market)
-            await s.flush()
-            oids = [84010, 84011]
-            for idx, oid in enumerate(oids):
-                s.add(
-                    FuturesOutcome(
-                        id=oid,
-                        market_id=8401,
-                        external_id=f"c1-{idx}",
-                        name=f"Contender {idx}",
-                        current_probability=0.5,
-                        current_yes_bid=0.5,
-                        current_yes_ask=0.5,
-                        last_updated=now,
-                    )
-                )
-            await s.flush()
+    return []
 
-            # Build 400 regular 4h instants ending 10h before `now` so the middle run [180h..50h ago] is flat.
-            rows = []
-            start = now - timedelta(hours=1600)
-            for i in range(400):
-                ts = start + timedelta(hours=4 * i)
-                # Step price at index 0..49 -> 0.40, 50..349 -> 0.50 (300 identical!), 350..399 -> 0.60
-                if i < 50:
-                    p0 = 0.40
-                elif i < 350:
-                    p0 = 0.50
-                else:
-                    p0 = 0.60
-                p1 = 1.0 - p0
-                for oid, p in ((oids[0], p0), (oids[1], p1)):
-                    rows.append(
-                        {
-                            "outcome_id": oid,
-                            "bookmaker": "book_a",
-                            "probability": p,
-                            "yes_bid": p,
-                            "yes_ask": round(p + 0.01, 4),
-                            "last_price": p,
-                            "captured_at": ts,
-                            "reading_count": 1,
-                        }
+
+def _extract_timeline_series(payload: dict, outcome_name: str) -> list[tuple[datetime, float]]:
+    pts: list[tuple[datetime, float]] = []
+    for entry in payload["timeline"]:
+        if outcome_name in entry["outcomes"]:
+            pts.append(
+                (
+                    ensure_utc(datetime.fromisoformat(entry["timestamp"])),
+                    float(entry["outcomes"][outcome_name]),
+                )
+            )
+    pts.sort(key=lambda item: item[0])
+    return pts
+
+
+def _eval_step_fn(pts: list[tuple[datetime, float]], ts: datetime) -> float:
+    assert pts and ts >= pts[0][0], f"ts {ts} precedes chart start {pts[0][0] if pts else None}"
+    val = pts[0][1]
+    for pt_ts, pt_val in pts:
+        if pt_ts <= ts:
+            val = pt_val
+        else:
+            break
+    return val
+
+
+def _step_instants(
+    pts: list[tuple[datetime, float]], *, tol: float = 0.005
+) -> list[tuple[datetime, float]]:
+    if not pts:
+        return []
+    steps = [pts[0]]
+    last_val = pts[0][1]
+    for ts, val in pts[1:]:
+        if abs(val - last_val) > tol:
+            steps.append((ts, val))
+            last_val = val
+    return steps
+
+
+def _assert_same_chart_as_function(
+    cached_pts: list[tuple[datetime, float]],
+    live_pts: list[tuple[datetime, float]],
+    *,
+    max_err: float = 0.005,
+    label: str = "",
+) -> None:
+    assert cached_pts and live_pts, f"{label}: empty series"
+    assert cached_pts[0][0] == live_pts[0][0], (
+        f"{label}: first instant mismatch cached={cached_pts[0][0]} live={live_pts[0][0]}"
+    )
+    assert cached_pts[-1][0] == live_pts[-1][0], (
+        f"{label}: last instant mismatch cached={cached_pts[-1][0]} live={live_pts[-1][0]}"
+    )
+    for ts, live_val in live_pts:
+        cached_val = _eval_step_fn(cached_pts, ts)
+        assert abs(cached_val - live_val) <= max_err, (
+            f"{label}: value mismatch at {ts}: cached={cached_val} live={live_val}"
+        )
+    cached_steps = _step_instants(cached_pts, tol=max_err)
+    live_steps = _step_instants(live_pts, tol=max_err)
+    assert [ts for ts, _ in cached_steps] == [ts for ts, _ in live_steps], (
+        f"{label}: step instants differ:\n  cached={cached_steps}\n  live={live_steps}"
+    )
+    for (cts, cval), (lts, lval) in zip(cached_steps, live_steps):
+        assert cts == lts
+        assert abs(cval - lval) <= max_err
+
+
+def _aligned_tail_and_collapse_window(real_now: datetime) -> tuple[datetime, datetime, datetime]:
+    """Return ``(tail_from, collapse_cutoff, mismatch_a_end)`` on an exact 36h boundary.
+
+    Guarantees ``tail_from < real_now`` with age < 48h (cache hits without staleness
+    bypass), exact alignment with both 36h dense buckets and 1h market buckets, and
+    headroom before ``real_now`` for folds strictly after ``tail_from``.
+    """
+    t_anchor = bin_start_utc(real_now, 129600)
+    since_anchor = real_now - t_anchor
+    if since_anchor >= timedelta(hours=14):
+        tail_from = t_anchor
+        return tail_from, real_now - timedelta(hours=1), tail_from + timedelta(hours=10)
+    if since_anchor < timedelta(hours=11):
+        tail_from = t_anchor - timedelta(hours=36)
+        return tail_from, real_now - timedelta(hours=12), tail_from + timedelta(hours=12)
+    tail_from = t_anchor
+    return tail_from, real_now - timedelta(hours=1), tail_from + timedelta(hours=8)
+
+
+async def _seed_geometry_market(
+    s: AsyncSession,
+    *,
+    market_id: int,
+    step_points: list[tuple[datetime, float]],
+    mutually_exclusive: bool = True,
+    source: str = "odds_api",
+) -> list[int]:
+    end_ts = max(ts for ts, _ in step_points)
+    market = FuturesMarket(
+        id=market_id,
+        source=source,
+        external_id=f"m-{market_id}",
+        name=f"Condition Market {market_id}",
+        category="championship",
+        status="open",
+        mutually_exclusive=mutually_exclusive,
+        volume=500_000,
+    )
+    s.add(market)
+    await s.flush()
+    oids = [market_id * 100 + 1, market_id * 100 + 2]
+    for idx, oid in enumerate(oids):
+        s.add(
+            FuturesOutcome(
+                id=oid,
+                market_id=market_id,
+                external_id=f"c-{market_id}-{idx}",
+                name=f"Contender {idx}",
+                current_probability=0.5,
+                current_yes_bid=0.5,
+                current_yes_ask=0.51,
+                last_updated=end_ts,
+            )
+        )
+    await s.flush()
+    rows = []
+    for ts, p0 in step_points:
+        p1 = round(1.0 - p0, 6)
+        for oid, p in ((oids[0], p0), (oids[1], p1)):
+            rows.append(
+                {
+                    "outcome_id": oid,
+                    "bookmaker": "book_a",
+                    "probability": round(p, 6),
+                    "yes_bid": round(p, 4),
+                    "yes_ask": round(min(0.99, p + 0.01), 4),
+                    "last_price": round(p, 4),
+                    "captured_at": ts,
+                    "reading_count": 1,
+                }
+            )
+    await s.execute(insert(FuturesOddsSnapshot), rows)
+    await s.commit()
+    return oids
+
+
+@contextmanager
+def _freeze_utc(fixed_now: datetime):
+    target_now = ensure_utc(fixed_now)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return datetime(
+                    target_now.year,
+                    target_now.month,
+                    target_now.day,
+                    target_now.hour,
+                    target_now.minute,
+                    target_now.second,
+                    target_now.microsecond,
+                )
+            return datetime(
+                target_now.year,
+                target_now.month,
+                target_now.day,
+                target_now.hour,
+                target_now.minute,
+                target_now.second,
+                target_now.microsecond,
+                tzinfo=UTC,
+            ).astimezone(tz)
+
+    with (
+        patch.object(futures_route, "datetime", _FrozenDatetime),
+        patch.object(futures_cc_service, "datetime", _FrozenDatetime),
+        patch.object(futures_so_hist, "datetime", _FrozenDatetime),
+    ):
+        yield
+
+
+async def test_condition1_step_function_parity_all_fold_geometries_pg():
+    """Condition 1 (Option A): cached-before-fold == live-after-fold AND cached-after-fold == live-after-fold
+    as step functions across Mismatch A, <tail_from (with mid-bucket plateau), ==tail_from end,
+    ==tail_from start, >tail_from, and crossing cutoff < tail_from on all three chart routes.
+    """
+    async with _isolated_pg_schema() as Session:
+        real_now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        tail_from, collapse_cutoff, ma_end = _aligned_tail_and_collapse_window(real_now)
+        horizon_cutoff = real_now - timedelta(hours=4320)
+        ma_start = ma_end - timedelta(hours=22)  # 12 points @ 2h = 22h straddling tail_from
+
+        def _bg_dense_points() -> list[tuple[datetime, float]]:
+            pts: list[tuple[datetime, float]] = []
+            first_b_end = bin_start_utc(horizon_cutoff, 129600) + timedelta(hours=36)
+            # Crossing cutoff < tail_from: plateau spanning [cutoff - 4h .. first_b_end - 2h]
+            # with explicit readings at cutoff - 4h and exact horizon_cutoff.
+            t_p = horizon_cutoff - timedelta(hours=4)
+            while t_p < first_b_end:
+                pts.append((t_p, 0.18))
+                t_p += timedelta(hours=4)
+            # 380 distinct instants starting at first_b_end so single-outcome routes take dense mode (>360).
+            for idx in range(380):
+                p = 0.22 + ((idx % 17) * 0.004)
+                pts.append((first_b_end + timedelta(hours=2 * idx), round(p, 6)))
+            return pts
+
+        # Scenario 1 (exclusive + non-exclusive):
+        #   - crossing cutoff < tail_from
+        #   - strictly < tail_from with mid-bucket plateau (0.30 -> 0.80 -> 0.50 inside ONE 36h bucket!)
+        #   - Mismatch A (12 points / 22h straddling tail_from)
+        #   - strictly > tail_from
+        b_mid = tail_from - timedelta(hours=72)
+        assert ma_end < collapse_cutoff
+        sc1_pts = _bg_dense_points() + [
+            (b_mid, 0.30),
+            (b_mid + timedelta(hours=4), 0.80),
+            (b_mid + timedelta(hours=8), 0.50),
+            (b_mid + timedelta(hours=12), 0.50),
+            (b_mid + timedelta(hours=16), 0.50),
+            (b_mid + timedelta(hours=20), 0.50),
+            (b_mid + timedelta(hours=24), 0.50),
+            (b_mid + timedelta(hours=28), 0.62),
+            *[
+                (ma_start + timedelta(hours=2 * i), 0.44)
+                for i in range(12)
+            ],
+            (ma_end + timedelta(hours=1), 0.67),
+            (real_now - timedelta(minutes=20), 0.71),
+        ]
+
+        # Scenario 2: ending ON tail_from (valid_until == tail_from) + strictly > tail_from fold.
+        sc2_pts = _bg_dense_points() + [
+            (tail_from - timedelta(hours=12), 0.36),
+            (tail_from - timedelta(hours=8), 0.36),
+            (tail_from - timedelta(hours=4), 0.36),
+            (tail_from, 0.36),
+            (tail_from + timedelta(hours=2), 0.52),
+            (tail_from + timedelta(hours=4), 0.52),
+            (tail_from + timedelta(hours=6), 0.52),
+            (tail_from + timedelta(hours=8), 0.52),
+            (tail_from + timedelta(hours=10), 0.69),
+            (real_now - timedelta(minutes=20), 0.73),
+        ]
+
+        # Scenario 3: starting ON tail_from (captured_at == tail_from).
+        sc3_pts = _bg_dense_points() + [
+            (tail_from - timedelta(hours=2), 0.25),
+            (tail_from, 0.64),
+            (tail_from + timedelta(hours=2), 0.64),
+            (tail_from + timedelta(hours=4), 0.64),
+            (tail_from + timedelta(hours=6), 0.64),
+            (tail_from + timedelta(hours=8), 0.64),
+            (tail_from + timedelta(hours=10), 0.35),
+            (real_now - timedelta(minutes=20), 0.41),
+        ]
+
+        scenarios = [
+            ("sc1_mismatchA_midbucket_cutoff", 8411, True, sc1_pts),
+            ("sc1_non_exclusive", 8412, False, sc1_pts),
+            ("sc2_end_on_tail_and_gt_tail", 8413, True, sc2_pts),
+            ("sc3_start_on_tail", 8414, True, sc3_pts),
+        ]
+
+        for label, mid, me, pts in scenarios:
+            async with Session() as s:
+                oids = await _seed_geometry_market(
+                    s,
+                    market_id=mid,
+                    step_points=pts,
+                    mutually_exclusive=me,
+                    source="kalshi" if not me else "odds_api",
+                )
+            target_oid = oids[0]
+            mkt_scope = market_scope_key(hours=4320)
+            so_scope = single_outcome_scope_key(target_oid, 4320)
+
+            async with Session() as s:
+                assert (await fill_futures_chart_cache_scope_async(s, mid, mkt_scope, now=tail_from))["terminal"] == "complete"
+                assert (await fill_futures_chart_cache_scope_async(s, mid, so_scope, now=tail_from))["terminal"] == "complete"
+
+            # Read cached BEFORE fold (without touching retention.py).
+            with _freeze_utc(real_now):
+                async with Session() as s:
+                    before_mkt = await _run_history(s, mid, hours=4320, outcome_id=None, bypass_cache=False)
+                    before_tl = await _run_timeline(s, mid, hours=4320, bypass_cache=False)
+                    before_so = await _run_history(s, mid, hours=4320, outcome_id=target_oid, bypass_cache=False)
+
+            # Collapse rows cleanly WITHOUT marking FuturesChartCache.dirty.
+            async with Session() as s:
+                total_deleted = 0
+                for oid in oids:
+                    deleted, updated = await _collapse_partition_sql(
+                        s, _TABLE_CONFIG["futures"], oid, collapse_cutoff
                     )
-            await s.execute(insert(FuturesOddsSnapshot), rows)
+                    total_deleted += deleted
+                    _ = updated
+                assert total_deleted > 0, f"{label}: expected collapse"
+                await s.commit()
+
+                cache_rows = (
+                    await s.execute(select(FuturesChartCache).where(FuturesChartCache.market_id == mid))
+                ).scalars().all()
+                assert all(not cr.dirty for cr in cache_rows)
+
+            with _freeze_utc(real_now):
+                async with Session() as s:
+                    after_live_mkt = await _run_history(s, mid, hours=4320, outcome_id=None, bypass_cache=True)
+                    after_cached_mkt = await _run_history(s, mid, hours=4320, outcome_id=None, bypass_cache=False)
+
+                    after_live_tl = await _run_timeline(s, mid, hours=4320, bypass_cache=True)
+                    after_cached_tl = await _run_timeline(s, mid, hours=4320, bypass_cache=False)
+
+                    after_live_so = await _run_history(s, mid, hours=4320, outcome_id=target_oid, bypass_cache=True)
+                    after_cached_so = await _run_history(s, mid, hours=4320, outcome_id=target_oid, bypass_cache=False)
+
+                # Confirm Condition 2 drops exact duplicates in Mismatch A while keeping Condition 1 equivalence.
+                _assert_same_chart_as_function(
+                    _extract_history_series(before_mkt, target_oid),
+                    _extract_history_series(after_live_mkt, target_oid),
+                    label=f"{label}: before_mkt vs live_mkt",
+                )
+                _assert_same_chart_as_function(
+                    _extract_history_series(after_cached_mkt, target_oid),
+                    _extract_history_series(after_live_mkt, target_oid),
+                    label=f"{label}: after_cached_mkt vs live_mkt",
+                )
+                _assert_same_chart_as_function(
+                    _extract_timeline_series(before_tl, "Contender 0"),
+                    _extract_timeline_series(after_live_tl, "Contender 0"),
+                    label=f"{label}: before_tl vs live_tl",
+                )
+                _assert_same_chart_as_function(
+                    _extract_timeline_series(after_cached_tl, "Contender 0"),
+                    _extract_timeline_series(after_live_tl, "Contender 0"),
+                    label=f"{label}: after_cached_tl vs live_tl",
+                )
+                _assert_same_chart_as_function(
+                    _extract_history_series(before_so, target_oid),
+                    _extract_history_series(after_live_so, target_oid),
+                    label=f"{label}: before_so vs live_so",
+                )
+                _assert_same_chart_as_function(
+                    _extract_history_series(after_cached_so, target_oid),
+                    _extract_history_series(after_live_so, target_oid),
+                    label=f"{label}: after_cached_so vs live_so",
+                )
+
+                if mid == 8411:
+                    # Explicit check that the mid-bucket plateau 0.50 step landed at b_mid + 8h (not bucket end).
+                    so_steps = _step_instants(_extract_history_series(before_so, target_oid))
+                    assert any(ts == b_mid + timedelta(hours=8) and abs(val - 0.50) <= 0.005 for ts, val in so_steps)
+
+
+async def test_condition2_superseded_is_exact_planted_different_quote_survives_pg():
+    """Condition 2 (Option A): a cached row inside a live keeper's span with a different
+    probability OR same probability and different yes_bid MUST survive merge; exact duplicates drop.
+    """
+    async with _isolated_pg_schema() as Session:
+        real_now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        tail_from, collapse_cutoff, ma_end = _aligned_tail_and_collapse_window(real_now)
+        ma_start = ma_end - timedelta(hours=22)
+
+        pts = [
+            (tail_from - timedelta(days=5), 0.35),
+            (tail_from - timedelta(days=3), 0.42),
+            *[(ma_start + timedelta(hours=2 * i), 0.50) for i in range(12)],
+            (ma_end + timedelta(hours=1), 0.60),
+            (real_now - timedelta(minutes=15), 0.65),
+        ]
+        async with Session() as s:
+            oids = await _seed_geometry_market(s, market_id=8420, step_points=pts)
+        target_oid = oids[0]
+        mkt_scope = market_scope_key(hours=4320)
+        so_scope = single_outcome_scope_key(target_oid, 4320)
+
+        async with Session() as s:
+            assert (await fill_futures_chart_cache_scope_async(s, 8420, mkt_scope, now=tail_from))["terminal"] == "complete"
+            assert (await fill_futures_chart_cache_scope_async(s, 8420, so_scope, now=tail_from))["terminal"] == "complete"
+
+        async with Session() as s:
+            for oid in oids:
+                await _collapse_partition_sql(s, _TABLE_CONFIG["futures"], oid, collapse_cutoff)
             await s.commit()
 
-        # Fill both market:h4320 and single-outcome outcome:84010:h4320 BEFORE collapse.
-        async with Session() as s:
-            assert (await fill_futures_chart_cache_scope_async(s, 8401, market_scope_key(hours=4320), now=now))["terminal"] == "complete"
-            assert (await fill_futures_chart_cache_scope_async(s, 8401, single_outcome_scope_key(84010, 4320), now=now))["terminal"] == "complete"
+        # Plant rows strictly INSIDE the collapsed keeper's [ma_start .. ma_end] prefix side (< tail_from):
+        exact_dup = FoldedSnapshotPoint(
+            id=990001,
+            outcome_id=target_oid,
+            bookmaker="book_a",
+            probability=0.50,
+            captured_at=tail_from - timedelta(hours=6),
+            american_odds=None,
+            yes_bid=0.50,
+            yes_ask=0.51,
+            last_price=0.50,
+        )
+        diff_prob = FoldedSnapshotPoint(
+            id=990002,
+            outcome_id=target_oid,
+            bookmaker="book_a",
+            probability=0.77,
+            captured_at=tail_from - timedelta(hours=4),
+            american_odds=None,
+            yes_bid=0.50,
+            yes_ask=0.51,
+            last_price=0.50,
+        )
+        diff_bid = FoldedSnapshotPoint(
+            id=990003,
+            outcome_id=target_oid,
+            bookmaker="book_a",
+            probability=0.50,
+            captured_at=tail_from - timedelta(hours=2),
+            american_odds=None,
+            yes_bid=0.41,
+            yes_ask=0.51,
+            last_price=0.50,
+        )
 
-        # Now run real retention collapse SQL across ALL older rows (< now - 48h) WITHOUT dirty marking.
-        collapse_cutoff = now - timedelta(hours=48)
+        async with Session() as s:
+            for skey in (mkt_scope, so_scope):
+                cr = (
+                    await s.execute(
+                        select(FuturesChartCache).where(
+                            FuturesChartCache.market_id == 8420,
+                            FuturesChartCache.scope_key == skey,
+                        )
+                    )
+                ).scalar_one()
+                p = decode_cached_rows_payload(cr.rows_zlib)
+                new_rows = list(p.rows) + [exact_dup, diff_prob, diff_bid]
+                new_ts = list(p.target_timestamps) + [exact_dup.captured_at, diff_prob.captured_at, diff_bid.captured_at]
+                cr.rows_zlib = encode_cached_rows_payload(
+                    new_rows,
+                    dense_mode=p.dense_mode,
+                    bucket_sec=p.bucket_sec,
+                    target_timestamps=new_ts,
+                    fold_sig=p.fold_sig,
+                    global_extremes=p.global_extremes,
+                )
+            await s.commit()
+
+        async with Session() as s:
+            m = await s.get(FuturesMarket, 8420)
+            cutoff = datetime.now(UTC) - timedelta(hours=4320)
+            mkt_res = await read_cached_market_rows(
+                s, market=m, all_outcome_ids=oids, cutoff=cutoff, hours=4320, enqueue_on_miss=False
+            )
+            so_res = await read_cached_single_outcome_history(
+                s,
+                market=m,
+                target_outcome_id=target_oid,
+                all_outcome_ids=oids,
+                cutoff=cutoff,
+                hours=4320,
+                enqueue_on_miss=False,
+            )
+            assert mkt_res.hit and so_res.hit
+            for res_rows in (mkt_res.rows, so_res.field_rows):
+                ids = {r.id for r in res_rows}
+                assert 990001 not in ids  # exact duplicate dropped
+                assert 990002 in ids      # different probability survived
+                assert 990003 in ids      # same prob + different yes_bid survived
+
+
+async def test_condition3_refresh_ends_spacing_difference_and_logs_count_pg(caplog):
+    """Condition 3 (Option A): confirm pre-refresh Mismatch B dense spacing difference, then run
+    ONE maintain_futures_chart_cache_async -> charts_brought_back_in_step == 2 and cached == live
+    timestamp-for-timestamp on all 3 routes.
+    """
+    async with _isolated_pg_schema() as Session:
+        real_now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        tail_from, collapse_cutoff, _ = _aligned_tail_and_collapse_window(real_now)
+
+        # Build >360 instants both BEFORE and AFTER collapse (420 -> 391 distinct instants) with a
+        # 58-hour constant plateau (< tail_from) spanning multiple 36h dense buckets (Mismatch B).
+        pts: list[tuple[datetime, float]] = []
+        base_start = tail_from - timedelta(hours=1700)
+        for i in range(380):
+            pts.append((base_start + timedelta(hours=4 * i), round(0.24 + ((i % 13) * 0.005), 6)))
+        plateau_start = tail_from - timedelta(hours=110)
+        for i in range(30):
+            pts.append((plateau_start + timedelta(hours=2 * i), 0.50))
+        pts.append((tail_from - timedelta(hours=20), 0.58))
+        pts.append((real_now - timedelta(minutes=20), 0.62))
+
+        async with Session() as s:
+            oids = await _seed_geometry_market(s, market_id=8430, step_points=pts)
+        target_oid = oids[0]
+        mkt_scope = market_scope_key(hours=4320)
+        so_scope = single_outcome_scope_key(target_oid, 4320)
+
+        async with Session() as s:
+            assert (await fill_futures_chart_cache_scope_async(s, 8430, mkt_scope, now=tail_from))["terminal"] == "complete"
+            assert (await fill_futures_chart_cache_scope_async(s, 8430, so_scope, now=tail_from))["terminal"] == "complete"
+
+        # Collapse the 30-point 58h plateau WITHOUT touching FuturesChartCache.dirty.
         async with Session() as s:
             for oid in oids:
                 deleted, updated = await _collapse_partition_sql(
                     s, _TABLE_CONFIG["futures"], oid, collapse_cutoff
                 )
-                assert deleted > 0
-                assert updated > 0
+                assert deleted > 0 and updated > 0
             await s.commit()
 
-        # Compare cached-before-fold vs live-after-fold across all three surfaces!
+        # Pre-refresh: Mismatch B exists (cached dense 36h vs live 4h expanded spacing), while
+        # step-function parity (Condition 1) already holds.
         async with Session() as s:
-            cached_mkt = await _run_history(s, 8401, hours=4320, outcome_id=None, bypass_cache=False)
-            live_mkt = await _run_history(s, 8401, hours=4320, outcome_id=None, bypass_cache=True)
-            assert _history_points_by_outcome(cached_mkt) == _history_points_by_outcome(live_mkt)
+            pre_cached_so = await _run_history(s, 8430, hours=4320, outcome_id=target_oid, bypass_cache=False)
+            pre_live_so = await _run_history(s, 8430, hours=4320, outcome_id=target_oid, bypass_cache=True)
+            assert _history_points_by_outcome(pre_cached_so) != _history_points_by_outcome(pre_live_so)
+            _assert_same_chart_as_function(
+                _extract_history_series(pre_cached_so, target_oid),
+                _extract_history_series(pre_live_so, target_oid),
+                label="condition3 pre-refresh step parity",
+            )
 
-            cached_tl = await _run_timeline(s, 8401, hours=4320, bypass_cache=False)
-            live_tl = await _run_timeline(s, 8401, hours=4320, bypass_cache=True)
-            assert cached_tl["timeline"] == live_tl["timeline"]
+        # Run ONE maintain_futures_chart_cache_async and assert summary + log report 2 rebuilt charts.
+        with caplog.at_level(logging.INFO, logger="app.services.futures_chart_cache"):
+            async with Session() as s:
+                summary = await maintain_futures_chart_cache_async(s, now=real_now)
+                assert summary["terminal"] == "complete"
+                assert summary["charts_brought_back_in_step"] == 2
+                assert "'charts_brought_back_in_step': 2" in caplog.text
 
-            cached_so = await _run_history(s, 8401, hours=4320, outcome_id=84010, bypass_cache=False)
-            live_so = await _run_history(s, 8401, hours=4320, outcome_id=84010, bypass_cache=True)
-            assert _history_points_by_outcome(cached_so) == _history_points_by_outcome(live_so)
+        # Post-refresh: cached == live exact timestamp-for-timestamp on ALL three routes!
+        async with Session() as s:
+            post_cached_mkt = await _run_history(s, 8430, hours=4320, outcome_id=None, bypass_cache=False)
+            post_live_mkt = await _run_history(s, 8430, hours=4320, outcome_id=None, bypass_cache=True)
+            assert _history_points_by_outcome(post_cached_mkt) == _history_points_by_outcome(post_live_mkt)
+
+            post_cached_tl = await _run_timeline(s, 8430, hours=4320, bypass_cache=False)
+            post_live_tl = await _run_timeline(s, 8430, hours=4320, bypass_cache=True)
+            assert post_cached_tl["timeline"] == post_live_tl["timeline"]
+
+            post_cached_so = await _run_history(s, 8430, hours=4320, outcome_id=target_oid, bypass_cache=False)
+            post_live_so = await _run_history(s, 8430, hours=4320, outcome_id=target_oid, bypass_cache=True)
+            assert _history_points_by_outcome(post_cached_so) == _history_points_by_outcome(post_live_so)
+
+            summary2 = await maintain_futures_chart_cache_async(s, now=real_now)
+            assert summary2["charts_brought_back_in_step"] == 0
 
 
 async def test_resumable_stop_refresh_settled_and_lru_eviction_pg():

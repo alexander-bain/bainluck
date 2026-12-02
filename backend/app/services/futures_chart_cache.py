@@ -36,7 +36,6 @@ from app.utils.futures_single_outcome_history import (
     _FOLDED_STEP_CAP_SECONDS,
     _LATEST_FIELD_ROW_SQL,
     _MAX_FIELD_TS_SQL,
-    _NON_EXCLUSIVE_TARGET_DENSE_SQL,
     _NON_EXCLUSIVE_TARGET_SPARSE_SQL,
     _SINGLE_OUTCOME_DENSE_THRESHOLD,
     _SINGLE_OUTCOME_TARGET_BUCKETS,
@@ -103,6 +102,8 @@ class CachedRowsPayload:
     bucket_sec: int
     rows: list[FoldedSnapshotPoint]
     target_timestamps: list[datetime]
+    fold_sig: tuple[int, ...] | None = None
+    global_extremes: dict[str, tuple[float, int]] | None = None
 
 
 @dataclass(slots=True)
@@ -279,6 +280,8 @@ def encode_cached_rows_payload(
     dense_mode: bool = False,
     bucket_sec: int = 3600,
     target_timestamps: Iterable[datetime] = (),
+    fold_sig: Sequence[int] | None = None,
+    global_extremes: Mapping[str, tuple[float, int]] | None = None,
 ) -> bytes:
     """Serialize deduplicated raw snapshot rows + target timestamps into zlib JSON."""
     by_key: dict[tuple[int, int, str, int], Any] = {}
@@ -296,13 +299,19 @@ def encode_cached_rows_payload(
     ordered = [by_key[k] for k in sorted(by_key.keys())]
     encoded_rows = [_row_to_tuple(r) for r in ordered]
     ts_us = sorted({dt_to_us(ts) for ts in target_timestamps})
-    doc = {
+    doc: dict[str, Any] = {
         "v": CHART_CACHE_SCHEMA_VERSION,
         "dense_mode": bool(dense_mode),
         "bucket_sec": int(bucket_sec),
         "rows": encoded_rows,
         "target_ts_us": ts_us,
     }
+    if fold_sig is not None:
+        doc["fold_sig"] = [int(v) for v in fold_sig]
+    if global_extremes is not None:
+        doc["global_ext"] = {
+            str(k): [float(val), int(ts_us_val)] for k, (val, ts_us_val) in global_extremes.items()
+        }
     return zlib.compress(
         json.dumps(doc, separators=(",", ":")).encode("utf-8"),
         level=6,
@@ -317,16 +326,51 @@ def decode_cached_rows_payload(blob: bytes | None) -> CachedRowsPayload:
             bucket_sec=3600,
             rows=[],
             target_timestamps=[],
+            fold_sig=None,
+            global_extremes=None,
         )
     doc = json.loads(zlib.decompress(blob).decode("utf-8"))
     rows = [_tuple_to_point(raw) for raw in (doc.get("rows") or ())]
     target_ts = [us_to_dt(int(us)) for us in (doc.get("target_ts_us") or ())]
+    raw_sig = doc.get("fold_sig")
+    fold_sig = tuple(int(v) for v in raw_sig) if raw_sig is not None else None
+    raw_ext = doc.get("global_ext")
+    global_ext = (
+        {str(k): (float(v[0]), int(v[1])) for k, v in raw_ext.items()}
+        if isinstance(raw_ext, Mapping)
+        else None
+    )
     return CachedRowsPayload(
         dense_mode=bool(doc.get("dense_mode")),
         bucket_sec=max(1, int(doc.get("bucket_sec") or 3600)),
         rows=rows,
         target_timestamps=target_ts,
+        fold_sig=fold_sig,
+        global_extremes=global_ext,
     )
+
+
+def _merge_global_extremes(
+    base: Mapping[str, tuple[float, int]] | None,
+    incoming: Mapping[str, tuple[float, int]] | None,
+) -> dict[str, tuple[float, int]]:
+    """Combine slice/prefix/tail global metric winners using exact SQL tie-breaking."""
+    merged: dict[str, tuple[float, int]] = dict(base or {})
+    for key, (val, ts_us) in (incoming or {}).items():
+        cur = merged.get(key)
+        fval = float(val)
+        its = int(ts_us)
+        if cur is None:
+            merged[key] = (fval, its)
+            continue
+        cur_val, cur_ts = cur
+        is_min = key.startswith("min_") or key.startswith("sup_min_")
+        wins = (fval < cur_val or (fval == cur_val and its < cur_ts)) if is_min else (
+            fval > cur_val or (fval == cur_val and its < cur_ts)
+        )
+        if wins:
+            merged[key] = (fval, its)
+    return merged
 
 
 def encode_carry_state(carry_map: Mapping[tuple[int, str], dict[str, Any]]) -> bytes:
@@ -389,27 +433,81 @@ def _carry_dict_to_point(item: Mapping[str, Any]) -> FoldedSnapshotPoint:
     )
 
 
+def _opt_float_eq(a: Any, b: Any, *, tol: float = 1e-9) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return abs(float(a) - float(b)) <= tol
+
+
+def _opt_int_eq(a: Any, b: Any) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return int(a) == int(b)
+
+
+def _quotes_match(row: Any, keeper: Any) -> bool:
+    """Return True iff every quote field on ``row`` matches ``keeper`` (Condition 2)."""
+    return (
+        _opt_float_eq(getattr(row, "probability", None), getattr(keeper, "probability", None))
+        and _opt_int_eq(getattr(row, "american_odds", None), getattr(keeper, "american_odds", None))
+        and _opt_float_eq(getattr(row, "yes_bid", None), getattr(keeper, "yes_bid", None))
+        and _opt_float_eq(getattr(row, "yes_ask", None), getattr(keeper, "yes_ask", None))
+        and _opt_float_eq(getattr(row, "last_price", None), getattr(keeper, "last_price", None))
+    )
+
+
 def _merge_prefix_and_tail_rows(
     prefix_rows: Sequence[Any],
     live_rows: Sequence[Any],
     straddling_rows: Sequence[Any],
+    *,
+    dropped_out: list[Any] | None = None,
 ) -> list[Any]:
-    """Merge cached prefix with live tail/straddling, preferring live metadata on same ``id``."""
+    """Merge cached prefix with live tail/straddling, preferring live metadata on same ``id``
+    and dropping a cached row only when superseded by an exact-quote live folded keeper.
+    """
     by_key: dict[tuple[datetime, int, int, str], Any] = {}
     live_by_id: dict[int, Any] = {}
+    keepers_by_stream: dict[tuple[int, str], list[tuple[datetime, datetime, int, Any]]] = {}
     for row in (*live_rows, *straddling_rows):
         rid = int(getattr(row, "id", 0) or 0)
         if rid > 0:
             live_by_id[rid] = row
-        key = (ensure_utc(row.captured_at), rid, int(row.outcome_id), str(getattr(row, "bookmaker", "") or ""))
+        cap = ensure_utc(row.captured_at)
+        oid = int(row.outcome_id)
+        book = str(getattr(row, "bookmaker", "") or "")
+        key = (cap, rid, oid, book)
         by_key[key] = row
+        if is_folded_confirmed_row(row):
+            vu = ensure_utc(row.valid_until)
+            keepers_by_stream.setdefault((oid, book), []).append((cap, vu, rid, row))
 
     for row in prefix_rows:
         rid = int(getattr(row, "id", 0) or 0)
         if rid > 0 and rid in live_by_id:
             # Skip older pre-fold metadata if a newer live row with the same id exists.
             continue
-        key = (ensure_utc(row.captured_at), rid, int(row.outcome_id), str(getattr(row, "bookmaker", "") or ""))
+        cap = ensure_utc(row.captured_at)
+        oid = int(row.outcome_id)
+        book = str(getattr(row, "bookmaker", "") or "")
+        stream_keepers = keepers_by_stream.get((oid, book))
+        if stream_keepers:
+            row_end = ensure_utc(row.valid_until) if is_folded_confirmed_row(row) else cap
+            if any(
+                (rid == 0 or rid != k_id)
+                and k_cap <= cap
+                and row_end <= k_vu
+                and _quotes_match(row, keeper)
+                for k_cap, k_vu, k_id, keeper in stream_keepers
+            ):
+                if dropped_out is not None:
+                    dropped_out.append(row)
+                continue
+        key = (cap, rid, oid, book)
         if key not in by_key:
             by_key[key] = row
 
@@ -491,9 +589,9 @@ _SEEDED_DENSE_SLICE_SQL = text(
           AND probability IS NOT NULL
     ),
     combined_for_field AS (
-        SELECT outcome_id, bookmaker, captured_at, probability, yes_bid, id, is_seed FROM seed_rows
+        SELECT outcome_id, bookmaker, captured_at, probability, yes_bid, reading_count, id, is_seed FROM seed_rows
         UNION ALL
-        SELECT outcome_id, bookmaker, captured_at, probability, yes_bid, id, is_seed FROM slice_rows
+        SELECT outcome_id, bookmaker, captured_at, probability, yes_bid, reading_count, id, is_seed FROM slice_rows
     ),
     lagged AS (
         SELECT
@@ -506,7 +604,19 @@ _SEEDED_DENSE_SLICE_SQL = text(
             LAG(probability) OVER (
                 PARTITION BY outcome_id, COALESCE(bookmaker, '')
                 ORDER BY captured_at ASC, id ASC
-            ) AS prev_p
+            ) AS prev_p,
+            LAG(probability, 2) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev2_p,
+            LAG(reading_count) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev_rc,
+            LEAD(probability) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS next_p
         FROM combined_for_field
     ),
     running_field AS (
@@ -515,6 +625,10 @@ _SEEDED_DENSE_SLICE_SQL = text(
             captured_at,
             probability,
             yes_bid,
+            prev_p,
+            prev2_p,
+            prev_rc,
+            next_p,
             is_seed,
             sum(probability - COALESCE(prev_p, 0.0)) OVER (
                 PARTITION BY book
@@ -531,6 +645,10 @@ _SEEDED_DENSE_SLICE_SQL = text(
             captured_at,
             probability,
             yes_bid,
+            prev_p,
+            prev2_p,
+            prev_rc,
+            next_p,
             field_sum,
             probability / NULLIF(field_sum, 0.0) AS ratio,
             CASE
@@ -552,15 +670,15 @@ _SEEDED_DENSE_SLICE_SQL = text(
             min(probability) AS min_p,
             max(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_max_p,
             min(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_min_p,
-            avg(ratio) AS avg_ratio,
-            avg(est_printed) AS avg_est_printed,
-            avg(est_printed) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_avg_est_printed,
-            max(field_sum) AS max_field_sum,
-            min(field_sum) AS min_field_sum
+            round(avg(ratio)::numeric, 9)::float8 AS avg_ratio,
+            round(avg(est_printed)::numeric, 9)::float8 AS avg_est_printed,
+            round((avg(est_printed) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0))::numeric, 9)::float8 AS sup_avg_est_printed,
+            round(max(field_sum)::numeric, 9)::float8 AS max_field_sum,
+            round(min(field_sum)::numeric, 9)::float8 AS min_field_sum
         FROM target_with_field
         GROUP BY captured_at
     ),
-    kept_ts AS MATERIALIZED (
+    bucket_kept_ts AS MATERIALIZED (
         SELECT ts FROM (
             SELECT unnest(ARRAY[
                 min(captured_at),
@@ -573,17 +691,24 @@ _SEEDED_DENSE_SLICE_SQL = text(
             FROM per_instant
             GROUP BY bucket
             UNION
-            SELECT unnest(ARRAY[
-                (array_agg(captured_at ORDER BY max_p DESC NULLS LAST, captured_at ASC))[1],
-                (array_agg(captured_at ORDER BY min_p ASC NULLS LAST, captured_at ASC))[1],
-                (array_agg(captured_at ORDER BY sup_max_p DESC NULLS LAST, captured_at ASC))[1],
-                (array_agg(captured_at ORDER BY sup_min_p ASC NULLS LAST, captured_at ASC))[1],
-                (array_agg(captured_at ORDER BY avg_ratio DESC NULLS LAST, captured_at ASC))[1],
-                (array_agg(captured_at ORDER BY avg_ratio ASC NULLS LAST, captured_at ASC))[1],
-                (array_agg(captured_at ORDER BY max_field_sum DESC NULLS LAST, captured_at ASC))[1],
-                (array_agg(captured_at ORDER BY min_field_sum ASC NULLS LAST, captured_at ASC))[1]
-            ]) AS ts
-            FROM per_instant
+            SELECT captured_at AS ts
+            FROM target_with_field
+            WHERE (
+                    next_p IS NOT NULL
+                AND next_p = probability
+                AND (prev_p IS NULL OR prev_p <> probability)
+            )
+               OR (
+                    prev_p IS NOT NULL
+                AND prev2_p IS NOT NULL
+                AND prev_p = prev2_p
+                AND probability <> prev_p
+            )
+               OR (
+                    COALESCE(prev_rc, 1) > 1
+                AND prev_p IS NOT NULL
+                AND probability <> prev_p
+            )
             UNION
             SELECT generate_series(
                 r.captured_at,
@@ -624,10 +749,36 @@ _SEEDED_DENSE_SLICE_SQL = text(
         ) u
         WHERE ts IS NOT NULL
     ),
+    global_winners AS MATERIALIZED (
+        SELECT metric_key, metric_val, ts FROM (
+            SELECT 'max_p'::text AS metric_key, max(max_p)::float8 AS metric_val, (array_agg(captured_at ORDER BY max_p DESC NULLS LAST, captured_at ASC))[1] AS ts FROM per_instant
+            UNION ALL
+            SELECT 'min_p'::text, min(min_p)::float8, (array_agg(captured_at ORDER BY min_p ASC NULLS LAST, captured_at ASC))[1] FROM per_instant
+            UNION ALL
+            SELECT 'sup_max_p'::text, max(sup_max_p)::float8, (array_agg(captured_at ORDER BY sup_max_p DESC NULLS LAST, captured_at ASC))[1] FROM per_instant
+            UNION ALL
+            SELECT 'sup_min_p'::text, min(sup_min_p)::float8, (array_agg(captured_at ORDER BY sup_min_p ASC NULLS LAST, captured_at ASC))[1] FROM per_instant
+            UNION ALL
+            SELECT 'max_ratio'::text, max(avg_ratio)::float8, (array_agg(captured_at ORDER BY avg_ratio DESC NULLS LAST, captured_at ASC))[1] FROM per_instant
+            UNION ALL
+            SELECT 'min_ratio'::text, min(avg_ratio)::float8, (array_agg(captured_at ORDER BY avg_ratio ASC NULLS LAST, captured_at ASC))[1] FROM per_instant
+            UNION ALL
+            SELECT 'max_fs'::text, max(max_field_sum)::float8, (array_agg(captured_at ORDER BY max_field_sum DESC NULLS LAST, captured_at ASC))[1] FROM per_instant
+            UNION ALL
+            SELECT 'min_fs'::text, min(min_field_sum)::float8, (array_agg(captured_at ORDER BY min_field_sum ASC NULLS LAST, captured_at ASC))[1] FROM per_instant
+        ) g
+        WHERE ts IS NOT NULL AND metric_val IS NOT NULL
+    ),
+    kept_ts AS MATERIALIZED (
+        SELECT ts FROM bucket_kept_ts
+        UNION
+        SELECT ts FROM global_winners
+    ),
     thresholds AS MATERIALIZED (
         SELECT
             array_agg(ts + interval '1 microsecond' ORDER BY ts ASC) AS arr,
             array_agg(ts ORDER BY ts ASC) AS ts_arr,
+            (SELECT array_agg(ts ORDER BY ts ASC) FROM bucket_kept_ts) AS bucket_ts_arr,
             max(ts) AS max_ts
         FROM kept_ts
     ),
@@ -642,10 +793,10 @@ _SEEDED_DENSE_SLICE_SQL = text(
             r.yes_bid,
             r.yes_ask,
             r.last_price,
-            (r.captured_at = ANY(th.ts_arr)) AS is_target_ts,
+            (r.captured_at = ANY(COALESCE(th.bucket_ts_arr, ARRAY[]::timestamptz[]))) AS is_target_ts,
             r.valid_until,
             r.reading_count,
-            FALSE AS is_carry_update
+            0::integer AS row_kind
         FROM slice_rows r
         CROSS JOIN thresholds th
         WHERE th.max_ts IS NOT NULL
@@ -671,7 +822,7 @@ _SEEDED_DENSE_SLICE_SQL = text(
             FALSE AS is_target_ts,
             r.valid_until,
             r.reading_count,
-            TRUE AS is_carry_update
+            1::integer AS row_kind
         FROM slice_rows r
         ORDER BY
             r.outcome_id,
@@ -682,6 +833,141 @@ _SEEDED_DENSE_SLICE_SQL = text(
     SELECT * FROM dense_rows
     UNION ALL
     SELECT * FROM latest_carry
+    UNION ALL
+    SELECT
+        -1::bigint AS id,
+        0::integer AS outcome_id,
+        g.metric_key AS bookmaker,
+        g.metric_val AS probability,
+        g.ts AS captured_at,
+        NULL::integer AS american_odds,
+        NULL::float8 AS yes_bid,
+        NULL::float8 AS yes_ask,
+        NULL::float8 AS last_price,
+        FALSE AS is_target_ts,
+        NULL::timestamptz AS valid_until,
+        1::integer AS reading_count,
+        2::integer AS row_kind
+    FROM global_winners g
+    """
+)
+
+_CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL = text(
+    """
+    WITH raw_rows AS MATERIALIZED (
+        SELECT
+            id,
+            outcome_id,
+            bookmaker,
+            captured_at,
+            probability::float8 AS probability,
+            american_odds,
+            yes_bid::float8 AS yes_bid,
+            yes_ask::float8 AS yes_ask,
+            last_price::float8 AS last_price,
+            valid_until,
+            COALESCE(reading_count, 1) AS reading_count
+        FROM futures_odds_snapshots
+        WHERE outcome_id = :target_oid
+          AND captured_at >= :cutoff
+          AND captured_at <= :upper_bound
+          AND probability IS NOT NULL
+    ),
+    lagged AS (
+        SELECT
+            captured_at,
+            probability,
+            yes_bid,
+            LAG(probability) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev_p,
+            LAG(probability, 2) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev2_p,
+            LAG(reading_count) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS prev_rc,
+            LEAD(probability) OVER (
+                PARTITION BY outcome_id, COALESCE(bookmaker, '')
+                ORDER BY captured_at ASC, id ASC
+            ) AS next_p
+        FROM raw_rows
+    ),
+    per_instant AS MATERIALIZED (
+        SELECT
+            captured_at,
+            floor(extract(epoch FROM captured_at) / :bucket_sec)::bigint AS bucket,
+            avg(probability) AS avg_p,
+            avg(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_avg_p,
+            max(probability) AS max_p,
+            min(probability) AS min_p,
+            max(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_max_p,
+            min(probability) FILTER (WHERE yes_bid IS NULL OR yes_bid > 0) AS sup_min_p
+        FROM lagged
+        GROUP BY captured_at
+    ),
+    kept_ts AS MATERIALIZED (
+        SELECT ts FROM (
+            SELECT unnest(ARRAY[
+                min(captured_at),
+                max(captured_at),
+                (array_agg(captured_at ORDER BY avg_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY avg_p ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_avg_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_avg_p ASC NULLS LAST, captured_at ASC))[1]
+            ]) AS ts
+            FROM per_instant
+            GROUP BY bucket
+            UNION
+            SELECT unnest(ARRAY[
+                (array_agg(captured_at ORDER BY max_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY min_p ASC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_max_p DESC NULLS LAST, captured_at ASC))[1],
+                (array_agg(captured_at ORDER BY sup_min_p ASC NULLS LAST, captured_at ASC))[1]
+            ]) AS ts
+            FROM per_instant
+            UNION
+            SELECT captured_at AS ts
+            FROM lagged
+            WHERE (
+                    next_p IS NOT NULL
+                AND next_p = probability
+                AND (prev_p IS NULL OR prev_p <> probability)
+            )
+               OR (
+                    prev_p IS NOT NULL
+                AND prev2_p IS NOT NULL
+                AND prev_p = prev2_p
+                AND probability <> prev_p
+            )
+               OR (
+                    COALESCE(prev_rc, 1) > 1
+                AND prev_p IS NOT NULL
+                AND probability <> prev_p
+            )
+        ) u
+        WHERE ts IS NOT NULL
+    )
+    SELECT
+        r.id,
+        r.outcome_id,
+        r.bookmaker,
+        r.probability,
+        r.captured_at,
+        r.american_odds,
+        r.yes_bid,
+        r.yes_ask,
+        r.last_price,
+        TRUE AS is_target_ts,
+        r.valid_until,
+        r.reading_count
+    FROM raw_rows r
+    WHERE r.captured_at = ANY(SELECT ts FROM kept_ts)
+       OR (r.reading_count > 1 AND r.valid_until IS NOT NULL AND r.valid_until > r.captured_at)
+    ORDER BY r.captured_at ASC, r.id ASC
     """
 )
 
@@ -971,7 +1257,7 @@ async def _touch_last_read(db: AsyncSession, row: FuturesChartCache, now_utc: da
     record_chart_cache_read(row.market_id, row.scope_key, now_utc)
 
 
-def _point_from_dense_sql_tuple(raw: Sequence[Any]) -> tuple[FoldedSnapshotPoint, bool, bool]:
+def _point_from_dense_sql_tuple(raw: Sequence[Any]) -> tuple[FoldedSnapshotPoint, bool, int]:
     point = FoldedSnapshotPoint(
         id=int(raw[0]),
         outcome_id=int(raw[1]),
@@ -985,7 +1271,7 @@ def _point_from_dense_sql_tuple(raw: Sequence[Any]) -> tuple[FoldedSnapshotPoint
         valid_until=ensure_utc(raw[10]) if raw[10] is not None else None,
         reading_count=int(raw[11] or 1),
     )
-    return point, bool(raw[9]), bool(raw[12])
+    return point, bool(raw[9]), int(raw[12])
 
 
 def _point_from_market_slice_tuple(raw: Sequence[Any]) -> FoldedSnapshotPoint:
@@ -1002,6 +1288,45 @@ def _point_from_market_slice_tuple(raw: Sequence[Any]) -> FoldedSnapshotPoint:
         valid_until=ensure_utc(raw[9]) if raw[9] is not None else None,
         reading_count=int(raw[10] or 1),
     )
+
+
+def _point_from_non_excl_dense_tuple(raw: Sequence[Any]) -> tuple[FoldedSnapshotPoint, bool]:
+    point = FoldedSnapshotPoint(
+        id=int(raw[0]),
+        outcome_id=int(raw[1]),
+        bookmaker=str(raw[2] or ""),
+        probability=float(raw[3]),
+        captured_at=ensure_utc(raw[4]),
+        american_odds=int(raw[5]) if raw[5] is not None else None,
+        yes_bid=_opt_float(raw[6]),
+        yes_ask=_opt_float(raw[7]),
+        last_price=_opt_float(raw[8]),
+        valid_until=ensure_utc(raw[10]) if raw[10] is not None else None,
+        reading_count=int(raw[11] or 1),
+    )
+    return point, bool(raw[9])
+
+
+async def _fetch_cache_straddling_rows(
+    db: AsyncSession,
+    outcome_ids: Sequence[int],
+    *,
+    cutoff_utc: datetime | None,
+    effective_tail: datetime,
+    live_rows: Sequence[Any],
+) -> list[FoldedSnapshotPoint]:
+    """Fetch folded keepers straddling ``effective_tail`` and (when earlier) ``cutoff_utc``."""
+    if not outcome_ids or not session_is_postgres(db):
+        return []
+    rows = await fetch_straddling_folded_rows(db, outcome_ids, effective_tail, live_rows)
+    if cutoff_utc is not None and cutoff_utc < effective_tail:
+        left_rows = await fetch_straddling_folded_rows(db, outcome_ids, cutoff_utc, live_rows)
+        if left_rows:
+            seen_ids = {int(getattr(r, "id", 0) or 0) for r in rows}
+            rows = list(rows) + [
+                r for r in left_rows if int(getattr(r, "id", 0) or 0) not in seen_ids
+            ]
+    return rows
 
 
 def _seeded_sql_params_from_carry(carry_map: Mapping[tuple[int, str], dict[str, Any]]) -> dict[str, Any]:
@@ -1096,10 +1421,68 @@ async def read_cached_single_outcome_history(
     live_target_ts: set[datetime] = set()
     straddling_rows: list[Any] = []
 
+    tail_global_ext: dict[str, tuple[float, int]] = {}
+    first_bucket_end = bin_start_utc(cutoff_utc, payload.bucket_sec) + timedelta(
+        seconds=payload.bucket_sec
+    )
+    left_end: datetime | None = None
+    if (
+        payload.dense_mode
+        and is_pg
+        and cutoff_utc < effective_tail
+        and cutoff_utc < first_bucket_end
+        and any(ensure_utc(r.captured_at) < first_bucket_end for r in payload.rows)
+    ):
+        left_end = min(first_bucket_end, effective_tail)
+        prefix_rows = [r for r in prefix_rows if ensure_utc(r.captured_at) >= left_end]
+        prefix_target_ts = {ts for ts in prefix_target_ts if ts >= left_end}
+        left_upper = left_end - timedelta(microseconds=1)
+        if me is False:
+            left_res = await db.execute(
+                _CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL,
+                {
+                    "target_oid": target_outcome_id,
+                    "cutoff": cutoff_utc,
+                    "upper_bound": left_upper,
+                    "bucket_sec": payload.bucket_sec,
+                },
+            )
+            for raw in left_res.all():
+                pt, is_ts = _point_from_non_excl_dense_tuple(raw)
+                live_rows.append(pt)
+                if is_ts:
+                    live_target_ts.add(ensure_utc(pt.captured_at))
+        else:
+            left_res = await db.execute(
+                _SEEDED_DENSE_SLICE_SQL,
+                {
+                    "seed_oids": [],
+                    "seed_books": [],
+                    "seed_probs": [],
+                    "target_oid": target_outcome_id,
+                    "all_oids": oid_list,
+                    "slice_start": cutoff_utc,
+                    "slice_end": left_end,
+                    "upper_bound": left_upper,
+                    "bucket_sec": payload.bucket_sec,
+                    "n_outcomes": len(oid_list),
+                },
+            )
+            for raw in left_res.all():
+                pt, is_target_ts, row_kind = _point_from_dense_sql_tuple(raw)
+                if row_kind == 2:
+                    tail_global_ext = _merge_global_extremes(
+                        tail_global_ext,
+                        {pt.bookmaker: (float(pt.probability), dt_to_us(pt.captured_at))},
+                    )
+                elif row_kind == 0:
+                    live_rows.append(pt)
+                    if is_target_ts:
+                        live_target_ts.add(ensure_utc(pt.captured_at))
     if me is False:
         if payload.dense_mode and is_pg:
             res = await db.execute(
-                _NON_EXCLUSIVE_TARGET_DENSE_SQL,
+                _CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL,
                 {
                     "target_oid": target_outcome_id,
                     "cutoff": effective_tail,
@@ -1107,8 +1490,11 @@ async def read_cached_single_outcome_history(
                     "bucket_sec": payload.bucket_sec,
                 },
             )
-            live_rows = [_row_from_tuple(r, has_is_target=True) for r in res.all()]
-            live_target_ts = {ensure_utc(r.captured_at) for r in live_rows}
+            for raw in res.all():
+                pt, is_ts = _point_from_non_excl_dense_tuple(raw)
+                live_rows.append(pt)
+                if is_ts:
+                    live_target_ts.add(ensure_utc(pt.captured_at))
         else:
             live_rows, live_target_ts = await fetch_single_outcome_window_snapshots(
                 db,
@@ -1125,8 +1511,12 @@ async def read_cached_single_outcome_history(
                     hit=False, reason="crossed_dense_threshold", field_rows=[], target_ts=set()
                 )
         if is_pg:
-            straddling_rows = await fetch_straddling_folded_rows(
-                db, [target_outcome_id], effective_tail, live_rows
+            straddling_rows = await _fetch_cache_straddling_rows(
+                db,
+                [target_outcome_id],
+                cutoff_utc=cutoff_utc,
+                effective_tail=effective_tail,
+                live_rows=live_rows,
             )
             max_field_ts = (
                 await db.execute(
@@ -1163,26 +1553,45 @@ async def read_cached_single_outcome_history(
             res = await db.execute(_SEEDED_DENSE_SLICE_SQL, sql_params)
             carry_tail_points: list[FoldedSnapshotPoint] = []
             for raw in res.all():
-                pt, is_target_ts, is_carry = _point_from_dense_sql_tuple(raw)
-                if is_carry:
+                pt, is_target_ts, row_kind = _point_from_dense_sql_tuple(raw)
+                if row_kind == 2:
+                    tail_global_ext[pt.bookmaker] = (
+                        float(pt.probability),
+                        dt_to_us(pt.captured_at),
+                    )
+                elif row_kind == 1:
                     carry_tail_points.append(pt)
                 else:
                     live_rows.append(pt)
                     if is_target_ts:
                         live_target_ts.add(ensure_utc(pt.captured_at))
-            if carry_tail_points and (prefix_target_ts or live_target_ts):
-                current_max_target = max(prefix_target_ts | live_target_ts)
+            if carry_tail_points and (
+                prefix_target_ts or live_target_ts or payload.global_extremes or tail_global_ext
+            ):
+                base_ts = set(prefix_target_ts | live_target_ts)
+                for _, ts_us_ext in (tail_global_ext or {}).values():
+                    base_ts.add(us_to_dt(ts_us_ext))
+                cutoff_us = dt_to_us(cutoff_utc)
+                tail_us = dt_to_us(tail_from_utc)
+                for _, ts_us_ext in (payload.global_extremes or {}).values():
+                    if cutoff_us <= ts_us_ext < tail_us:
+                        base_ts.add(us_to_dt(ts_us_ext))
+                current_max_target = max(base_ts) if base_ts else None
                 max_tail_ts = max(
                     min(ensure_utc(pt.valid_until), upper_bound)
                     if (is_folded_confirmed_row(pt) and pt.valid_until is not None)
                     else ensure_utc(pt.captured_at)
                     for pt in carry_tail_points
                 )
-                if max_tail_ts > current_max_target:
+                if current_max_target is None or max_tail_ts > current_max_target:
                     live_rows.extend(carry_tail_points)
                     live_target_ts.add(max_tail_ts)
-            straddling_rows = await fetch_straddling_folded_rows(
-                db, oid_list, effective_tail, live_rows
+            straddling_rows = await _fetch_cache_straddling_rows(
+                db,
+                oid_list,
+                cutoff_utc=cutoff_utc,
+                effective_tail=effective_tail,
+                live_rows=live_rows,
             )
         else:
             live_rows, live_target_ts = await fetch_single_outcome_window_snapshots(
@@ -1200,15 +1609,53 @@ async def read_cached_single_outcome_history(
                     hit=False, reason="crossed_dense_threshold", field_rows=[], target_ts=set()
                 )
             if is_pg:
-                straddling_rows = await fetch_straddling_folded_rows(
-                    db, oid_list, effective_tail, live_rows
+                straddling_rows = await _fetch_cache_straddling_rows(
+                    db,
+                    oid_list,
+                    cutoff_utc=cutoff_utc,
+                    effective_tail=effective_tail,
+                    live_rows=live_rows,
                 )
 
-    merged_rows = _merge_prefix_and_tail_rows(prefix_rows, live_rows, straddling_rows)
+    dropped_prefix: list[Any] = []
+    merged_rows = _merge_prefix_and_tail_rows(
+        prefix_rows, live_rows, straddling_rows, dropped_out=dropped_prefix
+    )
+    if dropped_prefix:
+        remaining_target_ts = {
+            ensure_utc(r.captured_at)
+            for r in merged_rows
+            if int(r.outcome_id) == int(target_outcome_id)
+        }
+        for dr in dropped_prefix:
+            if int(dr.outcome_id) == int(target_outcome_id):
+                d_ts = ensure_utc(dr.captured_at)
+                if d_ts not in remaining_target_ts:
+                    prefix_target_ts.discard(d_ts)
     merged_target_ts = prefix_target_ts | {ensure_utc(ts) for ts in live_target_ts}
+    if payload.dense_mode and is_pg and me is not False:
+        ext_start_us = dt_to_us(left_end if left_end is not None else cutoff_utc)
+        tail_us = dt_to_us(tail_from_utc)
+        prefix_ext = {
+            k: v
+            for k, v in (payload.global_extremes or {}).items()
+            if ext_start_us <= v[1] < tail_us
+        }
+        merged_ext = _merge_global_extremes(prefix_ext, tail_global_ext)
+        for _, ts_us_ext in merged_ext.values():
+            merged_target_ts.add(us_to_dt(ts_us_ext))
 
     folded_step_floor = min(payload.bucket_sec, _FOLDED_STEP_CAP_SECONDS)
     if any(is_folded_confirmed_row(r) for r in merged_rows):
+        target_raw_rows = [
+            r for r in merged_rows if int(r.outcome_id) == int(target_outcome_id)
+        ]
+        total_target_readings = sum(
+            max(1, int(getattr(r, "reading_count", 1) or 1)) for r in target_raw_rows
+        )
+        use_step_floor = (
+            payload.dense_mode or total_target_readings >= _SINGLE_OUTCOME_DENSE_THRESHOLD
+        )
         non_target_raw_ts = {
             ensure_utc(r.captured_at)
             for r in merged_rows
@@ -1219,7 +1666,7 @@ async def read_cached_single_outcome_history(
             merged_rows,
             cutoff=cutoff_utc,
             upper_bound=upper_bound,
-            step_floor_seconds=folded_step_floor if payload.dense_mode else None,
+            step_floor_seconds=folded_step_floor if use_step_floor else None,
         )
         merged_target_ts.update(
             ensure_utc(p.captured_at)
@@ -1315,8 +1762,12 @@ async def read_cached_market_rows(
         )
         live_tail = list(tail_res.scalars().all())
         if session_is_postgres(db):
-            straddling = await fetch_straddling_folded_rows(
-                db, oid_list, effective_tail, live_tail
+            straddling = await _fetch_cache_straddling_rows(
+                db,
+                oid_list,
+                cutoff_utc=cutoff_utc,
+                effective_tail=effective_tail,
+                live_rows=live_tail,
             )
 
     merged = _merge_prefix_and_tail_rows(prefix_rows, live_tail, straddling)
@@ -1436,6 +1887,8 @@ async def _execute_single_outcome_slice(
     slice_start: datetime,
     slice_end: datetime,
     carry_map: dict[tuple[int, str], dict[str, Any]],
+    sparse_hours: int | None = None,
+    global_ext_out: dict[str, tuple[float, int]] | None = None,
 ) -> tuple[list[Any], set[datetime], dict[tuple[int, str], dict[str, Any]]]:
     upper_bound = slice_end - timedelta(microseconds=1)
     updated_carry = dict(carry_map)
@@ -1460,9 +1913,10 @@ async def _execute_single_outcome_slice(
                 {"target_oid": target_oid, "cutoff": slice_start, "upper_bound": upper_bound},
             )
             rows = [_row_from_tuple(r) for r in res.all()]
+            target_ts = {ensure_utc(r.captured_at) for r in rows}
         else:
             res = await db.execute(
-                _NON_EXCLUSIVE_TARGET_DENSE_SQL,
+                _CACHE_NON_EXCLUSIVE_TARGET_DENSE_SQL,
                 {
                     "target_oid": target_oid,
                     "cutoff": slice_start,
@@ -1470,12 +1924,21 @@ async def _execute_single_outcome_slice(
                     "bucket_sec": bucket_sec,
                 },
             )
-            rows = [_row_from_tuple(r, has_is_target=True) for r in res.all()]
-        target_ts = {ensure_utc(r.captured_at) for r in rows}
+            rows = []
+            target_ts = set()
+            for raw in res.all():
+                pt, is_ts = _point_from_non_excl_dense_tuple(raw)
+                rows.append(pt)
+                if is_ts:
+                    target_ts.add(ensure_utc(pt.captured_at))
         return rows, target_ts, updated_carry
 
     if not dense_mode:
-        span_hours = max(1, int((upper_bound - slice_start).total_seconds() // 3600) + 1)
+        span_hours = (
+            int(sparse_hours)
+            if sparse_hours is not None
+            else max(1, int((upper_bound - slice_start).total_seconds() // 3600) + 1)
+        )
         rows, target_ts = await fetch_single_outcome_window_snapshots(
             db,
             target_outcome_id=target_oid,
@@ -1505,8 +1968,11 @@ async def _execute_single_outcome_slice(
     kept_ids: set[int] = set()
 
     for raw in res.all():
-        pt, is_target_ts, is_carry = _point_from_dense_sql_tuple(raw)
-        if is_carry:
+        pt, is_target_ts, row_kind = _point_from_dense_sql_tuple(raw)
+        if row_kind == 2:
+            if global_ext_out is not None:
+                global_ext_out[pt.bookmaker] = (float(pt.probability), dt_to_us(pt.captured_at))
+        elif row_kind == 1:
             updated_carry[(pt.outcome_id, pt.bookmaker)] = _point_to_carry_dict(pt)
             latest_carry_points.append(pt)
         else:
@@ -1531,6 +1997,7 @@ async def fill_futures_chart_cache_scope_async(
     *,
     now: datetime | None = None,
     statement_timeout_ms: int = SLICE_STATEMENT_TIMEOUT_MS,
+    force_full_rebuild: bool = False,
 ) -> dict[str, Any]:
     """Build or incrementally resume ``(market_id, scope_key)`` in <=14d committed slices.
 
@@ -1586,7 +2053,9 @@ async def fill_futures_chart_cache_scope_async(
 
     if not all_oids:
         tail_from = bin_start_utc(now_utc, 3600)
-        blob = encode_cached_rows_payload([], dense_mode=False, bucket_sec=3600)
+        blob = encode_cached_rows_payload(
+            [], dense_mode=False, bucket_sec=3600, fold_sig=(0, 0, 0, 0, 0)
+        )
         await _upsert_cache_row(
             db,
             market_id=market.id,
@@ -1678,7 +2147,9 @@ async def fill_futures_chart_cache_scope_async(
             ).scalar_one_or_none()
             if min_ts is None:
                 tail_from = bin_start_utc(now_utc, 3600)
-                blob = encode_cached_rows_payload([], dense_mode=False, bucket_sec=3600)
+                blob = encode_cached_rows_payload(
+                    [], dense_mode=False, bucket_sec=3600, fold_sig=(0, 0, 0, 0, 0)
+                )
                 await _upsert_cache_row(
                     db,
                     market_id=market.id,
@@ -1730,14 +2201,17 @@ async def fill_futures_chart_cache_scope_async(
     # Restore or reset slice accumulator depending on fingerprint & checkpoint validity.
     accumulated_rows: list[Any] = []
     accumulated_ts: set[datetime] = set()
+    accumulated_global_ext: dict[str, tuple[float, int]] = {}
     carry_map: dict[tuple[int, str], dict[str, Any]] = {}
+    track_global_ext = parsed.scope_type == "outcome" and dense_mode and session_is_postgres(db)
     preserved_last_read = (
         ensure_utc(existing.last_read_at)
         if existing and existing.last_read_at is not None
         else now_utc
     )
     can_resume = (
-        existing is not None
+        not force_full_rebuild
+        and existing is not None
         and existing.market_fingerprint == fingerprint
         and existing.schema_version == CHART_CACHE_SCHEMA_VERSION
         and existing.fill_cursor_at is not None
@@ -1749,7 +2223,14 @@ async def fill_futures_chart_cache_scope_async(
             cursor = desired_window_cutoff
         if existing.rows_zlib:
             decoded = decode_cached_rows_payload(existing.rows_zlib)
-            if decoded.dense_mode == dense_mode:
+            cursor_us = dt_to_us(cursor)
+            dirty_rewound_past_ext = (
+                bool(existing.dirty)
+                and track_global_ext
+                and decoded.global_extremes is not None
+                and any(v[1] >= cursor_us for v in decoded.global_extremes.values())
+            )
+            if decoded.dense_mode == dense_mode and not dirty_rewound_past_ext:
                 accumulated_rows = [
                     r
                     for r in decoded.rows
@@ -1765,6 +2246,13 @@ async def fill_futures_chart_cache_scope_async(
                     for ts in decoded.target_timestamps
                     if desired_window_cutoff <= ensure_utc(ts) < cursor
                 }
+                if track_global_ext and decoded.global_extremes:
+                    cutoff_us = dt_to_us(desired_window_cutoff)
+                    accumulated_global_ext = {
+                        k: v
+                        for k, v in decoded.global_extremes.items()
+                        if cutoff_us <= v[1] < cursor_us
+                    }
                 carry_map = decode_carry_state(existing.carry_state_zlib)
                 if not carry_map and accumulated_rows:
                     for _r in accumulated_rows:
@@ -1779,12 +2267,13 @@ async def fill_futures_chart_cache_scope_async(
         cursor = desired_window_cutoff
 
     # Ensure initial status='filling' if brand new or starting cleanly.
-    if existing is None or existing.fill_status != "ready":
+    if force_full_rebuild or existing is None or existing.fill_status != "ready":
         init_blob = encode_cached_rows_payload(
             accumulated_rows,
             dense_mode=dense_mode,
             bucket_sec=bucket_sec,
             target_timestamps=accumulated_ts,
+            global_extremes=accumulated_global_ext if track_global_ext else None,
         )
         await _upsert_cache_row(
             db,
@@ -1796,16 +2285,16 @@ async def fill_futures_chart_cache_scope_async(
                 "window_cutoff": None if parsed.full_range else desired_window_cutoff,
                 "fill_status": "filling",
                 "fill_cursor_at": cursor,
-                "fill_fail_streak": int(existing.fill_fail_streak or 0) if existing else 0,
-                "last_fill_error": existing.last_fill_error if existing else None,
-                "watermark_captured_at": existing.watermark_captured_at if existing else None,
-                "tail_from": existing.tail_from if existing else None,
+                "fill_fail_streak": 0 if force_full_rebuild else (int(existing.fill_fail_streak or 0) if existing else 0),
+                "last_fill_error": None if force_full_rebuild else (existing.last_fill_error if existing else None),
+                "watermark_captured_at": None if force_full_rebuild else (existing.watermark_captured_at if existing else None),
+                "tail_from": None if force_full_rebuild else (existing.tail_from if existing else None),
                 "row_count": len(accumulated_rows),
                 "rows_zlib": init_blob,
                 "carry_state_zlib": encode_carry_state(carry_map) if carry_map else None,
-                "built_at": existing.built_at if existing else None,
+                "built_at": None if force_full_rebuild else (existing.built_at if existing else None),
                 "last_read_at": preserved_last_read,
-                "dirty": bool(existing.dirty) if existing else False,
+                "dirty": False if force_full_rebuild else (bool(existing.dirty) if existing else False),
             },
         )
         await db.commit()
@@ -1830,6 +2319,7 @@ async def fill_futures_chart_cache_scope_async(
                     text(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}")
                 )
 
+            slice_global_ext: dict[str, tuple[float, int]] = {}
             if parsed.scope_type == "outcome":
                 assert parsed.outcome_id is not None
                 slice_rows, slice_ts, next_carry = await _execute_single_outcome_slice(
@@ -1842,6 +2332,8 @@ async def fill_futures_chart_cache_scope_async(
                     slice_start=cursor,
                     slice_end=slice_end,
                     carry_map=carry_map,
+                    sparse_hours=parsed.hours,
+                    global_ext_out=slice_global_ext,
                 )
             else:
                 slice_rows = await _execute_market_slice_query(
@@ -1984,6 +2476,8 @@ async def fill_futures_chart_cache_scope_async(
 
         accumulated_rows.extend(slice_rows)
         accumulated_ts.update(slice_ts)
+        if track_global_ext and slice_global_ext:
+            accumulated_global_ext = _merge_global_extremes(accumulated_global_ext, slice_global_ext)
         carry_map = next_carry
         cursor = slice_end
         slices_completed += 1
@@ -1991,11 +2485,23 @@ async def fill_futures_chart_cache_scope_async(
         # Reset slice size back to 14d after an interior smaller slice succeeds.
         slice_day_idx = 0
 
+        is_done = cursor >= tail_from
+        fold_sig: tuple[int, ...] | None = None
+        if is_done:
+            fold_sig = await _compute_prefix_fold_signature(
+                db,
+                outcome_ids=all_oids,
+                prefix_start=None if parsed.full_range else desired_window_cutoff,
+                prefix_end=tail_from,
+            )
+
         next_blob = encode_cached_rows_payload(
             accumulated_rows,
             dense_mode=dense_mode,
             bucket_sec=bucket_sec,
             target_timestamps=accumulated_ts,
+            fold_sig=fold_sig,
+            global_extremes=accumulated_global_ext if track_global_ext else None,
         )
         if len(next_blob) > MAX_SINGLE_ROW_ZLIB_BYTES:
             msg = f"exceeded MAX_SINGLE_ROW_ZLIB_BYTES ({len(next_blob)} > {MAX_SINGLE_ROW_ZLIB_BYTES})"
@@ -2036,7 +2542,7 @@ async def fill_futures_chart_cache_scope_async(
             }
 
         # Checkpoint progress after EVERY committed slice so work is never lost.
-        is_done = cursor >= tail_from
+        final_blob = next_blob
         await _upsert_cache_row(
             db,
             market_id=market.id,
@@ -2062,13 +2568,21 @@ async def fill_futures_chart_cache_scope_async(
         await db.commit()
 
     # Handle case where cursor was already == tail_from on incremental refresh.
-    final_blob = encode_cached_rows_payload(
-        accumulated_rows,
-        dense_mode=dense_mode,
-        bucket_sec=bucket_sec,
-        target_timestamps=accumulated_ts,
-    )
     if slices_completed == 0:
+        fold_sig = await _compute_prefix_fold_signature(
+            db,
+            outcome_ids=all_oids,
+            prefix_start=None if parsed.full_range else desired_window_cutoff,
+            prefix_end=tail_from,
+        )
+        final_blob = encode_cached_rows_payload(
+            accumulated_rows,
+            dense_mode=dense_mode,
+            bucket_sec=bucket_sec,
+            target_timestamps=accumulated_ts,
+            fold_sig=fold_sig,
+            global_extremes=accumulated_global_ext if track_global_ext else None,
+        )
         await _upsert_cache_row(
             db,
             market_id=market.id,
@@ -2342,6 +2856,163 @@ async def select_futures_chart_cache_candidates(
     return candidates[:limit]
 
 
+async def _compute_prefix_fold_signature(
+    db: AsyncSession,
+    *,
+    outcome_ids: Sequence[int],
+    prefix_start: datetime | None,
+    prefix_end: datetime,
+) -> tuple[int, int, int, int, int]:
+    """Return a deterministic integer signature of rows & folded keepers in a prefix.
+
+    Any post-cache ``retention.py`` collapse (without a dirty mark) changes at least
+    one counter or timestamp sum in ``[prefix_start, prefix_end)`` so refresh can
+    bring the stored chart back timestamp-for-timestamp with live (Condition 3).
+    """
+    oids = sorted({int(oid) for oid in outcome_ids if oid is not None})
+    if not oids:
+        return (0, 0, 0, 0, 0)
+    end_utc = ensure_utc(prefix_end)
+    start_utc = ensure_utc(prefix_start) if prefix_start is not None else None
+
+    if session_is_postgres(db):
+        params: dict[str, Any] = {"oids": oids, "prefix_end": end_utc}
+        start_clause = ""
+        if start_utc is not None:
+            params["prefix_start"] = start_utc
+            start_clause = (
+                " AND (captured_at >= :prefix_start"
+                " OR (COALESCE(reading_count, 1) > 1"
+                " AND valid_until IS NOT NULL"
+                " AND valid_until >= :prefix_start))"
+            )
+        sql = text(
+            "SELECT"
+            " COUNT(*)::bigint,"
+            " COALESCE(SUM(CASE WHEN COALESCE(reading_count, 1) > 1 THEN 1 ELSE 0 END), 0)::bigint,"
+            " COALESCE(SUM(COALESCE(reading_count, 1)), 0)::bigint,"
+            " COALESCE(SUM(CASE WHEN COALESCE(reading_count, 1) > 1 THEN id ELSE 0 END), 0)::bigint,"
+            " COALESCE(SUM(CASE WHEN COALESCE(reading_count, 1) > 1 AND valid_until IS NOT NULL"
+            " THEN FLOOR(EXTRACT(EPOCH FROM valid_until))::bigint ELSE 0 END), 0)::bigint"
+            " FROM futures_odds_snapshots"
+            " WHERE outcome_id = ANY(:oids)"
+            " AND captured_at < :prefix_end"
+            " AND probability IS NOT NULL"
+            f"{start_clause}"
+        )
+        row = (await db.execute(sql, params)).first()
+        if row is None:
+            return (0, 0, 0, 0, 0)
+        return tuple(int(v or 0) for v in row[:5])
+
+    rows = (
+        await db.execute(
+            select(
+                FuturesOddsSnapshot.id,
+                FuturesOddsSnapshot.captured_at,
+                FuturesOddsSnapshot.reading_count,
+                FuturesOddsSnapshot.valid_until,
+            ).where(
+                FuturesOddsSnapshot.outcome_id.in_(oids),
+                FuturesOddsSnapshot.captured_at < end_utc,
+                FuturesOddsSnapshot.probability.is_not(None),
+            )
+        )
+    ).all()
+    total = 0
+    folded = 0
+    sum_rc = 0
+    sum_folded_id = 0
+    sum_vu_s = 0
+    for rid, cap_at, rc_raw, vu_raw in rows:
+        cap_utc = ensure_utc(cap_at)
+        rc = max(1, int(rc_raw or 1))
+        vu_utc = ensure_utc(vu_raw) if vu_raw is not None else None
+        if start_utc is not None:
+            in_left_fold = rc > 1 and vu_utc is not None and vu_utc >= start_utc
+            if cap_utc < start_utc and not in_left_fold:
+                continue
+        total += 1
+        sum_rc += rc
+        if rc > 1:
+            folded += 1
+            sum_folded_id += int(rid or 0)
+            if vu_utc is not None:
+                sum_vu_s += int(vu_utc.timestamp())
+    return (total, folded, sum_rc, sum_folded_id, sum_vu_s)
+
+
+async def _select_out_of_step_cache_scopes(
+    db: AsyncSession,
+    *,
+    limit: int = 400,
+) -> list[tuple[int, str]]:
+    """Find ready, non-dirty cached charts whose prefix ``fold_sig`` drifted from live DB."""
+    ready_rows = (
+        await db.execute(
+            select(FuturesChartCache)
+            .where(
+                FuturesChartCache.fill_status == "ready",
+                FuturesChartCache.dirty.is_(False),
+                FuturesChartCache.tail_from.is_not(None),
+            )
+            .order_by(FuturesChartCache.last_read_at.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    if not ready_rows:
+        return []
+
+    market_ids = sorted({int(r.market_id) for r in ready_rows})
+    oid_rows = (
+        await db.execute(
+            select(FuturesOutcome.market_id, FuturesOutcome.id).where(
+                FuturesOutcome.market_id.in_(market_ids)
+            )
+        )
+    ).all()
+    oids_by_market: dict[int, list[int]] = {}
+    for mid, oid in oid_rows:
+        oids_by_market.setdefault(int(mid), []).append(int(oid))
+    for mid in oids_by_market:
+        oids_by_market[mid].sort()
+
+    sig_cache: dict[tuple[int, datetime | None, datetime], tuple[int, ...]] = {}
+    drifted: list[tuple[int, str]] = []
+    for cache_row in ready_rows:
+        try:
+            payload = decode_cached_rows_payload(cache_row.rows_zlib)
+        except Exception:  # noqa: BLE001
+            continue
+        if payload.fold_sig is None or cache_row.tail_from is None:
+            continue
+        try:
+            parsed = parse_scope_key(cache_row.scope_key)
+        except ValueError:
+            continue
+        prefix_start = (
+            None
+            if parsed.full_range
+            else (
+                ensure_utc(cache_row.window_cutoff)
+                if cache_row.window_cutoff is not None
+                else None
+            )
+        )
+        prefix_end = ensure_utc(cache_row.tail_from)
+        sig_key = (int(cache_row.market_id), prefix_start, prefix_end)
+        if sig_key not in sig_cache:
+            sig_cache[sig_key] = await _compute_prefix_fold_signature(
+                db,
+                outcome_ids=oids_by_market.get(int(cache_row.market_id), ()),
+                prefix_start=prefix_start,
+                prefix_end=prefix_end,
+            )
+        if tuple(sig_cache[sig_key]) != tuple(payload.fold_sig):
+            drifted.append((int(cache_row.market_id), str(cache_row.scope_key)))
+    return drifted
+
+
 async def maintain_futures_chart_cache_async(
     db: AsyncSession,
     *,
@@ -2351,32 +3022,48 @@ async def maintain_futures_chart_cache_async(
     max_db_seconds: float = BEAT_MAX_DB_SECONDS,
     force_prune: bool = False,
 ) -> dict[str, Any]:
-    """Single 30-min beat coordinator: incremental refreshes, pre-warming, & 24h prune."""
+    """Single 30-min beat coordinator: drift rebuilds, incremental refreshes, pre-warming, & 24h prune."""
     t0 = time.monotonic()
     now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     await flush_recorded_chart_cache_reads(db)
-    candidates = await select_futures_chart_cache_candidates(db, now=now_utc, limit=max_fills)
+    drifted_scopes = await _select_out_of_step_cache_scopes(db)
+    drifted_key_set = set(drifted_scopes)
+    candidates = await select_futures_chart_cache_candidates(
+        db, now=now_utc, limit=max_fills + len(drifted_scopes)
+    )
+    ordered_jobs: list[tuple[int, str, bool]] = [
+        (mid, skey, True) for mid, skey in drifted_scopes
+    ]
+    for mid, skey in candidates:
+        if (mid, skey) not in drifted_key_set:
+            ordered_jobs.append((mid, skey, False))
+    ordered_jobs = ordered_jobs[:max_fills]
 
     fills_started = 0
     fills_finished = 0
+    charts_brought_back_in_step = 0
     slices_completed = 0
     fills_timed_out = 0
     scopes_failed_after_3_tries = 0
     db_statement_seconds = 0.0
     had_partial_or_budget_stop = False
 
-    for mid, skey in candidates:
+    for mid, skey, force_rebuild in ordered_jobs:
         if (time.monotonic() - t0) >= soft_deadline_seconds or db_statement_seconds >= max_db_seconds:
             had_partial_or_budget_stop = True
             break
         fills_started += 1
-        res = await fill_futures_chart_cache_scope_async(db, mid, skey, now=now_utc)
+        res = await fill_futures_chart_cache_scope_async(
+            db, mid, skey, now=now_utc, force_full_rebuild=force_rebuild
+        )
         slices_completed += int(res.get("slices_completed") or 0)
         fills_timed_out += int(res.get("fills_timed_out") or 0)
         scopes_failed_after_3_tries += int(res.get("scopes_failed_after_3_tries") or 0)
         db_statement_seconds += float(res.get("db_statement_seconds") or 0.0)
         if res.get("terminal") == "complete":
             fills_finished += 1
+            if force_rebuild:
+                charts_brought_back_in_step += 1
         else:
             had_partial_or_budget_stop = True
 
@@ -2420,6 +3107,7 @@ async def maintain_futures_chart_cache_async(
         "status": status,
         "fills_started": fills_started,
         "fills_finished": fills_finished,
+        "charts_brought_back_in_step": charts_brought_back_in_step,
         "slices_completed": slices_completed,
         "fills_timed_out": fills_timed_out,
         "scopes_failed_after_3_tries": scopes_failed_after_3_tries,
