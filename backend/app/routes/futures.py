@@ -1161,20 +1161,29 @@ async def build_and_cache_movers(
     return response
 
 
-def _movers_market_is_decided(market) -> bool:
-    """True when sibling outcomes on ``market`` satisfy ``_market_is_decided`` (#14183 Call 77)."""
+_MOVERS_LONG_RUNNING_DECIDED_MIN_AGE = timedelta(days=7)
+
+
+def _movers_loaded_siblings(market):
+    """Return preloaded ``market.outcomes`` or ``None`` when absent/unloaded."""
     if market is None:
-        return False
+        return None
     from sqlalchemy import inspect as sa_inspect
     from sqlalchemy.exc import NoInspectionAvailable
 
     try:
         if "outcomes" in sa_inspect(market).unloaded:
-            return False
+            return None
     except NoInspectionAvailable:
         # Unit-test SimpleNamespace mocks are not SQLAlchemy-instrumented; inspect `.outcomes` directly.
         pass
     siblings = getattr(market, "outcomes", None)
+    return siblings or None
+
+
+def _movers_market_is_decided(market) -> bool:
+    """True when sibling outcomes on ``market`` satisfy ``_market_is_decided`` (#14183 Call 77)."""
+    siblings = _movers_loaded_siblings(market)
     if not siblings:
         return False
     return _market_is_decided(
@@ -1185,6 +1194,51 @@ def _movers_market_is_decided(market) -> bool:
             ]
         }
     )
+
+
+def _movers_market_is_graded(market) -> bool:
+    """True when ``market`` or any loaded outcome has been settled/graded (#14183 535: A)."""
+    if market is None:
+        return False
+    status = getattr(market, "status", None)
+    if isinstance(status, str) and status.strip().lower() not in _MOVERS_OPEN_STATUSES:
+        return True
+    if getattr(market, "settled_at", None) is not None:
+        return True
+    siblings = _movers_loaded_siblings(market) or ()
+    return any(
+        getattr(sib, "is_winner", None) is True
+        or getattr(sib, "resolution_source", None) is not None
+        for sib in siblings
+    )
+
+
+def _movers_should_exclude_decided(market, *, now: datetime | None = None) -> bool:
+    """Apply Decision 535: A narrowing to Call 77's decided filter (#14183).
+
+    - Graded/settled markets never appear on the open movers strip (*settled means settled*).
+    - Undecided open markets are kept.
+    - Decided open markets tied to a game/match (`event_id` set) or stored <7 days ago stay off.
+    - Long-running decided open markets (no `event_id`, `created_at` >= 7 days ago) keep their seat.
+    """
+    if _movers_market_is_graded(market):
+        return True
+    if not _movers_market_is_decided(market):
+        return False
+    if getattr(market, "event_id", None) is not None:
+        return True
+    created_at = getattr(market, "created_at", None)
+    if not isinstance(created_at, datetime):
+        return True
+    created_utc = (
+        created_at.replace(tzinfo=timezone.utc)
+        if created_at.tzinfo is None
+        else created_at.astimezone(timezone.utc)
+    )
+    now_utc = datetime.now(timezone.utc) if now is None else (
+        now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
+    )
+    return (now_utc - created_utc) < _MOVERS_LONG_RUNNING_DECIDED_MIN_AGE
 
 
 def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
@@ -1199,7 +1253,7 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
             continue
         mid = o.market_id
         if mid not in decided_by_market:
-            decided_by_market[mid] = _movers_market_is_decided(getattr(o, "market", None))
+            decided_by_market[mid] = _movers_should_exclude_decided(getattr(o, "market", None))
         if decided_by_market[mid]:
             continue
         chg = dated_movement_points(

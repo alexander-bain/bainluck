@@ -303,6 +303,12 @@ def _attach_outcomes(
     market_name: str,
     source: str,
     specs: list[tuple[int, str, float | None, float | None, float | None]],
+    event_id: int | None = None,
+    created_at: datetime | None = None,
+    status: str = "open",
+    settled_at: datetime | None = None,
+    winner_oid: int | None = None,
+    resolution_source: str | None = None,
 ):
     stamp = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
     basis_map = {
@@ -314,6 +320,10 @@ def _attach_outcomes(
         id=mid,
         source=source,
         name=market_name,
+        event_id=event_id,
+        created_at=created_at,
+        status=status,
+        settled_at=settled_at,
         market_metadata={DATED_BASIS_METADATA_KEY: basis_map},
         outcomes=[],
     )
@@ -331,6 +341,8 @@ def _attach_outcomes(
                 current_american_odds=200,
                 rank=1,
                 rank_change_24h=0,
+                is_winner=(oid == winner_oid) if winner_oid is not None else False,
+                resolution_source=resolution_source,
             )
         )
     market_obj.outcomes = rows
@@ -582,3 +594,239 @@ async def test_call77_build_and_cache_movers_end_to_end_real_sqlite_loads_siblin
             assert [r["probability_change_24h"] for r in res["movers"]] == pytest.approx(
                 [0.15, 0.10, 0.08]
             )
+
+
+def test_decision_535a_narrowed_decided_rule_age_and_game_link():
+    """#14183 535: A: old unlinked decided market keeps seat; <7d or game-tied stays off; undecided stays."""
+    now = datetime.now(timezone.utc)
+    # 1. Decided, 30 days old, no event_id, ungraded -> listed with dated move.
+    old_unlinked = _attach_outcomes(
+        mid=95001,
+        market_name="Fed Chair Nominee?",
+        source="kalshi",
+        event_id=None,
+        created_at=now - timedelta(days=30),
+        specs=[
+            (950011, "Candidate A", 0.995, 0.65, 0.345),
+            (950012, "Candidate B", 0.005, -0.65, 0.655),
+        ],
+    )
+    # 2. Decided, 2 days old, no event_id -> dropped.
+    young_unlinked = _attach_outcomes(
+        mid=95002,
+        market_name="Two-day Tennis Match",
+        source="polymarket",
+        event_id=None,
+        created_at=now - timedelta(days=2),
+        specs=[
+            (950021, "Player One", 0.995, 0.70, 0.295),
+            (950022, "Player Two", 0.005, -0.70, 0.705),
+        ],
+    )
+    # 3. Decided, 30 days old, tied to a game (event_id set) -> dropped however old.
+    old_game_tied = _attach_outcomes(
+        mid=95003,
+        market_name="Super Bowl Game Winner",
+        source="kalshi",
+        event_id=88001,
+        created_at=now - timedelta(days=30),
+        specs=[
+            (950031, "Team A", 0.995, 0.60, 0.395),
+            (950032, "Team B", 0.005, -0.60, 0.605),
+        ],
+    )
+    # 4. Undecided open market (2 days old, game-tied) -> listed as before.
+    undecided = _attach_outcomes(
+        mid=95004,
+        market_name="Series Winner",
+        source="polymarket",
+        event_id=88002,
+        created_at=now - timedelta(days=2),
+        specs=[
+            (950041, "Yes", 0.68, 0.22, 0.46),
+            (950042, "No", 0.32, -0.22, 0.54),
+        ],
+    )
+
+    payload = _movers_payload(old_unlinked + young_unlinked + old_game_tied + undecided, 24)
+    returned_ids = [r["market_id"] for r in payload["movers"]]
+    assert returned_ids == [95001, 95001, 95004, 95004]
+    assert [r["probability_change_24h"] for r in payload["movers"][:2]] == pytest.approx([0.65, -0.65])
+
+
+def test_decision_535a_settled_means_settled_excludes_graded_markets():
+    """#14183 535: A: graded/settled markets never appear on open movers even when >= 7d old."""
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    graded_status = _attach_outcomes(
+        mid=96001,
+        market_name="Resolved Election",
+        source="kalshi",
+        created_at=old,
+        status="resolved",
+        specs=[(960011, "Yes", 0.995, 0.50, 0.495)],
+    )
+    graded_settled_at = _attach_outcomes(
+        mid=96002,
+        market_name="Stamped Settled Market",
+        source="polymarket",
+        created_at=old,
+        status="open",
+        settled_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        specs=[(960021, "Yes", 0.995, 0.50, 0.495)],
+    )
+    graded_winner = _attach_outcomes(
+        mid=96003,
+        market_name="Outcome Crowned Winner",
+        source="kalshi",
+        created_at=old,
+        status="open",
+        winner_oid=960031,
+        resolution_source="kalshi_settled",
+        specs=[
+            (960031, "Winner", 0.995, 0.50, 0.495),
+            (960032, "Loser", 0.005, -0.50, 0.505),
+        ],
+    )
+    assert _movers_payload(graded_status + graded_settled_at + graded_winner, 24) == {
+        "movers": [],
+        "timeframe_hours": 24,
+    }
+
+
+@pytest.mark.asyncio
+async def test_decision_535a_end_to_end_real_sqlite_long_running_vs_young_and_game(monkeypatch):
+    """Real ORM query + _movers_payload preserves 30d unlinked decided market and drops 2d / game-tied."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import Session
+
+    @compiles(JSONB, "sqlite")
+    def _jsonb_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _array_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+        return "JSON"
+
+    from app.models.models import Base, Event, FuturesMarket, FuturesOutcome, Sport
+    from app.routes import futures as futures_routes
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(
+        eng,
+        tables=[
+            Sport.__table__,
+            Event.__table__,
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+        ],
+    )
+    now = datetime.now(timezone.utc)
+    stamp_iso = (now - timedelta(hours=18)).isoformat()
+
+    class _SyncAsyncDB:
+        def __init__(self, sess: Session) -> None:
+            self._sess = sess
+
+        async def execute(self, query):
+            return self._sess.execute(query)
+
+    with Session(eng) as s:
+        s.add(Sport(id=1, key="basketball_nba", name="NBA"))
+        s.add(
+            Event(
+                id=777,
+                sport_id=1,
+                external_id="EV-777",
+                home_team_name="Team A",
+                away_team_name="Team B",
+                commence_time=now - timedelta(hours=3),
+                status="live",
+            )
+        )
+        # 1. 30-day unlinked decided ungraded market -> kept.
+        s.add(
+            FuturesMarket(
+                id=101,
+                source="kalshi",
+                external_id="M101",
+                name="Long-running Nominee",
+                status="open",
+                event_id=None,
+                created_at=now - timedelta(days=30),
+                max_movement_24h=0.60,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"1011": [0.395, stamp_iso]}},
+            )
+        )
+        s.add_all(
+            [
+                FuturesOutcome(
+                    id=1011, market_id=101, external_id="O1011", name="Yes",
+                    current_probability=0.995, probability_change_24h=Decimal("0.60"),
+                ),
+                FuturesOutcome(
+                    id=1012, market_id=101, external_id="O1012", name="No",
+                    current_probability=0.005, probability_change_24h=None,
+                ),
+            ]
+        )
+        # 2. 2-day unlinked decided market -> dropped.
+        s.add(
+            FuturesMarket(
+                id=102,
+                source="polymarket",
+                external_id="M102",
+                name="Short-lived Decided",
+                status="open",
+                event_id=None,
+                created_at=now - timedelta(days=2),
+                max_movement_24h=0.70,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"1021": [0.295, stamp_iso]}},
+            )
+        )
+        s.add_all(
+            [
+                FuturesOutcome(
+                    id=1021, market_id=102, external_id="O1021", name="Winner",
+                    current_probability=0.995, probability_change_24h=Decimal("0.70"),
+                ),
+                FuturesOutcome(
+                    id=1022, market_id=102, external_id="O1022", name="Loser",
+                    current_probability=0.005, probability_change_24h=None,
+                ),
+            ]
+        )
+        # 3. 30-day game-tied decided market -> dropped.
+        s.add(
+            FuturesMarket(
+                id=103,
+                source="kalshi",
+                external_id="M103",
+                name="Old Game-Tied Decided",
+                status="open",
+                event_id=777,
+                created_at=now - timedelta(days=30),
+                max_movement_24h=0.80,
+                market_metadata={DATED_BASIS_METADATA_KEY: {"1031": [0.195, stamp_iso]}},
+            )
+        )
+        s.add_all(
+            [
+                FuturesOutcome(
+                    id=1031, market_id=103, external_id="O1031", name="Team A",
+                    current_probability=0.995, probability_change_24h=Decimal("0.80"),
+                ),
+                FuturesOutcome(
+                    id=1032, market_id=103, external_id="O1032", name="Team B",
+                    current_probability=0.005, probability_change_24h=None,
+                ),
+            ]
+        )
+        s.commit()
+
+        for pooled in (True, False):
+            monkeypatch.setattr(futures_routes, "_MOVERS_POOLED", pooled)
+            res = await build_and_cache_movers(24, 10, _SyncAsyncDB(s), None)
+            assert [r["market_id"] for r in res["movers"]] == [101]
+            assert res["movers"][0]["probability_change_24h"] == pytest.approx(0.60)
