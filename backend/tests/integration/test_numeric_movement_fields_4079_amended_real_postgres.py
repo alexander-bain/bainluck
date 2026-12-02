@@ -1393,8 +1393,9 @@ def test_8_serving_is_read_only_and_ranking_inputs_are_untouched():
       * serving the feed and the detail page leaves `probability_change_24h`,
         `current_probability`, `max_movement_24h` and the bank byte-identical;
       * `max_movement_24h` is still MAX(ABS(per-write delta)) after a sweep;
-      * `/api/futures/movers` still ORDERS on the stored per-write delta (its
-        printed values are out of this brief's scope and are not asserted);
+      * `/api/futures/movers` orders by the dated delta it actually prints
+        (#14183 Call 77: x +0.10 before y +0.08), while leaving stored
+        `probability_change_24h` and `max_movement_24h` untouched;
       * a card's feed score and position do not depend on whether a bank exists
         — the bank decides what may be SAID, never what ranks.
     """
@@ -1424,9 +1425,9 @@ def test_8_serving_is_read_only_and_ranking_inputs_are_untouched():
     rows = movers if isinstance(movers, list) else (movers.get("movers") or movers.get("items") or [])
     order = [r.get("market_id") or (r.get("market") or {}).get("id") for r in rows]
     assert ym in order and xm in order, f"PRECONDITION: movers payload shape changed: {str(movers)[:300]}"
-    assert order.index(ym) < order.index(xm), (
-        "movers must still ORDER on the stored per-write delta (y 0.08 before x 0.05); "
-        f"got {order} — a dated re-rank is a new ranking policy")
+    assert order.index(xm) < order.index(ym), (
+        "movers must order by the dated 24h delta it prints (#14183 Call 77: "
+        f"x +0.10 before y +0.08); got {order}")
 
     _arun(_sql("UPDATE futures_markets SET market_metadata = market_metadata - 'dated_movement_basis' "
                "WHERE id = :id", {"id": xm}, fetch=False))
