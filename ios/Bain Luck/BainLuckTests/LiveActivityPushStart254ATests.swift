@@ -180,6 +180,7 @@ final class LiveActivityPushStart254ATests: XCTestCase {
             appVersion: "1.0.8"
         )
 
+        await coordinator.updatePins(eventIDs: [], marketIDs: [])
         await coordinator.receiveStartToken(Data([0x01, 0x02]))
         XCTAssertEqual(transport.putCalls.count, 0)
 
@@ -199,13 +200,18 @@ final class LiveActivityPushStart254ATests: XCTestCase {
             appVersion: "1.0.8"
         )
 
-        // Signed out: push-started activity ensures parent device row exists and registers update token.
+        await coordinator.updatePins(eventIDs: [4201], marketIDs: [])
+        XCTAssertEqual(transport.putCalls.count, 0)
+
+        // Signed out: push-started activity ensures parent device row exists (preserving loaded pins)
+        // and registers update token.
         await coordinator.registerPushStartedActivityToken(
             id: "act-push-1",
             eventID: 4201,
             tokenData: Data([0xAA, 0xBB])
         )
         XCTAssertEqual(transport.putCalls.count, 1)
+        XCTAssertEqual(transport.putCalls[0].state.pinnedEventIDs, [4201])
         XCTAssertEqual(transport.mutateCalls.count, 1)
         XCTAssertEqual(transport.mutateCalls[0].id, "act-push-1")
         XCTAssertEqual(transport.mutateCalls[0].token, "aabb")
@@ -264,13 +270,11 @@ final class LiveActivityPushStart254ATests: XCTestCase {
     func testColdBackgroundWakeRegistersActivityTokenInsideBackgroundTaskWithoutWipingServerPins13081() async {
         let store = MemoryIdentityStore()
         let transport = MockPushDeviceTransport()
-        var inBackground = true
         var recordedBackgroundTaskNames: [String] = []
 
         let coordinator = LiveActivityPushStartCoordinator254A(
             identityStore: store,
             transport: transport,
-            isInBackground: { inBackground },
             backgroundTaskRunner: { name, work in
                 recordedBackgroundTaskNames.append(name)
                 await work()
@@ -301,13 +305,47 @@ final class LiveActivityPushStart254ATests: XCTestCase {
         XCTAssertEqual(transport.mutateCalls[0].token, "abcdef01")
         XCTAssertTrue(coordinator.hasDeviceRegisteredActivity(eventID: 4201))
 
-        // Once foregrounded and PinManager supplies pins, PUT /api/devices syncs the real pin list.
-        inBackground = false
+        // Once PinManager supplies pins, PUT /api/devices syncs the real pin list + early start token.
         await coordinator.updatePins(eventIDs: [4201], marketIDs: [])
         await coordinator.foregroundActivated()
         XCTAssertEqual(transport.putCalls.count, 1)
         XCTAssertEqual(transport.putCalls[0].state.pinnedEventIDs, [4201])
         XCTAssertEqual(transport.putCalls[0].state.laStartToken, "deadbeef")
+    }
+
+    func testForegroundLaunchStartWithExistingStartTokenWaitsForUpdatePinsBeforeWritingDevice13081() async {
+        // Test runner is foreground (`applicationState != .background`); verifies the empty-pins
+        // guard holds on an ordinary home-screen launch just as in background wakes.
+        XCTAssertNotEqual(UIApplication.shared.applicationState, .background)
+
+        let store = MemoryIdentityStore()
+        let transport = MockPushDeviceTransport()
+        let coordinator = LiveActivityPushStartCoordinator254A(
+            identityStore: store,
+            transport: transport,
+            initialStartTokenProvider: { Data([0xDE, 0xAD, 0xBE, 0xEF]) },
+            observeSystemPushToStartUpdates: false,
+            apnsEnv: "production",
+            osMajor: 26,
+            appVersion: "1.0.8"
+        )
+        defer { coordinator.resetForLaunchObservationTest13081() }
+
+        coordinator.start()
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+
+        // Before `updatePins(...)`, zero device writes go out even with an existing start token.
+        XCTAssertEqual(transport.putCalls.count, 0)
+
+        // First `updatePins` carries the already-received start token together with real pins in one write.
+        await coordinator.updatePins(eventIDs: [4201], marketIDs: [99])
+        XCTAssertEqual(transport.putCalls.count, 1)
+        XCTAssertEqual(transport.putCalls[0].state.laStartToken, "deadbeef")
+        XCTAssertEqual(transport.putCalls[0].state.pinnedEventIDs, [4201])
+        XCTAssertEqual(transport.putCalls[0].state.pinnedMarketIDs, [99])
     }
 }
 #endif

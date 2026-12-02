@@ -77,7 +77,8 @@ import UIKit
     private let gameAlertsPreference: GameAlertsPreference13083
     private let preferenceCenter: NotificationCenter
     private let initialNotificationTokenProvider: () -> String?
-    private let isInBackground: @MainActor () -> Bool
+    private let initialStartTokenProvider: () -> Data?
+    private let observeSystemPushToStartUpdates: Bool
     private let backgroundTaskRunner: @MainActor (_ name: String, _ work: @MainActor () async -> Void) async -> Void
     private let apnsEnv: String
     private let osMajor: Int
@@ -106,7 +107,12 @@ import UIKit
             gameAlertsPreference: .shared,
             preferenceCenter: .default,
             initialNotificationTokenProvider: { NotificationManager.shared.deviceToken },
-            isInBackground: { UIApplication.shared.applicationState == .background },
+            initialStartTokenProvider: {
+                if #available(iOS 17.2, *) {
+                    return Activity<GameActivityAttributes>.pushToStartToken
+                }
+                return nil
+            },
             backgroundTaskRunner: Self.runWithUIKitBackgroundTask
         )
     }
@@ -117,7 +123,8 @@ import UIKit
         gameAlertsPreference: GameAlertsPreference13083? = nil,
         preferenceCenter: NotificationCenter = .default,
         initialNotificationTokenProvider: @escaping () -> String? = { nil },
-        isInBackground: @escaping @MainActor () -> Bool = { false },
+        initialStartTokenProvider: @escaping () -> Data? = { nil },
+        observeSystemPushToStartUpdates: Bool = true,
         backgroundTaskRunner: @escaping @MainActor (_ name: String, _ work: @MainActor () async -> Void) async -> Void = { _, work in
             await work()
         },
@@ -130,7 +137,8 @@ import UIKit
         self.gameAlertsPreference = gameAlertsPreference ?? .shared
         self.preferenceCenter = preferenceCenter
         self.initialNotificationTokenProvider = initialNotificationTokenProvider
-        self.isInBackground = isInBackground
+        self.initialStartTokenProvider = initialStartTokenProvider
+        self.observeSystemPushToStartUpdates = observeSystemPushToStartUpdates
         self.backgroundTaskRunner = backgroundTaskRunner
         self.apnsEnv = apnsEnv
         self.osMajor = osMajor
@@ -180,10 +188,10 @@ import UIKit
             }
         }
 
-        if #available(iOS 17.2, *) {
-            if let existing = Activity<GameActivityAttributes>.pushToStartToken {
-                Task { await receiveStartToken(existing) }
-            }
+        if let existing = initialStartTokenProvider(), !existing.isEmpty {
+            Task { await receiveStartToken(existing) }
+        }
+        if #available(iOS 17.2, *), observeSystemPushToStartUpdates {
             startTokenTask = Task { [weak self] in
                 for await token in Activity<GameActivityAttributes>.pushToStartTokenUpdates {
                     guard !Task.isCancelled else { break }
@@ -194,13 +202,15 @@ import UIKit
 
         // Observe existing and future push-started Live Activities so their update tokens register
         // with the server using `X-Device-Id` + `X-Device-Secret` (works signed out or signed in).
-        for activity in Activity<GameActivityAttributes>.activities {
-            observeSystemActivity(activity)
-        }
-        activityUpdatesTask = Task { [weak self] in
-            for await activity in Activity<GameActivityAttributes>.activityUpdates {
-                guard !Task.isCancelled else { break }
-                self?.observeSystemActivity(activity)
+        if observeSystemPushToStartUpdates {
+            for activity in Activity<GameActivityAttributes>.activities {
+                observeSystemActivity(activity)
+            }
+            activityUpdatesTask = Task { [weak self] in
+                for await activity in Activity<GameActivityAttributes>.activityUpdates {
+                    guard !Task.isCancelled else { break }
+                    self?.observeSystemActivity(activity)
+                }
             }
         }
     }
@@ -260,10 +270,9 @@ import UIKit
             return
         }
         await backgroundTaskRunner("bainluck.activitykit.register") { [self] in
-            // Only create the parent `push_devices` row when pins have loaded or the app is in
-            // the foreground; a cold background wake after a push-to-start already has its row
-            // on the server and must not overwrite `pinned_event_ids` with `[]`.
-            if !hasSyncedOnce && !(isInBackground() && !hasReceivedPins) {
+            // Only create the parent `push_devices` row after `updatePins` supplies pins at least once
+            // (foreground or background); a wake before pins load must not overwrite server pins with `[]`.
+            if !hasSyncedOnce && hasReceivedPins {
                 await syncDeviceIfNeeded(forceEvenWithoutStartToken: true)
             }
             let track = trackedActivities[id] ?? {
@@ -394,10 +403,10 @@ import UIKit
     }
 
     private func syncDeviceIfNeeded(forceEvenWithoutStartToken: Bool = false) async {
-        // #13081 — During a cold background wake before `PinManager` supplies the
-        // phone's pins, skip `PUT /api/devices/{device_id}` so we never overwrite
-        // server-stored `pinned_event_ids` / `pinned_market_ids` with `[]`.
-        if isInBackground() && !hasReceivedPins { return }
+        // #13081 — Never write `PUT /api/devices/{device_id}` before `updatePins(...)` has
+        // supplied pins at least once (foreground or background), so an early launch token
+        // never overwrites server-stored `pinned_event_ids` / `pinned_market_ids` with `[]`.
+        guard hasReceivedPins else { return }
         let effectiveNotificationToken = gameAlertsPreference.effectiveNotificationToken(rawToken: rawNotificationToken)
         // Sync whenever either push token is active, we already own a device row (so turning
         // "Game alerts" off clears `notification_token` immediately even without a start token),

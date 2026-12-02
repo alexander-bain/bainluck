@@ -42,9 +42,11 @@ describe("#13081 — Live Activity observation starts at app launch, not only Sw
     );
   });
 
-  it("protects background registration with UIApplication.beginBackgroundTask and skips empty-pins device overwrite in background", () => {
+  it("protects background registration with UIApplication.beginBackgroundTask and waits for updatePins before writing the device row", () => {
     expect(coordSource).toContain("beginBackgroundTask");
     expect(coordSource).toContain("endBackgroundTask");
-    expect(coordSource).toContain("if isInBackground() && !hasReceivedPins { return }");
+    expect(coordSource).toContain("guard hasReceivedPins else { return }");
+    expect(coordSource).toContain("if !hasSyncedOnce && hasReceivedPins {");
+    expect(coordSource).not.toContain("isInBackground");
   });
 });
