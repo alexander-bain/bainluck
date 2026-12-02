@@ -870,11 +870,13 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage1SourceMarkButton(for entry: PairedSubjectEntry) -> some View {
+        let ctx = PairedMetricPresentation.sourceSheetContext(for: entry, in: metricSet, stage: .stage1)
         if let mark = SourceMarkButton(
-            entry.stage1SourceMark,
-            number: entry.stage1SourceMark?.state == .settled ? nil : entry.stage1Probability,
-            subject: entry.subject,
-            subtitle: "\(metricSet.title) · \(metricSet.stage1Label)",
+            ctx.mark,
+            number: ctx.number,
+            renderedPercent: ctx.renderedPercent,
+            subject: ctx.subject,
+            subtitle: ctx.subtitle,
             numberSize: effectiveDetailSize,
             compactRow: true
         ) {
@@ -884,11 +886,13 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage2SourceMarkButton(for entry: PairedSubjectEntry, numberSize: CGFloat? = nil) -> some View {
+        let ctx = PairedMetricPresentation.sourceSheetContext(for: entry, in: metricSet, stage: .stage2)
         if let mark = SourceMarkButton(
-            entry.stage2SourceMark,
-            number: entry.stage2SourceMark?.state == .settled ? nil : entry.stage2Probability,
-            subject: entry.subject,
-            subtitle: "\(metricSet.title) · \(metricSet.stage2Label)",
+            ctx.mark,
+            number: ctx.number,
+            renderedPercent: ctx.renderedPercent,
+            subject: ctx.subject,
+            subtitle: ctx.subtitle,
             numberSize: numberSize ?? effectiveSubjectSize,
             compactRow: true
         ) {
