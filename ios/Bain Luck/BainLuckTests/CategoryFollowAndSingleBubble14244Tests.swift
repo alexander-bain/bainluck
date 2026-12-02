@@ -32,7 +32,7 @@ final class CategoryFollowAndSingleBubble14244Tests: XCTestCase {
         let hiddenKeys = [
             "economics", "politics", "entertainment", "tech", "weather",
             "culture", "crypto", "tennis", "basketball", "football",
-            "baseball", "hockey", "soccer", "mma", "boxing",
+            "baseball", "hockey", "soccer", "mma", "boxing", "golf",
         ]
         for key in hiddenKeys {
             XCTAssertFalse(
@@ -59,7 +59,15 @@ final class CategoryFollowAndSingleBubble14244Tests: XCTestCase {
             .league(slug: "entertainment", sportKey: "entertainment", name: "Entertainment"),
             .league(slug: "tech", sportKey: "tech", name: "Tech and business"),
             .league(slug: "weather", sportKey: "weather", name: "Weather"),
+            .league(slug: "boxing", sportKey: "boxing", name: "Boxing"),
+            .league(slug: "golf", sportKey: "golf", name: "Golf"),
         ]
+        XCTAssertTrue(
+            FollowSupportPolicy14244.isSupportedForMyStuff(
+                .set(slug: "the-masters", setKind: .golfTournament, name: "The Masters")
+            ),
+            "Individual golf tournament sets hydrate via fetchGolfTournament and must remain followable."
+        )
         let rawData = try JSONEncoder().encode(savedCategories)
         defaults.set(rawData, forKey: FollowManager295A.subjectsPrefName)
 
@@ -145,7 +153,6 @@ final class CategoryFollowAndSingleBubble14244Tests: XCTestCase {
         let toolbarViewPaths = [
             "Views/SportCategoryView.swift",
             "Views/LeagueGridView.swift",
-            "Views/GolfCategoryView.swift",
             "Views/TournamentHubView.swift",
             "Views/ConceptCardView.swift",
             "Views/GolfTournamentView.swift",
@@ -164,6 +171,14 @@ final class CategoryFollowAndSingleBubble14244Tests: XCTestCase {
                 "\(relPath) must not wrap FollowButton295A directly inside a raw ToolbarItem."
             )
         }
+
+        let golfCategorySource = try String(
+            contentsOf: appRoot.appendingPathComponent("Views/GolfCategoryView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(golfCategorySource.contains("FollowToolbarItem295A("))
+        XCTAssertFalse(golfCategorySource.contains("FollowButton295A("))
+        XCTAssertFalse(golfCategorySource.contains("GameAlertsInlinePageSlot295A(contextId: \"league:golf\")"))
 
         let sportCategorySource = try String(
             contentsOf: appRoot.appendingPathComponent("Views/SportCategoryView.swift"),
