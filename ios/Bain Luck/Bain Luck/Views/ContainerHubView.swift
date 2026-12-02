@@ -218,6 +218,31 @@ struct ContainerHubView: View {
                         Task { await vm.load() }
                     }
                 }
+                if !vm.pairedMetricSets.isEmpty {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if vm.isOscarsHub {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Nominated & Wins by Category")
+                                    .font(.headline)
+                                    .foregroundStyle(hubTextPrimary)
+                                Text("Each contender’s chance of being nominated and chance of winning side by side.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(hubTextSecondary)
+                            }
+                            .padding(.top, 4)
+                        }
+                        cardColumns(vm.pairedMetricSets, columnCount: hubColumnCount, spacing: 14) { pairedSet in
+                            DiscoverPairedMetricCardView(
+                                set: pairedSet,
+                                form: .pairedBarsTop5Expandable,
+                                initialExpanded: !vm.isOscarsHub && vm.pairedMetricSets.count == 1,
+                                allowsRouteLinks: true,
+                                isOscarsCollectionSurface: vm.isOscarsHub
+                            )
+                        }
+                    }
+                    .accessibilityIdentifier("hub.pairedAwardCategories")
+                }
                 cardColumns(presentation.children, columnCount: hubColumnCount) { child in
                     NavigationLink(value: Route.containerHub(slug: child.slug, name: child.name)) {
                         HStack {
@@ -248,31 +273,6 @@ struct ContainerHubView: View {
                         AnalyticsService.trackCollectionHubAction(slug: vm.slug, actionKind: "open_child_collection", itemType: "collection")
                     })
                     .id("container:\(child.slug)")
-                }
-                if !vm.pairedMetricSets.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if vm.isOscarsHub {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Nominated & Wins by Category")
-                                    .font(.headline)
-                                    .foregroundStyle(hubTextPrimary)
-                                Text("Each contender’s chance of being nominated and chance of winning side by side.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(hubTextSecondary)
-                            }
-                            .padding(.top, 4)
-                        }
-                        cardColumns(vm.pairedMetricSets, columnCount: hubColumnCount, spacing: 14) { pairedSet in
-                            DiscoverPairedMetricCardView(
-                                set: pairedSet,
-                                form: .pairedBarsTop5Expandable,
-                                initialExpanded: !vm.isOscarsHub && vm.pairedMetricSets.count == 1,
-                                allowsRouteLinks: true,
-                                isOscarsCollectionSurface: vm.isOscarsHub
-                            )
-                        }
-                    }
-                    .accessibilityIdentifier("hub.pairedAwardCategories")
                 }
                 // Standalone cards retain published section order. Questions
                 // linked to a rendered event are reached through that game's page.
