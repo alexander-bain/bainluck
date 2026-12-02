@@ -1039,6 +1039,19 @@ def fold_twin_events(events: Iterable[Any]) -> FoldResult:
             "twin fold: reversed disjoint anchor merge failed; serving groups"
         )
 
+    # #13142 — same-orientation WBB pairs split across two disjoint provider anchors
+    # (one ESPN-only `espn_id`, one schedule-only `external_id`) with 1–20m kickoff drift.
+    try:
+        grouped = _merge_same_orientation_disjoint_anchor_twins(
+            grouped,
+            row_identities,
+            forced_loser_ids=forced_loser_ids,
+        )
+    except Exception:  # noqa: BLE001 — gotcha #42; the clusters above stand
+        logger.exception(
+            "twin fold: same-orientation disjoint anchor merge failed; serving groups"
+        )
+
     # #7993 — last, on whole clusters, for the same reason the catch-all pass is:
     # it only ever UNIONS what the passes above built, so an `mma_other` claim the
     # catch-all pass could not reach is still a cluster this one can place.
@@ -3835,6 +3848,85 @@ _REVERSED_DISJOINT_ANCHOR_LEAGUES: frozenset[str] = frozenset(
     {"basketball_wncaab"}
 )
 SWAPPED_COLLEGE_KICKOFF_DRIFT = timedelta(hours=3)
+_SAME_ORIENTATION_DISJOINT_ANCHOR_LEAGUES: frozenset[str] = frozenset(
+    {"basketball_wncaab"}
+)
+SAME_ORIENTATION_DISJOINT_ANCHOR_DRIFT = timedelta(minutes=30)
+
+
+def _disjoint_anchor_pools(
+    clusters: list[list],
+    identities: dict,
+    leagues: frozenset[str],
+) -> tuple[list[int], list[int], dict[int, str]]:
+    """Partition clusters in ``leagues`` into ESPN-only and external_id-only index lists."""
+    espn_only: list[int] = []
+    ext_only: list[int] = []
+    sports: dict[int, str] = {}
+    for index, members in enumerate(clusters):
+        sport_key = _reversed_claim_league(members)
+        if sport_key not in leagues:
+            continue
+        if not _anchored_claim_group_status_is_known(members):
+            continue
+        if any(id(m) not in identities for m in members):
+            continue
+        has_espn = any(getattr(m, "espn_id", None) is not None for m in members)
+        has_ext = any(getattr(m, "external_id", None) is not None for m in members)
+        if has_espn == has_ext:
+            continue
+        sports[index] = sport_key
+        (espn_only if has_espn else ext_only).append(index)
+    return espn_only, ext_only, sports
+
+
+def _oriented_cluster_scores(members: list) -> Optional[set[tuple[Any, Any]]]:
+    found: set[tuple[Any, Any]] = set()
+    for member in members:
+        home = getattr(member, "home_score", None)
+        away = getattr(member, "away_score", None)
+        if home is not None or away is not None:
+            found.add((home, away))
+    return None if len(found) > 1 else found
+
+
+def _cluster_provider_ids(members: list, attr: str) -> set:
+    return {
+        val
+        for val in (getattr(m, attr, None) for m in members)
+        if val is not None
+    }
+
+
+def _disjoint_pair_anchors_ok(e_members: list, x_members: list) -> bool:
+    return (
+        len(_cluster_provider_ids(e_members, "espn_id") | _cluster_provider_ids(x_members, "espn_id")) <= 1
+        and len(_cluster_provider_ids(e_members, "external_id") | _cluster_provider_ids(x_members, "external_id")) <= 1
+    )
+
+
+def _elect_disjoint_pair(
+    e_idx: int,
+    x_idx: int,
+    e_members: list,
+    x_members: list,
+    e_scores: set[tuple[Any, Any]],
+    x_scores: set[tuple[Any, Any]],
+) -> Optional[tuple[int, int, list, list, set[tuple[Any, Any]]]]:
+    """Return ``(winner_idx, loser_idx, winner_members, loser_members, loser_scores)`` or None."""
+    e_completed = any(getattr(m, "status", None) == "completed" for m in e_members)
+    x_completed = any(getattr(m, "status", None) == "completed" for m in x_members)
+    if e_completed != x_completed:
+        if e_completed:
+            return e_idx, x_idx, e_members, x_members, x_scores
+        return x_idx, e_idx, x_members, e_members, e_scores
+    e_rank = max(twin_identity_rank(m) for m in e_members)
+    x_rank = max(twin_identity_rank(m) for m in x_members)
+    if e_rank == x_rank:
+        return None
+    if e_rank > x_rank:
+        return e_idx, x_idx, e_members, x_members, x_scores
+    return x_idx, e_idx, x_members, e_members, e_scores
 
 
 def _merge_reversed_disjoint_anchor_twins(
@@ -3854,28 +3946,9 @@ def _merge_reversed_disjoint_anchor_twins(
     scoreline compatibility, unambiguous winner rank, valid corner flip of
     all losing readings, and no unscoreless live conflict.
     """
-    espn_only: list[int] = []
-    ext_only: list[int] = []
-    sports: dict[int, str] = {}
-
-    for index, members in enumerate(clusters):
-        sport_key = _reversed_claim_league(members)
-        if sport_key not in _REVERSED_DISJOINT_ANCHOR_LEAGUES:
-            continue
-        if not _anchored_claim_group_status_is_known(members):
-            continue
-        if any(id(m) not in identities for m in members):
-            continue
-        has_espn = any(getattr(m, "espn_id", None) is not None for m in members)
-        has_ext = any(getattr(m, "external_id", None) is not None for m in members)
-        if has_espn == has_ext:
-            continue
-        sports[index] = sport_key
-        if has_espn:
-            espn_only.append(index)
-        else:
-            ext_only.append(index)
-
+    espn_only, ext_only, sports = _disjoint_anchor_pools(
+        clusters, identities, _REVERSED_DISJOINT_ANCHOR_LEAGUES
+    )
     if not espn_only or not ext_only:
         return clusters
 
@@ -3891,22 +3964,6 @@ def _merge_reversed_disjoint_anchor_twins(
                 if abs(l_min - r_min) > SWAPPED_COLLEGE_KICKOFF_DRIFT:
                     return False
         return True
-
-    def oriented_scores(members: list) -> Optional[set[tuple[Any, Any]]]:
-        found: set[tuple[Any, Any]] = set()
-        for member in members:
-            home = getattr(member, "home_score", None)
-            away = getattr(member, "away_score", None)
-            if home is not None or away is not None:
-                found.add((home, away))
-        return None if len(found) > 1 else found
-
-    def provider_ids(members: list, attr: str) -> set:
-        return {
-            val
-            for val in (getattr(m, attr, None) for m in members)
-            if val is not None
-        }
 
     espn_matches: dict[int, list[int]] = {}
     ext_matches: dict[int, list[int]] = {}
@@ -3927,23 +3984,11 @@ def _merge_reversed_disjoint_anchor_twins(
             continue
         e_members, x_members = clusters[e_idx], clusters[x_idx]
 
-        # Neither merged pair may hold two different ESPN ids or two external ids.
-        if (
-            len(provider_ids(e_members, "espn_id") | provider_ids(x_members, "espn_id"))
-            > 1
-        ):
-            continue
-        if (
-            len(
-                provider_ids(e_members, "external_id")
-                | provider_ids(x_members, "external_id")
-            )
-            > 1
-        ):
+        if not _disjoint_pair_anchors_ok(e_members, x_members):
             continue
 
-        e_scores = oriented_scores(e_members)
-        x_scores = oriented_scores(x_members)
+        e_scores = _oriented_cluster_scores(e_members)
+        x_scores = _oriented_cluster_scores(x_members)
         if e_scores is None or x_scores is None:
             continue
         if e_scores and x_scores:
@@ -3952,40 +3997,17 @@ def _merge_reversed_disjoint_anchor_twins(
             if (eh, ea) != (xa, xh):
                 continue
 
-        # Standing ruling 2 ("settled means settled"): when exactly one copy is
-        # completed, the completed copy is served over an unfinished/suspended
-        # twin even if both carry scores and the other holds an espn_id.
-        e_completed = any(getattr(m, "status", None) == "completed" for m in e_members)
-        x_completed = any(getattr(m, "status", None) == "completed" for m in x_members)
-        if e_completed != x_completed:
-            if e_completed:
-                winner_idx, loser_idx = e_idx, x_idx
-                winner_members, loser_members = e_members, x_members
-                loser_scores = x_scores
-            else:
-                winner_idx, loser_idx = x_idx, e_idx
-                winner_members, loser_members = x_members, e_members
-                loser_scores = e_scores
-        else:
-            e_rank = max(twin_identity_rank(m) for m in e_members)
-            x_rank = max(twin_identity_rank(m) for m in x_members)
-            if e_rank == x_rank:
-                continue
-            if e_rank > x_rank:
-                winner_idx, loser_idx = e_idx, x_idx
-                winner_members, loser_members = e_members, x_members
-                loser_scores = x_scores
-            else:
-                winner_idx, loser_idx = x_idx, e_idx
-                winner_members, loser_members = x_members, e_members
-                loser_scores = e_scores
+        elected = _elect_disjoint_pair(
+            e_idx, x_idx, e_members, x_members, e_scores, x_scores
+        )
+        if elected is None:
+            continue
+        winner_idx, loser_idx, winner_members, loser_members, loser_scores = elected
 
         if not (
             _variant_group_is_collapsible(winner_members)
             and _variant_group_is_collapsible(loser_members)
         ):
-            # Permit non-collapsible (live/suspended) only when the losing side
-            # holds no score OR both sides carry verified mirrored scores.
             if loser_scores and not (e_scores and x_scores):
                 continue
 
@@ -4004,6 +4026,99 @@ def _merge_reversed_disjoint_anchor_twins(
             corner_flips.update(flips)
         if reversed_ids is not None:
             reversed_ids.update(id(member) for member in loser_members)
+        if forced_loser_ids is not None:
+            forced_loser_ids.update(id(member) for member in loser_members)
+
+    if not merged_into:
+        return clusters
+
+    out: dict[int, list] = {}
+    for index, members in enumerate(clusters):
+        target = merged_into.get(index, index)
+        out.setdefault(target, []).extend(members)
+    return list(out.values())
+
+
+def _merge_same_orientation_disjoint_anchor_twins(
+    clusters: list[list],
+    identities: dict,
+    forced_loser_ids: Optional[set[int]] = None,
+) -> list[list]:
+    """Fold same-orientation WBB pairs split across disjoint anchors (#13142).
+
+    Matches an ``espn_id``-only cluster and an ``external_id``-only cluster
+    with identical squashed team names in the SAME Home/Away order and
+    kickoff delta ``<= 30m`` (1-to-1 unique, compatible scores).
+    """
+    espn_only, ext_only, sports = _disjoint_anchor_pools(
+        clusters, identities, _SAME_ORIENTATION_DISJOINT_ANCHOR_LEAGUES
+    )
+    if not espn_only or not ext_only:
+        return clusters
+
+    def is_same_orientation_twin(left_members: list, right_members: list) -> bool:
+        for left_row in left_members:
+            l_away, l_home, l_min = identities[id(left_row)]
+            if l_away == l_home:
+                return False
+            for right_row in right_members:
+                r_away, r_home, r_min = identities[id(right_row)]
+                if l_away != r_away or l_home != r_home:
+                    return False
+                if abs(l_min - r_min) > SAME_ORIENTATION_DISJOINT_ANCHOR_DRIFT:
+                    return False
+        return True
+
+    espn_matches: dict[int, list[int]] = {}
+    ext_matches: dict[int, list[int]] = {}
+    for e_idx in espn_only:
+        for x_idx in ext_only:
+            if sports[e_idx] != sports[x_idx]:
+                continue
+            if is_same_orientation_twin(clusters[e_idx], clusters[x_idx]):
+                espn_matches.setdefault(e_idx, []).append(x_idx)
+                ext_matches.setdefault(x_idx, []).append(e_idx)
+
+    merged_into: dict[int, int] = {}
+    for e_idx, xs in espn_matches.items():
+        if len(xs) != 1:
+            continue
+        x_idx = xs[0]
+        if len(ext_matches.get(x_idx, ())) != 1:
+            continue
+        e_members, x_members = clusters[e_idx], clusters[x_idx]
+
+        if not _disjoint_pair_anchors_ok(e_members, x_members):
+            continue
+
+        e_scores = _oriented_cluster_scores(e_members)
+        x_scores = _oriented_cluster_scores(x_members)
+        if e_scores is None or x_scores is None:
+            continue
+        e_completed = any(getattr(m, "status", None) == "completed" for m in e_members)
+        x_completed = any(getattr(m, "status", None) == "completed" for m in x_members)
+        if e_completed and x_completed and e_scores and x_scores:
+            if next(iter(e_scores)) != next(iter(x_scores)):
+                continue
+
+        elected = _elect_disjoint_pair(
+            e_idx, x_idx, e_members, x_members, e_scores, x_scores
+        )
+        if elected is None:
+            continue
+        winner_idx, loser_idx, winner_members, loser_members, loser_scores = elected
+
+        if not (
+            _variant_group_is_collapsible(winner_members)
+            and _variant_group_is_collapsible(loser_members)
+        ):
+            winner_has_espn = any(
+                getattr(m, "espn_id", None) is not None for m in winner_members
+            )
+            if loser_scores and not winner_has_espn:
+                continue
+
+        merged_into[loser_idx] = winner_idx
         if forced_loser_ids is not None:
             forced_loser_ids.update(id(member) for member in loser_members)
 
