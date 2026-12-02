@@ -974,3 +974,218 @@ async def test_day_walk_statement_timeout_rolls_back_bisects_and_commits_sub_sli
             assert rows[1].valid_until == win_start + timedelta(minutes=45)
     finally:
         await engine.dispose()
+
+
+async def _setup_day_walk_pg(monkeypatch, cutoff: datetime):
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.tasks import redis_state, retention
+
+    await _reset_schema()
+    engine = _engine()
+    session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    fake_redis = _MemRedis()
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr(
+        retention, "get_task_session", _make_day_walk_session_ctx(session_factory)
+    )
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = cutoff + timedelta(hours=48)
+            return fixed if tz is None else fixed.astimezone(tz)
+
+    monkeypatch.setattr(retention, "datetime", _FixedDateTime)
+    return engine, session_factory, fake_redis
+
+
+@pytest.mark.asyncio
+async def test_day_walk_interleaved_outcomes_of_same_source_never_merge_runs(
+    monkeypatch,
+):
+    from sqlalchemy import select
+
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+    from app.tasks import retention
+
+    win_start = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+    cutoff = win_start + timedelta(hours=1)
+    engine, session_factory, _fake_redis = await _setup_day_walk_pg(monkeypatch, cutoff)
+
+    try:
+        async with session_factory() as seed:
+            market = FuturesMarket(
+                source="kalshi",
+                external_id="KX-INTERLEAVE-14164",
+                name="Day walk interleaved outcomes test",
+            )
+            seed.add(market)
+            await seed.flush()
+            outcome_a = FuturesOutcome(
+                market_id=market.id,
+                external_id="OUT-A",
+                name="Outcome A",
+            )
+            outcome_b = FuturesOutcome(
+                market_id=market.id,
+                external_id="OUT-B",
+                name="Outcome B",
+            )
+            seed.add_all([outcome_a, outcome_b])
+            await seed.flush()
+            seed.add_all(
+                [
+                    FuturesOddsSnapshot(
+                        outcome_id=outcome_a.id,
+                        bookmaker="kalshi",
+                        probability=0.500000,
+                        captured_at=win_start + timedelta(minutes=10),
+                        reading_count=1,
+                    ),
+                    FuturesOddsSnapshot(
+                        outcome_id=outcome_b.id,
+                        bookmaker="kalshi",
+                        probability=0.300000,
+                        captured_at=win_start + timedelta(minutes=20),
+                        reading_count=1,
+                    ),
+                    FuturesOddsSnapshot(
+                        outcome_id=outcome_a.id,
+                        bookmaker="kalshi",
+                        probability=0.300000,
+                        captured_at=win_start + timedelta(minutes=30),
+                        reading_count=1,
+                    ),
+                ]
+            )
+            await seed.commit()
+
+        out = await retention._collapse_snapshots_impl(
+            table="futures",
+            mode="day_walk",
+            slice_hours=1.0,
+            time_budget_seconds=60.0,
+        )
+        assert out["terminal"] == "complete"
+        assert out["alert_reason"] == "zero_rows_collapsed"
+        assert out["slices_processed"] == 1
+        assert out["rows_deleted"] == 0
+        assert out["keepers_updated"] == 0
+        assert out["caught_up"] is True
+
+        async with session_factory() as verify:
+            rows_a = (
+                await verify.execute(
+                    select(FuturesOddsSnapshot)
+                    .where(FuturesOddsSnapshot.outcome_id == outcome_a.id)
+                    .order_by(FuturesOddsSnapshot.captured_at)
+                )
+            ).scalars().all()
+            rows_b = (
+                await verify.execute(
+                    select(FuturesOddsSnapshot)
+                    .where(FuturesOddsSnapshot.outcome_id == outcome_b.id)
+                    .order_by(FuturesOddsSnapshot.captured_at)
+                )
+            ).scalars().all()
+            assert [float(r.probability) for r in rows_a] == [0.5, 0.3]
+            assert [r.reading_count for r in rows_a] == [1, 1]
+            assert [float(r.probability) for r in rows_b] == [0.3]
+            assert [r.reading_count for r in rows_b] == [1]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_day_walk_max_days_exceeding_cutoff_stops_at_cutoff_and_preserves_fresh_rows(
+    monkeypatch,
+):
+    from sqlalchemy import select
+
+    from app.models.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+    from app.tasks import retention
+
+    win_start = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+    cutoff = win_start + timedelta(hours=6)
+    engine, session_factory, _fake_redis = await _setup_day_walk_pg(monkeypatch, cutoff)
+
+    try:
+        async with session_factory() as seed:
+            market = FuturesMarket(
+                source="kalshi",
+                external_id="KX-CUTOFF-CAP-14164",
+                name="Day walk max_days cutoff guard test",
+            )
+            seed.add(market)
+            await seed.flush()
+            outcome = FuturesOutcome(
+                market_id=market.id,
+                external_id="OUT-CUTOFF",
+                name="Outcome Cutoff",
+            )
+            seed.add(outcome)
+            await seed.flush()
+            seed.add_all(
+                [
+                    FuturesOddsSnapshot(
+                        outcome_id=outcome.id,
+                        bookmaker="kalshi",
+                        probability=0.400000,
+                        captured_at=win_start + timedelta(hours=1),
+                        reading_count=1,
+                    ),
+                    FuturesOddsSnapshot(
+                        outcome_id=outcome.id,
+                        bookmaker="kalshi",
+                        probability=0.400000,
+                        captured_at=win_start + timedelta(hours=2),
+                        reading_count=1,
+                    ),
+                    FuturesOddsSnapshot(
+                        outcome_id=outcome.id,
+                        bookmaker="kalshi",
+                        probability=0.400000,
+                        captured_at=cutoff + timedelta(hours=1),
+                        reading_count=1,
+                    ),
+                    FuturesOddsSnapshot(
+                        outcome_id=outcome.id,
+                        bookmaker="kalshi",
+                        probability=0.400000,
+                        captured_at=cutoff + timedelta(hours=2),
+                        reading_count=1,
+                    ),
+                ]
+            )
+            await seed.commit()
+
+        out = await retention._collapse_snapshots_impl(
+            table="futures",
+            mode="day_walk",
+            max_days=10.0,
+            slice_hours=6.0,
+            time_budget_seconds=60.0,
+        )
+        assert out["terminal"] == "complete"
+        assert out["caught_up"] is True
+        assert out["cursor_at"] == cutoff.isoformat()
+        assert out["rows_deleted"] == 1
+        assert out["keepers_updated"] == 1
+
+        async with session_factory() as verify:
+            rows = (
+                await verify.execute(
+                    select(FuturesOddsSnapshot)
+                    .where(FuturesOddsSnapshot.outcome_id == outcome.id)
+                    .order_by(FuturesOddsSnapshot.captured_at)
+                )
+            ).scalars().all()
+            assert [r.captured_at for r in rows] == [
+                win_start + timedelta(hours=1),
+                cutoff + timedelta(hours=1),
+                cutoff + timedelta(hours=2),
+            ]
+            assert [r.reading_count for r in rows] == [2, 1, 1]
+    finally:
+        await engine.dispose()

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import inspect
 import json
+import logging
 
 import pytest
 
@@ -362,3 +363,156 @@ def test_day_walk_decision_68_and_sql_keeper_invariants():
     sql = retention._build_window_collapse_sql(retention._TABLE_CONFIG["futures"])
     assert "MIN(id)" not in sql
     assert "(ARRAY_AGG(id ORDER BY captured_at ASC, id ASC))[1] AS keeper_id" in sql
+
+
+@pytest.mark.asyncio
+async def test_day_walk_max_days_clamped_to_cutoff(monkeypatch):
+    base = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
+    cutoff = base + timedelta(hours=6)
+    _freeze_cutoff(monkeypatch, cutoff)
+
+    seen_windows: list[tuple[datetime, datetime]] = []
+
+    async def _collapse(_session, _cfg, w_start: datetime, w_end: datetime) -> tuple[int, int]:
+        seen_windows.append((w_start, w_end))
+        return 2, 1
+
+    fake_redis = _patch_day_walk_harness(
+        monkeypatch,
+        oldest=base,
+        collapse_window_fn=_collapse,
+    )
+    out = await retention._collapse_snapshots_impl(
+        table="futures",
+        mode="day_walk",
+        max_days=10.0,
+        slice_hours=4.0,
+        time_budget_seconds=60.0,
+    )
+    assert seen_windows == [
+        (base, base + timedelta(hours=4)),
+        (base + timedelta(hours=4), cutoff),
+    ]
+    assert all(w_end <= cutoff for _w_start, w_end in seen_windows)
+    assert out["terminal"] == "complete"
+    assert out["caught_up"] is True
+    assert out["cursor_at"] == cutoff.isoformat()
+    ckey = retention._day_cursor_key("futures")
+    assert json.loads(fake_redis.store[ckey])["cursor_at"] == cutoff.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_day_walk_non_timeout_failure_stops_without_skipping_slice_or_advancing_cursor(
+    monkeypatch,
+):
+    base = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
+    cutoff = base + timedelta(hours=3)
+    _freeze_cutoff(monkeypatch, cutoff)
+
+    seen_windows: list[tuple[datetime, datetime]] = []
+    fail_second = True
+
+    async def _collapse(_session, _cfg, w_start: datetime, w_end: datetime) -> tuple[int, int]:
+        seen_windows.append((w_start, w_end))
+        if fail_second and w_start == base + timedelta(hours=1):
+            raise RuntimeError("connection reset")
+        return (4, 1) if w_start == base else (2, 1)
+
+    fake_redis = _patch_day_walk_harness(
+        monkeypatch,
+        oldest=base,
+        collapse_window_fn=_collapse,
+    )
+
+    out1 = await retention._collapse_snapshots_impl(
+        table="futures",
+        mode="day_walk",
+        slice_hours=1.0,
+        time_budget_seconds=60.0,
+    )
+    assert seen_windows == [
+        (base, base + timedelta(hours=1)),
+        (base + timedelta(hours=1), base + timedelta(hours=2)),
+    ]
+    assert out1["terminal"] == "partial"
+    assert out1["alert_reason"] == "partial_failures"
+    assert out1["caught_up"] is False
+    assert out1["slices_processed"] == 1
+    assert out1["slices_bisected"] == 0
+    assert out1["slices_failed"] == 1
+    assert out1["rows_deleted"] == 4
+    expected_cursor = (base + timedelta(hours=1)).isoformat()
+    assert out1["cursor_at"] == expected_cursor
+    ckey = retention._day_cursor_key("futures")
+    assert json.loads(fake_redis.store[ckey])["cursor_at"] == expected_cursor
+    assert verdict_for("collapse_snapshots:futures", out1).verdict == PARTIAL
+
+    # Subsequent run retries the failed slice rather than skipping it.
+    fail_second = False
+    seen_windows.clear()
+    out2 = await retention._collapse_snapshots_impl(
+        table="futures",
+        mode="day_walk",
+        slice_hours=1.0,
+        time_budget_seconds=60.0,
+    )
+    assert seen_windows == [
+        (base + timedelta(hours=1), base + timedelta(hours=2)),
+        (base + timedelta(hours=2), base + timedelta(hours=3)),
+    ]
+    assert out2["terminal"] == "complete"
+    assert out2["resumed_from"] == "redis"
+    assert out2["caught_up"] is True
+    assert out2["slices_processed"] == 2
+    assert out2["cursor_at"] == cutoff.isoformat()
+    assert json.loads(fake_redis.store[ckey])["cursor_at"] == cutoff.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_day_walk_emits_zero_rows_collapsed_alert_when_slices_processed_delete_nothing(
+    monkeypatch, caplog
+):
+    base = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
+    cutoff = base + timedelta(hours=2)
+    _freeze_cutoff(monkeypatch, cutoff)
+
+    async def _collapse(_session, _cfg, _w_start: datetime, _w_end: datetime) -> tuple[int, int]:
+        return 0, 0
+
+    _patch_day_walk_harness(
+        monkeypatch,
+        oldest=base,
+        collapse_window_fn=_collapse,
+    )
+
+    with caplog.at_level(logging.WARNING, logger=retention.logger.name):
+        out = await retention._collapse_snapshots_impl(
+            table="futures",
+            mode="day_walk",
+            slice_hours=1.0,
+            time_budget_seconds=60.0,
+        )
+
+    assert out["terminal"] == "complete"
+    assert out["alert_reason"] == "zero_rows_collapsed"
+    assert out["slices_processed"] == 2
+    assert out["rows_deleted"] == 0
+    assert out["caught_up"] is True
+    assert "collapse_snapshots_alert" in caplog.text
+    assert "reason=zero_rows_collapsed" in caplog.text
+    assert verdict_for("collapse_snapshots:futures", out).verdict == COMPLETE
+
+    # When already caught up (slices_processed == 0), no zero_rows_collapsed alert fires.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=retention.logger.name):
+        out_noop = await retention._collapse_snapshots_impl(
+            table="futures",
+            mode="day_walk",
+            slice_hours=1.0,
+            time_budget_seconds=60.0,
+        )
+    assert out_noop["terminal"] == "complete"
+    assert out_noop["alert_reason"] is None
+    assert out_noop["slices_processed"] == 0
+    assert out_noop["caught_up"] is True
+    assert "collapse_snapshots_alert" not in caplog.text

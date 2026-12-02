@@ -1658,6 +1658,9 @@ async def _collapse_day_walk_progress(
     elif stopped_on_budget:
         terminal = "partial"
         alert_reason = "stopped_on_budget"
+    elif processed > 0 and total_deleted == 0:
+        terminal = "complete"
+        alert_reason = "zero_rows_collapsed"
     else:
         terminal = "complete"
         alert_reason = None
@@ -1677,6 +1680,24 @@ async def _collapse_day_walk_progress(
         )
 
     elapsed_s = round(time.monotonic() - started_at, 3)
+    logger.info(
+        "Snapshot day collapse [%s]: %d rows deleted, %d keepers updated across "
+        "%d slices (bisected=%d, failed=%d) in %.2fs; resumed_from=%s "
+        "cursor_at=%s cutoff=%s caught_up=%s stopped_on_budget=%s terminal=%s",
+        table,
+        total_deleted,
+        total_updated,
+        processed,
+        bisected,
+        len(failed_windows),
+        elapsed_s,
+        source,
+        cursor_at.isoformat(),
+        cutoff_utc.isoformat(),
+        caught_up,
+        stopped_on_budget,
+        terminal,
+    )
     return {
         "mode": "day_walk",
         "table": table,
