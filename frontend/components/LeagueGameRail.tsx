@@ -1,9 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import type { LeagueGameBrief } from "@/lib/api";
 import { leagueGameToEvent } from "@/lib/leagueCards";
 import EventCard from "./EventCard";
 import { hostCuesForEvents } from "@/lib/sameFixtureHostCue";
+
+const UPCOMING_INITIAL_VISIBLE_COUNT = 8;
 
 /**
  * The league page's games rails (UX-P062 / #1743, Alex's 2026-08-11 amendment).
@@ -58,6 +61,8 @@ export default function LeagueGameRail({
   settled?: boolean;
   emptyStateName?: string;
 }) {
+  const [expanded, setExpanded] = useState(false);
+
   if (games.length === 0) {
     // Honest-empty is the PAGE's job (spec §6), not a per-rail "check back later".
     // A rail with nothing in it renders nothing at all.
@@ -71,6 +76,11 @@ export default function LeagueGameRail({
   // cards here that differ in nothing a reader can see but row order.
   const events = games.map(leagueGameToEvent);
   const hostCues = hostCuesForEvents(events);
+  const isCollapsed =
+    !settled && !expanded && events.length > UPCOMING_INITIAL_VISIBLE_COUNT;
+  const visibleEvents = isCollapsed
+    ? events.slice(0, UPCOMING_INITIAL_VISIBLE_COUNT)
+    : events;
 
   return (
     <section data-section-key={settled ? "results" : "games"}>
@@ -78,7 +88,7 @@ export default function LeagueGameRail({
         {title}
       </h2>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {events.map((event, i) => (
+        {visibleEvents.map((event, i) => (
           <EventCard
             key={event.id}
             event={event}
@@ -91,11 +101,21 @@ export default function LeagueGameRail({
           />
         ))}
       </div>
+      {isCollapsed && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="mt-3 w-full rounded-lg border border-surface-border bg-surface-card py-2.5 text-[13.5px] font-semibold text-text-primary hover:bg-surface-elevated transition-colors"
+          data-testid="league-rail-show-all"
+        >
+          Show all {events.length}
+        </button>
+      )}
       {/* A cap is always DECLARED (spec §4). An uncounted cap reads as coverage.
           The wording follows the rail: this component serves BOTH the upcoming
           and the settled rail, and "most recent" was printing over future
           fixtures on the upcoming one. */}
-      {hasMore && (
+      {hasMore && !isCollapsed && (
         <p className="mt-2 text-xs text-text-muted">
           Showing the {settled ? `${games.length} most recent` : `next ${games.length}`} — more exist.
         </p>
