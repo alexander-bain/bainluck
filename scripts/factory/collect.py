@@ -18,6 +18,7 @@ import urllib.request
 import urllib.parse
 
 from model import build, instant, iso, public_title, PACIFIC, TRUSTED
+from builder_summaries import add_builder_summaries
 from ci_queue import machine_queue
 from crew import add_crew_week, add_day_replay
 from daily_picture import (
@@ -1071,6 +1072,7 @@ def main():
         add_day_replay(result, previous)
         crew_week = add_crew_week(result, snapshot["pulls"], cache.get("crew_week"))
         add_signs(result, snapshot, previous)
+        add_builder_summaries(result, snapshot)
         result["signals"]["checks_queue"] = machine_queue(api, REPO, datetime.now(timezone.utc))
 
         result["notes"], note_stats = make_notes(

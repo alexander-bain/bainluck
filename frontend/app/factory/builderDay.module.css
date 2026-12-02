@@ -1,0 +1,47 @@
+.section {
+  min-width: 0;
+  padding: 0.75rem 0.85rem;
+}
+
+.section h2 { margin: 0 0 0.4rem; font-size: 1.15rem; }
+.readTime { margin: 0 0 0.4rem; color: var(--secondary); font-size: 0.875rem; }
+.scrollHint { display: none; }
+
+.cards {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  overflow-x: auto;
+  padding: 0.15rem 0 0.45rem;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+
+.card {
+  flex: 0 0 min(17rem, 90%);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  scroll-snap-align: start;
+  border: 1px solid var(--edge);
+  border-radius: 0.5rem;
+}
+
+.card summary { display: block; padding: 0.65rem; cursor: pointer; list-style: none; }
+.card summary::-webkit-details-marker { display: none; }
+.card[open] summary svg { transform: rotate(90deg); }
+.cardTop { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; }
+.cardTop strong { flex: 1 1 auto; min-width: 0; }
+.shipped { white-space: nowrap; font-weight: 700; }
+.badge { display: block; margin-top: 0.25rem; color: var(--good-text, var(--secondary)); font-size: 0.8rem; font-weight: 700; }
+.answer { display: grid; gap: 0.15rem; margin-top: 0.5rem; font-size: 0.875rem; }
+.answer b { color: var(--secondary); font-size: 0.8rem; }
+.dayList, .empty { margin: 0; padding: 0.65rem; border-top: 1px solid var(--edge); font-size: 0.875rem; }
+.dayList { padding-inline-start: 1.75rem; }
+.dayList li + li { margin-top: 0.45rem; }
+.dayList time, .dayList a { color: var(--secondary); font-size: 0.8em; }
+.dayList a { text-decoration: underline; }
+
+@media (max-width: 640px) {
+  .card { flex-basis: 100%; }
+  .scrollHint { display: block; margin: 0 0 0.3rem; color: var(--secondary); font-size: 0.8rem; }
+}
