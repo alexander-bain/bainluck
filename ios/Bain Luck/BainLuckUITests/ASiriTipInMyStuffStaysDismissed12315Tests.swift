@@ -20,8 +20,8 @@ final class ASiriTipInMyStuffStaysDismissed12315Tests: XCTestCase {
         app.launchArguments = arguments
         XCTContext.runActivity(named: UITestLaunch.modeActivityName) { _ in }
         app.launch()
-        JourneyPrecondition.tabBar(of: app).buttons["My Stuff"].tap()
-        XCTAssertTrue(app.buttons["myStuffManagePins"].waitForExistence(timeout: UITestLaunch.contentTimeout),
+        JourneyPrecondition.openTab("My Stuff", in: app)
+        XCTAssertTrue(app.navigationBars["My Stuff"].waitForExistence(timeout: UITestLaunch.contentTimeout),
                       "My Stuff never appeared")
         return app
     }
@@ -51,7 +51,7 @@ final class ASiriTipInMyStuffStaysDismissed12315Tests: XCTestCase {
 
         let tipsNav = app.navigationBars["Tips"]
         XCTAssertTrue(tipsNav.waitForExistence(timeout: 10), "tapping the Siri tip did not open the Tips sheet")
-        let phrasePredicate = NSPredicate(format: "label CONTAINS[c] %@", "Ask Bain Luck if the Lakers will win")
+        let phrasePredicate = NSPredicate(format: "label CONTAINS[c] %@", "Ask Bain Luck if the Celtics will win")
         XCTAssertTrue(app.staticTexts.containing(phrasePredicate).firstMatch.waitForExistence(timeout: 5),
                       "Tips sheet did not display the conversational Siri phrase")
 

@@ -13,7 +13,7 @@ struct SiriProbabilityTip12315: View {
     static let hintAccessibilityID = "myStuffSiriTip12315"
     static let openTipsAccessibilityID = "myStuffSiriTipOpenSheet12315"
     static let headlineText = "Ask Siri about a team"
-    static let examplePhraseText = "Say \"Ask Bain Luck if the Lakers will win\""
+    static let examplePhraseText = "Say \"Ask Bain Luck if the Celtics will win\""
 
     var horizontalPadding: CGFloat? = nil
     @AppStorage(SiriProbabilityTipRule12315.dismissedKey) private var dismissed = false
@@ -170,8 +170,8 @@ struct MyStuffSiriTipsSheet12315: View {
     @Environment(\.dismiss) private var dismiss
 
     static let siriPhrases: [String] = [
-        "Ask Bain Luck if the Lakers will win",
-        "Ask Bain Luck how the Celtics are doing",
+        "Ask Bain Luck if the Celtics will win",
+        "Ask Bain Luck how the Chiefs are doing",
         "Ask Bain Luck about the Bills game",
         "Ask Bain Luck who's going to win",
     ]
