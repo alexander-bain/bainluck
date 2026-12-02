@@ -270,3 +270,19 @@ class TestKalshiAsciiReachesTheAccentedRow6720:
             at=KICKOFF_6720 + timedelta(days=7),
         )
         assert await _find_kalshi(pg, _kalshi_market()) is None
+
+
+async def test_wbb_orientation_uses_the_schedule_row(pg):
+    from app.models.models import Sport
+    from app.tasks.prediction_market_matching import _lookup_existing_wbb_orientation
+
+    wbb = Sport(id=24, key="basketball_wncaab", name="Women's College Basketball")
+    pg.add(wbb)
+    await pg.flush()
+
+    tip = datetime(2026, 1, 15, 1, 0, tzinfo=UTC)
+    home, away = "Northern Iowa Panthers", "Drake Bulldogs"
+    await _event(pg, 1, away, home, sport=wbb.id, at=tip, ext="pm_event")
+    await _event(pg, 2, home, away, sport=wbb.id, at=tip)
+
+    assert await _lookup_existing_wbb_orientation(pg, away, home, tip) == (home, away)
