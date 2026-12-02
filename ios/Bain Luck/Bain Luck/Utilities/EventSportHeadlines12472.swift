@@ -220,6 +220,7 @@ enum EventSportHeadlines12472 {
         var quietNoticeColumns: Set<Int> = []
         var abbreviation: String? = nil
         var opponentAbbreviation: String? = nil
+        var teamRouteSlug: String? = nil
     }
 
     nonisolated struct TennisSetColumn: Equatable, Sendable {
@@ -640,6 +641,16 @@ enum EventSportHeadlines12472 {
         true
     }
 
+    nonisolated static func teamRouteSlug(for teamData: TeamData?) -> String? {
+        if let slug = teamData?.slug?.trimmingCharacters(in: .whitespacesAndNewlines), !slug.isEmpty {
+            return slug
+        }
+        if let teamId = teamData?.teamId {
+            return "\(teamId)"
+        }
+        return nil
+    }
+
     /// Resolves the single unified view-value model for every sport and state.
     /// Never returns `nil`.
     nonisolated static func resolve(
@@ -722,6 +733,8 @@ enum EventSportHeadlines12472 {
         }
         let awayAbbr = event.awayTeamData?.abbreviation
         let homeAbbr = event.homeTeamData?.abbreviation
+        let awayTeamSlug = Self.teamRouteSlug(for: event.awayTeamData)
+        let homeTeamSlug = Self.teamRouteSlug(for: event.homeTeamData)
         model.away.abbreviation = awayAbbr
         model.away.opponentAbbreviation = homeAbbr
         model.home.abbreviation = homeAbbr
@@ -732,9 +745,11 @@ enum EventSportHeadlines12472 {
             case .away:
                 copy.abbreviation = awayAbbr
                 copy.opponentAbbreviation = homeAbbr
+                copy.teamRouteSlug = awayTeamSlug
             case .home:
                 copy.abbreviation = homeAbbr
                 copy.opponentAbbreviation = awayAbbr
+                copy.teamRouteSlug = homeTeamSlug
             case .draw:
                 break
             }
