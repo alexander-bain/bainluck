@@ -3045,6 +3045,23 @@ async def sync_scheduled_events(session, sport_key, espn_events, stats):
         if id_anchored:
             await record_authority_stoppage(session, event, ee, stats)
 
+    if sport_key == "basketball_ncaab":
+        # The full slate names non-featured games, including games against
+        # non-Division I opponents that the odds schedule may never carry.
+        # Use ESPN's fixture id and sides to put those games on the right slate.
+        missing_games = [
+            ee
+            for ee in espn_events
+            if ee.status == "pre"
+            and ee.espn_id
+            and ee.espn_id not in sched_claimed_espn_ids
+            and espn_start_time(ee) is not None
+        ]
+        if missing_games:
+            await create_events_from_unmatched_espn(
+                session, scheduled_events, missing_games, sport_key, stats
+            )
+
 
 # ---------------------------------------------------------------------------
 # Box score fetching (completed + live)
