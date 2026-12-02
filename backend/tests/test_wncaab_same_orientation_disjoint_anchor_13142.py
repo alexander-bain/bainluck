@@ -5,7 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from app.utils.event_twin_fold import fold_twin_events
+from app.utils.event_twin_fold import (
+    _SAME_ORIENTATION_DISJOINT_ANCHOR_LEAGUES,
+    fold_twin_events,
+)
 
 
 def _event(
