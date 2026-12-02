@@ -12,7 +12,8 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db, get_db_rw
@@ -2283,7 +2284,20 @@ async def _arm_remaining_statement_budget(db: AsyncSession, started: float) -> i
 _examples_inflight: set[asyncio.Task] = set()
 
 
-def _owned_examples_session(db: AsyncSession) -> AsyncSession:
+class _BorrowedExamplesSession:
+    """Async context-manager adapter when ``db`` is a non-engine test stub."""
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    async def __aenter__(self) -> Any:
+        return self._db
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+def _owned_examples_session(db: Any):
     """A session the scoped sample OWNS, on the request session's own engine.
 
     The sample can outlive the request: by up to ``_EXAMPLES_SCOPED_CLEANUP_S``
@@ -2293,7 +2307,12 @@ def _owned_examples_session(db: AsyncSession) -> AsyncSession:
     closed by the task's own ``async with`` as the cancellation unwinds it, so
     the request's ``db`` is never touched by the scoped branch at all.
     """
-    return AsyncSession(bind=db.bind, expire_on_commit=False)
+    bind = getattr(db, "bind", None)
+    if isinstance(db, AsyncSession) and isinstance(
+        bind, (AsyncEngine, AsyncConnection, Engine, Connection)
+    ):
+        return AsyncSession(bind=bind, expire_on_commit=False)
+    return _BorrowedExamplesSession(db)
 
 
 def _retrieve_outcome(t: asyncio.Future) -> None:
