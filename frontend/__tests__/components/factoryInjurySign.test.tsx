@@ -14,16 +14,33 @@ const reading: InjuryClock = {
 
 test("shows the open count and label age separately from a later switch-off", () => {
   const html = renderToStaticMarkup(<InjurySign reading={reading} through="2026-12-02T20:15:00Z" />);
-  expect(html).toContain("1 open report</strong>");
-  expect(html).toContain("2 hours since the");
-  expect(html).toContain("/issues/12658");
+  expect(html).toContain("Hours without an injury</span><strong>2 hours</strong><small>1 wrong number being fixed</small>");
   expect(html).toContain("Under one hour since a feature was switched off");
+});
+
+test.each([
+  [0, "No wrong numbers open"],
+  [1, "1 wrong number being fixed"],
+  [5, "5 wrong numbers being fixed"],
+])("shows the ruled words for %i open and a label less than an hour old", (open_reports, count) => {
+  const html = renderToStaticMarkup(
+    <InjurySign reading={{ ...reading, open_reports }} through="2026-12-02T18:35:00Z" />,
+  );
+  expect(html).toContain(`Hours without an injury</span><strong>0 hours</strong><small>${count}</small>`);
+});
+
+test("shows the open count with no hour claim before the first label", () => {
+  const html = renderToStaticMarkup(
+    <InjurySign reading={{ ...reading, open_reports: 0, events: [] }} through="2026-12-02T18:35:00Z" />,
+  );
+  expect(html).toContain("Hours without an injury</span><small>No wrong numbers open</small>");
+  expect(html).not.toContain("<strong>");
 });
 
 test("never uses an older title-based count or age as a label reading", () => {
   const html = renderToStaticMarkup(
     <InjurySign reading={{ ...reading, open_reports: undefined }} through="2026-12-02T20:15:00Z" />,
   );
-  expect(html).toContain("Wrong-number reports are missing from this read.");
+  expect(html).toContain("Injury records are missing from this read.");
   expect(html).not.toContain("2 hours");
 });

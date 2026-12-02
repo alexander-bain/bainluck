@@ -17,25 +17,19 @@ export default function InjurySign({
       ? event : latest;
   }, undefined);
   const open = reading?.available ? reading.open_reports : undefined;
+  const labelHours = latestReport ? Math.floor((end - Date.parse(latestReport.at)) / 3_600_000) : undefined;
   return (
-    <aside className={styles.injurySign} aria-label="Wrong numbers on the live site">
-      <span>Wrong numbers on the live site</span>
+    <aside className={styles.injurySign} aria-label="Hours without an injury">
+      <span>Hours without an injury</span>
       {open !== undefined ? (
         <>
-          <strong>{open} open {open === 1 ? "report" : "reports"}</strong>
-          {latestReport ? (
-            <small>
-              {hours(Math.floor((end - Date.parse(latestReport.at)) / 3_600_000))} since the{" "}
-              <a href={`https://github.com/alexander-bain/bainluck/issues/${latestReport.number}`}>
-                newest report was marked
-              </a>
-            </small>
-          ) : <small>No marked reports yet.</small>}
+          {labelHours !== undefined ? <strong>{labelHours} {labelHours === 1 ? "hour" : "hours"}</strong> : null}
+          <small>{open === 0 ? "No wrong numbers open" : `${open} wrong ${open === 1 ? "number" : "numbers"} being fixed`}</small>
           {clock?.last?.kind === "switched-off" && (
             <small>{hours(clock.current)} since a feature was switched off</small>
           )}
         </>
-      ) : <small>Wrong-number reports are missing from this read.</small>}
+      ) : <small>Injury records are missing from this read.</small>}
     </aside>
   );
 }
