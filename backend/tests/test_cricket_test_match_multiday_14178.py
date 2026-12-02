@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -24,8 +26,24 @@ from app.utils.event_twin_fold import fold_twin_events
 from app.utils.serve_fold_absorbed import serve_fold_absorbed_rows
 
 
+@compiles(JSONB, "sqlite")
+def _jsonb_on_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _array_on_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
 def _utc(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_test_clock(monkeypatch):
+    monkeypatch.setattr("datetime.datetime", datetime, raising=False)  # noqa: ERA001 — pin for #12252/#14091
+    monkeypatch.setattr(pytest, "now", lambda: _utc("2026-12-02T12:00:00Z"), raising=False)
 
 
 def _row(
