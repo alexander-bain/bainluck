@@ -497,9 +497,9 @@ function buildSourceCoverageRow(spec: ProgramRowSpec): AdminEvalRowView {
     statusLabel: "No bar set",
     lastMeasured: formatMeasuredStamp(truth.asOf),
     breakdown: {
-      summary: `Kalshi NBA player lines across ${games} games`,
+      summary: `NBA player lines across ${games} games`,
       items: [
-        { label: "Listed", value: listed.toLocaleString("en-US") },
+        { label: "Listed", value: listed.toLocaleString("en-US"), note: truth.source.label },
         { label: "Held and linked", value: held.toLocaleString("en-US") },
         { label: "Shown", value: shown.toLocaleString("en-US") },
         { label: "With a pregame mark", value: pregameMarks.toLocaleString("en-US") },

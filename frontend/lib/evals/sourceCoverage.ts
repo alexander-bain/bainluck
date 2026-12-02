@@ -22,7 +22,7 @@ export const KALSHI_NBA_COVERAGE = {
     kind: "last_run",
     asOf: "2026-12-02T14:57:27Z",
     source: {
-      label: "Kalshi NBA player-line read",
+      label: "Kalshi",
       href: "https://github.com/alexander-bain/bainluck/issues/14070#issuecomment-7349529917",
     },
   } satisfies FigureTruth,

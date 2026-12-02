@@ -524,7 +524,7 @@ function ProgramTopSection({
           </div>
           <p className="text-caption text-text-secondary">{PROGRAM_TOP_COPY.coveragePlan}.</p>
           <p className="text-caption text-text-secondary">
-            Kalshi NBA points, rebounds and assists ·{" "}
+            NBA points, rebounds and assists ·{" "}
             <Figure truth={coverage.truth} value={String(coverage.shown)}>{coverage.shown.toLocaleString("en-US")}</Figure>
             {" "}of{" "}
             <Figure truth={coverage.truth} value={String(coverage.listed)}>{coverage.listed.toLocaleString("en-US")}</Figure>
@@ -532,7 +532,8 @@ function ProgramTopSection({
             <Figure truth={coverage.truth} value={String(coverage.held)}>{coverage.held.toLocaleString("en-US")}</Figure>
             {" "}held and linked across{" "}
             <Figure truth={coverage.truth} value={String(coverage.games)}>{String(coverage.games)}</Figure>
-            {" "}games.
+            {" "}games.{" "}
+            <span className="whitespace-nowrap">Source {coverage.truth.source.label}</span>
           </p>
         </li>
 
