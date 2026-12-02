@@ -80,6 +80,7 @@ struct SearchView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore
     @State private var path: NavigationPath
     /// #10878 — the Mac window's kept place for this screen: the query and
     /// results (the view model), the open detail and the results' scroll
@@ -822,6 +823,7 @@ struct SearchView: View {
 
             ForEach(viewModel.suggestions) { suggestion in
                 Button {
+                    checklistStore.markCompleted(.lookUp)
                     RecentSearches.save(suggestion.text)
                     viewModel.recentSearches = RecentSearches.load()
 

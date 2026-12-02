@@ -331,6 +331,7 @@ final class FollowManager295A: ObservableObject {
 
     private let defaults: UserDefaults
     private let teamSync: TeamFavoriteSync?
+    private let checklistStore: FirstRunChecklistStore364A?
     private var isAuthenticated: Bool = false
     /// #14244: Previously saved unsupported category follows preserved verbatim in
     /// `UserDefaults` whenever `save()` runs, while staying hidden from `subjects`.
@@ -339,10 +340,12 @@ final class FollowManager295A: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         initialSubjects: [FollowedSubject295A]? = nil,
-        teamSync: TeamFavoriteSync? = nil
+        teamSync: TeamFavoriteSync? = nil,
+        checklistStore: FirstRunChecklistStore364A? = nil
     ) {
         self.defaults = defaults
         self.teamSync = teamSync
+        self.checklistStore = checklistStore
         if let initialSubjects {
             self.subjects = initialSubjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
             self.preservedIgnoredSubjects = initialSubjects.filter { !FollowSupportPolicy14244.isSupportedForMyStuff($0) }
@@ -419,6 +422,7 @@ final class FollowManager295A: ObservableObject {
             }
             save()
             userActionRevision &+= 1
+            notifyFollowAction(didAddFollow: false)
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             #endif
@@ -433,12 +437,22 @@ final class FollowManager295A: ObservableObject {
             subjects.insert(added, at: 0)
             save()
             userActionRevision &+= 1
+            notifyFollowAction(didAddFollow: true)
             #if os(iOS)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             #endif
             syncServerTeamIfNeeded(added, following: true)
             return true
         }
+    }
+
+    @MainActor
+    private func notifyFollowAction(didAddFollow: Bool) {
+        let target = checklistStore ?? (defaults === UserDefaults.standard ? FirstRunChecklistStore364A.shared : nil)
+        target?.syncFollowCount(
+            subjects.count,
+            markFollowCompleted: didAddFollow && !subjects.isEmpty
+        )
     }
 
     private func loadLocallyUnfollowedTeamIds() -> Set<Int> {

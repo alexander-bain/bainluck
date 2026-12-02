@@ -27,6 +27,7 @@ private enum ContainerHubThemeTokens {
 struct ContainerHubView: View {
     let displayName: String
     @StateObject private var vm: ContainerHubViewModel
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -77,6 +78,9 @@ struct ContainerHubView: View {
                     .recordsShareOpened { recordShareOpened() }
                 }
             }
+        }
+        .onAppear {
+            checklistStore.markCompleted(.exploreSets)
         }
         .task {
             // Returning revalidates publication/lifecycle while retaining the
