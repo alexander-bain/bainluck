@@ -341,6 +341,14 @@ function reactProps(node: El): Record<string, (arg?: unknown) => void> {
   return node[key] as Record<string, (arg?: unknown) => void>;
 }
 
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date(RETAINED_NOW_ISO) });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("Slice 1 v2 movement-led deadline-family card (#9878 / #11040)", () => {
   test("#12361: cached decimal text reaches the same outcome-bound deadline model", () => {
     const bundle = makeDeadlineBundleFeedItem([

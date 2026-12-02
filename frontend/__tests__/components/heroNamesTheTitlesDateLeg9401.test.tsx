@@ -72,6 +72,16 @@ function rowText(html: string, title: string): string {
 const ARAB = "Will Iran target an Arab country by September 30, 2026?";
 const IRAQ = "Will Iran target Iraq?";
 
+const CAPTURED_AT = new Date("2026-09-28T16:00:00Z");
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: CAPTURED_AT });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe("#9401 — the hero is the date leg the title names", () => {
   it("the fixture still carries the defect's shape (price leader is NOT the named leg)", () => {
     const data = member(bundle(), 60634731);

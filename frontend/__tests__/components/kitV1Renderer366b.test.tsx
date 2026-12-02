@@ -14,7 +14,17 @@ import {
 } from "@/components/discover/kit/KitCardRenderer";
 import type { KitV1CardSpec, KitV1GridBody, KitV1StackBody } from "@/components/discover/kit/types";
 
+const CAPTURED_AT = new Date("2026-11-26T12:00:00Z");
+
 describe("Kit v1 layout-generic web renderer & fail-closed envelope (366: B, 367: A, 7 rules)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: CAPTURED_AT });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   const goldenPath = path.resolve(
     process.cwd(),
     "..",
