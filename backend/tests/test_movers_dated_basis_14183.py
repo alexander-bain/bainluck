@@ -220,8 +220,9 @@ async def test_overfetch_surfaces_valid_rank_11_plus_movers_when_top_raw_rows_la
         )
         for i in range(10)
     ]
-    # Ranks 11..15 have smaller raw deltas (0.50..0.46) but valid 18h dated moves
-    # of varying sizes so post-filter dated ranking (descending |dated_delta|) is tested.
+    # Ranks 11..15 have smaller raw deltas (0.50..0.46) and valid 18h dated moves
+    # of varying sizes so post-filter order preserves SQL's stored per-write
+    # probability_change_24h order (#4079 test_8) rather than re-ranking by dated delta.
     valid_11_to_15 = [
         _make_outcome(
             oid=1011, mid=8011, name="Valid 15pp", market_name="Valid M1",
@@ -286,9 +287,9 @@ async def test_overfetch_surfaces_valid_rank_11_plus_movers_when_top_raw_rows_la
     assert expected_cand > 10
     res10 = await build_and_cache_movers(24, 10, db10, redis10)
     assert db10.compiled_sqls[0].endswith(f"LIMIT {expected_cand}")
-    assert [r["outcome_id"] for r in res10["movers"]] == [1012, 1014, 1013, 1011, 1015]
+    assert [r["outcome_id"] for r in res10["movers"]] == [1011, 1012, 1013, 1014, 1015]
     assert list(redis10.store) == [movers_cache_key(24, 10)]
 
     # And when more valid rows exist than `limit`, the output is capped at `limit`.
     res3 = await build_and_cache_movers(24, 3, _FakeDB(), None)
-    assert [r["outcome_id"] for r in res3["movers"]] == [1012, 1014, 1013]
+    assert [r["outcome_id"] for r in res3["movers"]] == [1011, 1012, 1013]

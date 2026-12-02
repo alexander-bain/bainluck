@@ -1162,8 +1162,9 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
         )
         if chg is not None and chg != 0:
             verified_outcomes.append((o, float(chg)))
+    # #4079 test_8: preserve SQL's stored per-write probability_change_24h ordering
+    # and only filter + slice to limit (no dated re-ranking).
     if limit is not None:
-        verified_outcomes.sort(key=lambda item: abs(item[1]), reverse=True)
         verified_outcomes = verified_outcomes[:limit]
     return {
         "movers": [
