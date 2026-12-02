@@ -1196,8 +1196,21 @@ def _movers_market_is_decided(market) -> bool:
     )
 
 
+def _movers_outcome_is_graded(outcome) -> bool:
+    """True when a single outcome row has been graded/settled (#14183 535: A)."""
+    return outcome is not None and (
+        getattr(outcome, "is_winner", None) is True
+        or bool(getattr(outcome, "resolution_source", None))
+    )
+
+
 def _movers_market_is_graded(market) -> bool:
-    """True when ``market`` or any loaded outcome has been settled/graded (#14183 535: A)."""
+    """True when the whole ``market`` is settled/graded (#14183 535: A).
+
+    An open market keeps its live rungs unless all loaded siblings are graded
+    or its outcomes are mutually exclusive and one has won. Graded outcome
+    rows themselves are filtered in ``_movers_payload``.
+    """
     if market is None:
         return False
     status = getattr(market, "status", None)
@@ -1205,11 +1218,14 @@ def _movers_market_is_graded(market) -> bool:
         return True
     if getattr(market, "settled_at", None) is not None:
         return True
-    siblings = _movers_loaded_siblings(market) or ()
-    return any(
-        getattr(sib, "is_winner", None) is True
-        or getattr(sib, "resolution_source", None) is not None
-        for sib in siblings
+    siblings = _movers_loaded_siblings(market)
+    if not siblings:
+        return False
+    if all(_movers_outcome_is_graded(sib) for sib in siblings):
+        return True
+    return (
+        getattr(market, "mutually_exclusive", True) is not False
+        and any(getattr(sib, "is_winner", None) is True for sib in siblings)
     )
 
 
@@ -1249,7 +1265,11 @@ def _movers_payload(outcomes, hours: int, *, limit: int | None = None) -> dict:
     decided_by_market: dict[int, bool] = {}
     verified_outcomes = []
     for o in outcomes:
-        if o.current_probability is None or _GARBAGE_OUTCOME_RE.match(o.name or ""):
+        if (
+            o.current_probability is None
+            or _GARBAGE_OUTCOME_RE.match(o.name or "")
+            or _movers_outcome_is_graded(o)
+        ):
             continue
         mid = o.market_id
         if mid not in decided_by_market:

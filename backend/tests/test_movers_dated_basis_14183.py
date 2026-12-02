@@ -307,8 +307,10 @@ def _attach_outcomes(
     created_at: datetime | None = None,
     status: str = "open",
     settled_at: datetime | None = None,
+    mutually_exclusive: bool = True,
     winner_oid: int | None = None,
     resolution_source: str | None = None,
+    graded_oids: dict[int, tuple[bool, str | None]] | None = None,
 ):
     stamp = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
     basis_map = {
@@ -324,11 +326,17 @@ def _attach_outcomes(
         created_at=created_at,
         status=status,
         settled_at=settled_at,
+        mutually_exclusive=mutually_exclusive,
         market_metadata={DATED_BASIS_METADATA_KEY: basis_map},
         outcomes=[],
     )
     rows = []
     for oid, name, prob, stored_chg, _basis in specs:
+        if graded_oids and oid in graded_oids:
+            is_winner, row_res_source = graded_oids[oid]
+        else:
+            is_winner = (oid == winner_oid) if winner_oid is not None else False
+            row_res_source = resolution_source
         rows.append(
             SimpleNamespace(
                 id=oid,
@@ -341,8 +349,8 @@ def _attach_outcomes(
                 current_american_odds=200,
                 rank=1,
                 rank_change_24h=0,
-                is_winner=(oid == winner_oid) if winner_oid is not None else False,
-                resolution_source=resolution_source,
+                is_winner=is_winner,
+                resolution_source=row_res_source,
             )
         )
     market_obj.outcomes = rows
@@ -830,3 +838,100 @@ async def test_decision_535a_end_to_end_real_sqlite_long_running_vs_young_and_ga
             res = await build_and_cache_movers(24, 10, _SyncAsyncDB(s), None)
             assert [r["market_id"] for r in res["movers"]] == [101]
             assert res["movers"][0]["probability_change_24h"] == pytest.approx(0.60)
+
+
+def test_decision_535a_ladder_with_graded_and_live_rungs_keeps_live_drops_graded():
+    """4d non-exclusive ladder with 6 graded rungs and 12 live rungs keeps live rungs and omits graded rows."""
+    now = datetime.now(timezone.utc)
+    graded_map = {970100 + i: (True, "kalshi_settled") for i in range(6)}
+    specs = [
+        (970100 + i, f"$Hit {i}", 0.995, 0.45, 0.545)
+        for i in range(6)
+    ] + [
+        (970100 + 6 + j, f"$Live {j}", 0.26, -0.355 if j == 0 else -0.10, 0.615 if j == 0 else 0.36)
+        for j in range(12)
+    ]
+    rows = _attach_outcomes(
+        mid=9701,
+        market_name="What will Silver (XAGUSD) hit Week of Nov 30?",
+        source="kalshi",
+        created_at=now - timedelta(days=4),
+        mutually_exclusive=False,
+        graded_oids=graded_map,
+        specs=specs,
+    )
+    payload = _movers_payload(rows, 24)
+    returned_oids = {r["outcome_id"] for r in payload["movers"]}
+    assert returned_oids == {970106 + j for j in range(12)}
+    assert returned_oids.isdisjoint(graded_map)
+
+
+def test_decision_535a_season_eliminated_and_crowned_winner_vs_live():
+    """90d mutually-exclusive season winner: eliminated contenders drop individually; crowned winner drops market."""
+    now = datetime.now(timezone.utc)
+    season_graded = {970200 + i: (False, "eliminated") for i in range(3)}
+    season_rows = _attach_outcomes(
+        mid=9702,
+        market_name="2027 Pro Championship",
+        source="polymarket",
+        created_at=now - timedelta(days=90),
+        mutually_exclusive=True,
+        graded_oids=season_graded,
+        specs=[
+            (970200 + i, f"Eliminated {i}", 0.005, -0.40, 0.405)
+            for i in range(3)
+        ] + [
+            (970200 + 3 + j, f"Contender {j}", 0.32, 0.18, 0.14)
+            for j in range(5)
+        ],
+    )
+    # One winner crowned on mutually-exclusive market while sibling has no resolution_source -> entire market excluded.
+    crowned_market = _attach_outcomes(
+        mid=9705,
+        market_name="2026 Cup Winner",
+        source="kalshi",
+        created_at=now - timedelta(days=90),
+        mutually_exclusive=True,
+        graded_oids={970501: (True, None)},
+        specs=[
+            (970501, "Champion", 0.995, 0.45, 0.545),
+            (970502, "Runner-up", 0.005, -0.45, 0.455),
+        ],
+    )
+    # Non-exclusive market where ALL loaded siblings are graded -> entire market excluded.
+    all_graded_nonexcl = _attach_outcomes(
+        mid=9704,
+        market_name="All Graded Ladder",
+        source="kalshi",
+        created_at=now - timedelta(days=30),
+        mutually_exclusive=False,
+        graded_oids={970401: (True, "kalshi_settled"), 970402: (False, "kalshi_settled")},
+        specs=[
+            (970401, "$100", 0.995, 0.55, 0.445),
+            (970402, "$120", 0.005, -0.55, 0.555),
+        ],
+    )
+    payload = _movers_payload(season_rows + crowned_market + all_graded_nonexcl, 24)
+    returned_oids = {r["outcome_id"] for r in payload["movers"]}
+    assert returned_oids == {970203, 970204, 970205, 970206, 970207}
+    assert returned_oids.isdisjoint({970200, 970201, 970202, 970501, 970502, 970401, 970402})
+
+
+def test_decision_535a_golf_withdrawn_drops_withdrawn_keeps_live_golfers():
+    """Mutually-exclusive golf market: withdrawn golfer drops without hiding live golfers."""
+    now = datetime.now(timezone.utc)
+    golf_rows = _attach_outcomes(
+        mid=9703,
+        market_name="Masters Winner",
+        source="kalshi",
+        created_at=now - timedelta(days=5),
+        mutually_exclusive=True,
+        graded_oids={970301: (False, "withdrew")},
+        specs=[
+            (970301, "Withdrawn Player", 0.005, -0.50, 0.505),
+            (970302, "Live Leader", 0.44, 0.24, 0.20),
+            (970303, "Live Chaser", 0.22, 0.12, 0.10),
+        ],
+    )
+    payload = _movers_payload(golf_rows, 24)
+    assert [r["outcome_id"] for r in payload["movers"]] == [970302, 970303]
