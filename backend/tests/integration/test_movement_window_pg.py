@@ -3069,3 +3069,87 @@ def test_a9_unbank_slices_and_skips_locked_markets_without_affecting_active_bank
     assert "dated_movement_basis" in locked_meta, locked_meta
     assert "dated_movement_basis" in other_meta, other_meta
     assert active_bank["active"] is not None, active_bank
+
+
+def test_a9_unbank_respects_batch_limit_across_multiple_batches_real_pg() -> None:
+    """Owed on #14250 (#14183 row 1): A9 enforces ``LIMIT :unbank_batch`` per run on real Postgres."""
+    import json
+
+    from sqlalchemy import text
+
+    import app.tasks as tasks_mod
+
+    seed_rows: list[tuple] = [
+        (f"dead_{idx}", "open", 48, None, None) for idx in range(5)
+    ]
+    ids = asyncio.run(_reset_and_seed(seed_rows))
+    dead_mids = [ids[f"dead_{idx}"][0] for idx in range(5)]
+    basis_ts = (datetime.now(timezone.utc) - timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def _seed_dead_banks():
+        engine = _engine()
+        async with engine.begin() as conn:
+            for idx in range(5):
+                mid, oid = ids[f"dead_{idx}"]
+                payload = {
+                    "other_key": "kept",
+                    "dated_movement_basis": {str(oid): [0.55, basis_ts]},
+                }
+                await conn.execute(
+                    text(
+                        "UPDATE futures_markets SET market_metadata = CAST(:m AS jsonb)"
+                        " WHERE id = :i"
+                    ),
+                    {"m": json.dumps(payload), "i": mid},
+                )
+        await engine.dispose()
+
+    async def _bank_states() -> list[dict]:
+        engine = _engine()
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT id, market_metadata FROM futures_markets"
+                        " WHERE id = ANY(:mids)"
+                    ),
+                    {"mids": dead_mids},
+                )
+            ).all()
+        await engine.dispose()
+        return [
+            json.loads(cell) if isinstance(cell, str) else dict(cell)
+            for _mid, cell in rows
+        ]
+
+    asyncio.run(_seed_dead_banks())
+
+    orig_slices = tasks_mod.MOVEMENT_UNBANK_SLICES
+    orig_batch = tasks_mod.MOVEMENT_UNBANK_BATCH
+    orig_slice_fn = tasks_mod._opening_book_slice
+    tasks_mod.MOVEMENT_UNBANK_SLICES = 1
+    tasks_mod.MOVEMENT_UNBANK_BATCH = 2
+    tasks_mod._opening_book_slice = lambda _ts: 0
+    try:
+        r1 = _run_task()
+        after_1 = asyncio.run(_bank_states())
+        remaining_1 = sum(1 for m in after_1 if "dated_movement_basis" in m)
+        assert r1["dated_basis_unbanked"] == 2, r1
+        assert remaining_1 == 3, after_1
+
+        r2 = _run_task()
+        after_2 = asyncio.run(_bank_states())
+        remaining_2 = sum(1 for m in after_2 if "dated_movement_basis" in m)
+        assert r2["dated_basis_unbanked"] == 2, r2
+        assert remaining_2 == 1, after_2
+
+        r3 = _run_task()
+        after_3 = asyncio.run(_bank_states())
+        remaining_3 = sum(1 for m in after_3 if "dated_movement_basis" in m)
+        assert r3["dated_basis_unbanked"] == 1, r3
+        assert remaining_3 == 0, after_3
+        assert all(m.get("other_key") == "kept" for m in after_3), after_3
+    finally:
+        tasks_mod.MOVEMENT_UNBANK_SLICES = orig_slices
+        tasks_mod.MOVEMENT_UNBANK_BATCH = orig_batch
+        tasks_mod._opening_book_slice = orig_slice_fn
