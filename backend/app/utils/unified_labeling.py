@@ -443,10 +443,10 @@ _COMPARE_EXAMPLES: tuple[dict[str, Any], ...] = (
             "subtitle": "Two separate 4% long-shot props stacked",
             "bullets": ["Adam Fantilli: Yes", "Adam Fox: Yes", "Same template split across 72 tiny cards"],
         },
-        what_to_check=["Does Card A group contenders cleanly on one clear question?", "Do probabilities stay clean and readable?"],
+        what_to_check=["Does Card A group contenders cleanly on one clear market?", "Do probabilities stay clean and readable?"],
         correct_answer="a",
         rule_tip="One grouped contenders card beats repeating dozens of nearly identical tiny yes/no tiles.",
-        explanation="Card A is better: one clear question grouping top NHL contenders instead of two disconnected long-shot props.",
+        explanation="Card A is better: one clear market grouping top NHL contenders instead of two disconnected long-shot props.",
     ),
     _compare_card(
         item_key="ex_compare_2",
@@ -591,7 +591,7 @@ _COMPARE_REAL_ITEMS: tuple[dict[str, Any], ...] = (
     ),
     _compare_card(
         item_key="compare:ap_poll_rank",
-        prompt="Compare how these two AP Poll cards frame the question.",
+        prompt="Compare how these two AP Poll cards frame the market.",
         context_line="College Basketball AP Poll · grouping-candidates-2026-11",
         card_a={
             "label": "Card A",
@@ -849,7 +849,7 @@ _TRIAGE_REAL_ITEMS: tuple[dict[str, Any], ...] = (
         probability_text="60% Yes",
         outcomes=["Yes (60%)"],
         issue_context="Real Discover slate card with no custom headline yet.",
-        what_to_check=["Is the bare question + 60% Yes enough to keep, or does it need a better headline/drop?"],
+        what_to_check=["Is the bare market + 60% Yes enough to keep, or does it need a better headline/drop?"],
     ),
     _triage_card(
         item_key="triage:60626093",
