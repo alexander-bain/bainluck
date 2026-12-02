@@ -689,6 +689,20 @@ nonisolated struct NotificationRegisterResponse: Decodable, Sendable {
 class BainLuckAppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        #if canImport(ActivityKit)
+        // #13081 — begin observing push-started Live Activities immediately when iOS
+        // wakes the app in the background (without requiring a SwiftUI scene `.task`).
+        MainActor.assumeIsolated {
+            LiveActivityPushStartCoordinator254A.shared.start()
+        }
+        #endif
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
         NotificationManager.shared.didRegisterForRemoteNotifications(deviceToken: deviceToken)
