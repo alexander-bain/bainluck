@@ -42,6 +42,7 @@ LIVE_NUMBER = re.compile(
     r"^LIVE\s+\d+\b[^#\n]*#([1-9][0-9]*)\b(?:(?!\bTURN\b).)*\bis live\b", re.I
 )
 RESULT = re.compile(r"^Result:\s*not fixed\b", re.I)
+LIVE_COPY_LIMIT = 140
 
 
 def visible_lines(body: str):
@@ -57,6 +58,11 @@ def visible_lines(body: str):
             continue
         if line and not fence and not line.startswith(">"):
             yield line
+
+
+def within_live_copy_limit(text: str) -> bool:
+    # Match JavaScript String.length so the page accepts the copy we publish.
+    return len(text.encode("utf-16-le", errors="surrogatepass")) <= 2 * LIVE_COPY_LIMIT
 
 
 def plain_sentence(text: str, login: str | None = None) -> str | None:
@@ -81,7 +87,7 @@ def plain_sentence(text: str, login: str | None = None) -> str | None:
     if not any(letter.isalpha() for letter in first):
         return None
     sentence = first[0].upper() + first[1:] + ("" if first[-1] in ".!?" else ".")
-    return sentence if len(sentence) <= 140 else None
+    return sentence if within_live_copy_limit(sentence) else None
 
 
 def copy_fields(body: str, login: str | None = None):
@@ -203,4 +209,7 @@ def add_live_today(floor, snapshot):
             }
             continue
         copy = (pull.get("reader_copy") or {}) if pull.get("title_trusted") else {}
-        change["live_today"] = {"text": copy.get("reader") or area_text(pull["files"])}
+        text = copy.get("reader")
+        if not isinstance(text, str) or not text.strip() or not within_live_copy_limit(text):
+            text = area_text(pull["files"])
+        change["live_today"] = {"text": text}

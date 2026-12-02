@@ -91,6 +91,26 @@ class ShipSummaryTests(unittest.TestCase):
                 add_live_today(floor, {"pulls": pulls})
                 self.assertEqual(change["live_today"]["text"], "A change to search.")
 
+    def test_an_overlong_sentence_keeps_the_live_change_with_area_copy(self):
+        floor, pulls, _ = self.setup_floor()
+        example = next(pull for pull in pulls if pull["number"] == 14004)
+        change = next(c for c in floor["changes"] if c["number"] == 14004)
+        long_sentence = "You can see " + "games and scores " * 9 + "on the page."
+        browser_limit = "A" + "🏀" * 69 + "."
+        over_browser_limit = "A" + "🏀" * 70 + "."
+
+        for sentence, expected in (
+            (long_sentence, "A change to golf charts."),
+            (over_browser_limit, "A change to golf charts."),
+            (browser_limit, browser_limit),
+        ):
+            with self.subTest(sentence=sentence):
+                # Also exercise material already saved as reader copy on a previous run.
+                for copy in (copy_fields(f"What a reader sees: {sentence}"), {"reader": sentence}):
+                    example["reader_copy"] = copy
+                    add_live_today(floor, {"pulls": pulls})
+                    self.assertEqual(change["live_today"]["text"], expected)
+
     def test_plain_copy_rejects_routes_code_names_files_http_and_long_lines(self):
         for text in (
             "Read from /api/teams.",
