@@ -32,6 +32,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.utils.futures_chart_budget import ChartBudgetExceeded, run_budgeted_db_call
+
 logger = logging.getLogger(__name__)
 
 SERVE_OBSERVED_SPANS_ENV = "SERVE_OBSERVED_SPANS"
@@ -122,20 +124,22 @@ async def load_observed_spans(
     try:
         # (Not `result = await db.execute(` at this indent: that line is a
         # mutation harness's replacement text, so the residue scan reads it as a mutant.)
-        span_rows = await db.execute(
-            text(
-                "SELECT s.outcome_id, s.started_at, "
-                "COALESCE(s.ended_at, h.beat_at, s.started_at) AS ended_at "
-                "FROM stream_observed_spans AS s "
-                "LEFT JOIN stream_span_heartbeats AS h ON h.venue = s.venue "
-                "WHERE s.outcome_id = ANY(CAST(:ids AS integer[])) "
-                "AND s.started_at <= CAST(:end AS timestamptz) "
-                "AND COALESCE(s.ended_at, h.beat_at, s.started_at) >= CAST(:start AS timestamptz) "
-                "ORDER BY s.outcome_id, s.started_at"
-            ),
-            {"ids": ids, "start": start, "end": end},
+        span_stmt = text(
+            "SELECT s.outcome_id, s.started_at, "
+            "COALESCE(s.ended_at, h.beat_at, s.started_at) AS ended_at "
+            "FROM stream_observed_spans AS s "
+            "LEFT JOIN stream_span_heartbeats AS h ON h.venue = s.venue "
+            "WHERE s.outcome_id = ANY(CAST(:ids AS integer[])) "
+            "AND s.started_at <= CAST(:end AS timestamptz) "
+            "AND COALESCE(s.ended_at, h.beat_at, s.started_at) >= CAST(:start AS timestamptz) "
+            "ORDER BY s.outcome_id, s.started_at"
+        )
+        span_rows = await run_budgeted_db_call(
+            db, lambda: db.execute(span_stmt, {"ids": ids, "start": start, "end": end})
         )
         rows = span_rows.all()
+    except ChartBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 — a span read never fails a chart
         logger.warning("observed spans: read for %d legs failed: %s", len(ids), str(exc)[:200])
         return {}
