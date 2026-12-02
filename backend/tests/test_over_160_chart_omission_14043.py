@@ -180,6 +180,14 @@ def test_board_uses_scaled_display_classification():
             {"name": "C", "probability": 0.60},
         ]
     )
+    assert not is_over_field_sum_cap(
+        [
+            {"name": "A", "probability": 0.60},
+            {"name": "B", "probability": 0.60},
+            {"name": "C", "probability": 0.60},
+        ],
+        mutually_exclusive=False,
+    )
 
 
 @pytest.mark.asyncio

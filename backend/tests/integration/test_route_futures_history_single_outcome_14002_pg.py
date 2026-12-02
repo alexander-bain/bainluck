@@ -2691,29 +2691,58 @@ async def test_pg_folded_upper_bound_clamp_and_rc2_gap_14185():
 
 
 async def test_14043_scaled_board_omits_over_160_and_keeps_real_bucket_high_real_pg():
-    """#14043 on real Postgres: scaled board omits sum>1.60 instant on both arms and keeps bucket high."""
+    """#14043 on real PG: same-bucket high survives omission; incomplete >160% column stays drawn."""
     async with _isolated_pg_schema() as Session:
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(minutes=15)
         start, _ = _aligned_dense_start(now)
         rows: list[dict] = []
         a_id, b_id, c_id = 9801100, 9801101, 9801102
 
-        # Bucket 2 (steps 12..17): +1h has sum=1.80 > 1.60 (raw=0.55) -> must be omitted,
-        # so real scaled bucket high +2h (0.42) survives cleanly in both full & single-outcome.
-        b2_specs = [
-            (0.38, 0.31, 0.31),
-            (0.55, 0.65, 0.60),  # t_over: field_sum = 1.80 > 1.60
-            (0.42, 0.30, 0.28),  # t_real_hi: valid scaled bucket high = 0.42
-            (0.15, 0.45, 0.40),
-            (0.32, 0.34, 0.34),
-            (0.38, 0.31, 0.31),
+        # Bucket 0 ([+0h, +2h)): only outcomes a and b exist yet (c starts at +4h, so
+        # seen_outcomes = 2 < 3). t_incomplete_over sums to 1.67 > 1.60, so SQL must NOT
+        # mask it out as a complete >160% instant; both arms draw it raw at 0.85.
+        t_incomplete_over = start + timedelta(minutes=40)
+        b0_specs = [
+            (0, 0.30, 0.30),
+            (20, 0.20, 0.20),
+            (40, 0.85, 0.82),  # t_incomplete_over: field_sum=1.67, seen_outcomes=2 < 3
+            (60, 0.50, 0.50),
+            (80, 0.30, 0.30),
         ]
-        t_over = start + timedelta(hours=13)
-        t_real_hi = start + timedelta(hours=14)
+        for mins, pa, pb in b0_specs:
+            ts = start + timedelta(minutes=mins)
+            rows.append(_row(a_id, "kalshi", pa, ts, yes_bid=pa, yes_ask=pa))
+            rows.append(_row(b_id, "kalshi", pb, ts, yes_bid=pb, yes_ask=pb))
+
+        # Bucket 6 ([+12h, +14h)): all 3 outcomes exist in one 7200s bucket.
+        # t_over (sum=1.80 > 1.60, raw=0.55) sits inside the SAME 2h bucket as t_real_hi
+        # (sum=1.00, 0.42), so omitting the SQL WHEN branch picks t_over and loses t_real_hi.
+        t_over = start + timedelta(hours=12, minutes=40)
+        t_real_hi = start + timedelta(hours=13)
+        b6_specs = [
+            (0, 0.30, 0.35, 0.35),
+            (20, 0.15, 0.45, 0.40),
+            (40, 0.55, 0.65, 0.60),  # t_over: field_sum = 1.80 > 1.60
+            (60, 0.42, 0.30, 0.28),  # t_real_hi: valid scaled bucket high = 0.42
+            (80, 0.30, 0.35, 0.35),
+        ]
+        for mins, pa, pb, pc in b6_specs:
+            ts = start + timedelta(hours=12, minutes=mins)
+            rows.append(_row(a_id, "kalshi", pa, ts, yes_bid=pa, yes_ask=pa))
+            rows.append(_row(b_id, "kalshi", pb, ts, yes_bid=pb, yes_ask=pb))
+            rows.append(_row(c_id, "kalshi", pc, ts, yes_bid=pc, yes_ask=pc))
+
         for step in range(420):
+            if step in (0, 1, 12, 13):
+                continue
             ts = start + timedelta(hours=step)
-            if 12 <= step < 18:
-                pa, pb, pc = b2_specs[step - 12]
+            if step < 4:
+                rows.append(_row(a_id, "kalshi", 0.30, ts, yes_bid=0.30, yes_ask=0.30))
+                rows.append(_row(b_id, "kalshi", 0.30, ts, yes_bid=0.30, yes_ask=0.30))
+                continue
+            if step == 20:
+                # Global valid peak (0.90 > 0.85 and 0.42) so neither test instant leaks via global max.
+                pa, pb, pc = 0.90, 0.05, 0.05
             else:
                 pa, pb, pc = 0.30, 0.35, 0.35
             rows.append(_row(a_id, "kalshi", pa, ts, yes_bid=pa, yes_ask=pa))
@@ -2738,6 +2767,9 @@ async def test_14043_scaled_board_omits_over_160_and_keeps_real_bucket_high_real
             assert t_real_hi.isoformat() in full_s
             assert t_real_hi.isoformat() in single_s
             assert single_s[t_real_hi.isoformat()] == pytest.approx(0.42, abs=1e-9)
+            assert t_incomplete_over.isoformat() in full_s
+            assert t_incomplete_over.isoformat() in single_s
+            assert single_s[t_incomplete_over.isoformat()] == pytest.approx(0.85, abs=1e-9)
 
 
 async def test_chart_timeout_cancels_statement_on_real_postgres_14002(monkeypatch):

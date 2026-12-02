@@ -471,14 +471,12 @@ def _eligible_field_values(
 def is_over_field_sum_cap(
     outcomes: list[dict],
     key: str = "probability",
-    mutually_exclusive: bool = True,
+    mutually_exclusive: bool | None = True,
     *,
     field_complete: bool = True,
     question: str | None = None,
 ) -> bool:
     """Return True when a one-winner field exceeds ``_FIELD_SUM_MAX`` (160%, #14043)."""
-    if mutually_exclusive is not True:
-        return False
     eligible = _eligible_field_values(
         outcomes,
         key,
