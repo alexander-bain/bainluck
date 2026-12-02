@@ -1,5 +1,6 @@
 #if os(iOS) && canImport(ActivityKit)
 import Foundation
+import UIKit
 import XCTest
 @testable import Bain_Luck
 
@@ -179,6 +180,7 @@ final class LiveActivityPushStart254ATests: XCTestCase {
             appVersion: "1.0.8"
         )
 
+        await coordinator.updatePins(eventIDs: [], marketIDs: [])
         await coordinator.receiveStartToken(Data([0x01, 0x02]))
         XCTAssertEqual(transport.putCalls.count, 0)
 
@@ -198,13 +200,18 @@ final class LiveActivityPushStart254ATests: XCTestCase {
             appVersion: "1.0.8"
         )
 
-        // Signed out: push-started activity ensures parent device row exists and registers update token.
+        await coordinator.updatePins(eventIDs: [4201], marketIDs: [])
+        XCTAssertEqual(transport.putCalls.count, 0)
+
+        // Signed out: push-started activity ensures parent device row exists (preserving loaded pins)
+        // and registers update token.
         await coordinator.registerPushStartedActivityToken(
             id: "act-push-1",
             eventID: 4201,
             tokenData: Data([0xAA, 0xBB])
         )
         XCTAssertEqual(transport.putCalls.count, 1)
+        XCTAssertEqual(transport.putCalls[0].state.pinnedEventIDs, [4201])
         XCTAssertEqual(transport.mutateCalls.count, 1)
         XCTAssertEqual(transport.mutateCalls[0].id, "act-push-1")
         XCTAssertEqual(transport.mutateCalls[0].token, "aabb")
@@ -228,6 +235,117 @@ final class LiveActivityPushStart254ATests: XCTestCase {
         XCTAssertNil(transport.mutateCalls[2].token)
         XCTAssertEqual(transport.mutateCalls[2].version, 4)
         XCTAssertFalse(coordinator.hasDeviceRegisteredActivity(eventID: 4201))
+    }
+
+    func testAppLaunchStartsCoordinatorBeforeAnySwiftUIViewTask13081() throws {
+        let coordinator = LiveActivityPushStartCoordinator254A.shared
+        coordinator.resetForLaunchObservationTest13081()
+        XCTAssertFalse(coordinator.isStartedForTesting)
+
+        let delegate = BainLuckAppDelegate()
+        let ok = delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil)
+        XCTAssertTrue(ok)
+        XCTAssertTrue(
+            coordinator.isStartedForTesting,
+            "BainLuckAppDelegate didFinishLaunchingWithOptions must start LiveActivityPushStartCoordinator254A"
+        )
+
+        let testFile = URL(fileURLWithPath: #filePath)
+        let repoRoot = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let appURL = repoRoot.appendingPathComponent("ios/Bain Luck/Bain Luck/Bain_LuckApp.swift")
+        let appSource = try String(contentsOf: appURL, encoding: .utf8)
+        let initRange = try XCTUnwrap(appSource.range(of: "init() {"))
+        let bodyRange = try XCTUnwrap(appSource.range(of: "var body: some Scene"))
+        let initSlice = String(appSource[initRange.lowerBound..<bodyRange.lowerBound])
+        XCTAssertTrue(
+            initSlice.contains("LiveActivityPushStartCoordinator254A.shared.start()"),
+            "Bain_LuckApp.init() must start LiveActivityPushStartCoordinator254A before WindowGroup scenes mount"
+        )
+    }
+
+    func testColdBackgroundWakeRegistersActivityTokenInsideBackgroundTaskWithoutWipingServerPins13081() async {
+        let store = MemoryIdentityStore()
+        let transport = MockPushDeviceTransport()
+        var recordedBackgroundTaskNames: [String] = []
+
+        let coordinator = LiveActivityPushStartCoordinator254A(
+            identityStore: store,
+            transport: transport,
+            backgroundTaskRunner: { name, work in
+                recordedBackgroundTaskNames.append(name)
+                await work()
+            },
+            apnsEnv: "production",
+            osMajor: 26,
+            appVersion: "1.0.8"
+        )
+
+        // Cold background wake before SwiftUI / PinManager sends any pins:
+        // start-token refresh must NOT overwrite server pins with `[]`.
+        await coordinator.receiveStartToken(Data([0xDE, 0xAD, 0xBE, 0xEF]))
+        XCTAssertEqual(transport.putCalls.count, 0)
+
+        // Push-started Live Activity emits an update token while still in background:
+        // registers directly via PUT /api/activitykit/registrations/{id} inside a UIKit
+        // background task, without sending an empty PUT /api/devices call.
+        await coordinator.registerPushStartedActivityToken(
+            id: "act-bg-1",
+            eventID: 4201,
+            tokenData: Data([0xAB, 0xCD, 0xEF, 0x01])
+        )
+        XCTAssertEqual(recordedBackgroundTaskNames, ["bainluck.activitykit.register"])
+        XCTAssertEqual(transport.putCalls.count, 0)
+        XCTAssertEqual(transport.mutateCalls.count, 1)
+        XCTAssertEqual(transport.mutateCalls[0].id, "act-bg-1")
+        XCTAssertEqual(transport.mutateCalls[0].eventID, 4201)
+        XCTAssertEqual(transport.mutateCalls[0].token, "abcdef01")
+        XCTAssertTrue(coordinator.hasDeviceRegisteredActivity(eventID: 4201))
+
+        // Once PinManager supplies pins, PUT /api/devices syncs the real pin list + early start token.
+        await coordinator.updatePins(eventIDs: [4201], marketIDs: [])
+        await coordinator.foregroundActivated()
+        XCTAssertEqual(transport.putCalls.count, 1)
+        XCTAssertEqual(transport.putCalls[0].state.pinnedEventIDs, [4201])
+        XCTAssertEqual(transport.putCalls[0].state.laStartToken, "deadbeef")
+    }
+
+    func testForegroundLaunchStartWithExistingStartTokenWaitsForUpdatePinsBeforeWritingDevice13081() async {
+        // Test runner is foreground (`applicationState != .background`); verifies the empty-pins
+        // guard holds on an ordinary home-screen launch just as in background wakes.
+        XCTAssertNotEqual(UIApplication.shared.applicationState, .background)
+
+        let store = MemoryIdentityStore()
+        let transport = MockPushDeviceTransport()
+        let coordinator = LiveActivityPushStartCoordinator254A(
+            identityStore: store,
+            transport: transport,
+            initialStartTokenProvider: { Data([0xDE, 0xAD, 0xBE, 0xEF]) },
+            observeSystemPushToStartUpdates: false,
+            apnsEnv: "production",
+            osMajor: 26,
+            appVersion: "1.0.8"
+        )
+        defer { coordinator.resetForLaunchObservationTest13081() }
+
+        coordinator.start()
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+
+        // Before `updatePins(...)`, zero device writes go out even with an existing start token.
+        XCTAssertEqual(transport.putCalls.count, 0)
+
+        // First `updatePins` carries the already-received start token together with real pins in one write.
+        await coordinator.updatePins(eventIDs: [4201], marketIDs: [99])
+        XCTAssertEqual(transport.putCalls.count, 1)
+        XCTAssertEqual(transport.putCalls[0].state.laStartToken, "deadbeef")
+        XCTAssertEqual(transport.putCalls[0].state.pinnedEventIDs, [4201])
+        XCTAssertEqual(transport.putCalls[0].state.pinnedMarketIDs, [99])
     }
 }
 #endif
