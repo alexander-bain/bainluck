@@ -9127,6 +9127,9 @@ _SEARCH_DEADLINE_MS = int(os.getenv("SEARCH_DEADLINE_MS", "20000"))
 _SEARCH_BRIDGE_GHOST_SCAN_LIMIT = int(
     os.getenv("SEARCH_BRIDGE_GHOST_SCAN_LIMIT", "64")
 )
+# #14216: bound proven_duplicate bridge scans near the caller's commence window
+# so non-trigram terms (e.g. "AI") can use ix_events_commence_time.
+_SEARCH_BRIDGE_GHOST_LOOKBACK_SLACK_DAYS = 7
 
 # Floor: never hand a stage a bound so small that a healthy query cannot finish.
 # If less than this remains, the deadline check skips the stage outright (an honest
@@ -9865,6 +9868,24 @@ def _has_extractable_trigram(term: str) -> bool:
     return any(
         len(run) >= _SEARCH_MIN_OUTCOME_MATCH_CHARS
         for run in re.findall(r"[^\W_]+", term or "", re.UNICODE)
+    )
+
+
+def _can_resolved_team_rewrite_futures(
+    terms: Sequence[str],
+    expanded: Sequence[tuple[str, str | None]],
+) -> bool:
+    """True when the resolved-team rescue can rewrite ``futures_query`` (#14216).
+
+    Matches the guard inside ``search_events`` so parallel futures Phase A can
+    release immediately after input expansion for queries (multi-term, refused
+    round tokens, or non-trigram terms like ``AI``) that can never rewrite it.
+    """
+    return (
+        len(terms) <= 1
+        and len(expanded) == 1
+        and _has_extractable_trigram(expanded[0][0])
+        and expanded[0][0].lower() not in _TEAM_PREFIX_REFUSED_TOKENS
     )
 
 
@@ -12280,7 +12301,7 @@ async def search_events(
             }
             _register_search_parallel_gate(_pf_phase_a_ready, _pf_phase_a_box)
             _register_search_parallel_gate(_pf_phase_b_ready, _pf_phase_b_box)
-            if len(terms) > 1:
+            if not _can_resolved_team_rewrite_futures(terms, expanded):
                 _pf_phase_a_ready.set()
             _parallel_futures_task = _register_search_parallel_task(
                 asyncio.create_task(
@@ -12539,6 +12560,9 @@ async def search_events(
                 db,
                 or_(*_event_recall_arms),
                 limit=_SEARCH_BRIDGE_GHOST_SCAN_LIMIT,
+                commence_cutoff=cutoff - timedelta(
+                    days=_SEARCH_BRIDGE_GHOST_LOOKBACK_SLACK_DAYS
+                ),
             )
 
             if _bridged_canonical_ids:
@@ -12607,6 +12631,7 @@ async def search_events(
             logger.warning("search proven-duplicate bridge failed: %s", exc)
             await _recover_search_session(db, _deadline)
             _bridged_canonical_ids = []
+    _mark("proven_duplicate_bridge")
 
     # Fuzzy fallback: re-query with trigram similarity when ILIKE finds nothing
     fuzzy_corrected: str | None = None
@@ -12673,6 +12698,7 @@ async def search_events(
             had_substring_match = True
     else:
         had_substring_match = False
+    _mark("substring_guard")
 
     # #5773 — THE RESOLVED-TEAM RESCUE ARM: reuse the club this page has ALREADY
     # matched, instead of guessing at a spelling neighbour.
@@ -12850,15 +12876,12 @@ async def search_events(
             await _recover_search_session(db, _deadline)
             _resolved_teams = []
             _roster_team_ids = []
+    _mark("resolved_team_rescue")
 
-    if len(terms) <= 1 and _resolved_teams:
+    if _resolved_teams and _can_resolved_team_rewrite_futures(terms, expanded):
         _rt_term, _rt_exp = expanded[0]
         _rt_club_words = _resolved_club_words(_rt_term, _resolved_teams)
-        if (
-            _rt_club_words
-            and _has_extractable_trigram(_rt_term)
-            and _rt_term.lower() not in _TEAM_PREFIX_REFUSED_TOKENS
-        ):
+        if _rt_club_words:
             futures_outcome_match = _resolved_club_outcome_match(
                 _rt_term, _rt_exp, _rt_club_words
             )
@@ -13041,6 +13064,7 @@ async def search_events(
                 await _recover_search_session(db, _deadline)
                 degraded.append("did_you_mean")
             fuzzy_corrected = None
+    _mark("fuzzy_fallback")
 
     if _pf_phase_b_ready is not None and not _pf_phase_b_ready.is_set():
         _pf_phase_b_box["resolved_sport_category"] = _resolved_search_sport_category(
@@ -13095,17 +13119,20 @@ async def search_events(
     query = query.offset(offset).limit(_page_limit)
 
     # Execute
-    try:
-        result = await db.execute(query)
-        events = result.scalars().all()
-    except Exception as exc:  # noqa: BLE001
-        if not _is_query_timeout(exc):
-            raise
-        # LAT-P002/#1494 (1e): degrade the events page rather than 503 the request.
-        logger.warning("search event page timed out for %r", q)
-        await _recover_search_session(db, _deadline)
+    if total_count == 0 and not degraded:
         events = []
-        degraded.append("events")
+    else:
+        try:
+            result = await db.execute(query)
+            events = result.scalars().all()
+        except Exception as exc:  # noqa: BLE001
+            if not _is_query_timeout(exc):
+                raise
+            # LAT-P002/#1494 (1e): degrade the events page rather than 503 the request.
+            logger.warning("search event page timed out for %r", q)
+            await _recover_search_session(db, _deadline)
+            events = []
+            degraded.append("events")
     _mark("event_page")
 
     # #2623: collapse the duplicate-fixture twins BEFORE anything downstream
