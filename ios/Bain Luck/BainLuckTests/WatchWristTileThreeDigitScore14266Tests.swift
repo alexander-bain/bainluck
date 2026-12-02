@@ -236,4 +236,112 @@ final class WatchWristTileThreeDigitScore14266Tests: XCTestCase {
         try exportPNGIfRequested(image, name: "41mm-xxxLarge-\(spec.slug)")
         assertNoScoreTruncation(lines: lines, spec: spec, label: "41mm .xxxLarge \(spec.slug)")
     }
+
+    func testLongestWinnerNamesNeverTruncateAt41mmLargestTextSizes() throws {
+        let longCases: [(spec: FinishedGameSpec, slugPrefix: String)] = [
+            (
+                FinishedGameSpec(
+                    slug: "mississippi-state-118-104",
+                    awayTeam: "Mississippi State Bulldogs",
+                    homeTeam: "Alabama Crimson Tide",
+                    awayAbbr: "MSST",
+                    homeAbbr: "ALA",
+                    sportKey: "basketball_ncaab",
+                    awayScore: 118,
+                    homeScore: 104,
+                    prematchAwayProbability: 0.62,
+                    prematchHomeProbability: 0.38,
+                    awayPrimaryColor: "#660000",
+                    homePrimaryColor: "#9E1B32"
+                ),
+                "41mm"
+            ),
+            (
+                FinishedGameSpec(
+                    slug: "timberwolves-125-101",
+                    awayTeam: "Minnesota Timberwolves",
+                    homeTeam: "Portland Trail Blazers",
+                    awayAbbr: "MIN",
+                    homeAbbr: "POR",
+                    sportKey: "basketball_nba",
+                    awayScore: 125,
+                    homeScore: 101,
+                    prematchAwayProbability: 0.68,
+                    prematchHomeProbability: 0.32,
+                    awayPrimaryColor: "#0C2340",
+                    homePrimaryColor: "#E03A3E"
+                ),
+                "41mm"
+            ),
+        ]
+
+        let sizeCases: [(label: String, dynamicTypeSize: DynamicTypeSize)] = [
+            ("xxxLarge", .xxxLarge),
+            ("ax5", .accessibility5),
+        ]
+
+        let contentWidth: CGFloat = 176 - 12
+        var failures: [String] = []
+
+        for entry in longCases {
+            let model = buildFinalTile(entry.spec)
+            XCTAssertEqual(model.heroFigureText, "\(entry.spec.winnerScore)\u{2013}\(entry.spec.loserScore)")
+            for sizeCase in sizeCases {
+                let (image, lines) = try renderAndRecognize(
+                    model,
+                    contentWidth: contentWidth,
+                    dynamicTypeSize: sizeCase.dynamicTypeSize
+                )
+                try exportPNGIfRequested(
+                    image,
+                    name: "\(entry.slugPrefix)-\(sizeCase.label)-\(entry.spec.slug)"
+                )
+
+                let joined = lines.joined(separator: "\n")
+                let normalizedScores = joined.replacingOccurrences(of: "\u{2013}", with: "-")
+                let normalizedSingleLine = joined
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .lowercased()
+                let lowerTokens = Set(
+                    lines
+                        .flatMap { $0.components(separatedBy: .whitespacesAndNewlines) }
+                        .map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters).lowercased() }
+                        .filter { !$0.isEmpty }
+                )
+                let hyphenatedBreaks = lines.filter { line in
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard trimmed.hasSuffix("-") else { return false }
+                    let chars = Array(trimmed)
+                    return chars.count >= 2 && chars[chars.count - 2].isLetter
+                }
+
+                let hasEllipsis = joined.contains("…") || joined.contains("...")
+                let hasScores = normalizedScores.contains(entry.spec.winnerScore)
+                    && normalizedScores.contains(entry.spec.loserScore)
+                let leaderWords = model.leaderName
+                    .lowercased()
+                    .components(separatedBy: .whitespacesAndNewlines)
+                    .filter { !$0.isEmpty }
+                let hasIntactLeaderName = !leaderWords.isEmpty
+                    && leaderWords.allSatisfy { lowerTokens.contains($0) }
+                    && normalizedSingleLine.contains(model.leaderName.lowercased())
+                let hasIntactAbbreviation = lowerTokens.contains(model.leaderAbbreviation.lowercased())
+
+                if hasEllipsis || !hyphenatedBreaks.isEmpty || !hasScores || !(hasIntactLeaderName || hasIntactAbbreviation) {
+                    failures.append(
+                        "\(entry.slugPrefix)-\(sizeCase.label)-\(entry.spec.slug) "
+                            + "(leader='\(model.leaderName)' abbr='\(model.leaderAbbreviation)' "
+                            + "ellipsis=\(hasEllipsis) hyphen=\(hyphenatedBreaks) scores=\(hasScores) "
+                            + "intactName=\(hasIntactLeaderName) intactAbbr=\(hasIntactAbbreviation)): "
+                            + "OCR=[\(joined.replacingOccurrences(of: "\n", with: " | "))]"
+                    )
+                }
+            }
+        }
+
+        XCTAssertTrue(
+            failures.isEmpty,
+            "Longest winner name truncated at 41mm largest text sizes:\n" + failures.joined(separator: "\n")
+        )
+    }
 }

@@ -510,6 +510,7 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
                 )
         )
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var composedSupportingText: Text {
@@ -639,12 +640,14 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
         if isAccessibilitySize {
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.leaderName)
-                    .font(.headline.weight(.bold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(Color.white)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(model.heroFigureText)
                     .font(.system(.title2, design: .rounded, weight: model.stage == .after ? .bold : .heavy).monospacedDigit())
                     .foregroundStyle(Self.rgbColor(model.heroInkHex))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
                     .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
                     .modifier(OptionalIdentifier12616(id: heroID))
             }
@@ -722,6 +725,20 @@ struct WatchWristTileView12616<LeadingAccessory: View>: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(model.leaderName)
+                        .font(HeadlineStyleTable199.names(.wristTile, scaledSize: 13))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(model.heroFigureText)
+                        .font(heroFigureFont(size: 20))
+                        .foregroundStyle(Self.rgbColor(model.heroInkHex))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel(spokenProbabilityText(model.heroFigureText))
+                        .modifier(OptionalIdentifier12616(id: heroID))
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(model.leaderAbbreviation)
                         .font(HeadlineStyleTable199.names(.wristTile, scaledSize: 13))
                         .foregroundStyle(Color.white)
                         .lineLimit(1)
