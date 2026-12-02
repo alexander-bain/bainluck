@@ -272,9 +272,27 @@ nonisolated struct FollowedSubject295A: Codable, Identifiable, Hashable, Sendabl
         let sameSportFamily = s1 == s2 || s1.split(separator: "_").first == s2.split(separator: "_").first
         guard sameSportFamily else { return false }
 
-        let lhsNameSlug = Self.normalizeSlug(name)
-        let rhsNameSlug = Self.normalizeSlug(other.name)
-        return !lhsNameSlug.isEmpty && lhsNameSlug == rhsNameSlug
+        return Self.teamNamesEquivalent(name, other.name)
+    }
+
+    private static func teamTokensEquivalent(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs { return true }
+        let (a, b) = lhs < rhs ? (lhs, rhs) : (rhs, lhs)
+        return (a == "ft" && b == "fort")
+            || (a == "mt" && b == "mount")
+            || (a == "saint" && b == "st")
+            || (a == "st" && b == "state")
+            || (a == "univ" && b == "university")
+    }
+
+    /// Equal-token-count team-name comparison accepting standard unambiguous abbreviations
+    /// (`St` <-> `State`/`Saint`, `Mt` <-> `Mount`, `Ft` <-> `Fort`, `Univ` <-> `University`),
+    /// while refusing prefix collisions (`Michigan` != `Michigan State`, `North Carolina` != `North Carolina State`).
+    static func teamNamesEquivalent(_ lhs: String, _ rhs: String) -> Bool {
+        let lhsTokens = normalizeSlug(lhs).split(separator: "-").map(String.init)
+        let rhsTokens = normalizeSlug(rhs).split(separator: "-").map(String.init)
+        guard !lhsTokens.isEmpty, lhsTokens.count == rhsTokens.count else { return false }
+        return zip(lhsTokens, rhsTokens).allSatisfy(teamTokensEquivalent)
     }
 }
 
