@@ -3173,12 +3173,19 @@ struct DiscoverView: View {
         .sheet(isPresented: $showFeedbackSignIn) {
             MyStuffView()
         }
-        .onChange(of: feedbackAuthState, initial: true) { _, newState in
+        .onChange(of: feedbackAuthState, initial: true) { oldState, newState in
             likedStore.syncAccount(userId: authManager.user.map { String($0.id) })
+            let resetsPaintedDeck = DiscoverDeckStabilityPolicy14228.shouldResetPaintedDeckOnAuthChange(
+                previous: oldState,
+                current: newState,
+                hasPaintedCards: !vm.items.isEmpty
+            )
             if case .signedIn = newState {
                 let loaded = DiscoverInteractionProfile.load()
                 interactionProfile = loaded
-                orderingProfile = loaded
+                if resetsPaintedDeck {
+                    orderingProfile = loaded
+                }
                 dismissedAt = Self.loadDismissed()
                 showFeedbackSignIn = false
             } else {
@@ -3186,13 +3193,17 @@ struct DiscoverView: View {
                 // those reads until resolved sign-in, and give guests no local
                 // profile or inherited account dismissals (#9644).
                 interactionProfile = nil
-                orderingProfile = nil
+                if resetsPaintedDeck {
+                    orderingProfile = nil
+                }
                 dismissedAt = [:]
             }
             profileVersion &+= 1
-            orderingProfileVersion &+= 1
-            pullEpoch &+= 1
-            dismissVersion &+= 1
+            if resetsPaintedDeck {
+                orderingProfileVersion &+= 1
+                pullEpoch &+= 1
+                dismissVersion &+= 1
+            }
         }
         .sheet(isPresented: $showChallenge) {
             NativeChallengeSheet(
@@ -3353,14 +3364,27 @@ struct DiscoverView: View {
     /// Pull-to-refresh does not need this: that reader is already at the top,
     /// and scrolling them there would be a no-op at best.
     @MainActor
-    private func reloadMachineryPreviewIfAuthorized() async {
+    private func reloadMachineryPreviewIfAuthorized(isExplicitRefresh: Bool = false) async {
         guard GroupingMachineryGate12288.canAccessMachinery(user: authManager.user) else {
             if !machineryPreviewItems.isEmpty {
                 machineryPreviewItems = []
             }
             return
         }
-        machineryPreviewItems = (try? await machineryPreviewLoader.loadPreview(user: authManager.user)) ?? []
+        let fetched = (try? await machineryPreviewLoader.loadPreview(user: authManager.user)) ?? []
+        if DiscoverDeckStabilityPolicy14228.shouldAdoptMachineryPreview(
+            hasPaintedFeedCards: !vm.items.isEmpty,
+            isExplicitRefresh: isExplicitRefresh,
+            currentlyDisplayedCount: machineryPreviewItems.count
+        ) {
+            machineryPreviewItems = fetched
+        } else if !machineryPreviewItems.isEmpty {
+            machineryPreviewItems = DiscoverDeckStabilityPolicy14228.updateMachineryPreviewInPlace(
+                existing: machineryPreviewItems,
+                incoming: fetched,
+                key: \.id
+            )
+        }
     }
 
     @MainActor
@@ -3391,7 +3415,6 @@ struct DiscoverView: View {
         // A refresh AGES the dismiss store; it does not empty it (#5951).
         dismissedAt = Self.dismissStoreAfterRefresh(dismissedAt)
         dismissVersion &+= 1
-        await reloadMachineryPreviewIfAuthorized()
         seenImpressions.removeAll()
         // 🔴 #7170 — THE LOAD IS UNSTRUCTURED ON PURPOSE, AND THIS IS THE LINE THAT
         // MAKES A PULL PUBLISH.
@@ -3441,6 +3464,7 @@ struct DiscoverView: View {
             orderingProfile = interactionProfile ?? DiscoverInteractionProfile.load()
             orderingProfileVersion &+= 1
             pullEpoch &+= 1
+            await reloadMachineryPreviewIfAuthorized(isExplicitRefresh: true)
             if let proxy {
                 ReduceMotionSupport.withMotion(reduceMotion: accessibilityReduceMotion) { proxy.scrollTo(Self.feedTopAnchor, anchor: .top) }
             }
