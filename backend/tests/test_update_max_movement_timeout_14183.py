@@ -177,3 +177,21 @@ def test_a9_sql_uses_slice_batch_and_skip_locked(monkeypatch):
     verdict = verdict_for("update_max_movement", result)
     assert verdict.verdict == COMPLETE and verdict.authoritative is True
     assert recorded["success"] == [("update_max_movement", COMPLETE)]
+
+
+def test_update_max_movement_deadlines_ordered_under_soft_time_limit():
+    """Owed on #14250 (#14183 row 1): keep all phase deadlines strictly ordered under soft_time_limit."""
+    import app.tasks as tasks_mod
+
+    soft_limit = tasks_mod.update_max_movement.soft_time_limit
+    hard_limit = tasks_mod.update_max_movement.time_limit
+    assert soft_limit is not None and hard_limit is not None
+    assert (
+        0
+        < tasks_mod.MOVEMENT_RETIRE_BUDGET_SECONDS
+        < tasks_mod.MOVEMENT_RECOMPUTE_DEADLINE_SECONDS
+        < tasks_mod.MOVEMENT_BANK_DEADLINE_SECONDS
+        < tasks_mod.MOVEMENT_TAIL_DEADLINE_SECONDS
+        < soft_limit
+        < hard_limit
+    )
