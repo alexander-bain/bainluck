@@ -61,6 +61,7 @@ const PILLARS: NavPillar[] = [
     label: "Labeling",
     icon: <Tags className="w-4 h-4" />,
     items: [
+      { label: "Unified Labeler", href: "/grade/label" },
       { label: "Feed Review", href: "/admin/feed-review" },
       { label: "Labeling Workbench", href: "/admin/labeling" },
       { label: "Market Fact Check", href: "/admin/cu-labeling" },
