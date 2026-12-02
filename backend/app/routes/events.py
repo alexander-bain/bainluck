@@ -581,7 +581,11 @@ from app.utils.kalshi_occurrence_start import (
     recover_kalshi_occurrence_starts,
 )
 from app.utils.event_taxonomy import compute_event_tags, validate_tag
-from app.utils.game_state import authority_stoppage_label, normalize_live_game_state
+from app.utils.game_state import (
+    authority_stoppage_label,  # noqa: F401
+    normalize_live_game_state,
+    served_stoppage_label,
+)
 from app.utils.sport_keys import (
     SPORT_PREFIX_TO_LLM_CATEGORY as _SPORT_PREFIX_TO_LLM_CATEGORY,
     get_sport_key_from_ticker as _get_sport_key_from_ticker,
@@ -44767,19 +44771,14 @@ def _typeahead_final_score(served_status: str | None, home_score, away_score) ->
 
 
 def _typeahead_stoppage(served_status: str | None, period) -> dict:
-    """#9208: ESPN's word for a game called off, on a suspended dropdown row only.
+    """#9208 / #14184: score source's stoppage word on a suspended dropdown row only.
 
-    The team brief already serves it (``routes/teams.py``, Orioles @ Yankees
-    15319530); this dropdown served ``status`` alone, so a suspended suggestion
-    could only print "No result reported" one tap before a page saying
-    "Canceled". Same exact allowlist, so a live period left on a row that went
-    dark can never print as a stoppage, and the same gate: only a row served as
-    ``suspended`` gets the key. A rain delay holds a period, not a stoppage
-    word, and carries nothing.
+    A live period left on a row that went dark can never print as a stoppage,
+    and only a row served as ``suspended`` gets the key.
     """
     if served_status != "suspended":
         return {}
-    word = authority_stoppage_label(period)
+    word = served_stoppage_label(period)
     return {"stoppage": word} if word else {}
 
 
