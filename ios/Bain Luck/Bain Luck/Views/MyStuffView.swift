@@ -354,15 +354,18 @@ struct MyStuffView: View {
         .onAppear {
             vm.setHasPins(hasPins)
             AnalyticsService.trackScreen(name: "my_stuff", type: "my_stuff")
-            checklistStore.syncFollowCount(followManager.subjects.count)
+            checklistStore.syncFollowCount(followManager.subjects.count, markFollowCompleted: !followManager.subjects.isEmpty)
             checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
             checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
         }
         .onChange(of: followManager.subjects.count) { _, newCount in
-            checklistStore.syncFollowCount(newCount)
+            checklistStore.syncFollowCount(newCount, markFollowCompleted: newCount > 0)
         }
         .onChange(of: authManager.isAuthenticated) { _, authed in
             checklistStore.syncAuthState(isAuthenticated: authed)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gameAlertsPreferenceDidChange13083)) { _ in
+            checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
         }
         .task {
             predictionStats = try? await APIClient.shared.fetchPredictionStats()
