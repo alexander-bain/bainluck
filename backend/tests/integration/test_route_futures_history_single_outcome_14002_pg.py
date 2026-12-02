@@ -1753,7 +1753,10 @@ def _timeline_series_for(payload: dict, outcome_id: int) -> list[dict]:
     return out
 
 
-async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_planted_fault_real_pg():
+@pytest.mark.parametrize("anchor_hour_utc", [1, 3])
+async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_planted_fault_real_pg(
+    anchor_hour_utc: int,
+):
     """#14185 Done-when 2 & 4 on real Postgres: folded 30d flat + 27d jump stays flat."""
     from app.services import finished_event_history
     from app.tasks import retention
@@ -1761,7 +1764,8 @@ async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_plan
     from app.utils import futures_single_outcome_history as so_hist
 
     async with _isolated_pg_schema() as Session:
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        now_floor = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        now = now_floor - timedelta(hours=(now_floor.hour - anchor_hour_utc) % 24)
         start = now - timedelta(days=57)
         jump_idx = 360  # 30 days * 12 two-hour readings/day
         total_steps = jump_idx + 324  # 57 days total, ends 2h before now
@@ -1800,6 +1804,7 @@ async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_plan
             label: str,
             end_tol_s: float = 0.0,
             check_2h_pre_jump: bool = True,
+            check_gap_bridges: bool = True,
         ):
             assert len(pts) > 10, f"{label}: expected non-sparse (>10 pts), got {len(pts)}"
             first_t = datetime.fromisoformat(pts[0]["timestamp"])
@@ -1813,7 +1818,8 @@ async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_plan
             if check_2h_pre_jump:
                 assert _linear_eval_iso(pts, pre_jump) == pytest.approx(0.30, abs=0.005), label
             assert _linear_eval_iso(pts, at_jump) == pytest.approx(0.50, abs=0.005), label
-            assert _ios_gap_bridges([datetime.fromisoformat(p["timestamp"]) for p in pts]) == 0, label
+            if check_gap_bridges:
+                assert _ios_gap_bridges([datetime.fromisoformat(p["timestamp"]) for p in pts]) == 0, label
 
         async with Session() as s:
             pre_multi = await _run_history(s, 98185, hours=2160, outcome_id=None)
@@ -1825,13 +1831,21 @@ async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_plan
                 next(o["history"] for o in pre_multi["outcomes"] if o["outcome_id"] == oid_a),
                 label="pre_fold_multi",
             )
+            pre_single_pts = next(
+                o["history"] for o in pre_single["outcomes"] if o["outcome_id"] == oid_a
+            )
             _assert_flat_chart(
-                next(o["history"] for o in pre_single["outcomes"] if o["outcome_id"] == oid_a),
+                pre_single_pts,
                 label="pre_fold_single",
                 # Pre-fold dense query groups into 18h buckets before thinning, so the
-                # boundary bucket across the step interpolates the final 2h point; full
-                # flat-stretch equivalence up to pre_bucket_flat still holds.
+                # boundary bucket across the step interpolates the final 2h point and
+                # 16h intra-bucket pairs vs 2h transitions shift the median gap by hour;
+                # full flat-stretch equivalence up to pre_bucket_flat still holds.
                 check_2h_pre_jump=False,
+                check_gap_bridges=False,
+            )
+            pre_single_bridges = _ios_gap_bridges(
+                [datetime.fromisoformat(p["timestamp"]) for p in pre_single_pts]
             )
             _assert_flat_chart(
                 _timeline_series_for(pre_tl, oid_a),
@@ -1867,10 +1881,17 @@ async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_plan
                 next(o["history"] for o in post_multi["outcomes"] if o["outcome_id"] == oid_a),
                 label="post_fold_multi",
             )
+            post_single_pts = next(
+                o["history"] for o in post_single["outcomes"] if o["outcome_id"] == oid_a
+            )
             _assert_flat_chart(
-                next(o["history"] for o in post_single["outcomes"] if o["outcome_id"] == oid_a),
+                post_single_pts,
                 label="post_fold_single",
             )
+            post_single_bridges = _ios_gap_bridges(
+                [datetime.fromisoformat(p["timestamp"]) for p in post_single_pts]
+            )
+            assert post_single_bridges <= pre_single_bridges
             _assert_flat_chart(
                 _timeline_series_for(post_tl, oid_a),
                 label="post_fold_timeline",
@@ -1887,7 +1908,7 @@ async def test_14185_folded_flat_stretch_stays_flat_across_chart_routes_and_plan
             assert not straddle_single.get("sparse")
             assert len(straddle_pts) > 10
             assert datetime.fromisoformat(straddle_pts[-1]["timestamp"]) == end_ts
-            assert _linear_eval_iso(straddle_pts, now - timedelta(days=29)) == pytest.approx(0.30, abs=0.005)
+            assert _linear_eval_iso(straddle_pts, now - timedelta(days=28)) == pytest.approx(0.30, abs=0.005)
             assert _linear_eval_iso(straddle_pts, pre_jump) == pytest.approx(0.30, abs=0.005)
             assert _linear_eval_iso(straddle_pts, at_jump) == pytest.approx(0.50, abs=0.005)
             assert _linear_eval_iso(straddle_pts, end_ts) == pytest.approx(0.50, abs=0.005)

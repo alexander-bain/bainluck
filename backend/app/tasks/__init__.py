@@ -1413,7 +1413,12 @@ def poll_kalshi_markets(self, event_ticker=None):
             )
         turns.clear_poll_pending()
         try:
-            return _tracked_run("poll_kalshi", _poll_kalshi_markets())
+            result = _tracked_run("poll_kalshi", _poll_kalshi_markets())
+            if isinstance(result, dict) and (result.get("events_processed") or 0) > 0:
+                from app.utils.heartbeat import ping_heartbeat
+
+                ping_heartbeat("HEARTBEAT_URL_POLL_KALSHI")
+            return result
         finally:
             turns.log_memory("poll_kalshi_markets", start_mb)
 
@@ -2360,6 +2365,7 @@ def kalshi_cliff_drain(self, limit: int = 400):
     import time as _time
 
     from app.tasks.kalshi_cliff import run_cliff_drain
+    from app.utils.heartbeat import ping_heartbeat
     from app.utils.task_verdict import raise_if_failed_verdict
 
     # Leave the soft limit a margin: the drain banks its watermark at the
@@ -2369,6 +2375,8 @@ def kalshi_cliff_drain(self, limit: int = 400):
         run_cliff_drain(limit=limit, deadline=_time.monotonic() + 780),
     )
     raise_if_failed_verdict("kalshi_cliff_drain", result)
+    if isinstance(result, dict) and result.get("terminal") in {"complete", "partial"}:
+        ping_heartbeat("HEARTBEAT_URL_KALSHI_CLIFF")
     return result
 
 
@@ -2745,9 +2753,14 @@ def match_prediction_markets(self, limit: int = 500):
         if not lease.acquired:
             return lease.skipped_result()
         try:
-            return _tracked_run(
+            result = _tracked_run(
                 "prediction_market_match", _match_prediction_markets(limit)
             )
+            if isinstance(result, dict) and not result.get("skipped"):
+                from app.utils.heartbeat import ping_heartbeat
+
+                ping_heartbeat("HEARTBEAT_URL_MATCH_PM")
+            return result
         finally:
             turns.log_memory("match_prediction_markets", start_mb)
 
@@ -8114,9 +8127,11 @@ def heartbeat():
     """Write a heartbeat timestamp to Redis for health monitoring."""
     from datetime import datetime, timezone
     from app.tasks.redis_state import get_redis_client
+    from app.utils.heartbeat import ping_heartbeat
     try:
         r = get_redis_client()
         r.set("bainluck:heartbeat", datetime.now(timezone.utc).isoformat(), ex=300)
+        ping_heartbeat("HEARTBEAT_URL_CELERY_REALTIME")
         return {"status": "ok"}
     except Exception as e:
         return {"status": "error", "error": str(e)}
@@ -8210,11 +8225,19 @@ def deliver_activitykit_updates():
 def deliver_activitykit_starts():
     """One default-off sweep of kickoff Live Activity start pushes (#13052 / 254-A)."""
     from app.tasks.activitykit_start import run_activitykit_start_dispatch
+    from app.utils.task_verdict import FAILED, PARTIAL, verdict_for
 
-    result = run_async(run_activitykit_start_dispatch())
-    if result["terminal"] in {"failed", "partial"}:
-        logger.warning("ActivityKit start dispatch incomplete: %s", result)
-        raise RuntimeError("ActivityKit start dispatch incomplete")
+    result = _tracked_run("deliver_activitykit_starts", run_activitykit_start_dispatch())
+    verdict = verdict_for("deliver_activitykit_starts", result)
+    if verdict.verdict in {FAILED, PARTIAL} or (
+        isinstance(result, dict) and result.get("terminal") in {"failed", "partial"}
+    ):
+        logger.warning(
+            "ActivityKit start dispatch incomplete (%s): %s",
+            verdict.reason,
+            result,
+        )
+        raise RuntimeError(f"ActivityKit start dispatch incomplete ({verdict.reason})")
     return result
 
 
