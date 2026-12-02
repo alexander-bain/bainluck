@@ -18,6 +18,12 @@
         "/api/admin/ranking/slates/capture"
       ],
       "description": "Read-only list or single-slate fetch of captured ranking slates (#11937)."
+    },
+    {
+      "name": "anonymous_counts_summary",
+      "path": "/api/telemetry/anonymous-counts/summary",
+      "templates": [],
+      "description": "Read-only summary of daily anonymous pre-consent lifecycle counts (534: A, #14106)."
     }
   ]
 }

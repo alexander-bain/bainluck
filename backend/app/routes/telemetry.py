@@ -34,7 +34,7 @@ than silently opening a public write endpoint.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import re
 from typing import Any, Dict, List, Optional
@@ -285,6 +285,9 @@ ANONYMOUS_LIFECYCLE_EVENTS_434A = frozenset(
 MAX_ANONYMOUS_APP_VERSION_LEN = 16
 MAX_ANONYMOUS_DAY_SKEW_DAYS = 1
 MAX_ANONYMOUS_VERSIONS_PER_DAY = 20
+DEFAULT_ANONYMOUS_SUMMARY_DAYS = 30
+MAX_ANONYMOUS_SUMMARY_DAYS = 365
+MAX_ANONYMOUS_SUMMARY_ROWS = 500
 _ANONYMOUS_COUNT_LOCK_NS = 43401
 ANONYMOUS_APP_VERSION_RE = re.compile(r"\A\d+(?:\.\d+){0,3}\Z")
 ANONYMOUS_DAY_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
@@ -338,6 +341,18 @@ _UPSERT_ANONYMOUS_COUNT_SQL = text(
     bindparam("day", type_=SaDate()),
     bindparam("app_version", type_=SaString(MAX_ANONYMOUS_APP_VERSION_LEN)),
     bindparam("event", type_=SaString(32)),
+)
+
+_READ_ANONYMOUS_COUNTS_SUMMARY_SQL = text(
+    """
+    SELECT day, app_version, event, count
+    FROM anonymous_install_counts
+    WHERE day >= :cutoff_day
+    ORDER BY day, app_version, event
+    LIMIT :row_cap
+    """
+).bindparams(
+    bindparam("cutoff_day", type_=SaDate()),
 )
 
 
@@ -455,3 +470,55 @@ async def ingest_anonymous_install_count(
         )
 
     return {"status": "accepted", "day": server_today.isoformat()}
+
+
+@router.get("/anonymous-counts/summary")
+async def anonymous_counts_summary(
+    request: Request,
+    secret: str = Query(None, description="Admin secret"),
+    days: int = Query(
+        DEFAULT_ANONYMOUS_SUMMARY_DAYS,
+        ge=1,
+        le=MAX_ANONYMOUS_SUMMARY_DAYS,
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Read-only summary of daily anonymous pre-consent lifecycle counts (534: A · #14106).
+
+    Admin-gated: returns counts only (`day`, `app_version`, `event`, `count`)
+    with zero device or person columns, bounded to 1..365 UTC days and at most
+    ``MAX_ANONYMOUS_SUMMARY_ROWS`` (500) rows.
+    """
+    _check_admin_secret(secret, request=request)
+
+    cutoff_day = _utc_today() - timedelta(days=days - 1)
+    result = await db.execute(
+        _READ_ANONYMOUS_COUNTS_SUMMARY_SQL,
+        {
+            "cutoff_day": cutoff_day,
+            "row_cap": MAX_ANONYMOUS_SUMMARY_ROWS,
+        },
+    )
+
+    rows: List[Dict[str, Any]] = []
+    for r in result.mappings():
+        day_val = r["day"]
+        day_str = day_val.isoformat() if isinstance(day_val, date) else str(day_val)
+        rows.append(
+            {
+                "day": day_str,
+                "app_version": str(r["app_version"]),
+                "event": str(r["event"]),
+                "count": int(r["count"]),
+            }
+        )
+        if len(rows) >= MAX_ANONYMOUS_SUMMARY_ROWS:
+            break
+
+    return {
+        "days": days,
+        "cutoff_day": cutoff_day.isoformat(),
+        "row_count": len(rows),
+        "truncated": len(rows) >= MAX_ANONYMOUS_SUMMARY_ROWS,
+        "rows": rows,
+    }
