@@ -75,8 +75,10 @@ final class AReaderCanSeeTheFooterRefreshWorking1472Tests: XCTestCase {
         // tens of points below the top edge, at the end of a 150-card feed it is
         // tens of thousands of points above it — so there is no boundary for a
         // run to land on.
+        let topCardAtStart = try JourneyPrecondition.firstCard(in: app)
+        let initialTopCardMinY = topCardAtStart.frame.minY
         let swipeHint = app.staticTexts["Shape your feed"]
-        let hintWasAtTheTop = swipeHint.waitForExistence(timeout: UITestLaunch.contentTimeout)
+        let hintWasAtTheTop = swipeHint.exists
             && swipeHint.frame.maxY > scrollView.frame.minY
 
         // "You're all caught up" is the end card's headline and nothing else on
@@ -127,13 +129,19 @@ final class AReaderCanSeeTheFooterRefreshWorking1472Tests: XCTestCase {
         // to the end of the feed, so the hint must be gone from the screen. If it
         // were still hittable here, the read after the press would prove nothing
         // — it would be true of a page that never moved at all.
-        let hintAtTheEnd = swipeHint.frame.maxY
+        let hintAtTheEnd = hintWasAtTheTop ? swipeHint.frame.maxY : 0
         if hintWasAtTheTop {
             XCTAssertLessThanOrEqual(
                 hintAtTheEnd, scrollView.frame.minY,
                 "The top-of-feed swipe hint is still on screen at the END of the feed after \(swipes) swipes "
                 + "(its bottom edge reads \(hintAtTheEnd), the scroll view starts at \(scrollView.frame.minY)), "
                 + "so it does not mark the top and the check after the press would be vacuous."
+            )
+        } else {
+            XCTAssertLessThan(
+                topCardAtStart.exists ? topCardAtStart.frame.minY : scrollView.frame.minY - 1,
+                scrollView.frame.minY,
+                "The initial top card (minY \(initialTopCardMinY)) is still visible at the END of the feed after \(swipes) swipes."
             )
         }
 
@@ -293,15 +301,27 @@ final class AReaderCanSeeTheFooterRefreshWorking1472Tests: XCTestCase {
                 + "feed and at the end card alike (#7074, native/239)."
             )
         } else {
-            // A supply fact, not a defect: the hint is shown once per install
-            // (`discover_swipe_hinted`), so on a simulator where a card has ever
-            // been swiped there is no top-of-feed marker to read. Erase the
-            // device to restore it. Said out loud rather than skipped silently —
-            // a guard that quietly stops asserting is worse than no guard.
-            XCTFail(
-                "NO TOP-OF-FEED WITNESS: the swipe hint was not on screen at the start, so this run "
-                + "cannot tell the top of the feed from anywhere else in it. The hint is shown once per "
-                + "install (UserDefaults `discover_swipe_hinted`); erase the simulator and re-run."
+            // #14193 Call 71: signed-out guests do not see the "Shape your feed"
+            // swipe hint, so verify the feed scrolled back to the top card
+            // near `scrollView.frame.minY` and moved away from `endCard`.
+            var topCardAfterMinY = JourneyPrecondition.cards(in: app).firstMatch.frame.minY
+            let topBy = Date().addingTimeInterval(UITestLaunch.contentTimeout)
+            while Date() < topBy,
+                  (topCardAfterMinY < scrollView.frame.minY - 40 || topCardAfterMinY > scrollView.frame.minY + 350) {
+                Thread.sleep(forTimeInterval: 0.25)
+                topCardAfterMinY = JourneyPrecondition.cards(in: app).firstMatch.frame.minY
+            }
+            XCTAssertFalse(
+                endCard.isHittable,
+                "The refresh left the end card on screen after pressing Refresh feed."
+            )
+            XCTAssertGreaterThanOrEqual(
+                topCardAfterMinY, scrollView.frame.minY - 40,
+                "The refresh did not return the guest reader to the top of the feed (first card minY \(topCardAfterMinY), scrollView minY \(scrollView.frame.minY), initialTopCardMinY \(initialTopCardMinY))."
+            )
+            XCTAssertLessThanOrEqual(
+                topCardAfterMinY, scrollView.frame.minY + 350,
+                "The refresh left the top card too far below scroll top (first card minY \(topCardAfterMinY), scrollView minY \(scrollView.frame.minY), initialTopCardMinY \(initialTopCardMinY))."
             )
         }
 

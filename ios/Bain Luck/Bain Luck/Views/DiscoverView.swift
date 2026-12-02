@@ -2648,8 +2648,8 @@ struct DiscoverView: View {
                     .noteReviewPromptTrouble12304()
                 }
 
-                // Swipe hint (shown once)
-                if showSwipeHint {
+                // Swipe hint (shown once, only when reader is signed in and can swipe for feedback — #14193 Call 71)
+                if DiscoverGuestFeedbackGate.shouldShowSwipeHint(authState: feedbackAuthState, hasDismissedHint: !showSwipeHint) {
                     HStack(spacing: 12) {
                         Image(systemName: "hand.draw.fill")
                             .font(.title3)
@@ -3488,7 +3488,6 @@ struct DiscoverView: View {
 
     private func likeCard(key: String, item: FeedItem?, source: String) {
         guard DiscoverGuestFeedbackGate.allowsFeedback(startedWith: feedbackAuthState, current: feedbackAuthState) else {
-            inviteSignInForFeedback()
             return
         }
         let resolution = DiscoverLikeFeedbackRule420D.resolveRightSwipe(wasLiked: likedStore.isLiked(key))
@@ -5308,9 +5307,16 @@ private struct SwipeToDismiss<Content: View>: View {
     static var tapTargetIdentifier: String { "discover-card" }
 
     var body: some View {
-        let isDraggingOrExiting = abs(swipe.offset) > 0.5 || swipe.removing
+        let effectiveStartAuth = feedbackStartedWith ?? feedbackAuthState
+        let allowsSwipeFeedback = DiscoverGuestFeedbackGate.allowsSwipeFeedback(
+            startedWith: effectiveStartAuth,
+            current: feedbackAuthState
+        )
+        let renderedOffset: CGFloat = allowsSwipeFeedback ? swipe.offset : 0
+        let renderedOpacity: Double = allowsSwipeFeedback ? swipe.opacity : 1
+        let isDraggingOrExiting = allowsSwipeFeedback && (abs(swipe.offset) > 0.5 || swipe.removing)
         ZStack(alignment: swipe.overlayIsLeading ? .leading : .trailing) {
-            if swipe.isHorizontal, abs(swipe.offset) > 2 {
+            if allowsSwipeFeedback, swipe.isHorizontal, abs(swipe.offset) > 2 {
                 let isRight = swipe.overlayIsLeading
                 Rectangle()
                     .fill(isRight ? Color.green.opacity(0.15) : Color.red.opacity(0.15))
@@ -5335,8 +5341,8 @@ private struct SwipeToDismiss<Content: View>: View {
                 .environment(\.discoverSwipeTapGuard13668, activeTapGuard)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(Self.tapTargetIdentifier)
-                .offset(x: swipe.offset)
-                .opacity(swipe.opacity)
+                .offset(x: renderedOffset)
+                .opacity(renderedOpacity)
         }
         .mask {
             if isDraggingOrExiting {
@@ -5390,12 +5396,10 @@ private struct SwipeToDismiss<Content: View>: View {
                     }
                     let startedWith = feedbackStartedWith ?? .resolving
                     feedbackStartedWith = nil
-                    if commits,
-                       !DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                    if !DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
                         ReduceMotionSupport.withMotion(.spring(response: 0.3), reduceMotion: accessibilityReduceMotion) {
                             swipe.settleAfterCommit()
                         }
-                        onRequiresSignIn()
                         return
                     }
                     let isRightCommit = commits && v.translation.width > 0
@@ -5410,18 +5414,14 @@ private struct SwipeToDismiss<Content: View>: View {
                     }
                     guard outcome != .none else { return }
                     if outcome == .right {
-                        if DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                        if DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
                             onSwipeRight()
-                        } else {
-                            onRequiresSignIn()
                         }
                         swipe.settleAfterCommit()
                     } else {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            if DiscoverGuestFeedbackGate.allowsFeedback(startedWith: startedWith, current: feedbackAuthState) {
+                            if DiscoverGuestFeedbackGate.allowsSwipeFeedback(startedWith: startedWith, current: feedbackAuthState) {
                                 onSwipeLeft()
-                            } else {
-                                onRequiresSignIn()
                             }
                             // Unconditional. If the row really left the feed this
                             // is a no-op on a dead view; if it came back via the
