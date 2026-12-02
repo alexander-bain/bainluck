@@ -20,7 +20,7 @@ from app.routes.league_futures import (
     upcoming_games_query,
 )
 
-NOW = datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
+NOW = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
 
 def _scheduled_event(
