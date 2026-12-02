@@ -21,6 +21,7 @@ import unicodedata
 import weakref
 from collections import Counter
 from collections.abc import Callable, Collection
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from math import isfinite
@@ -14958,10 +14959,9 @@ def _expunge_feed_orm_rows(db: Any, rows: Any) -> None:
     if not isinstance(db, AsyncSession):
         return
     for row in rows:
-        try:
+        # Rows that are already detached or non-ORM test doubles raise on expunge; skip cleanly.
+        with suppress(Exception):
             db.expunge(row)
-        except Exception:
-            pass
 
 
 async def _attach_card_projected_pairs(
