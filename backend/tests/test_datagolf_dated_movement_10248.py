@@ -399,7 +399,8 @@ def test_d5d_each_serves_site_reads_through_the_dated_reader(module, function, c
     import importlib
 
     source = inspect.getsource(getattr(importlib.import_module(module), function))
-    assert source.count("reader_change_24h(") == calls, f"{module}.{function}"
+    reader = "dated_movement_points" if function == "_mover_chips" else "reader_change_24h"
+    assert source.count(f"{reader}(") == calls, f"{module}.{function}"
     assert len(_RAW_PRINT.findall(source)) == raw, (
         f"{module}.{function} prints the raw per-write column: {_RAW_PRINT.findall(source)}"
     )
@@ -440,9 +441,7 @@ def test_d5d_the_golf_card_fallback_excludes_datagolf() -> None:
 
 
 def test_d5_a_trending_chip_states_a_datagolf_legs_dated_move_or_nothing() -> None:
-    """The movers query SELECTS on the stored column; the chip PRINTS. A DataGolf
-    leg with a 90 s delta and no bank gets no chip; a dated one states the dated
-    move; a Kalshi leg is unchanged."""
+    """A chip states the dated change for both DataGolf and Kalshi."""
     from app.routes.events import _mover_chips
 
     def _row(oid, name, change, market):
@@ -453,11 +452,14 @@ def test_d5_a_trending_chip_states_a_datagolf_legs_dated_move_or_nothing() -> No
 
     undated = SimpleNamespace(name="Dunhill - Winner", source="datagolf", market_metadata={})
     dated = SimpleNamespace(name="Dunhill - Top 5", **vars(_market(oid=2, now=None)))
-    kalshi = SimpleNamespace(name="Masters winner", source="kalshi", market_metadata={})
+    kalshi = SimpleNamespace(
+        name="Masters winner",
+        **vars(_market(source="kalshi", marked=False, basis=0.10, oid=3, now=None)),
+    )
     chips = _mover_chips([
         _row(1, "Matthew Jordan", Decimal("0.04"), undated),
         _row(2, "Rory McIlroy", Decimal("0.04"), dated),
-        _row(3, "Scottie Scheffler", Decimal("0.05"), kalshi),
+        _row(3, "Scottie Scheffler", Decimal("0.02"), kalshi),
     ])
     text = " | ".join(str(c) for c in chips)
     assert "Matthew Jordan" not in text, chips
