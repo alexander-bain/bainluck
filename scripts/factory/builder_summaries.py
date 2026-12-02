@@ -1,8 +1,21 @@
 """Plain descriptions for each builder's day, derived from floor data."""
 
+import re
+
 from model import PACIFIC, instant
-from ship_summary import area_text
-from signals import is_test_file, on_floor
+from ship_summary import plain_sentence
+from signals import on_floor
+
+INTERNAL_MARKS = re.compile(
+    r"[/#]|(?<!\w)\.[a-z][\w.-]*|\b[\w-]+\.[a-z][\w-]*\b|"
+    r"\b(?:Makefile|Dockerfile|Procfile|README)\b",
+    re.I,
+)
+GENERIC_COPY = re.compile(
+    r"^(?:A change to\b|This change (?:updates the tests|updates how the project is run|"
+    r"is for the list of what moved most)\.?$)",
+    re.I,
+)
 
 
 def add_builder_summaries(floor, snapshot):
@@ -17,17 +30,10 @@ def add_builder_summaries(floor, snapshot):
         if change["builder"] == "Other" or not (writing or shipped):
             continue
         pull = pulls.get(change["number"])
-        if not pull:
+        if not pull or not pull.get("title_trusted"):
             continue
-        copy = (pull.get("reader_copy") or {}) if pull.get("title_trusted") else {}
-        files = pull.get("files") or []
-        if files and all(is_test_file(file) for file in files):
-            change["reader_summary"] = "This change updates the tests."
+        copy = (pull.get("reader_copy") or {}).get("reader")
+        if not isinstance(copy, str) or INTERNAL_MARKS.search(copy) or GENERIC_COPY.match(copy.strip()):
             continue
-        if any("movers" in file.lower() for file in files):
-            fallback = "This change is for the list of what moved most."
-        elif files and all(file.startswith(("docs/", ".github/")) for file in files):
-            fallback = "This change updates how the project is run."
-        else:
-            fallback = area_text(files)
-        change["reader_summary"] = copy.get("reader") or copy.get("ship") or fallback
+        if sentence := plain_sentence(copy):
+            change["reader_summary"] = sentence

@@ -11,7 +11,7 @@ const live: Change = {
   last_activity: "2026-12-02T18:09:00Z", reader_summary: "Readers can see the count.",
 };
 const bench: Change = {
-  ...live, station: "Write", number: 14279, reader_summary: "A change to the moves list.",
+  ...live, station: "Write", number: 14279, reader_summary: "The moves list leaves out things that are already decided.",
   merged_at: null, live_at: null, timing: null,
 };
 const complete = buildBuilderDay([
@@ -33,11 +33,26 @@ test("ranks named builders by distinct releases today and shows the newest activ
   expect(complete.cards[0].bench?.number).toBe(14279);
   const markup = renderToStaticMarkup(<BuilderDay day={complete} names={defaultNames} current leader={complete.leader} />);
   expect(markup).toContain("Builder of the day");
-  expect(markup).toContain("A change to the moves list.");
+  expect(markup).toContain("The moves list leaves out things that are already decided.");
   expect(markup).toContain("Readers can see the count.");
   expect(markup).toContain("/pull/14277");
   expect(markup).not.toContain("/pull/14190");
   expect(markup).not.toContain("Engineering title");
+});
+
+test("shows missing descriptions in plain words and keeps engineering copy out of the strip", () => {
+  const day = buildBuilderDay([
+    { ...live, reader_summary: undefined, live_today: { text: "A change to search." },
+      title: "Build for speed/day-list in detail.tsx (#14001)" },
+    { ...bench, reader_summary: undefined, title: "Read #14279 (Call 80)" },
+  ], at);
+  const markup = renderToStaticMarkup(<BuilderDay day={day} names={defaultNames} current leader={day.leader} />);
+  expect(markup).toContain("No description has been shared yet.");
+  expect(markup).toContain("The work on this bench hasn’t been described yet.");
+  for (const internal of ["A change to", "speed/day-list", "detail.tsx", "Call 80", "#"]) {
+    expect(markup).not.toContain(internal);
+  }
+  expect(markup).toContain('href="https://github.com/alexander-bain/bainluck/pull/14277"');
 });
 
 test("a stopped or partial reading keeps the last known leader and its Pacific time", () => {

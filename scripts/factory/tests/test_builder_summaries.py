@@ -23,5 +23,19 @@ class BuilderSummaries(unittest.TestCase):
         ]
         add_builder_summaries(floor, {"pulls": pulls})
         self.assertEqual([change.get("reader_summary") for change in floor["changes"]], [
-            "Long names fit.", None, "This change updates the tests.", None,
+            "Long names fit.", None, None, None,
         ])
+
+    def test_does_not_publish_category_copy_or_engineering_references(self):
+        floor = {"generated_at": "2026-12-02T18:35:00Z", "changes": [
+            {"number": 1, "builder": "S", "station": "Write"},
+        ]}
+        pull = {"number": 1, "title_trusted": True, "title": "Tidy the day list (Call 80)",
+                "branch": "speed/day-list", "files": ["frontend/app/factory/page.tsx"]}
+        for copy in (None, "A change to search.", "This change updates the tests.",
+                     "The work is on speed/day-list.", "Read factory.tsx.",
+                     "Read the README.", "Look at #1234."):
+            with self.subTest(copy=copy):
+                pull["reader_copy"] = {"reader": copy, "ship": "This is a different description."}
+                add_builder_summaries(floor, {"pulls": [pull]})
+                self.assertNotIn("reader_summary", floor["changes"][0])

@@ -38,8 +38,8 @@
 .dayList, .empty { margin: 0; padding: 0.65rem; border-top: 1px solid var(--edge); font-size: 0.875rem; }
 .dayList { padding-inline-start: 1.75rem; }
 .dayList li + li { margin-top: 0.45rem; }
-.dayList time, .dayList a { color: var(--secondary); font-size: 0.8em; }
-.dayList a { text-decoration: underline; }
+.dayList time { color: var(--secondary); font-size: 0.8em; }
+.dayList a { color: inherit; text-decoration: underline; }
 
 @media (max-width: 640px) {
   .card { flex-basis: 100%; }

@@ -9,6 +9,8 @@ import styles from "./builderDay.module.css";
 
 const leaderKey = "factory-builder-day-leader-v1";
 const repo = "https://github.com/alexander-bain/bainluck";
+const unknownChange = "No description has been shared yet.";
+const failedRelease = "Live, but it did not fix the problem";
 const pacificDate = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Los_Angeles", month: "short", day: "numeric",
 });
@@ -86,11 +88,11 @@ export function builderLeaderLine(leader: LeaderReading, names: FactoryNames, cu
 }
 
 function sentence(change: Change) {
-  const copy = change.station === "Live" && change.live_today?.result
-    ? change.live_today.text
-    : change.reader_summary || change.live_today?.text;
-  return typeof copy === "string" && copy.trim() && copy.length <= 140
-    ? copy : "This reading has no plain description for this change.";
+  if (change.station === "Live" && change.live_today?.result && change.live_today.text === failedRelease) {
+    return failedRelease;
+  }
+  const copy = change.reader_summary;
+  return typeof copy === "string" && copy.trim() && copy.length <= 140 ? copy : undefined;
 }
 
 export default function BuilderDay({ day, names, current, leader }: {
@@ -122,11 +124,11 @@ export default function BuilderDay({ day, names, current, leader }: {
               ) : null}
               <span className={styles.answer}>
                 <b>Newest live</b>
-                <span>{shipped.length ? sentence(shipped[0]) : "No changes have gone live."}</span>
+                <span>{shipped.length ? sentence(shipped[0]) ?? unknownChange : "No changes have gone live."}</span>
               </span>
               <span className={styles.answer}>
                 <b>On the bench</b>
-                <span>{bench ? sentence(bench) : "Nothing on the bench."}</span>
+                <span>{bench ? sentence(bench) ?? "The work on this bench hasn’t been described yet." : "Nothing on the bench."}</span>
               </span>
             </summary>
             {shipped.length ? (
@@ -134,8 +136,7 @@ export default function BuilderDay({ day, names, current, leader }: {
                 {shipped.map(change => (
                   <li key={change.number}>
                     <time dateTime={change.live_at!}>{time(change.live_at!)} PT</time>{" "}
-                    {sentence(change)}{" "}
-                    <a href={`${repo}/pull/${change.number}`}>#{change.number}</a>
+                    <a href={`${repo}/pull/${change.number}`}>{sentence(change) ?? unknownChange}</a>
                   </li>
                 ))}
               </ol>
