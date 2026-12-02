@@ -621,6 +621,8 @@ ENFORCED_TASKS = frozenset({
     # unreadable, `partial` when some were, and `complete` otherwise — a quiet
     # board is not an alarm, or the alarm stops being read.
     "statpal_schedules",               # terminal + fetch_failures
+    # #14183 (row 7): daily recategorize_other sweep uses keyset cursor + 240s budget.
+    "recategorize_other",              # terminal + cursor_end + duration_s
     # #4732, enrolled IN THE SAME CHANGE that gives it a terminal — this task had
     # NO terminal fields at all and read `not_enforced(unknown:no_terminal_fields)`.
     # The cost of that was measured, not imagined: NFL and MLB standings were

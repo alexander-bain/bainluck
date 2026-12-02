@@ -2484,11 +2484,11 @@ def categorize_futures_task(self, limit: int = 100, force_llm: bool = False):
     return run_async(_categorize_futures_impl(limit, force_llm))
 
 
-@celery_app.task(bind=True, soft_time_limit=900, time_limit=960, name="app.tasks.recategorize_other")
+@celery_app.task(bind=True, soft_time_limit=300, time_limit=360, name="app.tasks.recategorize_other")
 def recategorize_other_task(self, limit: int = 500, from_category: str = None):
     """Re-run rules on 'other' (or specified category) markets to fix miscategorizations."""
     from app.tasks.futures import _recategorize_other_impl
-    return run_async(_recategorize_other_impl(limit, from_category=from_category))
+    return _tracked_run("recategorize_other", _recategorize_other_impl(limit, from_category=from_category))
 
 
 @celery_app.task(bind=True, soft_time_limit=900, time_limit=960, name="app.tasks.regenerate_tags")
