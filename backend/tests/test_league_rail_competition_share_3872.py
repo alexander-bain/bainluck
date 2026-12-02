@@ -119,6 +119,11 @@ class Row:
     competition: str | None = None
 
 
+#: Historical 8-slot cap under which #3872's 2026-09-08 specimen and arithmetic
+#: cases were measured before #14201 raised `UPCOMING_GAMES_LIMIT` to 24.
+HISTORICAL_RAIL_LIMIT_3872 = 8
+
+
 def _share(rows, limit=UPCOMING_GAMES_LIMIT):
     return equal_share_by_competition(
         rows, limit=limit, competition_of=lambda r: r.competition
@@ -197,14 +202,26 @@ def test_the_slams_other_marquee_singles_reach_it_too():
 
 
 def test_the_challenger_circuit_no_longer_takes_every_slot():
+    historical = _share(ATP_20260908, limit=HISTORICAL_RAIL_LIMIT_3872)
+    assert len(historical) == HISTORICAL_RAIL_LIMIT_3872
+    assert len([r for r in historical if r.competition == FEEDER]) == 2, _names(historical)
+
     chosen = _share(ATP_20260908)
     assert len(chosen) == UPCOMING_GAMES_LIMIT
-    assert len([r for r in chosen if r.competition == FEEDER]) == 2, _names(chosen)
+    for non_feeder in (
+        "tiafoe-michelsen",
+        "nys-andreozzi",
+        "shelton-alcaraz",
+        "zverev-vandezandschulp",
+        "khachanov-blockx",
+    ):
+        assert non_feeder in _names(chosen)
+    assert len([r for r in chosen if r.competition == FEEDER]) < UPCOMING_GAMES_LIMIT
 
 
 def test_the_doubles_do_not_take_the_slots_the_challengers_gave_up():
     """The half a tuned cap kept getting wrong."""
-    chosen = _share(ATP_20260908)
+    chosen = _share(ATP_20260908, limit=HISTORICAL_RAIL_LIMIT_3872)
     assert len([r for r in chosen if r.competition == DOUBLES]) == 2, _names(chosen)
 
 
@@ -229,8 +246,8 @@ def test_the_feeder_circuit_must_be_ONE_group_not_five():
         )
         for i, r in enumerate(ATP_20260908)
     ]
-    assert "shelton-alcaraz" not in _names(_share(unfolded))
-    assert "shelton-alcaraz" in _names(_share(ATP_20260908))
+    assert "shelton-alcaraz" not in _names(_share(unfolded, limit=HISTORICAL_RAIL_LIMIT_3872))
+    assert "shelton-alcaraz" in _names(_share(ATP_20260908, limit=HISTORICAL_RAIL_LIMIT_3872))
 
 
 # ---------------------------------------------------------------------------
@@ -240,8 +257,8 @@ def test_the_feeder_circuit_must_be_ONE_group_not_five():
 
 def test_the_share_is_an_equal_split_of_the_rail():
     rows = [Row(f"{c}-{i}", c) for c in "abcd" for i in range(5)]
-    chosen = _share(rows)
-    assert len(chosen) == 8
+    chosen = _share(rows, limit=HISTORICAL_RAIL_LIMIT_3872)
+    assert len(chosen) == HISTORICAL_RAIL_LIMIT_3872
     for c in "abcd":
         assert len([r for r in chosen if r.competition == c]) == 2
 
@@ -264,7 +281,16 @@ def test_an_unnamed_row_is_never_held_back():
         + [Row(f"n{i}") for i in range(3)]
         + [Row("y", "two")]
     )
-    assert _names(_share(rows)) == ["x0", "x1", "x2", "x3", "n0", "n1", "n2", "y"]
+    assert _names(_share(rows, limit=HISTORICAL_RAIL_LIMIT_3872)) == [
+        "x0",
+        "x1",
+        "x2",
+        "x3",
+        "n0",
+        "n1",
+        "n2",
+        "y",
+    ]
 
 
 def test_unnamed_rows_are_not_capped_among_themselves():
@@ -279,7 +305,7 @@ def test_unnamed_rows_are_not_capped_among_themselves():
         + [Row(f"n{i}") for i in range(6)]
         + [Row("y", "two")]
     )
-    chosen = _names(_share(rows))
+    chosen = _names(_share(rows, limit=HISTORICAL_RAIL_LIMIT_3872))
     assert chosen == ["x0", "x1", "n0", "n1", "n2", "n3", "n4", "n5"]
 
 
@@ -310,7 +336,7 @@ def test_one_named_competition_beside_unnamed_rows_is_untouched():
 
 def test_the_share_never_empties_the_rail():
     """The flood is capped AND the surface stays populated — both directions."""
-    rows = [Row(f"a{i}", "a") for i in range(12)] + [Row("b0", "b")]
+    rows = [Row(f"a{i}", "a") for i in range(UPCOMING_GAMES_LIMIT + 4)] + [Row("b0", "b")]
     chosen = _share(rows)
     assert len(chosen) == UPCOMING_GAMES_LIMIT
     assert "b0" in _names(chosen)
@@ -318,7 +344,7 @@ def test_the_share_never_empties_the_rail():
 
 def test_a_backfilled_row_lands_in_the_rails_order_not_at_the_end():
     rows = [Row(f"a{i}", "a") for i in range(12)] + [Row("b0", "b")]
-    assert _names(_share(rows)) == [
+    assert _names(_share(rows, limit=HISTORICAL_RAIL_LIMIT_3872)) == [
         "a0",
         "a1",
         "a2",
