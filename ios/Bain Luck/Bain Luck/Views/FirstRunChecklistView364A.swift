@@ -249,20 +249,33 @@ struct FirstRunChecklistView364A: View {
     }
 
     private var headerBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("Start anywhere")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
 
-            if dynamicTypeSize < .accessibility4 {
-                Text(FirstRunChecklistContent364A.butlerQuote)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("checklist364A.butlerQuote")
-            }
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine1)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine1")
+
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine2")
+
+            Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)
+                .font(.footnote)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("checklist364A.ownerLine3")
         }
     }
 
@@ -888,6 +901,10 @@ struct FirstRunFollowStepView364A: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
+    private var trimmedQuery: String {
+        vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var solidButtonForeground: Color {
         colorScheme == .dark ? Color(hex: "#0F172A") : .white
     }
@@ -997,12 +1014,37 @@ struct FirstRunFollowStepView364A: View {
                     if vm.isSearching && picturedSuggestions.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("Finding teams and subjects\u{2026}")
-                                .font(.subheadline)
-                                .foregroundStyle(DS.textSecondaryReadable)
+                            Text(
+                                vm.isSlowSearch
+                                    ? "Still looking for \u{201C}\(trimmedQuery)\u{201D}\u{2026}"
+                                    : "Finding teams and subjects\u{2026}"
+                            )
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 16)
+                        .accessibilityIdentifier("checklist364A.follow.loadingState")
+                    } else if !vm.isSearching && picturedSuggestions.isEmpty && trimmedQuery.count >= 2 && vm.searchCompletedOnce {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Nothing found for \u{201C}\(trimmedQuery)\u{201D}")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Nothing to follow came back for that search. Try a team, city, school, or another topic.")
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        .accessibilityIdentifier("checklist364A.follow.emptyState")
                     } else if !picturedSuggestions.isEmpty {
                         VStack(spacing: 0) {
                             ForEach(Array(picturedSuggestions.enumerated()), id: \.element.id) { idx, item in
@@ -1075,6 +1117,9 @@ struct FirstRunFollowStepView364A: View {
             .background(DS.surface)
         }
         .background(DS.surface)
+        .onAppear {
+            vm.syncFollowedSubjects(followManager.subjects)
+        }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif

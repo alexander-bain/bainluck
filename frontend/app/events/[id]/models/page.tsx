@@ -8,6 +8,7 @@ import LoadingSpinner from "@/components/LoadingSpinner";
 import ErrorMessage from "@/components/ErrorMessage";
 import type { WinProbSourceMeta, ESPNHistoryPoint } from "@/lib/types";
 import { sourceHex } from "@/lib/sourceColors";
+import { isSettledStatus } from "@/lib/settledQuote";
 import {
   formatSourceAge,
   formatSourceStamp,
@@ -211,6 +212,8 @@ export default function ModelsPage({ params }: ModelsPageProps) {
     }
   }
 
+  const isSettled = isSettledStatus(event.status);
+
   return (
     <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
       {/* Header */}
@@ -234,13 +237,14 @@ export default function ModelsPage({ params }: ModelsPageProps) {
       {displaySources.map(({ key, meta, currentValue, stamp }) => {
         const age = formatSourceAge(stamp);
         const stale = sourceIsStale(stamp);
+        const showLivePercentage = !isSettled && currentValue !== null;
         return (
         <div
           key={key}
           className="bg-surface-card rounded-lg shadow-card border border-surface-border overflow-hidden"
           data-testid="model-source-card"
           data-source={key}
-          data-source-stale={stale ? "true" : "false"}
+          data-source-stale={!isSettled && stale ? "true" : "false"}
         >
           {/* Source header with color accent */}
           <div className="flex items-center gap-3 px-5 py-4 border-b border-surface-border">
@@ -268,8 +272,8 @@ export default function ModelsPage({ params }: ModelsPageProps) {
                 </a>
               )}
             </div>
-            {currentValue !== null && (
-              <div className="text-right shrink-0">
+            {showLivePercentage && (
+              <div className="text-right shrink-0" data-testid="model-source-live-pct">
                 {/* A source that stopped updating half an hour ago must not be
                     set in the same ink as one that ticked six seconds ago. The
                     30-minute threshold and this muted treatment are the ones

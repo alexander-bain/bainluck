@@ -37,6 +37,7 @@ import { isNonSportsCategory, isInternationalSport, flagUrl, espnTeamLogoByName 
 import { useAnalyticsContext } from "@/components/Analytics";
 import { feedContextSnippet, feedItemHasRenderableContent, resolvesLabel, formatConceptMovement, conceptDomainLabel, stripCardTitleHead, stripResolutionWindowClause } from "@/components/discover/utils";
 import {
+  authoritySourceStoppageLabel,
   authorityStoppageLabel,
   formatFinishedGameLabel,
   formatLiveClockLabel,
@@ -46,6 +47,7 @@ import {
 import {
   SUSPENDED_LABEL,
   isFinishedStatus,
+  isSilentGameWithinLiveWindow,
   isSuspendedStatus,
   suspendedSummary,
   venueSettledSummary,
@@ -452,14 +454,26 @@ function EventFeedCard({
       />
     );
   }
-  const isLive = data.status === "live";
+  const calledOffStoppage = authorityStoppageLabel(data.espn?.period);
+  const sourceStoppage = authoritySourceStoppageLabel(data.espn?.period);
+  const silentWithinLive = isSilentGameWithinLiveWindow(
+    data.status,
+    data.commence_time,
+    data.sport,
+    undefined,
+    {
+      stoppage: calledOffStoppage,
+      sourceStoppage,
+      venueSettled: data.venue_settled,
+      venueSettledResult: data.venue_settled_result,
+      venueClosedNoWinner: data.venue_closed_no_winner,
+      awayScore: data.away_score,
+      homeScore: data.home_score,
+    },
+  );
+  const isLive = data.status === "live" || silentWithinLive;
   const isFinished = isFinishedStatus(data.status);
-  // live/048 + CERT-786 — the branch this card did not have. Its three states
-  // were live / finished / scheduled, and `isScheduled` was the only one that
-  // did not test the status it names, so a suspended payload landed in it and
-  // took the pregame treatment: a start time for a match already played, and a
-  // live-style probability split for one nothing is reporting on.
-  const isSuspended = isSuspendedStatus(data.status);
+  const isSuspended = !silentWithinLive && isSuspendedStatus(data.status);
   const isScheduled = data.status === "scheduled";
   // #2920 / #9483 — the projected final the league/search card and the event
   // headline print, admitted by the same rule (`cardProjectedFinal`). Before
@@ -513,7 +527,11 @@ function EventFeedCard({
   const forecastOdds = isStoredOpeningChance(data) ? undefined : data.current_odds;
   const homeProb = forecastOdds?.home_probability ?? null;
   const awayProb = forecastOdds?.away_probability ?? null;
-  const hasScore = (isLive || isFinished) && data.home_score !== null && data.away_score !== null;
+  const hasScore =
+    !silentWithinLive &&
+    (isLive || isFinished) &&
+    data.home_score !== null &&
+    data.away_score !== null;
 
   // Determine winner for finished events
   const homeWon = isFinished && data.home_score != null && data.away_score != null && data.home_score > data.away_score;
@@ -916,7 +934,11 @@ function EventFeedCard({
                     pre-game sentence, and it silently dropped real long labels
                     ("1st Quarter", "End of 1st Half", "End of Regulation"). The
                     shared rule reads the reported state, not the length. */}
-                {formatLiveClockLabel(data.espn?.period, data.espn?.game_clock) || "LIVE"}
+                {silentWithinLive
+                  ? "LIVE"
+                  : sourceStoppage ||
+                    formatLiveClockLabel(data.espn?.period, data.espn?.game_clock) ||
+                    "LIVE"}
                 </span>
               </span>
             )}
@@ -956,6 +978,7 @@ function EventFeedCard({
               and — live/048 — the suspended line, which is FIRST in the chain
               because every later arm would tell a lie about this row. */}
           {(() => {
+            const stoppage = calledOffStoppage ?? sourceStoppage;
             const statusNode = isSuspended ? (
               <span
                 className={`text-[11px] text-text-muted font-medium text-right leading-tight ${
@@ -974,7 +997,12 @@ function EventFeedCard({
                     render into THIS SLOT and still agree, which is what #2786 was
                     for — and its guard is what makes them move together. */}
                 {venueSettledSentence ??
-                  suspendedSummary(data.away_score, data.home_score, "away-home", authorityStoppageLabel(data.espn?.period))}
+                  suspendedSummary(
+                    data.away_score,
+                    data.home_score,
+                    "away-home",
+                    stoppage,
+                  )}
                 {/* #6361 — the date, after the words and in the same slot, so the
                     card reads "…no result reported · Sep 13" rather than going
                     undated while its FINISHED sibling below is dated. */}

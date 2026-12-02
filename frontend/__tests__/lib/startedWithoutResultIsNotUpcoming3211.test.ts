@@ -114,13 +114,15 @@ describe("#3211 · the section bucket", () => {
     expect(eventSectionKey("scheduled", KICKOFF, JUST_INSIDE)).toBe("upcoming");
   });
 
-  test("it is never filed as FINISHED — that would be a result it does not have", () => {
-    expect(eventSectionKey("scheduled", KICKOFF, DAYS_LATER)).not.toBe("finished");
+  test("past sport max duration without a result, it files as finished (#14177 / 520: A)", () => {
+    expect(eventSectionKey("scheduled", KICKOFF, DAYS_LATER)).toBe("finished");
+    expect(eventSectionKey("scheduled", KICKOFF, JUST_OUTSIDE)).toBe("live");
   });
 
-  test("the pre-#3211 arms are unchanged", () => {
+  test("the pre-#3211 arms hold inside sport length and age out past it (#14177)", () => {
     expect(eventSectionKey("live", KICKOFF, DAYS_LATER)).toBe("live");
-    expect(eventSectionKey("suspended", KICKOFF, DAYS_LATER)).toBe("live");
+    expect(eventSectionKey("suspended", KICKOFF, JUST_OUTSIDE)).toBe("live");
+    expect(eventSectionKey("suspended", KICKOFF, DAYS_LATER)).toBe("finished");
     expect(eventSectionKey("completed", KICKOFF, DAYS_LATER)).toBe("finished");
     expect(eventSectionKey("closed", KICKOFF, DAYS_LATER)).toBe("finished");
     expect(eventSectionKey("postponed", KICKOFF, DAYS_LATER)).toBe("upcoming");
@@ -138,12 +140,12 @@ describe("#3211 · the section bucket", () => {
 });
 
 describe("#3211 · the heading over the bucket", () => {
-  test("it does not claim Live Now over a match nobody is watching", () => {
+  test("never says Live & Paused even over an unreported row (#14177 / 520: A Rule 1)", () => {
     const rows = [{ status: "scheduled", commence_time: KICKOFF }];
     const anyUnreported = rows.some((r) =>
       hasNoReportedResult(r.status, r.commence_time, JUST_OUTSIDE),
     );
-    expect(liveSectionTitle(anyUnreported)).toBe("Live & Paused");
+    expect(liveSectionTitle(anyUnreported)).toBe("Live Now");
   });
 
   test("a genuinely live bucket still says Live Now", () => {

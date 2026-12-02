@@ -40,7 +40,12 @@ import { MY_STUFF_FEED_PARAMS, followedSportFutures } from "@/lib/myStuffSection
 import { isTournamentDecided, isTournamentLive } from "@/lib/tournamentLive";
 import { feedItemHasRenderableContent } from "@/components/discover/utils";
 import EntityImage from "@/components/EntityImage";
-import { eventSectionKey, hasNoReportedResult, liveSectionTitle } from "@/lib/eventState";
+import {
+  eventSectionKey,
+  isAgedOutWithoutResult,
+  liveSectionTitle,
+} from "@/lib/eventState";
+import { authoritySourceStoppageLabel, authorityStoppageLabel } from "@/lib/gameTimeLabel";
 import { isStoredOpeningChance } from "@/lib/probabilityEvidence";
 
 export default function MyStuffPage() {
@@ -394,20 +399,29 @@ function MyTeamsFeed({ principal }: { principal: string }) {
         continue;
       }
       const data = item.data as FeedEventData;
-      // live/048 + CERT-786 — the shared ladder, not a fourth copy of it. This
-      // `else` is precisely what the cert found: a pinned suspended match was
-      // still reachable (My Stuff fetches pinned events by id, so it never
-      // depended on the list SQL), arrived with an unrecognised status, and was
-      // filed under Upcoming — a match that had already been played, listed
-      // among games that have not started.
-      //
-      // 🔴 #3211 passes the TIME as well, and this surface needs it more than
-      // any other for the reason the paragraph above already gives: My Stuff
-      // reaches pinned events BY ID, so it never depended on the list SQL and
-      // has always been able to hold a row no rail would return. A pinned
-      // `scheduled` row hours past its own kickoff is that same defect one
-      // status later — filed under Upcoming, among games that have not started.
-      const section = eventSectionKey(data.status, data.commence_time);
+      const stoppage = authorityStoppageLabel(data.espn?.period);
+      const sourceStoppage = authoritySourceStoppageLabel(data.espn?.period);
+      // #14177 (520: A Rule 4 / 515: A): a game aged out past its sport length
+      // with no result leaves My Stuff's landing (stays on its team page).
+      if (
+        isAgedOutWithoutResult(data.status, data.commence_time, data.sport, undefined, {
+          stoppage,
+          sourceStoppage,
+          venueSettled: data.venue_settled,
+          venueSettledResult: data.venue_settled_result,
+          venueClosedNoWinner: data.venue_closed_no_winner,
+        })
+      ) {
+        continue;
+      }
+      const section = eventSectionKey(data.status, data.commence_time, undefined, {
+        sport: data.sport,
+        stoppage,
+        source_stoppage: sourceStoppage,
+        venue_settled: data.venue_settled,
+        venue_settled_result: data.venue_settled_result,
+        venue_closed_no_winner: data.venue_closed_no_winner,
+      });
       if (section === "live") {
         liveNow.push(item);
       } else if (section === "finished") {
@@ -438,16 +452,7 @@ function MyTeamsFeed({ principal }: { principal: string }) {
       sections.push({
         key: "live",
         emoji: "\uD83D\uDD34",
-        // Same shared title rule as `/sports` and the category grids, so the
-        // three surfaces cannot describe one bucket three ways (live/048).
-        title: liveSectionTitle(
-          liveNow.some((item) =>
-            hasNoReportedResult(
-              (item.data as FeedEventData).status,
-              (item.data as FeedEventData).commence_time,
-            ),
-          ),
-        ),
+        title: liveSectionTitle(),
         accent: "text-accent-live",
         items: liveNow,
       });

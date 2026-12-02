@@ -13,25 +13,31 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Awaitable, Callable, Protocol
 from uuid import UUID
 
-from sqlalchemy import exists, or_, select
-from sqlalchemy.dialects.postgresql import array as pg_array
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.activitykit import ActivityKitRegistration
-from app.models.models import Event, UserPin
+from app.models.models import Event
 from app.models.push_device import PushDevice
 from app.services.activitykit_apns import APNsResult, ActivityKitAPNsTransport
-from app.services.push_audience import StartTarget, forget_token, kickoff_plan
+from app.services.push_audience import (
+    StartTarget,
+    event_has_pinned_device,
+    forget_token,
+    kickoff_plan,
+)
 from app.utils.activitykit_delivery_state import DeliveryCommand
 from app.utils.activitykit_payload import ActivityKitPayloadError
 from app.utils.activitykit_projection import project_activitykit_snapshot
 from app.utils.activitykit_start_payload import build_activitykit_start
 
+logger = logging.getLogger(__name__)
+
 _DEVICES = PushDevice.__table__
-_PINS = UserPin.__table__
 _REG = ActivityKitRegistration.__table__
 
 #: Only consider live games whose scheduled start is within this window so an
@@ -120,6 +126,7 @@ class EnvAPNsTransportPool:
 @dataclass(frozen=True)
 class StartDispatchSummary:
     events_scanned: int = 0
+    events_matched: int = 0
     attempted: int = 0
     accepted: int = 0
     skipped_dedup: int = 0
@@ -128,11 +135,18 @@ class StartDispatchSummary:
     retryable: int = 0
     rejected: int = 0
 
+    @property
+    def events_truncated(self) -> int:
+        return max(0, self.events_matched - self.events_scanned)
+
     def as_dict(self) -> dict[str, int | str]:
+        terminal = "partial" if self.events_truncated > 0 else "ok"
         return {
-            "status": "ok",
-            "terminal": "ok",
+            "status": terminal,
+            "terminal": terminal,
             "events_scanned": self.events_scanned,
+            "events_matched": self.events_matched,
+            "events_truncated": self.events_truncated,
             "attempted": self.attempted,
             "accepted": self.accepted,
             "skipped_dedup": self.skipped_dedup,
@@ -150,26 +164,18 @@ async def _canonical_detail_reader(db: AsyncSession, event_id: int) -> dict:
 
 
 def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_BEAT):
-    """Build the bounded query for live events pinned by any push-to-start device."""
+    """Build the bounded query for live events pinned by any push-to-start device.
+
+    Ordered newest-live first (``commence_time DESC, id DESC``) so when more
+    than ``limit`` live games are truly pinned, a start push goes to the game
+    that went live most recently rather than queuing behind hours-old slates.
+    """
     window_start = now - KICKOFF_LOOKBACK
     window_end = now + KICKOFF_LEAD
 
-    has_device_start_pin = exists(
-        select(1).where(
-            _DEVICES.c.la_start_token.is_not(None),
-            _DEVICES.c.platform != "appclip",
-            or_(
-                _DEVICES.c.pinned_event_ids.contains(pg_array([Event.id])),
-                exists(
-                    select(1).where(
-                        _DEVICES.c.user_id.is_not(None),
-                        _PINS.c.user_id == _DEVICES.c.user_id,
-                        _PINS.c.pin_type == "event",
-                        _PINS.c.target_id == Event.id,
-                    )
-                ),
-            ),
-        )
+    has_device_start_pin = event_has_pinned_device(
+        _DEVICES.c.la_start_token.is_not(None),
+        _DEVICES.c.platform != "appclip",
     )
     return (
         select(Event.id)
@@ -180,9 +186,22 @@ def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_
             Event.commence_time <= window_end,
             has_device_start_pin,
         )
-        .order_by(Event.commence_time.asc(), Event.id.asc())
+        .order_by(Event.commence_time.desc(), Event.id.desc())
         .limit(limit)
     )
+
+
+async def find_kickoff_event_candidates(
+    db: AsyncSession, *, now: datetime, limit: int = MAX_EVENTS_PER_BEAT
+) -> tuple[list[int], int]:
+    """Return ``(event_ids, total_matched_before_limit)`` for live pinned games."""
+    query = build_kickoff_event_ids_query(now=now, limit=limit).add_columns(
+        func.count().over().label("total_matched")
+    )
+    rows = (await db.execute(query)).all()
+    if not rows:
+        return [], 0
+    return [row[0] for row in rows], int(rows[0][1])
 
 
 async def find_kickoff_event_ids(
@@ -191,8 +210,10 @@ async def find_kickoff_event_ids(
     """Return live event IDs within the kickoff window that at least one phone with
     `la_start_token` has pinned (directly on `push_devices` or via signed-in `user_pins`).
     """
-    query = build_kickoff_event_ids_query(now=now, limit=limit)
-    return list((await db.execute(query)).scalars().all())
+    event_ids, _matched = await find_kickoff_event_candidates(
+        db, now=now, limit=limit
+    )
+    return event_ids
 
 
 async def _active_device_ids_for_event(
@@ -221,7 +242,10 @@ async def dispatch_kickoff_starts(
     now: datetime | None = None,
     min_app_version: str | None = "1.0.8",
     detail_reader: Callable[[AsyncSession, int], Awaitable[dict]] | None = None,
-    candidate_finder: Callable[[AsyncSession, datetime], Awaitable[list[int]]] | None = None,
+    candidate_finder: (
+        Callable[[AsyncSession, datetime], Awaitable[list[int] | tuple[list[int], int]]]
+        | None
+    ) = None,
 ) -> StartDispatchSummary:
     """One bounded sweep of live pinned games that should auto-start Live Activities."""
     clock = now if now is not None else datetime.now(timezone.utc)
@@ -230,13 +254,30 @@ async def dispatch_kickoff_starts(
     clock = clock.astimezone(timezone.utc)
 
     reader = detail_reader or _canonical_detail_reader
-    finder = candidate_finder or (lambda db, ts: find_kickoff_event_ids(db, now=ts))
 
     async with sessions() as db:
-        event_ids = await finder(db, clock)
+        if candidate_finder is not None:
+            found = await candidate_finder(db, clock)
+            if isinstance(found, tuple):
+                event_ids, events_matched = found
+            else:
+                event_ids = list(found)
+                events_matched = len(event_ids)
+        else:
+            event_ids, events_matched = await find_kickoff_event_candidates(
+                db, now=clock
+            )
+
+    if events_matched > len(event_ids):
+        logger.warning(
+            "activitykit_start_dispatch truncated live candidates: scanned=%d matched=%d truncated=%d",
+            len(event_ids),
+            events_matched,
+            events_matched - len(event_ids),
+        )
 
     if not event_ids:
-        return StartDispatchSummary(events_scanned=0)
+        return StartDispatchSummary(events_scanned=0, events_matched=events_matched)
 
     attempted = accepted = skipped_dedup = skipped_active = 0
     token_forgotten = retryable = rejected = 0
@@ -306,12 +347,27 @@ async def dispatch_kickoff_starts(
                     activity_token=target.token,
                     provider_token=jwt_token,
                 )
-            except Exception:
+            except Exception as exc:
                 # Gotcha #42: isolate per-device transport failures and release the dedup
                 # claim so later targets still dispatch and this device retries on next beat.
+                logger.info(
+                    "activitykit_start_sent event_id=%s device_id=%s env=%s outcome=retry_exception reason=%s",
+                    event_id,
+                    target.device_id,
+                    target.apns_env,
+                    type(exc).__name__,
+                )
                 retryable += 1
                 await dedup.release(event_id, target.device_id)
                 continue
+            logger.info(
+                "activitykit_start_sent event_id=%s device_id=%s env=%s outcome=%s reason=%s",
+                event_id,
+                target.device_id,
+                target.apns_env,
+                result.outcome,
+                result.reason,
+            )
             if result.outcome == "accepted":
                 accepted += 1
             elif result.outcome == "unavailable":
@@ -330,6 +386,7 @@ async def dispatch_kickoff_starts(
 
     return StartDispatchSummary(
         events_scanned=len(event_ids),
+        events_matched=events_matched,
         attempted=attempted,
         accepted=accepted,
         skipped_dedup=skipped_dedup,

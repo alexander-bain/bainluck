@@ -56,7 +56,10 @@ enum TeamGameRow {
     /// two rails spell one club two ways, which is the class this page has been
     /// shipping all week (#6447).
     static func isHome(_ event: SearchEvent, teamName: String) -> Bool {
-        event.isHome ?? (event.homeTeam == teamName)
+        if let isHome = event.isHome { return isHome }
+        if event.homeTeam == teamName { return true }
+        if event.awayTeam == teamName { return false }
+        return FollowedSubject295A.teamNamesEquivalent(event.homeTeam, teamName)
     }
 
     /// The other club's name, from the payload where it states one.

@@ -204,6 +204,7 @@ def _default_state() -> dict[str, Any]:
         "at_risk_cursor_id": 0,
         "outcomes_seen": 0,
         "snapshots_created": 0,
+        "snapshots_skipped_duplicate": 0,
         "outcomes_with_history": 0,
         "empty_purged": 0,
         "empty_present": 0,
@@ -781,6 +782,7 @@ async def run_cliff_drain(
         "outcomes_seen": 0,
         "outcomes_with_history": 0,
         "snapshots_created": 0,
+        "snapshots_skipped_duplicate": 0,
         "empty_purged": 0,
         "empty_present": 0,
         "empty_unprobed": 0,
@@ -1004,6 +1006,7 @@ async def run_cliff_drain(
         "cumulative": {
             "outcomes_seen": state["outcomes_seen"],
             "snapshots_created": state["snapshots_created"],
+            "snapshots_skipped_duplicate": state["snapshots_skipped_duplicate"],
             "outcomes_with_history": state["outcomes_with_history"],
             "empty_purged": state["empty_purged"],
             "empty_present": state["empty_present"],
@@ -1047,10 +1050,10 @@ async def run_cliff_drain(
     }
     logger.info(
         "cliff drain: terminal=%s fetched=%s remaining=%s convergence=%s "
-        "(%s/run) at_risk_ahead=%s expiring=%s snapshots=%d in %.1fs",
+        "(%s/run) at_risk_ahead=%s expiring=%s snapshots=%d skipped_dup=%d in %.1fs",
         summary["terminal"], summary["fetched"], remaining.get("count"),
         conv.get("verdict"), conv.get("per_run"), at_risk.get("ahead"),
-        expiring, run["snapshots_created"], duration,
+        expiring, run["snapshots_created"], run["snapshots_skipped_duplicate"], duration,
     )
     bands_map = (age_bands or {}).get("bands") or {}
     logger.info(
@@ -1483,11 +1486,17 @@ async def _drain_one(
         run["degenerate_candles"] += 1
         return 0
 
-    for i in range(0, len(batch), 100):
-        stmt = pg_insert(FuturesOddsSnapshot).values(batch[i : i + 100])
+    from app.utils.futures_snapshot_dedup import filter_new_snapshot_rows
+
+    new_batch = await filter_new_snapshot_rows(session, batch)
+    for i in range(0, len(new_batch), 100):
+        stmt = pg_insert(FuturesOddsSnapshot).values(new_batch[i : i + 100])
         await session.execute(stmt.on_conflict_do_nothing())
 
-    run["snapshots_created"] += len(batch)
+    run["snapshots_created"] += len(new_batch)
+    run["snapshots_skipped_duplicate"] = run.get("snapshots_skipped_duplicate", 0) + (
+        len(batch) - len(new_batch)
+    )
     run["outcomes_with_history"] += 1
 
     earliest = batch[0]
@@ -1502,7 +1511,7 @@ async def _drain_one(
         ),
         {"prob": earliest["probability"], "ts": earliest["captured_at"], "id": outcome_id},
     )
-    return len(batch)
+    return len(new_batch)
 
 
 # --------------------------------------------------------------------------

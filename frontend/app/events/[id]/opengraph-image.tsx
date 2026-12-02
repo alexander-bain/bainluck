@@ -19,7 +19,10 @@ import { resolveEventOutcome } from "@/lib/eventOutcome";
 import { prematchReading } from "@/lib/prematchReading";
 import { awayIsTheComplement } from "@/lib/drawPricedWinner";
 import { suspendedSummary, venueSettledSummary } from "@/lib/eventState";
-import { authorityStoppageLabel } from "@/lib/gameTimeLabel";
+import {
+  authoritySourceStoppageLabel,
+  authorityStoppageLabel,
+} from "@/lib/gameTimeLabel";
 import { withMetadataTimeout } from "@/lib/metadataFetch";
 
 export const runtime = "edge";
@@ -127,7 +130,13 @@ function eventStatus(event: EventDetailResponse): string {
   if (noReportedResult(event)) {
     return (
       venueSettledSummary(event.venue_settled, event.venue_settled_result, event.venue_closed_no_winner) ??
-      suspendedSummary(event.away_score, event.home_score, "away-home", authorityStoppageLabel(event.espn?.period))
+      suspendedSummary(
+        event.away_score,
+        event.home_score,
+        "away-home",
+        authorityStoppageLabel(event.espn?.period) ??
+          authoritySourceStoppageLabel(event.espn?.period),
+      )
     );
   }
   if (event.status === "live") return "Live now";

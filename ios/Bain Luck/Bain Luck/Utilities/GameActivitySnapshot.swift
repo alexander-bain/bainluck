@@ -331,8 +331,8 @@ nonisolated struct GameActivitySnapshot: Codable, Hashable, Sendable {
     var statusLabel: String {
         switch lifecycle {
         case .scheduled: return "Upcoming"
-        case .live: return "Live"
-        case .suspended: return "Paused"
+        case .live: return EventState.authoritySourceStoppageLabel(periodLabel) ?? "Live"
+        case .suspended: return EventState.authoritySourceStoppageLabel(periodLabel) ?? "Live"
         case .final: return "Final"
         case .closed: return "Closed · result unverified"
         case .unknown: return "Game state unavailable"

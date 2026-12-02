@@ -86,9 +86,10 @@ def _evaluate(
         return repr(node)
 
     src = re.sub(r"\b(?:github|matrix|needs)(?:\.[A-Za-z0-9_-]+)+", ctx, src)
-    fmt = lambda s, *a: re.sub(
-        r"\{(\d+)\}", lambda k: str(a[int(k.group(1))]), s
-    )  # noqa: E731
+
+    def fmt(s, *a):
+        return re.sub(r"\{(\d+)\}", lambda k: str(a[int(k.group(1))]), s)
+
     return eval(
         src, {"__builtins__": {}}, {"format": fmt}
     )  # noqa: S307 - input is this repo's ci.yml
@@ -172,8 +173,9 @@ def test_master_pushes_share_one_group_and_an_in_progress_run_is_never_cancelled
 
 
 def test_a_rerun_of_a_master_run_rejoins_the_master_group__known_and_operational():
-    """Ruling 394 Change 3: two runs on the same master SHA share one group without cancellation,
-    while heavy full-suite jobs supersede older master SHAs and leave PR & compose runs untouched.
+    """Ruling 394 Change 3 + #14175: two runs on the same master SHA share one group without
+    cancellation, compose runs isolate per ref, and full-suite jobs carry no shared
+    per-job concurrency group so an older commit can never cancel the head's run.
     """
     first, rerun, other = (
         _slot(_push("95bd398", 10)),
@@ -182,43 +184,19 @@ def test_a_rerun_of_a_master_run_rejoins_the_master_group__known_and_operational
     )
     assert first == rerun and rerun[0] != other[0] and rerun[1] is False
 
-    pr_ctx = _pr(6744, "d9359dc", 20)
-    master_ctx = _push("1074051", 21)
-    compose_ctx = {
-        "event_name": "push",
-        "sha": "abc1234",
-        "run_id": 22,
-        "ref": "refs/heads/integrator/compose-1",
-        "event": {},
-    }
-    full_needs = {"change-scope": {"outputs": {"scope": "full", "live": "false"}}}
-    fe_needs = {"change-scope": {"outputs": {"scope": "frontend", "live": "false"}}}
-
-    assert _job_slot("backend-tests", master_ctx, matrix={"shard": 3}, needs=full_needs) == (
-        "ci-master-full-backend-tests-3",
-        True,
-    )
-    assert _job_slot("backend-tests", master_ctx, matrix={"shard": 3}, needs=fe_needs) == (
-        "ci-run-21-backend-tests-3",
-        False,
-    )
-    assert _job_slot("backend-tests", pr_ctx, matrix={"shard": 3}, needs=full_needs) == (
-        "ci-run-20-backend-tests-3",
-        False,
-    )
-    assert _job_slot("backend-tests", compose_ctx, matrix={"shard": 3}, needs=full_needs) == (
-        "ci-run-22-backend-tests-3",
-        False,
-    )
-    assert _job_slot("database-integration", master_ctx, matrix={"group": "shared"}) == (
-        "ci-master-full-db-shared",
-        True,
-    )
-    assert _job_slot("frontend-build", master_ctx) == (
-        "ci-master-full-frontend-build",
-        True,
-    )
-    assert _job_slot("frontend-build", pr_ctx) == ("ci-run-20-frontend-build", False)
+    jobs = _workflow()["jobs"]
+    for job_name in (
+        "backend-tests",
+        "shard-completeness",
+        "database-integration",
+        "flaky-canary",
+        "search-recall",
+        "frontend-build",
+    ):
+        assert "concurrency" not in jobs[job_name], (
+            f"#14175: {job_name} must not define a job-level concurrency block "
+            "that lets an older master push cancel a newer push in flight"
+        )
 
 
 def test_deploy_keeps_never_backwards_guard():
@@ -298,12 +276,6 @@ def test_triggers_jobs_and_release_serialization_are_untouched():
     allowed_concurrency_jobs = {
         "deploy",
         "deploy-after-full",
-        "backend-tests",
-        "shard-completeness",
-        "database-integration",
-        "flaky-canary",
-        "search-recall",
-        "frontend-build",
     }
     assert not any(
         "concurrency" in job for name, job in wf["jobs"].items() if name not in allowed_concurrency_jobs

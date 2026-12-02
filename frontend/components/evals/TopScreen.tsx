@@ -3,14 +3,19 @@
 import { AlarmSmoke, Bug, FileCheck } from "lucide-react";
 import type { ReactNode } from "react";
 
-import Figure, { Exhibit } from "@/components/evals/Figure";
+import Figure, { Exhibit, PlannedContext } from "@/components/evals/Figure";
+import RepoRefLink from "@/components/evals/RepoRefLink";
 import TruthChip from "@/components/evals/TruthChip";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
-import { EVALS_PAGE_TITLE, TOP_COPY as COPY } from "@/lib/evals/copy";
-import { CHART_THIN_FLOOR } from "@/lib/evals/forwardRecord";
+import { TRUTH_TONE } from "@/components/evals/chipStyles";
+import { compactOutcomeCount } from "@/lib/calibrationProofFigures";
 import { stalenessHeadline } from "@/lib/calibrationStaleness";
+import { EVALS_PAGE_TITLE, GAPS_COPY, PROGRAM_TOP_COPY, TOP_COPY as COPY } from "@/lib/evals/copy";
+import { CHART_THIN_FLOOR } from "@/lib/evals/forwardRecord";
+import { GAP_TARGETS } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
+import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
 import {
   TRUTH_PLOT,
   caseMarks,
@@ -22,7 +27,7 @@ import {
   wholePercent,
   type CaseMark,
 } from "@/lib/evals/topScreen";
-import { pacificDayLabel, type FigureTruth } from "@/lib/evals/truth";
+import { issueRef, pacificDayLabel, truthChipLabel, type FigureTruth } from "@/lib/evals/truth";
 import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
 
 /**
@@ -360,22 +365,267 @@ function WatchersCard({ list }: { list: WatcherList }) {
   );
 }
 
+export const PROGRAM_TOP_PLANNED_KEYS = [
+  "at-least-once",
+  "pages-open-fast",
+  "search-finds-it",
+] as const;
+
+export const PROGRAM_PLANNED_KEYS = [
+  "matching-audit",
+  "biggest-first",
+  "discover-mix",
+  "numbers-fresh",
+  "combined-probability",
+] as const;
+
+function renderExampleDigits(text: string): ReactNode {
+  const parts = text.split(/(70%|100)/);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) =>
+    part === "70%" || part === "100" ? (
+      <span key={idx} data-evals-example="">
+        {part}
+      </span>
+    ) : (
+      part
+    )
+  );
+}
+
+function formatLongOutcomes(outcomes: number): string {
+  if (outcomes >= 1_000_000) {
+    return `${(outcomes / 1_000_000).toFixed(1)} million`;
+  }
+  return compactOutcomeCount(outcomes) ?? String(outcomes);
+}
+
+function PlannedProgramRow({
+  id,
+  title,
+  plan,
+  issue,
+  target,
+}: {
+  id: string;
+  title: string;
+  plan: string;
+  issue: number;
+  target: string | null;
+}) {
+  const dayLabel = target ? pacificDayLabel(`${target}T12:00:00Z`) : null;
+  return (
+    <PlannedContext.Provider value={true}>
+      <li
+        data-evals-program-row={id}
+        data-planned-item=""
+        className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            data-truth-chip=""
+            data-truth="planned"
+            className={`inline-flex items-center text-[11px] leading-4 font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${TRUTH_TONE.planned}`}
+          >
+            {truthChipLabel({ kind: "planned", waitingOn: "" })}
+          </span>
+          <span className="text-body-strong text-text-primary">{renderExampleDigits(title)}</span>
+        </div>
+        <p className="text-caption text-text-secondary">
+          <span data-evals-planned-plan="">{renderExampleDigits(plan)}</span> ·{" "}
+          {dayLabel && target ? (
+            <>
+              {GAPS_COPY.expectedBefore}{" "}
+              <time dateTime={target}>{dayLabel}</time>
+            </>
+          ) : (
+            GAPS_COPY.notScheduledYet
+          )}{" "}
+          · <RepoRefLink repoRef={issueRef(issue)} />
+        </p>
+      </li>
+    </PlannedContext.Provider>
+  );
+}
+
+function ProgramTopSection({
+  forward,
+  board,
+  watchers,
+}: {
+  forward: ForwardRecordState;
+  board?: Scoreboard | null;
+  watchers: WatcherList | null;
+}) {
+  const ready = forward.status === "ready" ? forward : null;
+  const proof = ready?.view.proof ?? null;
+  const biteMeta = board ? biteTruth(board) : null;
+  const watchMeta: FigureTruth | null = watchers
+    ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
+    : null;
+  const watchHealth = watchers ? watcherHealth(watchers) : null;
+
+  return (
+    <section
+      data-evals-program-top=""
+      aria-labelledby="evals-program-top-heading"
+      className="rounded-xl border border-surface-border bg-surface-card/70 px-3 py-3 space-y-3"
+    >
+      <h2 id="evals-program-top-heading" className="text-body-strong text-text-primary">
+        {PROGRAM_TOP_COPY.heading}
+      </h2>
+
+      <ol className="space-y-2">
+        {/* 1. Calibration leads the list (510: A). */}
+        <li
+          data-evals-program-row="comes-true"
+          data-truth-scope={ready ? ready.truth.kind : undefined}
+          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-body-strong text-text-primary">
+              {renderExampleDigits(PROGRAM_TOP_COPY.calibrationTitle)}
+            </span>
+            {ready && <TruthChip truth={ready.truth} />}
+          </div>
+          <p className="text-caption text-text-secondary">
+            {PROGRAM_TOP_COPY.calibrationWhy}{" "}
+            {ready && proof ? (
+              <>
+                {PROGRAM_TOP_COPY.calibrationOffBefore}{" "}
+                <Figure truth={ready.truth} value={String(proof.errorPp)} className="font-semibold text-text-primary">
+                  {proof.errorText}
+                </Figure>{" "}
+                {PROGRAM_TOP_COPY.calibrationOffMiddle}{" "}
+                <Figure truth={ready.truth} value={String(proof.outcomes)} className="font-semibold text-text-primary">
+                  {formatLongOutcomes(proof.outcomes)}
+                </Figure>{" "}
+                {PROGRAM_TOP_COPY.calibrationOffAfter}
+              </>
+            ) : (
+              <span className="text-text-muted">
+                {forward.status === "loading" ? COPY.truthLoading : COPY.truthUnavailable}
+              </span>
+            )}
+          </p>
+        </li>
+
+        {/* 2. Everything our sources list */}
+        <PlannedProgramRow
+          id="at-least-once"
+          title={PROGRAM_TOP_COPY.coverageTitle}
+          plan={PROGRAM_TOP_COPY.coveragePlan}
+          issue={GAP_TARGETS.gaps["at-least-once"].issue}
+          target={GAP_TARGETS.gaps["at-least-once"].target}
+        />
+
+        {/* 3. Code is checked before it reaches you */}
+        <li
+          data-evals-program-row="code-checks"
+          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.codeTitle}</span>
+            <RepoRefLink repoRef={issueRef(12515)} />
+          </div>
+          <div className="flex flex-col gap-1 text-caption text-text-secondary">
+            {board && biteMeta && (
+              <div data-truth-scope={biteMeta.kind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  {PROGRAM_TOP_COPY.codeCaughtBefore}{" "}
+                  <Figure truth={biteMeta} value={String(board.bite.caught)} className="font-semibold text-text-primary">
+                    {String(board.bite.caught)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeOf}{" "}
+                  <Figure truth={biteMeta} value={String(board.bite.total)} className="font-semibold text-text-primary">
+                    {String(board.bite.total)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeBreakagesAfter}
+                </span>
+                <TruthChip truth={biteMeta} />
+              </div>
+            )}
+            {watchHealth && watchMeta && (
+              <div data-truth-scope={watchMeta.kind} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  <Figure truth={watchMeta} value={String(watchHealth.working)} className="font-semibold text-text-primary">
+                    {String(watchHealth.working)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeOf}{" "}
+                  <Figure truth={watchMeta} value={String(watchHealth.total)} className="font-semibold text-text-primary">
+                    {String(watchHealth.total)}
+                  </Figure>{" "}
+                  {PROGRAM_TOP_COPY.codeWatchersAfter}
+                </span>
+                <TruthChip truth={watchMeta} />
+              </div>
+            )}
+          </div>
+        </li>
+
+        {/* 4. Pages open fast */}
+        <PlannedProgramRow
+          id="pages-open-fast"
+          title={PROGRAM_TOP_COPY.speedTitle}
+          plan={PROGRAM_TOP_COPY.speedPlan}
+          issue={GAP_TARGETS.gaps["pages-open-fast"].issue}
+          target={GAP_TARGETS.gaps["pages-open-fast"].target}
+        />
+
+        {/* 5. Search finds what you typed, first */}
+        <PlannedProgramRow
+          id="search-finds-it"
+          title={PROGRAM_TOP_COPY.searchTitle}
+          plan={PROGRAM_TOP_COPY.searchPlan}
+          issue={GAP_TARGETS.gaps["search-finds-it"].issue}
+          target={GAP_TARGETS.gaps["search-finds-it"].target}
+        />
+      </ol>
+
+      <div className="space-y-1.5 pt-1 border-t border-surface-border/60">
+        <h3 className="text-caption font-semibold text-text-secondary">
+          {PROGRAM_TOP_COPY.plannedHeading}
+        </h3>
+        <ul className="space-y-1.5" data-evals-planned-list="">
+          {PROGRAM_PLANNED_KEYS.map((key) => {
+            const copyRow = PROGRAM_TOP_COPY.plannedRows[key];
+            const gapEntry = GAP_TARGETS.gaps[key];
+            return (
+              <PlannedProgramRow
+                key={key}
+                id={key}
+                title={copyRow.title}
+                plan={copyRow.plan}
+                issue={gapEntry.issue}
+                target={gapEntry.target}
+              />
+            );
+          })}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
 export default function TopScreen({
   forward,
   study,
   results,
   watchers,
+  board = null,
 }: {
   forward: ForwardRecordState;
   study: ReviewerStudy | null;
   results: ReviewerResults | null;
   watchers: WatcherList | null;
+  board?: Scoreboard | null;
 }) {
   return (
     // On a phone the gaps are 6 px, not 8, for the same room as TRUTH_PLOT's height.
     <header data-evals-top="" className="space-y-1.5 md:space-y-2">
       <h1 className="text-title-3 text-text-primary">{EVALS_PAGE_TITLE}</h1>
       <p className="text-body text-text-primary">{COPY.answer}</p>
+      <ProgramTopSection forward={forward} board={board} watchers={watchers} />
       <div className="grid gap-1.5 md:gap-2 md:grid-cols-3">
         <TruthCard state={forward} />
         {results && study && <ReviewerCard results={results} study={study} />}
