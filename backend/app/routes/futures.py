@@ -23,6 +23,15 @@ from app.models import Event, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.services import get_db, OddsAPIService
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils import futures_price_screen, movement_pool, probability_to_american
+from app.utils.futures_chart_budget import (
+    CURRENT_CHART_DEADLINE,
+    ChartBudgetExceeded,
+    new_chart_deadline,
+    remaining_budget_ms,
+    run_bounded_db_stage,
+    run_bounded_stage,
+    safe_rollback,
+)
 from app.utils.futures_single_outcome_history import (
     fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
     session_is_postgres as _session_is_postgres,
@@ -7822,6 +7831,74 @@ async def get_probability_timeline_cached(
     )
 
 
+_CURRENT_CHART_DEADLINE = CURRENT_CHART_DEADLINE
+
+
+async def _chart_db_stage(db: AsyncSession, factory):
+    deadline = _CURRENT_CHART_DEADLINE.get()
+    if deadline is not None:
+        return await run_bounded_db_stage(db, deadline, factory)
+    return await factory()
+
+
+async def _chart_async_stage(factory):
+    deadline = _CURRENT_CHART_DEADLINE.get()
+    if deadline is not None:
+        return await run_bounded_stage(deadline, factory)
+    return await factory()
+
+
+def _enforce_chart_budget() -> None:
+    deadline = _CURRENT_CHART_DEADLINE.get()
+    if deadline is not None:
+        remaining_budget_ms(deadline)
+
+
+def _with_chart_deadline(route_name: str):
+    """Bound cumulative chart handler execution and DB queries to ~10 s (#14002)."""
+
+    def _decorator(fn):
+        @wraps(fn)
+        async def _wrapped(*args, **kwargs):
+            req_t0 = perf_counter()
+            deadline = new_chart_deadline()
+            token = _CURRENT_CHART_DEADLINE.set(deadline)
+            try:
+                return await fn(*args, **kwargs)
+            except ChartBudgetExceeded as exc:
+                db_arg = kwargs.get("db")
+                if db_arg is None:
+                    for arg in args:
+                        if isinstance(arg, AsyncSession) or hasattr(arg, "rollback"):
+                            db_arg = arg
+                            break
+                if db_arg is not None and hasattr(db_arg, "rollback"):
+                    await safe_rollback(db_arg)
+                market_id = kwargs.get("market_id", args[0] if args else 0)
+                outcome_id = kwargs.get("outcome_id")
+                hours = kwargs.get("hours")
+                elapsed_ms = round((perf_counter() - req_t0) * 1000)
+                logger.warning(
+                    "futures_chart_timeout route=%s market_id=%s outcome_id=%s hours=%s elapsed_ms=%s",
+                    route_name,
+                    market_id,
+                    outcome_id,
+                    hours,
+                    elapsed_ms,
+                )
+                raise HTTPException(
+                    status_code=504,
+                    detail="Chart history timed out",
+                ) from exc
+            finally:
+                _CURRENT_CHART_DEADLINE.reset(token)
+
+        return _wrapped
+
+    return _decorator
+
+
+@_with_chart_deadline("probability_timeline")
 async def get_probability_timeline(
     market_id: int,
     top: int = 10,
@@ -7855,27 +7932,35 @@ async def get_probability_timeline(
     # exactly why no fixture showed it.
     if representation == REPRESENTATION_VERIFIED_TITLE:
         # #9387: identity and quotes in ONE statement — see the helper.
-        result = await db.execute(
-            _verified_title_market_stmt(outcome_team=True)
-            .where(FuturesMarket.id == market_id)
+        result = await _chart_db_stage(
+            db,
+            lambda: db.execute(
+                _verified_title_market_stmt(outcome_team=True)
+                .where(FuturesMarket.id == market_id)
+            ),
         )
         market = result.unique().scalar_one_or_none()
     else:
-        result = await db.execute(
-            select(FuturesMarket)
-            .options(
-                selectinload(FuturesMarket.outcomes)
-                .selectinload(FuturesOutcome.team),
-                selectinload(FuturesMarket.sport),
-            )
-            .where(FuturesMarket.id == market_id)
+        result = await _chart_db_stage(
+            db,
+            lambda: db.execute(
+                select(FuturesMarket)
+                .options(
+                    selectinload(FuturesMarket.outcomes)
+                    .selectinload(FuturesOutcome.team),
+                    selectinload(FuturesMarket.sport),
+                )
+                .where(FuturesMarket.id == market_id)
+            ),
         )
         market = result.scalar_one_or_none()
 
     if not market:
         raise HTTPException(status_code=404, detail="Market not found")
 
-    nominee_field = (await grammy_nominee_fields(db, [market])).get(market.id)
+    nominee_field = (
+        await _chart_db_stage(db, lambda: grammy_nominee_fields(db, [market]))
+    ).get(market.id)
     if nominee_field is not None:
         market = nominee_field
     if is_grammy_general_field_market(market):
@@ -7952,9 +8037,9 @@ async def get_probability_timeline(
         for row in _format_market_detail(
             market,
             None,
-            await _withheld_price_outcome_ids(db, market),
-            unsupported_opening_ids=await load_unsupported_opening_ids(
-                db, market.outcomes, {market.id: market}
+            await _chart_db_stage(db, lambda: _withheld_price_outcome_ids(db, market)),
+            unsupported_opening_ids=await _chart_db_stage(
+                db, lambda: load_unsupported_opening_ids(db, market.outcomes, {market.id: market})
             ),
         )["outcomes"]
     }
@@ -7985,15 +8070,24 @@ async def get_probability_timeline(
     all_outcome_ids = [o.id for o in charted_outcomes]
 
     if not all_outcome_ids:
-        return await _finish_verified_timeline(db, market, {
-            "market_id": market_id,
-            "market_name": market.name,
-            "hours": hours,
-            "actual_hours": hours,
-            "top": top,
-            "timeline": [],
-            "outcomes": [],
-        }, representation)
+        _enforce_chart_budget()
+        return await _chart_db_stage(
+            db,
+            lambda: _finish_verified_timeline(
+                db,
+                market,
+                {
+                    "market_id": market_id,
+                    "market_name": market.name,
+                    "hours": hours,
+                    "actual_hours": hours,
+                    "top": top,
+                    "timeline": [],
+                    "outcomes": [],
+                },
+                representation,
+            ),
+        )
 
     # Determine the top N outcomes by current probability (#7284: the BOARD's
     # probability, not the stored one, so the table cannot be ordered by one
@@ -8019,7 +8113,7 @@ async def get_probability_timeline(
         .order_by(FuturesOddsSnapshot.captured_at)
     )
 
-    result = await db.execute(snapshot_query)
+    result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
     _timeline_rows = list(result.scalars().all())
     # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
     # (`full_range_live`), never on an in-play market, whose window is pinned to
@@ -8037,8 +8131,11 @@ async def get_probability_timeline(
             _live_basis = FULL_RANGE_BASIS_LIVE
     _timeline_bucket_seconds = 900 if in_play else 3600
     if _session_is_postgres(db):
-        _timeline_straddling = await _fetch_straddling_folded_rows(
-            db, all_outcome_ids, cutoff, _timeline_rows
+        _timeline_straddling = await _chart_db_stage(
+            db,
+            lambda: _fetch_straddling_folded_rows(
+                db, all_outcome_ids, cutoff, _timeline_rows
+            ),
         )
         if _timeline_straddling:
             _timeline_rows = list(_timeline_straddling) + _timeline_rows
@@ -8068,7 +8165,9 @@ async def get_probability_timeline(
     # missed, already through the support filter above, and never an instant a
     # capture already speaks for. With a cold cache this is `[]` and every line
     # below behaves exactly as it did.
-    venue = await _load_generic_venue_history(market, charted_outcomes, _field_ids, db)
+    venue = await _chart_async_stage(
+        lambda: _load_generic_venue_history(market, charted_outcomes, _field_ids, db)
+    )
     venue_rows = venue.in_window(
         ARCHIVE_LIFETIME_FLOOR if full_range else cutoff, snapshots, top_outcome_id_list
     )
@@ -8119,10 +8218,12 @@ async def get_probability_timeline(
         + (f" or {_LEG_ABSENT_BASIS}" if _leg_absent else "")
         + (f" or {_HEADLINE_MOVED_BASIS}" if _moved else "")
     )
-    await _consider_generic_history_fill(
-        venue, market, charted_outcomes,
-        chart_is_thin=_thin, chart_is_coarse=_coarse or _leg_absent or _moved,
-        headline_moved=_moved,
+    await _chart_async_stage(
+        lambda: _consider_generic_history_fill(
+            venue, market, charted_outcomes,
+            chart_is_thin=_thin, chart_is_coarse=_coarse or _leg_absent or _moved,
+            headline_moved=_moved,
+        )
     )
 
     # Auto-extend for sparse markets (same logic as /history endpoint). Skipped
@@ -8152,11 +8253,14 @@ async def get_probability_timeline(
                 )
                 .order_by(FuturesOddsSnapshot.captured_at)
             )
-            ext_result = await db.execute(ext_query)
+            ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
             _ext_timeline_rows = list(ext_result.scalars().all())
             if _session_is_postgres(db):
-                _ext_straddling = await _fetch_straddling_folded_rows(
-                    db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
+                _ext_straddling = await _chart_db_stage(
+                    db,
+                    lambda: _fetch_straddling_folded_rows(
+                        db, all_outcome_ids, extended_cutoff, _ext_timeline_rows
+                    ),
                 )
                 if _ext_straddling:
                     _ext_timeline_rows = list(_ext_straddling) + _ext_timeline_rows
@@ -8208,25 +8312,29 @@ async def get_probability_timeline(
         bucket_seconds = 3600  # 1 hour
 
     if not snapshots and not venue_rows and not archive_by_outcome:
+        _enforce_chart_budget()
         # #683 — nothing to DRAW is not nothing to SAY. When every candidate was
         # withheld UNKNOWN (rule 7), the empty chart still carries the same
         # archive/venue/range statement a drawn one does, so a reader can tell
         # "older history withheld" from "no history". A market with no archive,
         # no venue seam and no `range=full` adds no key: today's empty shape.
-        return await _finish_verified_timeline(db, market, {
-            "market_id": market_id,
-            "market_name": market.name,
-            "hours": requested_hours,
-            "actual_hours": actual_hours,
-            "top": top,
-            "timeline": [],
-            "outcomes": [],
-            **_timeline_history_blocks(
-                market, venue, [], venue_unknown, archive, [], top_outcome_ids,
-                full=full_range, window_start=window_start,
-                live_basis=_live_basis, older_live=older_live,
-            ),
-        }, representation)
+        return await _chart_db_stage(
+            db,
+            lambda: _finish_verified_timeline(db, market, {
+                "market_id": market_id,
+                "market_name": market.name,
+                "hours": requested_hours,
+                "actual_hours": actual_hours,
+                "top": top,
+                "timeline": [],
+                "outcomes": [],
+                **_timeline_history_blocks(
+                    market, venue, [], venue_unknown, archive, [], top_outcome_ids,
+                    full=full_range, window_start=window_start,
+                    live_basis=_live_basis, older_live=older_live,
+                ),
+            }, representation),
+        )
     # #7284: the SERIES KEY is a name, so the label the table prints and the key
     # the line is filed under have to be the same string or the phone cannot join
     # them. Taking both from the board means a repaired rung name (#6479's
@@ -8586,10 +8694,14 @@ async def get_probability_timeline(
             and not (venue.applicable and venue.state in ("cold", "unavailable"))
             and not (older_live is not None and older_live.unresolved)
         )
+    _enforce_chart_budget()
     # #9387: last, after every history read, and only when opted in.
-    return await _finish_verified_timeline(
-        db, market, payload, representation,
-        field_ids=[o.id for o in sorted_outcomes[top:]],
+    return await _chart_db_stage(
+        db,
+        lambda: _finish_verified_timeline(
+            db, market, payload, representation,
+            field_ids=[o.id for o in sorted_outcomes[top:]],
+        ),
     )
 
 
@@ -9253,6 +9365,7 @@ def _with_single_outcome_timing_log(fn):
 
 
 @_with_single_outcome_timing_log
+@_with_chart_deadline("history")
 async def get_futures_history(
     market_id: int,
     outcome_id: Optional[int] = Query(None, description="Filter to specific outcome"),
@@ -9289,17 +9402,22 @@ async def get_futures_history(
     _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
     # Verify market exists
-    result = await db.execute(
-        select(FuturesMarket)
-        .options(selectinload(FuturesMarket.outcomes))
-        .where(FuturesMarket.id == market_id)
+    result = await _chart_db_stage(
+        db,
+        lambda: db.execute(
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(FuturesMarket.id == market_id)
+        ),
     )
     market = result.scalar_one_or_none()
 
     if not market:
         raise HTTPException(status_code=404, detail="Market not found")
 
-    nominee_field = (await grammy_nominee_fields(db, [market])).get(market.id)
+    nominee_field = (
+        await _chart_db_stage(db, lambda: grammy_nominee_fields(db, [market]))
+    ).get(market.id)
     if nominee_field is not None and not any(o.id == outcome_id for o in market.outcomes):
         # Read the nominee field while keeping the response tied to the requested URL.
         market = nominee_field
@@ -9368,7 +9486,9 @@ async def get_futures_history(
         fresh_kalshi_no_bid_outcome_ids,
     )
 
-    _withheld_ids = await _withheld_price_outcome_ids(db, market)
+    _withheld_ids = await _chart_db_stage(
+        db, lambda: _withheld_price_outcome_ids(db, market)
+    )
     _stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
         from app.utils.market_staleness import stale_observation_keys
@@ -9455,7 +9575,7 @@ async def get_futures_history(
             )
             .order_by(FuturesOddsSnapshot.captured_at)
         )
-        result = await db.execute(snapshot_query)
+        result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
         field_rows = list(result.scalars().all())
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
@@ -9475,8 +9595,11 @@ async def get_futures_history(
             _live_basis = FULL_RANGE_BASIS_LIVE
     if _single_outcome_target_ts is None:
         if _session_is_postgres(db):
-            _hist_straddling = await _fetch_straddling_folded_rows(
-                db, _all_field_outcome_ids, cutoff, field_rows
+            _hist_straddling = await _chart_db_stage(
+                db,
+                lambda: _fetch_straddling_folded_rows(
+                    db, _all_field_outcome_ids, cutoff, field_rows
+                ),
             )
             if _hist_straddling:
                 field_rows = list(_hist_straddling) + field_rows
@@ -9545,7 +9668,8 @@ async def get_futures_history(
     # scale contract divides and validates exactly as before. An explicit
     # `outcome_id` is the caller's ask and is served.
     drawable_outcomes = drop_out_division_legs(
-        charted_outcomes, (await out_legs_by_market([market])).get(market.id)
+        charted_outcomes,
+        (await _chart_async_stage(lambda: out_legs_by_market([market]))).get(market.id),
     )
     if is_grammy_song_of_the_year(market) and getattr(market, "status", None) == "open":
         drawable_outcomes = [
@@ -9573,8 +9697,10 @@ async def get_futures_history(
     # identity-bound venue history for this market's own contracts, read from
     # cache, support-filtered, and never displacing a capture. `[]` when cold.
     _so_t_va0 = perf_counter() if _so_timings is not None else 0.0
-    venue = await _load_generic_venue_history(
-        market, charted_outcomes, _history_field_ids, db
+    venue = await _chart_async_stage(
+        lambda: _load_generic_venue_history(
+            market, charted_outcomes, _history_field_ids, db
+        )
     )
     # #8000 — VALIDATE ON THE WHOLE FIELD, THEN SELECT WHAT IS DRAWN. The scale
     # contract below asks whether every leg of the BOARD was observed at a venue
@@ -9670,13 +9796,15 @@ async def get_futures_history(
             f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
             if venue.thin_basis else _HEADLINE_MOVED_BASIS
         )
-    await _consider_generic_history_fill(
-        venue, market, charted_outcomes,
-        chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
-        chart_is_coarse=captures_are_coarse(
-            _capture_lines(snapshots), window_hours=actual_hours
-        ) or _leg_absent or _moved,
-        headline_moved=_moved,
+    await _chart_async_stage(
+        lambda: _consider_generic_history_fill(
+            venue, market, charted_outcomes,
+            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
+            chart_is_coarse=captures_are_coarse(
+                _capture_lines(snapshots), window_hours=actual_hours
+            ) or _leg_absent or _moved,
+            headline_moved=_moved,
+        )
     )
 
     # Auto-extend if sparse
@@ -9721,12 +9849,15 @@ async def get_futures_history(
                     )
                     .order_by(FuturesOddsSnapshot.captured_at)
                 )
-                ext_result = await db.execute(ext_query)
+                ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
                 extended_field = list(ext_result.scalars().all())
             if ext_target_ts is None:
                 if _session_is_postgres(db):
-                    _ext_hist_straddling = await _fetch_straddling_folded_rows(
-                        db, _all_field_outcome_ids, extended_cutoff, extended_field
+                    _ext_hist_straddling = await _chart_db_stage(
+                        db,
+                        lambda: _fetch_straddling_folded_rows(
+                            db, _all_field_outcome_ids, extended_cutoff, extended_field
+                        ),
                     )
                     if _ext_hist_straddling:
                         extended_field = list(_ext_hist_straddling) + extended_field
@@ -9851,7 +9982,9 @@ async def get_futures_history(
     #
     # #8664 page half: a game container's legs are relabelled here too, with the
     # same map the detail route uses, so the legend and the rows agree.
-    leg_sides = await _game_container_leg_sides(db, market)
+    leg_sides = await _chart_db_stage(
+        db, lambda: _game_container_leg_sides(db, market)
+    )
     outcome_names = {
         o.id: (
             _leg_side_label(leg_sides[o.external_id], o.name)
@@ -10285,6 +10418,7 @@ async def get_futures_history(
         return _steps_now
 
     await add_history_steps(db, outcome_history, now=_steps_now, until_for=_step_until)
+    _enforce_chart_budget()
 
     response: dict = {
         "market_id": market_id,

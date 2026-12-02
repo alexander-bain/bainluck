@@ -69,6 +69,8 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 from sqlalchemy import select, text
 
+from app.utils.futures_chart_budget import run_budgeted_db_call
+
 logger = logging.getLogger(__name__)
 
 #: Capture instants older than the ``hours`` window read under ``range=full``.
@@ -204,16 +206,22 @@ class OlderLive:
                 break
             ids_by_w: dict[int, list[int]] = defaultdict(list)
             for r in (
-                await db.execute(_ADMIT_SQL, {
-                    "ws": open_,
-                    "oids": [int(windows[i][0]) for i in open_],
-                    "los": [windows[i][1] for i in open_],
-                    "his": [windows[i][2] for i in open_],
-                    "ats": [cursor[i][0] for i in open_],
-                    "aids": [cursor[i][1] for i in open_],
-                    "before": self.before,
-                    "m": m,
-                })
+                await run_budgeted_db_call(
+                    db,
+                    lambda m=m: db.execute(
+                        _ADMIT_SQL,
+                        {
+                            "ws": open_,
+                            "oids": [int(windows[i][0]) for i in open_],
+                            "los": [windows[i][1] for i in open_],
+                            "his": [windows[i][2] for i in open_],
+                            "ats": [cursor[i][0] for i in open_],
+                            "aids": [cursor[i][1] for i in open_],
+                            "before": self.before,
+                            "m": m,
+                        },
+                    ),
+                )
             ).fetchall():
                 ids_by_w[int(r.w)].append(int(r.id))
             wanted = sorted({x for v in ids_by_w.values() for x in v})
@@ -222,10 +230,13 @@ class OlderLive:
                 by_id = {
                     row.id: row
                     for row in (
-                        await db.execute(
-                            select(FuturesOddsSnapshot).where(
-                                FuturesOddsSnapshot.id.in_(wanted)
-                            )
+                        await run_budgeted_db_call(
+                            db,
+                            lambda wanted=wanted: db.execute(
+                                select(FuturesOddsSnapshot).where(
+                                    FuturesOddsSnapshot.id.in_(wanted)
+                                )
+                            ),
                         )
                     ).scalars().all()
                 }
@@ -392,7 +403,10 @@ async def read_older_live(
     if not ids:
         return out
     picked = (
-        await db.execute(_INSTANTS_SQL, {"ids": ids, "before": before, "cap": cap})
+        await run_budgeted_db_call(
+            db,
+            lambda: db.execute(_INSTANTS_SQL, {"ids": ids, "before": before, "cap": cap}),
+        )
     ).fetchall()
     if not picked:
         return out
@@ -408,6 +422,10 @@ async def read_older_live(
             FuturesOddsSnapshot.captured_at.in_([r.captured_at for r in picked])
         )
     out.rows = list(
-        (await db.execute(query.order_by(FuturesOddsSnapshot.captured_at))).scalars().all()
+        (
+            await run_budgeted_db_call(
+                db, lambda: db.execute(query.order_by(FuturesOddsSnapshot.captured_at))
+            )
+        ).scalars().all()
     )
     return out
