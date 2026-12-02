@@ -30,6 +30,7 @@ from app.utils.futures_chart_budget import (
     remaining_budget_ms,
     run_bounded_db_stage,
     run_bounded_stage,
+    safe_rollback,
 )
 from app.utils.futures_single_outcome_history import (
     fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
@@ -7817,10 +7818,7 @@ def _with_chart_deadline(route_name: str):
                             db_arg = arg
                             break
                 if db_arg is not None and hasattr(db_arg, "rollback"):
-                    try:
-                        await db_arg.rollback()
-                    except Exception:
-                        pass
+                    await safe_rollback(db_arg)
                 market_id = kwargs.get("market_id", args[0] if args else 0)
                 outcome_id = kwargs.get("outcome_id")
                 hours = kwargs.get("hours")
@@ -8070,9 +8068,7 @@ async def get_probability_timeline(
     older_live = None
     _live_basis = None
     if full_range:
-        older_live = await _chart_db_stage(
-            db, lambda: read_older_live(db, all_outcome_ids, before=cutoff)
-        )
+        older_live = await read_older_live(db, all_outcome_ids, before=cutoff)
         if older_live.rows:
             _timeline_rows = older_live.rows + _timeline_rows
             cutoff = older_live.first
@@ -8124,23 +8120,17 @@ async def get_probability_timeline(
     # observation, so it still claims the archive interval it sits in.
     venue_unknown: list = []
     if older_live is not None:
-        venue_rows, venue_unknown = await _chart_db_stage(
-            db,
-            lambda: older_live.withhold_venue(
-                db, venue_rows,
-                supported=_support_filter(charted_outcomes, _field_ids),
-            ),
+        venue_rows, venue_unknown = await older_live.withhold_venue(
+            db, venue_rows,
+            supported=_support_filter(charted_outcomes, _field_ids),
         )
     # #683 — the archive store, read once over the widest window the tiers below
     # may adopt and cut to the served one after. Kalshi markets only. `range=full`
     # reads its whole lifetime instead.
-    archive = await _chart_db_stage(
-        db,
-        lambda: load_archive_history(
-            db, market, top_outcome_id_list,
-            since=min(cutoff, now - timedelta(hours=2160)),
-            full_range=full_range,
-        ),
+    archive = await load_archive_history(
+        db, market, top_outcome_id_list,
+        since=min(cutoff, now - timedelta(hours=2160)),
+        full_range=full_range,
     )
     # Thin is judged on OUR captures in the window the reader ASKED for — the
     # same `< 20` this route has always used to call a window sparse — so a
@@ -8248,12 +8238,9 @@ async def get_probability_timeline(
     _timeline_claims = list(snapshots) + list(venue_rows) + venue_unknown
     _timeline_unknown: list = []
     if older_live is not None:
-        _timeline_claims, _timeline_unknown = await _chart_db_stage(
-            db,
-            lambda: older_live.archive_claims(
-                db, archive, _timeline_claims, top_outcome_id_list,
-                supported=_support_filter(charted_outcomes, _field_ids),
-            ),
+        _timeline_claims, _timeline_unknown = await older_live.archive_claims(
+            db, archive, _timeline_claims, top_outcome_id_list,
+            supported=_support_filter(charted_outcomes, _field_ids),
         )
     archive_by_outcome = archive.served(
         ARCHIVE_LIFETIME_FLOOR if full_range else window_start,
@@ -8514,14 +8501,11 @@ async def get_probability_timeline(
             and outcome_names[oid]
             not in entries_by_instant.get(row.captured_at, {}).get("outcomes", {})
         })
-        _held = await _chart_db_stage(
+        _held = await older_live.instant_claims(
             db,
-            lambda: older_live.instant_claims(
-                db,
-                [(oid, at, at + timedelta(seconds=bucket_seconds, microseconds=-1))
-                 for oid, at in _cells],
-                supported=_support_filter(charted_outcomes, _field_ids),
-            ),
+            [(oid, at, at + timedelta(seconds=bucket_seconds, microseconds=-1))
+             for oid, at in _cells],
+            supported=_support_filter(charted_outcomes, _field_ids),
         )
         _skipped_cells = {cell: state for cell, state in zip(_cells, _held) if state}
     for oid, rows in archive_by_outcome.items():
@@ -8552,17 +8536,14 @@ async def get_probability_timeline(
         [entries_by_instant[at] for at in sorted(entries_by_instant)]
     )
     _timeline_settled_at = getattr(market, "settled_at", None)
-    await _chart_db_stage(
-        db,
-        lambda: add_timeline_steps(
-            db, entries_by_instant,
-            {oid: outcome_names[oid] for oid in top_outcome_ids if oid in outcome_names},
-            now=now,
-            until=(
-                _timeline_settled_at if _timeline_settled_at is not None
-                else None if (market.status or "").lower() == "resolved"
-                else now
-            ),
+    await add_timeline_steps(
+        db, entries_by_instant,
+        {oid: outcome_names[oid] for oid in top_outcome_ids if oid in outcome_names},
+        now=now,
+        until=(
+            _timeline_settled_at if _timeline_settled_at is not None
+            else None if (market.status or "").lower() == "resolved"
+            else now
         ),
     )
 
@@ -9549,9 +9530,8 @@ async def get_futures_history(
     older_live = None
     _live_basis = None
     if full_range:
-        older_live = await _chart_db_stage(
-            db,
-            lambda: read_older_live(db, [o.id for o in market.outcomes], before=cutoff),
+        older_live = await read_older_live(
+            db, [o.id for o in market.outcomes], before=cutoff
         )
         if older_live.rows:
             field_rows = older_live.rows + field_rows
@@ -9707,12 +9687,9 @@ async def get_futures_history(
     # observation, so it still claims the archive interval it sits in.
     field_venue_unknown: list = []
     if older_live is not None:
-        field_venue_rows, field_venue_unknown = await _chart_db_stage(
-            db,
-            lambda: older_live.withhold_venue(
-                db, field_venue_rows,
-                supported=_support_filter(charted_outcomes, _history_field_ids),
-            ),
+        field_venue_rows, field_venue_unknown = await older_live.withhold_venue(
+            db, field_venue_rows,
+            supported=_support_filter(charted_outcomes, _history_field_ids),
         )
         _charted_unknown = [r for r in field_venue_unknown if r.outcome_id in charted_ids]
         if _charted_unknown:
@@ -9722,13 +9699,10 @@ async def get_futures_history(
     # #683 — the archive store's intervals for the whole field, read ONCE over
     # the widest window the tiers below may adopt, then cut to the window that
     # is actually served. Kalshi markets only; every other board issues no query.
-    archive = await _chart_db_stage(
-        db,
-        lambda: load_archive_history(
-            db, market, _field_outcome_ids,
-            since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
-            full_range=full_range,
-        ),
+    archive = await load_archive_history(
+        db, market, _field_outcome_ids,
+        since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
+        full_range=full_range,
     )
     if _so_timings is not None:
         _so_venue_archive_ms = round((perf_counter() - _so_t_va0) * 1000)
@@ -10178,12 +10152,9 @@ async def get_futures_history(
     _field_claims = list(_archive_claims) + list(field_venue_rows) + field_venue_unknown
     _field_unknown: list = []
     if older_live is not None:
-        _field_claims, _field_unknown = await _chart_db_stage(
-            db,
-            lambda: older_live.archive_claims(
-                db, archive, _field_claims, _field_outcome_ids,
-                supported=_support_filter(charted_outcomes, _history_field_ids),
-            ),
+        _field_claims, _field_unknown = await older_live.archive_claims(
+            db, archive, _field_claims, _field_outcome_ids,
+            supported=_support_filter(charted_outcomes, _history_field_ids),
         )
     field_archive_by_outcome = archive.served(
         ARCHIVE_LIFETIME_FLOOR if full_range else _archive_window,
@@ -10391,12 +10362,7 @@ async def get_futures_history(
             return None
         return _steps_now
 
-    await _chart_db_stage(
-        db,
-        lambda: add_history_steps(
-            db, outcome_history, now=_steps_now, until_for=_step_until
-        ),
-    )
+    await add_history_steps(db, outcome_history, now=_steps_now, until_for=_step_until)
     _enforce_chart_budget()
 
     response: dict = {

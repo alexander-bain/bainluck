@@ -440,3 +440,111 @@ async def test_in_budget_charts_are_untouched(monkeypatch):
     assert tl_payload["market_id"] == 23502
     assert len(tl_payload["timeline"]) == 1
     assert db_tl.rollback_calls == 0
+
+
+async def test_budgeted_helpers_propagate_timeout_and_leave_unbudgeted_calls_intact(monkeypatch):
+    """When CURRENT_CHART_DEADLINE is active, archive/span/full-range helpers cancel & propagate 504."""
+    from contextlib import asynccontextmanager
+    from app.utils import full_range_live, kalshi_archive_reader, observed_span_steps
+
+    class _NestedFakePGSession(_FakePGSession):
+        @asynccontextmanager
+        async def begin_nested(self):
+            yield
+
+    class _BudgetResult(_FakeResult):
+        def scalar(self):
+            return self._scalar
+
+        def fetchall(self):
+            return self._rows
+
+    now = datetime.now(UTC)
+    market = SimpleNamespace(id=23502, source="kalshi")
+    monkeypatch.setenv(observed_span_steps.SERVE_OBSERVED_SPANS_ENV, "1")
+    monkeypatch.setattr(kalshi_archive_reader, "_presence", {"value": True, "checked": 1e18})
+
+    async def _cancel_handler(_sql, _params):
+        raise _FakeQueryCanceledError()
+
+    # 1. With active deadline, 57014 rolls back and propagates ChartBudgetExceeded out of try/except wrappers.
+    for call_coro in (
+        lambda s: full_range_live.read_older_live(s, [401], before=now),
+        lambda s: full_range_live.OlderLive(
+            ids=[401],
+            before=now,
+            thinned=True,
+            oldest=now - timedelta(days=10),
+        ).admit(s, [(401, now - timedelta(days=5), now - timedelta(days=4))], lambda rows: rows),
+        lambda s: kalshi_archive_reader.load_archive_history(
+            s, market, [401], since=now - timedelta(days=30), full_range=False
+        ),
+        lambda s: observed_span_steps.load_observed_spans(
+            s, [401], now - timedelta(days=1), now
+        ),
+    ):
+        db = _NestedFakePGSession(_cancel_handler)
+        token = chart_budget.CURRENT_CHART_DEADLINE.set(chart_budget.new_chart_deadline(5000))
+        try:
+            with pytest.raises(chart_budget.ChartBudgetExceeded):
+                await call_coro(db)
+        finally:
+            chart_budget.CURRENT_CHART_DEADLINE.reset(token)
+        assert db.timeouts_ms, "expected SET LOCAL statement_timeout under active deadline"
+        assert db.rollback_calls == 1
+
+    # 2. Expired deadline fails immediately on all 4 helpers without invoking query handlers.
+    async def _fail_if_called(sql, _params):
+        raise AssertionError(f"unexpected query after deadline expiry: {sql}")
+
+    for call_coro in (
+        lambda s: full_range_live.read_older_live(s, [401], before=now),
+        lambda s: full_range_live.OlderLive(
+            ids=[401],
+            before=now,
+            thinned=True,
+            oldest=now - timedelta(days=10),
+        ).admit(s, [(401, now - timedelta(days=5), now - timedelta(days=4))], lambda rows: rows),
+        lambda s: kalshi_archive_reader.load_archive_history(
+            s, market, [401], since=now - timedelta(days=30), full_range=False
+        ),
+        lambda s: observed_span_steps.load_observed_spans(
+            s, [401], now - timedelta(days=1), now
+        ),
+    ):
+        db_expired = _NestedFakePGSession(_fail_if_called)
+        token = chart_budget.CURRENT_CHART_DEADLINE.set(chart_budget.new_chart_deadline(0))
+        try:
+            with pytest.raises(chart_budget.ChartBudgetExceeded):
+                await call_coro(db_expired)
+        finally:
+            chart_budget.CURRENT_CHART_DEADLINE.reset(token)
+        assert db_expired.executed_sql == []
+
+    # 3. Without CURRENT_CHART_DEADLINE, helpers do not issue SET LOCAL and preserve fallback behavior.
+    assert chart_budget.CURRENT_CHART_DEADLINE.get() is None
+    db_arch_none = _NestedFakePGSession(_cancel_handler)
+    arch = await kalshi_archive_reader.load_archive_history(
+        db_arch_none, market, [401], since=now - timedelta(days=30), full_range=False
+    )
+    assert arch.state == "unavailable"
+    assert db_arch_none.timeouts_ms == []
+
+    db_span_none = _NestedFakePGSession(_cancel_handler)
+    assert await observed_span_steps.load_observed_spans(db_span_none, [401], now - timedelta(days=1), now) == {}
+    assert db_span_none.timeouts_ms == []
+
+    async def _ok_older_handler(_sql, _params):
+        return _BudgetResult(rows=[])
+
+    db_live_none = _NestedFakePGSession(_ok_older_handler)
+    older = await full_range_live.read_older_live(db_live_none, [401], before=now)
+    assert older.rows == []
+    assert db_live_none.timeouts_ms == []
+
+    # 4. safe_rollback logs & swallows broken rollback without raising.
+    class _BrokenRollback:
+        async def rollback(self):
+            raise RuntimeError("rollback boom")
+
+    await chart_budget.safe_rollback(_BrokenRollback())  # type: ignore[arg-type]

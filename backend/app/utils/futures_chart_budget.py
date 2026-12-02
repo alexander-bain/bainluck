@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 from contextvars import ContextVar
 import inspect
+import logging
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from sqlalchemy import text
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,11 +93,15 @@ async def apply_chart_statement_timeout(db: "AsyncSession", deadline: float) -> 
     return applied_ms
 
 
-async def _safe_rollback(db: "AsyncSession") -> None:
+async def safe_rollback(db: "AsyncSession") -> None:
+    """Best-effort rollback after timeout cancellation without raising over the 504."""
     try:
         await db.rollback()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("futures_chart_rollback_ignored: %s", type(exc).__name__)
+
+
+_safe_rollback = safe_rollback
 
 
 async def run_bounded_db_stage(
@@ -108,13 +115,24 @@ async def run_bounded_db_stage(
     try:
         return await asyncio.wait_for(awaitable_factory(), timeout=wait_s)
     except asyncio.TimeoutError as exc:
-        await _safe_rollback(db)
+        await safe_rollback(db)
         raise ChartBudgetExceeded("Futures chart DB stage timed out") from exc
     except Exception as exc:
         if is_query_timeout(exc):
-            await _safe_rollback(db)
+            await safe_rollback(db)
             raise ChartBudgetExceeded("Futures chart PostgreSQL statement_timeout triggered") from exc
         raise
+
+
+async def run_budgeted_db_call(
+    db: "AsyncSession",
+    awaitable_factory: Callable[[], Awaitable[T]],
+) -> T:
+    """Run one DB stage bounded by ``CURRENT_CHART_DEADLINE`` when active, else directly."""
+    deadline = CURRENT_CHART_DEADLINE.get()
+    if deadline is None:
+        return await awaitable_factory()
+    return await run_bounded_db_stage(db, deadline, awaitable_factory)
 
 
 async def run_bounded_stage(
