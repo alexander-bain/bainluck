@@ -352,7 +352,7 @@ def test_call77_excludes_decided_tennis_match_both_legs_and_weather_bracket():
     # sibling 33°C is already >= 0.99 and every other bracket is <= 0.01.
     weather_rows = _attach_outcomes(
         mid=73269560,
-        market_name="Highest temperature in Singapore on December 2?",
+        market_name="Highest temperature in Singapore today?",
         source="polymarket",
         specs=[
             (278367101, "33°C", 0.9950, None, None),
@@ -362,7 +362,7 @@ def test_call77_excludes_decided_tennis_match_both_legs_and_weather_bracket():
     )
     open_rows = _attach_outcomes(
         mid=70442903,
-        market_name="Will Qatar join the Mecca Agreement by December 31, 2027?",
+        market_name="Will Qatar join the Mecca Agreement?",
         source="polymarket",
         specs=[
             (265346822, "Yes", 0.70, 0.60, 0.10),
@@ -494,7 +494,7 @@ async def test_call77_build_and_cache_movers_end_to_end_real_sqlite_loads_siblin
                 id=2,
                 source="polymarket",
                 external_id="M2",
-                name="Weather Singapore Dec 2",
+                name="Weather Singapore High Temp",
                 status="open",
                 max_movement_24h=0.4245,
                 market_metadata={DATED_BASIS_METADATA_KEY: {"22": [0.4250, stamp_iso]}},
