@@ -585,6 +585,8 @@ class TestEnforcementScope:
             "update_max_movement",
             # #13081: Live Activity push-to-start dispatch sweep.
             "deliver_activitykit_starts",
+            # #14183 row 6: hourly theme collection assembly pass.
+            "assemble_theme_collections",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):
