@@ -1,4 +1,9 @@
 import XCTest
+import SwiftUI
+import WidgetKit
+#if canImport(UIKit)
+import UIKit
+#endif
 @testable import Bain_Luck
 
 /// #10875 R1 — on the Lock Screen a verdict longer than Won / Lost / Draw is
@@ -279,4 +284,157 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
         XCTAssertTrue(offlineArm.contains("if reading.phase == .openingLine { return \"Opening line · Offline\" }"),
                       "the offline caption no longer identifies an opening line")
     }
+
+    // MARK: - #14342 Lock Screen circular futures outcome label
+
+    func testFuturesCircularNeverDrawsBarePercentAndUsesRegisteredShortName14342() throws {
+        // 1. Short outcomes stay verbatim; longer registered outcomes use registered short names, never initials.
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", isGame: false), "Yes")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Under", isGame: false), "Under")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Celtics", isGame: false), "Celtics")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Boston Celtics", isGame: false), "Celtics")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Oklahoma City Thunder", isGame: false), "Thunder")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("San Francisco 49ers", isGame: false), "49ers")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Los Angeles Lakers", isGame: false), "Lakers")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Gavin Newsom", isGame: false), "Newsom")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Czech Republic", isGame: false), "Czech Republic")
+        XCTAssertNotEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Boston Celtics", isGame: false), "BC")
+
+        // 2. Both circular Lock Screen views wire through the shared rule (never blanking non-game outcomes).
+        let widgetDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("BainLuckWidget")
+        let looksSource = try String(contentsOf: widgetDir.appendingPathComponent("SavedWidgetLooks12466.swift"), encoding: .utf8)
+        XCTAssertFalse(
+            looksSource.contains("model.isGame ? headline.shortLabel : \"\""),
+            "SavedLockCircle12466 must never drop a futures outcome's label behind a bare Gauge percent"
+        )
+        XCTAssertTrue(
+            looksSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel(headline.shortLabel, isGame: model.isGame)"),
+            "SavedLockCircle12466 must render its notch label through circularSubjectLabel"
+        )
+        let savedSource = try String(contentsOf: widgetDir.appendingPathComponent("SavedItemWidget10875.swift"), encoding: .utf8)
+        XCTAssertTrue(
+            savedSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel("),
+            "SavedCircular10875 must route its non-gauge circular label through circularSubjectLabel"
+        )
+    }
+
+    #if os(iOS)
+    func testLockScreenFuturesCircularCompositeRendersBesideWeather14342() throws {
+        let stamp = iso(t0.addingTimeInterval(-60))
+        func marketEntry(id: Int, marketName: String, outcomeID: Int, outcomeName: String, prob: Double) throws -> SavedItemWidgetEntry10875 {
+            let json = """
+            {"id": \(id), "name": "\(marketName)", "status": "open", "lead_outcome_id": \(outcomeID),
+             "outcomes": [{"id": \(outcomeID), "name": "\(outcomeName)", "probability": \(prob), "observed_at": "\(stamp)"}]}
+            """
+            let m = try SavedWidgetDetailDecoding10875.decoder().decode(SavedWidgetMarketDetail10875.self, from: Data(json.utf8))
+            let subject = SavedWidgetSubject10875(kind: .market, id: id)
+            let selection = SavedWidgetSelection10875(scope: "guest", subject: subject, side: nil, outcomeID: outcomeID)
+            return SavedItemWidgetEntry10875(
+                date: t0,
+                selection: selection,
+                content: .detail(.market(m), offline: false)
+            )
+        }
+
+        let celticsEntry = try marketEntry(id: 9401, marketName: "NBA Champion", outcomeID: 1, outcomeName: "Boston Celtics", prob: 0.32)
+        let yesEntry = try marketEntry(id: 9402, marketName: "Rate Cut by Dec", outcomeID: 2, outcomeName: "Yes", prob: 0.68)
+        let ninersEntry = try marketEntry(id: 9403, marketName: "Super Bowl Winner", outcomeID: 3, outcomeName: "San Francisco 49ers", prob: 0.18)
+
+        let outDir = URL(fileURLWithPath: "/tmp/render_14342", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        for (fileName, dt, label) in [
+            ("lockscreen-14342-default-390.png", DynamicTypeSize.large, "Default text size (.large)"),
+            ("lockscreen-14342-xxxl-390.png", DynamicTypeSize.xxxLarge, "Large standard (.xxxLarge)"),
+        ] {
+            let composite = LockScreenCompositePreview14342(
+                subtitle: "390pt Lock Screen · \(label)",
+                celticsModel: SavedLookModel12466(reading: try XCTUnwrap(celticsEntry.reading), entry: celticsEntry),
+                yesModel: SavedLookModel12466(reading: try XCTUnwrap(yesEntry.reading), entry: yesEntry),
+                ninersModel: SavedLookModel12466(reading: try XCTUnwrap(ninersEntry.reading), entry: ninersEntry)
+            )
+            .environment(\.colorScheme, .dark)
+            .environment(\.widgetRenderingMode, .vibrant)
+
+            let renderer = rendererForMeasurement(composite, at: dt)
+            renderer.scale = 3
+            let image = try XCTUnwrap(renderer.uiImage)
+            let png = try XCTUnwrap(image.pngData())
+            try png.write(to: outDir.appendingPathComponent(fileName))
+        }
+    }
+    #endif
 }
+
+#if os(iOS)
+private struct LockScreenCompositePreview14342: View {
+    let subtitle: String
+    let celticsModel: SavedLookModel12466
+    let yesModel: SavedLookModel12466
+    let ninersModel: SavedLookModel12466
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.11, green: 0.17, blue: 0.28), Color(red: 0.06, green: 0.09, blue: 0.16)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            VStack(spacing: 14) {
+                Text("Wednesday, Dec 2")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Text("9:41")
+                    .font(.system(size: 76, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.92))
+                HStack(spacing: 18) {
+                    slot(label: "Weather") {
+                        Gauge(value: 0.40) {
+                            Image(systemName: "cloud.rain.fill")
+                        } currentValueLabel: {
+                            Text("40%").monospacedDigit().minimumScaleFactor(0.5)
+                        }
+                        .gaugeStyle(.accessoryCircular)
+                    }
+                    slot(label: "NBA Champion") {
+                        SavedLockCircle12466(model: celticsModel)
+                    }
+                    slot(label: "Rate Cut") {
+                        SavedLockCircle12466(model: yesModel)
+                    }
+                    slot(label: "Super Bowl") {
+                        SavedLockCircle12466(model: ninersModel)
+                    }
+                }
+                .foregroundStyle(.white)
+                Text(subtitle)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 24)
+        }
+        .frame(width: 390, height: 340)
+    }
+
+    @ViewBuilder
+    private func slot<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 6) {
+            ZStack {
+                Circle().fill(.white.opacity(0.14))
+                content()
+                    .frame(width: 58, height: 58)
+            }
+            .frame(width: 62, height: 62)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+}
+#endif

@@ -561,7 +561,10 @@ struct SavedCircular10875: View {
             VStack(spacing: 0) {
                 // The name the number belongs to, shortest form, so the
                 // percentage is never shown without its subject.
-                Text(SavedLockScreenFit10875.ringHeadline(reading)?.shortLabel ?? reading.shortSubject)
+                Text(LockScreenSmallSlotFit13430.circularSubjectLabel(
+                    SavedLockScreenFit10875.ringHeadline(reading)?.shortLabel ?? reading.shortSubject,
+                    isGame: reading.rows.count == 2
+                ))
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)

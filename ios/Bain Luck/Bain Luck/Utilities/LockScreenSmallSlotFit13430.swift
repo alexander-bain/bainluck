@@ -34,7 +34,7 @@ nonisolated struct LockScreenSmallSlotModel13430: Equatable, Sendable {
     let value: String
     /// Fractional gauge fill (`0...1`) when a live/upcoming percent gauge applies; `nil` for settled/verdict slots.
     let gaugeShare: Double?
-    /// Games print their short team label in circular gauge notch; markets reserve gauge notch for clean numbers.
+    /// Whether this reading represents a two-sided game (vs a futures/proposition market).
     let isGame: Bool
     /// Complete spoken label for VoiceOver.
     let accessibilityText: String
@@ -61,6 +61,22 @@ nonisolated enum LockScreenSmallSlotFit13430 {
     static let shortVerdicts: Set<String> = ["Won", "Lost", "Draw"]
     /// The longest word a circular or corner slot value holds whole ("Unknown").
     static let ringLimit = 7
+    /// Longest subject label a circular gauge notch or stacked ring holds directly before shortening.
+    static let circularLabelLimit = 8
+
+    /// Shared circular short-label rule for iPhone Lock Screen & Apple Watch round slots (#14342):
+    /// both games and futures outcomes show a label alongside the percent (never a bare percent).
+    /// Labels that already fit stay verbatim; longer outcomes fall back to registered short names
+    /// (`TeamShortName.short`), never synthesized initials.
+    static func circularSubjectLabel(_ label: String, isGame: Bool, sportKey: String? = nil) -> String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if isGame || trimmed.count <= circularLabelLimit {
+            return trimmed
+        }
+        let short = TeamShortName.short(trimmed, sportKey: sportKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        return short.isEmpty ? trimmed : short
+    }
 
     /// Opening lines and non-price states cannot fill a percentage ring without a caption.
     static func allowsRingValue(phase: LockScreenSmallSlotPhase13430) -> Bool {
