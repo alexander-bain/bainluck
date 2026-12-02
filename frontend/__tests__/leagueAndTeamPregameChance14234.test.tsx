@@ -21,6 +21,14 @@ jest.mock("../hooks", () => ({
   useAnalytics: () => ({ trackEventCardClick: jest.fn() }),
 }));
 
+beforeAll(() => {
+  jest.useFakeTimers({ now: new Date("2026-12-02T12:00:00Z") });
+});
+
+afterAll(() => {
+  jest.useRealTimers();
+});
+
 function makeLeagueResult(over: Partial<LeagueGameBrief> = {}): LeagueGameBrief {
   return {
     id: 15356451,
