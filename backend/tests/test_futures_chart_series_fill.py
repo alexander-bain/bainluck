@@ -425,15 +425,21 @@ class TestApplyVenueHistory:
 
     def test_a_cold_cache_asks_for_a_fill_exactly_once(self, monkeypatch):
         asked: list[int] = []
+        dispatched: list[tuple[tuple, dict]] = []
         monkeypatch.setattr(fill, "read_cached_series", lambda *_a, **_k: None)
         monkeypatch.setattr(
             fill, "claim_on_demand_fill",
             lambda market_id, **_k: not asked and (asked.append(market_id) or True),
         )
+        monkeypatch.setattr(
+            "app.tasks.fill_futures_chart_series.apply_async",
+            lambda *args, **kwargs: dispatched.append((args, kwargs)),
+        )
         comps = [_competitor("Carlos Alcaraz", [(iso(60), 0.4), (iso(30), 0.4)])]
         apply_venue_history(99, comps)
         apply_venue_history(99, comps)
         assert asked == [99], "a second page view bought a second fill"
+        assert [call[1].get("kwargs") for call in dispatched] == [{"market_ids": [99]}]
 
     def test_venue_points_are_layered_in_and_the_line_gets_denser(self, monkeypatch):
         venue = [[iso(m), 0.30 + (m % 7) * 0.001] for m in range(600, 0, -1)]
@@ -474,6 +480,7 @@ class TestApplyVenueHistory:
 
     def test_a_stale_cache_is_still_used_and_also_triggers_a_refresh(self, monkeypatch):
         asked: list[int] = []
+        dispatched: list[tuple[tuple, dict]] = []
         venue = [[iso(m), 0.30] for m in range(600, 300, -1)]
         monkeypatch.setattr(
             fill, "read_cached_series",
@@ -486,9 +493,14 @@ class TestApplyVenueHistory:
             fill, "claim_on_demand_fill",
             lambda market_id, **_k: bool(asked.append(market_id)) or True,
         )
+        monkeypatch.setattr(
+            "app.tasks.fill_futures_chart_series.apply_async",
+            lambda *args, **kwargs: dispatched.append((args, kwargs)),
+        )
         comps = [_competitor("Carlos Alcaraz", [(iso(120), 0.5), (iso(60), 0.5)])]
         assert apply_venue_history(99, comps) == 1, "a stale payload was thrown away"
         assert asked == [99]
+        assert [call[1].get("kwargs") for call in dispatched] == [{"market_ids": [99]}]
 
     def test_a_competitor_the_fill_missed_keeps_its_sampled_series(self, monkeypatch):
         monkeypatch.setattr(
