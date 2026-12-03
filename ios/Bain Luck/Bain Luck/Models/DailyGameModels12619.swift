@@ -1,0 +1,401 @@
+import Foundation
+
+// MARK: - API Models (`GET /api/guess/today`)
+
+/// Outer envelope returned by `GET /api/guess/today`.
+nonisolated struct DailyGameEdition12619: Decodable, Sendable {
+    let day: String
+    let todayDay: String?
+    let isToday: Bool?
+    let editionCode: String
+    let frozenAt: String?
+    let pack: DailyGamePack12619
+
+    enum CodingKeys: String, CodingKey {
+        case day
+        case todayDay = "today_day"
+        case isToday = "is_today"
+        case editionCode = "edition_code"
+        case frozenAt = "frozen_at"
+        case pack
+    }
+}
+
+/// Optional `503` response payload when no daily edition is scheduled.
+nonisolated struct DailyGameUnavailable12619: Decodable, Sendable {
+    let detail: String?
+    let reason: String?
+}
+
+/// Inner frozen 15-card pack matching `backend/app/utils/guess_daily.py` (`build_daily_pack`).
+nonisolated struct DailyGamePack12619: Decodable, Sendable {
+    let id: String
+    let code: String
+    let asOf: String
+    let perRound: Int
+    let steps: [DailyGameStepInfo12619]
+    let coinTaps: [Int]?
+    let topics: [String]
+    let cards: [DailyGameCard12619]
+}
+
+nonisolated struct DailyGameStepInfo12619: Decodable, Sendable, Hashable {
+    let name: String
+    let how: String
+}
+
+nonisolated struct DailyGameTapOption12619: Decodable, Sendable, Hashable {
+    let label: String
+    let short: String?
+    let emoji: String?
+    let percent: Int
+}
+
+nonisolated struct DailyGameGiven12619: Decodable, Sendable, Hashable {
+    let text: String
+    let percent: Int
+    let label: String
+    let answerLabel: String
+}
+
+nonisolated struct DailyGameAnswerPart12619: Decodable, Sendable, Hashable {
+    let label: String
+    let short: String?
+    let emoji: String?
+    let percent: Int?
+    let answer: Int?
+}
+
+nonisolated enum DailyGameCardKind12619: String, Decodable, Sendable, Hashable {
+    case side
+    case versus
+    case four
+    case leader
+    case chance
+    case count
+    case duo
+}
+
+/// One card inside `pack.cards`.
+///
+/// Decodes polymorphic `options` cleanly (`[Int]` for `.four`, `[DailyGameTapOption12619]`
+/// for `.versus` and `.leader`) so `GET /api/guess/today` decodes without type-mismatch errors.
+nonisolated struct DailyGameCard12619: Decodable, Sendable, Identifiable, Hashable {
+    let id: String
+    let kind: DailyGameCardKind12619
+    let flavor: String?
+    let ours: Bool
+    let topic: String
+    let emoji: String
+    let prompt: String
+    let sub: String?
+    let short: String
+    let context: String
+    let extras: [String]
+    let answer: Int?
+    let tapOptions: [DailyGameTapOption12619]
+    let percentOptions: [Int]
+    let independent: Bool
+    let given: DailyGameGiven12619?
+    let parts: [DailyGameAnswerPart12619]
+    let maxCount: Int?
+    let stepPenalty: Int?
+    let noun: String?
+    let roastHigh: String?
+    let roastLow: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, flavor, ours, topic, emoji, prompt, sub, short, context
+        case extras, answer, options, independent, given, parts
+        case maxCount = "max"
+        case stepPenalty = "step"
+        case noun, roastHigh, roastLow
+    }
+
+    init(
+        id: String,
+        kind: DailyGameCardKind12619,
+        flavor: String? = nil,
+        ours: Bool = false,
+        topic: String,
+        emoji: String,
+        prompt: String,
+        sub: String? = nil,
+        short: String,
+        context: String,
+        extras: [String] = [],
+        answer: Int? = nil,
+        tapOptions: [DailyGameTapOption12619] = [],
+        percentOptions: [Int] = [],
+        independent: Bool = false,
+        given: DailyGameGiven12619? = nil,
+        parts: [DailyGameAnswerPart12619] = [],
+        maxCount: Int? = nil,
+        stepPenalty: Int? = nil,
+        noun: String? = nil,
+        roastHigh: String? = nil,
+        roastLow: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.flavor = flavor
+        self.ours = ours
+        self.topic = topic
+        self.emoji = emoji
+        self.prompt = prompt
+        self.sub = sub
+        self.short = short
+        self.context = context
+        self.extras = extras
+        self.answer = answer
+        self.tapOptions = tapOptions
+        self.percentOptions = percentOptions
+        self.independent = independent
+        self.given = given
+        self.parts = parts
+        self.maxCount = maxCount
+        self.stepPenalty = stepPenalty
+        self.noun = noun
+        self.roastHigh = roastHigh
+        self.roastLow = roastLow
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(DailyGameCardKind12619.self, forKey: .kind)
+        flavor = try c.decodeIfPresent(String.self, forKey: .flavor)
+        ours = try c.decodeIfPresent(Bool.self, forKey: .ours) ?? false
+        topic = try c.decode(String.self, forKey: .topic)
+        emoji = try c.decodeIfPresent(String.self, forKey: .emoji) ?? "🎯"
+        prompt = try c.decode(String.self, forKey: .prompt)
+        sub = try c.decodeIfPresent(String.self, forKey: .sub)
+        short = try c.decodeIfPresent(String.self, forKey: .short) ?? prompt
+        context = try c.decodeIfPresent(String.self, forKey: .context) ?? ""
+        extras = try c.decodeIfPresent([String].self, forKey: .extras) ?? []
+        answer = try c.decodeIfPresent(Int.self, forKey: .answer)
+        independent = try c.decodeIfPresent(Bool.self, forKey: .independent) ?? false
+        given = try c.decodeIfPresent(DailyGameGiven12619.self, forKey: .given)
+        parts = try c.decodeIfPresent([DailyGameAnswerPart12619].self, forKey: .parts) ?? []
+        maxCount = try c.decodeIfPresent(Int.self, forKey: .maxCount)
+        stepPenalty = try c.decodeIfPresent(Int.self, forKey: .stepPenalty)
+        noun = try c.decodeIfPresent(String.self, forKey: .noun)
+        roastHigh = try c.decodeIfPresent(String.self, forKey: .roastHigh)
+        roastLow = try c.decodeIfPresent(String.self, forKey: .roastLow)
+
+        switch kind {
+        case .four:
+            percentOptions = try c.decodeIfPresent([Int].self, forKey: .options) ?? []
+            tapOptions = []
+        case .versus, .leader:
+            tapOptions = try c.decodeIfPresent([DailyGameTapOption12619].self, forKey: .options) ?? []
+            percentOptions = []
+        case .side, .chance, .count, .duo:
+            tapOptions = []
+            percentOptions = []
+        }
+    }
+}
+
+// MARK: - Scoring & Milestone Parity (`backend/app/utils/guess_daily.py`)
+
+/// Pure scoring and step arithmetic mirroring `backend/app/utils/guess_daily.py`.
+enum DailyGameScoring12619 {
+    static let fullSliderPoints = 20
+    static let twoWayTapPoints = 10
+    static let fourWayTapPoints = 15
+    static let duoBase = 101
+    /// `570: A` — per-card countdown seconds with zero speed bonus.
+    static let cardTimeLimitSeconds = 30
+    /// `570: A` — finishing the 5 Easy cards marks `"played today"`.
+    static let easyPlayedTodayThreshold = 5
+
+    static func isTap(_ card: DailyGameCard12619) -> Bool {
+        switch card.kind {
+        case .side, .versus, .four, .leader:
+            return true
+        case .chance, .count, .duo:
+            return false
+        }
+    }
+
+    static func optionCount(_ card: DailyGameCard12619) -> Int {
+        switch card.kind {
+        case .side:
+            return 2
+        case .four:
+            return card.percentOptions.count
+        case .versus, .leader:
+            return card.tapOptions.count
+        case .chance, .count, .duo:
+            return 0
+        }
+    }
+
+    static func fullPoints(_ card: DailyGameCard12619) -> Int {
+        guard isTap(card) else { return fullSliderPoints }
+        return optionCount(card) <= 2 ? twoWayTapPoints : fourWayTapPoints
+    }
+
+    static func maxGuess(_ card: DailyGameCard12619) -> Int {
+        if isTap(card) {
+            return max(0, optionCount(card) - 1)
+        }
+        switch card.kind {
+        case .chance:
+            return 100
+        case .count:
+            return max(0, card.maxCount ?? 0)
+        case .duo:
+            return 100 * duoBase + 100
+        case .side, .versus, .four, .leader:
+            return 0
+        }
+    }
+
+    static func isValidGuess(_ card: DailyGameCard12619, guess: Int?) -> Bool {
+        guard let guess else { return false }
+        if guess < 0 || guess > maxGuess(card) { return false }
+        if card.kind == .duo {
+            return (guess / duoBase) <= 100 && (guess % duoBase) <= 100
+        }
+        return true
+    }
+
+    static func fullGuess(_ card: DailyGameCard12619) -> Int {
+        switch card.kind {
+        case .side:
+            return (card.answer ?? 0) > 50 ? 1 : 0
+        case .versus, .leader:
+            guard !card.tapOptions.isEmpty else { return 0 }
+            var bestIndex = 0
+            for idx in card.tapOptions.indices where card.tapOptions[idx].percent > card.tapOptions[bestIndex].percent {
+                bestIndex = idx
+            }
+            return bestIndex
+        case .four:
+            guard let answer = card.answer,
+                  let idx = card.percentOptions.firstIndex(of: answer) else {
+                return 0
+            }
+            return idx
+        case .duo:
+            guard card.parts.count >= 2 else { return 0 }
+            let a = card.parts[0].answer ?? card.parts[0].percent ?? 0
+            let b = card.parts[1].answer ?? card.parts[1].percent ?? 0
+            return a * duoBase + b
+        case .chance, .count:
+            return card.answer ?? 0
+        }
+    }
+
+    static func sliderPoints(miss: Int, step: Int) -> Int {
+        max(0, fullSliderPoints - step * miss)
+    }
+
+    static func pointsFor(_ card: DailyGameCard12619, guess: Int?) -> Int {
+        guard isValidGuess(card, guess: guess), let guess else { return 0 }
+        if isTap(card) {
+            return guess == fullGuess(card) ? fullPoints(card) : 0
+        }
+        switch card.kind {
+        case .chance:
+            return sliderPoints(miss: abs(guess - (card.answer ?? 0)), step: 1)
+        case .count:
+            return sliderPoints(miss: abs(guess - (card.answer ?? 0)), step: max(1, card.stepPenalty ?? 1))
+        case .duo:
+            guard card.parts.count >= 2 else { return 0 }
+            let a = guess / duoBase
+            let b = guess % duoBase
+            let first = sliderPoints(miss: abs(a - (card.parts[0].answer ?? card.parts[0].percent ?? 0)), step: 1)
+            let second = sliderPoints(miss: abs(b - (card.parts[1].answer ?? card.parts[1].percent ?? 0)), step: 1)
+            return (first + second + 1) / 2
+        case .side, .versus, .four, .leader:
+            return 0
+        }
+    }
+
+    /// Under `570: A`, the 5 Easy cards count as `"played today"` regardless of score.
+    static func hasPlayedToday(completedCardCount: Int) -> Bool {
+        completedCardCount >= easyPlayedTodayThreshold
+    }
+
+    static func stepScoreLabel(pack: DailyGamePack12619, stepIndex: Int, answers: [Int?]) -> String {
+        let perRound = max(1, pack.perRound)
+        let start = stepIndex * perRound
+        let end = min(pack.cards.count, start + perRound)
+        guard start < end else { return DailyGameCopy12619.stepScorePoints(0) }
+        let stepCards = Array(pack.cards[start..<end])
+        if stepCards.allSatisfy(isTap) {
+            var right = 0
+            for (offset, card) in stepCards.enumerated() {
+                let idx = start + offset
+                let guess = idx < answers.count ? answers[idx] : nil
+                if pointsFor(card, guess: guess) == fullPoints(card) {
+                    right += 1
+                }
+            }
+            return DailyGameCopy12619.tapScoreRatio(correct: right, total: stepCards.count)
+        }
+        var total = 0
+        for (offset, card) in stepCards.enumerated() {
+            let idx = start + offset
+            let guess = idx < answers.count ? answers[idx] : nil
+            total += pointsFor(card, guess: guess)
+        }
+        return DailyGameCopy12619.stepScorePoints(total)
+    }
+
+    static func answerSummaryText(for card: DailyGameCard12619) -> String {
+        let correct = fullGuess(card)
+        switch card.kind {
+        case .side:
+            let pct = card.answer ?? 0
+            let side = correct == 1 ? DailyGameCopy12619.sideAboveLabel : DailyGameCopy12619.sideBelowLabel
+            return "\(side) (\(pct)%)"
+        case .versus, .leader:
+            if card.tapOptions.indices.contains(correct) {
+                let opt = card.tapOptions[correct]
+                return "\(opt.short ?? opt.label) (\(opt.percent)%)"
+            }
+            return "—"
+        case .four:
+            return "\(card.answer ?? 0)%"
+        case .chance:
+            return "\(card.answer ?? 0)%"
+        case .count:
+            return "\(card.answer ?? 0)"
+        case .duo:
+            guard card.parts.count >= 2 else { return "—" }
+            let a = card.parts[0].answer ?? card.parts[0].percent ?? 0
+            let b = card.parts[1].answer ?? card.parts[1].percent ?? 0
+            return "\(a)% / \(b)%"
+        }
+    }
+
+    static func guessSummaryText(for card: DailyGameCard12619, guess: Int?) -> String {
+        guard let guess, isValidGuess(card, guess: guess) else {
+            return DailyGameCopy12619.timedOutNoSelectionLabel
+        }
+        switch card.kind {
+        case .side:
+            return guess == 1 ? DailyGameCopy12619.sideAboveLabel : DailyGameCopy12619.sideBelowLabel
+        case .versus, .leader:
+            if card.tapOptions.indices.contains(guess) {
+                return card.tapOptions[guess].short ?? card.tapOptions[guess].label
+            }
+            return "—"
+        case .four:
+            if card.percentOptions.indices.contains(guess) {
+                return "\(card.percentOptions[guess])%"
+            }
+            return "—"
+        case .chance:
+            return "\(guess)%"
+        case .count:
+            return "\(guess)"
+        case .duo:
+            return "\(guess / duoBase)% / \(guess % duoBase)%"
+        }
+    }
+}

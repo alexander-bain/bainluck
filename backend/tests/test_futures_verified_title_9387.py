@@ -460,11 +460,13 @@ async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, 
 
     from app.dependencies.auth import get_optional_user
     from app.routes import feed
-    from app.routes.title_feed_projection import _SHARED_KEY
+    from app.routes.title_feed_projection import _shared_key
     from app.services.database import get_db
     from app.utils import futures_page_cache, request_cache
     from tests.integration.conftest import _make_mock_result
     from tests.integration.test_route_feed_prewarm import _RecordingRedis, _install_redis
+
+    shared_key = _shared_key(ODDS_ID)
 
     class StoredTitleRedis(_RecordingRedis):
         def __init__(self, *, stale_payload):
@@ -472,12 +474,12 @@ async def test_sports_feed_and_saved_pin_read_the_same_title_13500(monkeypatch, 
             self.title = None
 
         async def get(self, key):
-            if key == _SHARED_KEY:
+            if key == shared_key:
                 return self.title
             return await super().get(key)
 
         async def set(self, key, value, *, ex, nx):
-            assert key == _SHARED_KEY and ex == 30 and nx
+            assert key == shared_key and ex == 30 and nx
             if self.title is None:
                 self.title = value
                 return True

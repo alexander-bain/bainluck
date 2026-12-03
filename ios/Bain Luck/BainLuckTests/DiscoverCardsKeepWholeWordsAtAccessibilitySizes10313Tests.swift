@@ -45,8 +45,11 @@ final class DiscoverCardsKeepWholeWordsAtAccessibilitySizes10313Tests: XCTestCas
     func testTheRunnersStackAtAccessibilitySizes() throws {
         let text = collapsed(try source("DiscoverTournamentCard.swift"))
         XCTAssertEqual(
-            occurrences(of: "let runnersStacked = dynamicTypeSize.isAccessibilitySize", in: text), 1,
-            "the strip's shape is decided once, from the view's own text size")
+            occurrences(of: "let relaxed = dynamicTypeSize >= .xLarge || isNarrowTwoColumn", in: text), 1,
+            "the card's relaxed layout gate is decided once, including all accessibility text sizes")
+        XCTAssertEqual(
+            occurrences(of: "let runnersStacked = relaxed", in: text), 1,
+            "the strip's shape follows that single relaxed gate")
         XCTAssertEqual(
             occurrences(of: "let runnerLayout = runnersStacked ? AnyLayout(VStackLayout(", in: text), 1,
             "at accessibility sizes the three runners need a line each")

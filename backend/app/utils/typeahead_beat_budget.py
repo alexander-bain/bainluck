@@ -2233,7 +2233,13 @@ def free_background_slots(
 #: (`maintain-futures-chart-cache`, every 30 min on `background`, bounded
 #: `<= 20` fills / `<= 150s` wall / `<= 120s` DB). Census over assembled
 #: `beat_schedule`: `explicit 117 implicit 37 total 154`.
-BACKGROUND_BEAT_COUNT = 154
+#: 🔴 RE-DERIVED at builder-e/12031-search-log-retention (2026-12-03, #12031):
+#: 154 -> 155, explicit 117 -> 118, fall-through UNMOVED at 37
+#: (`enforce-search-log-retention-daily`, `crontab(minute=35, hour=8)` on
+#: `background`, 1 fire/day, behind `SEARCH_LOG_RETENTION_ENABLED`, bounded to
+#: `<= 14` days per pass). Census RUN over assembled `beat_schedule`:
+#: `explicit 118 implicit 37 total 155`.
+BACKGROUND_BEAT_COUNT = 155
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

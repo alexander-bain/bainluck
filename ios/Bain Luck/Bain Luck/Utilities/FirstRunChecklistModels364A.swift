@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import UserNotifications
 import SwiftUI
 
 // MARK: - Decision 364: A — Single-Screen Five-Row First-Run Checklist (#11934)
@@ -154,6 +155,22 @@ final class FirstRunChecklistStore364A: ObservableObject {
     func syncAlertsState(isEnabled: Bool) {
         guard isEnabled else { return }
         markCompleted(.alerts)
+    }
+
+    /// Ticks `.alerts` ONLY when iOS notifications are authorized; leaves the row open when refused (#14488 item 2).
+    @discardableResult
+    func handleAlertsAuthorizationResult(_ status: UNAuthorizationStatus) -> Bool {
+        let allowed = GameAlertsPreference13083.isNotificationAuthorized(status)
+        if allowed {
+            markCompleted(.alerts)
+            return true
+        }
+        var next = state
+        next.completedRows.remove(.alerts)
+        if next != state {
+            state = next
+        }
+        return false
     }
 
     func setSelectedSetSlugs(_ slugs: Set<String>, from sets: [FirstRunSetChoice364A]) {
@@ -836,7 +853,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
             } else if let leadSubj {
                 setSubtitle = "\(leadSubj) \(leadSet.leadPercent)% to win"
             } else {
-                setSubtitle = "Pick topics to browse"
+                setSubtitle = "Follow topics to browse"
             }
             previews[.exploreSets] = FirstRunChecklistRowPreview364A(
                 subtitle: setSubtitle,

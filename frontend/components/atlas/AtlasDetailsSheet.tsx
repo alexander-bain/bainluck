@@ -143,7 +143,7 @@ export default function AtlasDetailsSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-text-primary/30 p-0 min-[760px]:items-center min-[760px]:p-6"
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-text-primary/30 p-0 min-[760px]:items-center min-[760px]:p-6"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();

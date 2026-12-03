@@ -91,16 +91,30 @@ final class GameAlertsPreference13083 {
         }
     }
 
-    /// Shared opt-in path used by Settings and Builder C's contextual ask at the pin (#13084):
-    /// flips the single on-device switch on and requests standard iOS notifications (261: A).
+    /// Notification authorization statuses that allow alerts on iPhone (#14488).
+    nonisolated static func isNotificationAuthorized(_ status: UNAuthorizationStatus) -> Bool {
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            return true
+        case .denied, .notDetermined:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    /// Shared opt-in path used by Settings, Preferences, and First-Run Checklist (#13084, #14488):
+    /// requests iOS notification permission first, then enables Game alerts ONLY when allowed.
     @discardableResult
     func optInAndRequestPermission(
         requestPermission: () async -> UNAuthorizationStatus = {
             await NotificationManager.shared.requestStandardPermissionForGameAlerts()
         }
     ) async -> UNAuthorizationStatus {
-        setEnabled(true)
-        return await requestPermission()
+        let status = await requestPermission()
+        defaults.set(true, forKey: Self.pinPromptHandledKey)
+        setEnabled(Self.isNotificationAuthorized(status))
+        return status
     }
 
     /// Records that the reader declined the contextual ask at the pin so we never nag on later pins.

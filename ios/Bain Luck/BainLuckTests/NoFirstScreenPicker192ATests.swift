@@ -445,6 +445,51 @@ final class NoFirstScreenPicker192ATests: XCTestCase {
         )
     }
 
+    func testTitleOddsHistoryRestrictedToSportsChampionships14488() throws {
+        func makeMarket(name: String, llmSportCategory: String?, category: String? = nil, sport: String? = nil) throws -> FuturesMarketDetail {
+            var dict: [String: Any] = [
+                "id": 9901,
+                "name": name,
+                "status": "open",
+                "outcomes": [
+                    ["id": 1, "name": "Candidate A", "probability": 0.55],
+                    ["id": 2, "name": "Candidate B", "probability": 0.35],
+                    ["id": 3, "name": "Candidate C", "probability": 0.10],
+                ],
+            ]
+            if let llmSportCategory { dict["llm_sport_category"] = llmSportCategory }
+            if let category { dict["category"] = category }
+            if let sport { dict["sport"] = sport }
+            return try makeDecoder().decode(FuturesMarketDetail.self, from: try JSONSerialization.data(withJSONObject: dict))
+        }
+
+        // Non-sports "winner" / "title" / "champion" markets must use plain "Odds History".
+        let election = try makeMarket(name: "US Presidential Elections Winner", llmSportCategory: "politics")
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: election, shape: .mutuallyExclusiveField), "Odds History")
+
+        let oscars = try makeMarket(name: "Oscar Winner: Best Picture", llmSportCategory: "entertainment")
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: oscars, shape: .mutuallyExclusiveField), "Odds History")
+
+        let fed = try makeMarket(name: "Next Fed Chair Winner", llmSportCategory: "economics")
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: fed, shape: .mutuallyExclusiveField), "Odds History")
+
+        let uncategorized = try makeMarket(name: "General Election Winner", llmSportCategory: nil)
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: uncategorized, shape: .mutuallyExclusiveField), "Odds History")
+
+        let nbaMvp = try makeMarket(name: "NBA MVP Winner", llmSportCategory: "basketball")
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: nbaMvp, shape: .mutuallyExclusiveField), "Odds History")
+
+        // Sports championships keep "Title Odds History".
+        let nbaFinals = try makeMarket(name: "2026-27 NBA Champion", llmSportCategory: "basketball")
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: nbaFinals, shape: .mutuallyExclusiveField), "Title Odds History")
+
+        let superBowl = try makeMarket(name: "Super Bowl Winner", llmSportCategory: nil, sport: "americanfootball_nfl")
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: superBowl, shape: .mutuallyExclusiveField), "Title Odds History")
+
+        let wsl = try makeMarket(name: "WSL Title Winner", llmSportCategory: nil, category: "soccer")
+        XCTAssertEqual(FuturesAtlasPresentation11666.chartCardTitle192A(market: wsl, shape: .mutuallyExclusiveField), "Title Odds History")
+    }
+
     // MARK: - 3. Accessibility Width Fit & 390px Simulator Renders
 
     private func renderWindowSnapshot<V: View>(

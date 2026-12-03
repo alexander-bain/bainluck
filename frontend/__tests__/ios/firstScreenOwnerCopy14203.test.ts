@@ -17,6 +17,10 @@ const CHECKLIST_VIEW = join(
   REPO_ROOT,
   "ios/Bain Luck/Bain Luck/Views/FirstRunChecklistView364A.swift"
 );
+const ABOUT_VIEW = join(
+  REPO_ROOT,
+  "ios/Bain Luck/Bain Luck/Views/AboutView.swift"
+);
 
 const EXPECTED_LINE_1 =
   "What the world thinks will happen, as one clear percentage.";
@@ -42,6 +46,7 @@ function sliceSection(
 describe("#14203: first screen owner copy verbatim across all sizes", () => {
   const modelsSrc = readFileSync(CHECKLIST_MODELS, "utf8");
   const viewSrc = readFileSync(CHECKLIST_VIEW, "utf8");
+  const aboutSrc = readFileSync(ABOUT_VIEW, "utf8");
 
   it("pins all three verbatim owner lines in order in FirstRunChecklistModels364A and keeps butlerQuote defined", () => {
     const line1Decl = `static let firstScreenOwnerLine1 = "${EXPECTED_LINE_1}"`;
@@ -62,7 +67,7 @@ describe("#14203: first screen owner copy verbatim across all sizes", () => {
     );
   });
 
-  it("renders only 'Start anywhere' plus those three lines in headerBlock across every Dynamic Type size", () => {
+  it("renders 'Start anywhere', line 1, and SourceAttributionSentenceView14490 in headerBlock across every Dynamic Type size (579)", () => {
     expect(viewSrc).not.toContain("butlerQuote");
     expect(viewSrc).not.toContain("Joseph Butler");
     expect(viewSrc).not.toContain("1736");
@@ -73,36 +78,35 @@ describe("#14203: first screen owner copy verbatim across all sizes", () => {
       "private var rowsCard: some View {"
     );
 
-    const textMatches = headerBlock.match(/\bText\(/g) ?? [];
-    expect(textMatches).toHaveLength(4);
-
     const idxStartAnywhere = headerBlock.indexOf('Text("Start anywhere")');
     const idx1 = headerBlock.indexOf(
       "Text(FirstRunChecklistContent364A.firstScreenOwnerLine1)"
     );
-    const idx2 = headerBlock.indexOf(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)"
-    );
-    const idx3 = headerBlock.indexOf(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)"
-    );
+    const idxSentence = headerBlock.indexOf("SourceAttributionSentenceView14490()");
 
     expect(idxStartAnywhere).toBeGreaterThan(-1);
     expect(idx1).toBeGreaterThan(idxStartAnywhere);
-    expect(idx2).toBeGreaterThan(idx1);
-    expect(idx3).toBeGreaterThan(idx2);
+    expect(idxSentence).toBeGreaterThan(idx1);
 
-    // Hierarchy: Line 1 largest (.callout), then Line 2 (.subheadline), Line 3 (.footnote).
-    // Done-when #3: none lighter than DS.textSecondaryReadable; Line 1 primary.
+    // Hierarchy: Line 1 (.callout) + primary-color lead semibold / body regular (.subheadline).
     expect(headerBlock).toContain(
       "Text(FirstRunChecklistContent364A.firstScreenOwnerLine1)\n                .font(.callout.weight(.semibold))\n                .foregroundStyle(DS.textPrimary)"
     );
-    expect(headerBlock).toContain(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)\n                .font(.subheadline.weight(.semibold))\n                .foregroundStyle(DS.textPrimary)"
+    expect(headerBlock).not.toContain("DS.textSecondaryReadable");
+
+    const sentenceViewBlock = sliceSection(
+      aboutSrc,
+      "struct SourceAttributionSentenceView14490: View {",
+      "/// Verbatim approved About copy"
     );
-    expect(headerBlock).toContain(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)\n                .font(.footnote)\n                .foregroundStyle(DS.textSecondaryReadable)"
-    );
+    expect(sentenceViewBlock).toContain(".font(.subheadline.weight(.semibold))");
+    expect(sentenceViewBlock).toContain(".font(.subheadline.weight(.regular))");
+    expect(sentenceViewBlock).toContain(".foregroundStyle(DS.textPrimary)");
+    expect(sentenceViewBlock).not.toContain("DS.textSecondaryReadable");
+    expect(sentenceViewBlock).not.toContain("DS.textTertiary");
+    expect(sentenceViewBlock).not.toContain("DS.textMuted");
+    expect(sentenceViewBlock).not.toContain(".lineLimit(");
+    expect(sentenceViewBlock).not.toContain(".minimumScaleFactor(");
 
     // Done-when #4: no hidden accessibility threshold, no single-line clamp, no shrink factor.
     expect(headerBlock).not.toContain("dynamicTypeSize <");
