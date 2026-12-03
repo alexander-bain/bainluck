@@ -414,8 +414,49 @@ async def test_fast_grade_stops_when_its_selection_runs_out_of_time(monkeypatch)
     stats = await bw._backfill_kalshi_winners(fast_lane_only=True)
 
     assert stats["errors"] == ["selection deadline"]
+    assert stats["terminal"] == "partial"
+    assert stats["terminal_reason"] == "selection_deadline"
     assert stats["tickers_queried"] == 0
     assert not rc.deleted and not rc.setex_calls
+    assert verdict_for("kalshi_fresh_grades", stats).verdict == PARTIAL
+
+
+@pytest.mark.asyncio
+async def test_fast_grade_deadline_during_commit_does_not_credit_unwritten_grades(
+    monkeypatch,
+):
+    from app.utils.task_verdict import PARTIAL, verdict_for
+
+    real_timeout_at = asyncio.timeout_at
+    active_timeout = None
+
+    def track_timeout(deadline):
+        nonlocal active_timeout
+        active_timeout = real_timeout_at(deadline)
+        return active_timeout
+
+    class BlockedCommit(_LoopSession):
+        async def commit(self):
+            assert active_timeout is not None
+            active_timeout.reschedule(asyncio.get_running_loop().time())
+            await asyncio.sleep(0)
+            pytest.fail("the transaction crossed its run wall")
+
+    monkeypatch.setattr(bw.asyncio, "timeout_at", track_timeout)
+    ticker = "KXRECENT"
+    stats, rc, _venue, _seen = await _drive(
+        monkeypatch,
+        fresh=[ticker],
+        answers={ticker: _finalized_event(f"{ticker}-YES")},
+        fast_lane_only=True,
+        session=BlockedCommit(),
+    )
+
+    assert stats["events_found"] == 1
+    assert stats["winners_set"] == stats["fresh_graded"] == 0
+    assert stats["terminal"] == "partial"
+    assert stats["terminal_reason"] == "batch_deadline"
+    assert not rc.setex_calls
     assert verdict_for("kalshi_fresh_grades", stats).verdict == PARTIAL
 
 

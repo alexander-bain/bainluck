@@ -85,6 +85,7 @@ class ShipSummaryTests(unittest.TestCase):
             "What a reader sees:\nA note for review follows.",
             "What a reader sees: You can follow #14004 on one screen.",
             "What a reader sees: You can see another card. Use newRows.",
+            "What a reader sees: The chart shows Sunday in **both** views.",
         ):
             with self.subTest(body=body):
                 example["reader_copy"] = copy_fields(body)

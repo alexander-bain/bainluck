@@ -91,7 +91,15 @@ class TestTheScheduledCallerRunsBandSix:
         assert stats["retracted_open_selected"] == 1
         assert stats["winners_set"] == 1, "Milwaukee's `yes` was not written"
         assert stats["losers_set"] == 2
-        assert len(_outcome_grades(session)) == 3
+        grades = _outcome_grades(session)
+        assert len(grades) == 2
+        joined_grades = "\n".join(grades)
+        for leg in (
+            "KXMLBBESTRECORD-26-MIL",
+            "KXMLBBESTRECORD-26-NYY",
+            "KXMLBBESTRECORD-26-LAD",
+        ):
+            assert leg in joined_grades
         assert stats["status_resolved"] == 1
         assert (
             session.market_status_updates()

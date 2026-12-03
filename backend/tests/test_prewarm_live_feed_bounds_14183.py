@@ -335,3 +335,227 @@ async def test_live_feed_shapes_machinery_and_standing_deadlines_shrink_with_ela
 
     assert recorded_machinery == [pytest.approx(8.0)]
     assert recorded_standing == [pytest.approx(8.0)]
+
+
+def test_outer_wall_cap_leaves_at_least_3s_headroom_below_soft_limit() -> None:
+    """Default outer wall cap keeps >= 3.0s unwind headroom below Celery's 24s soft limit."""
+    outer_cap = fc.FEED_LIVE_REPUBLISH_BUDGET_S + pcp._LIVE_PREWARM_PASS_WALL_GRACE_S
+    assert (_LIVE_PREWARM_SOFT_LIMIT_S - outer_cap) >= 3.0
+
+
+def test_absent_prewarm_labels_batches_exists_via_pipeline_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_absent_prewarm_labels batches EXISTS probes into 1 pipeline and falls back cleanly."""
+    labels = [s["label"] for s in pcp.FEED_PREWARM_SHAPES[:2]]
+    shape_hash = {lbl: f"k:{lbl}" for lbl in labels}
+    pb_hash = {labels[0]: f"pb:{labels[0]}"}
+    direct_exists_calls: list[str] = []
+    pipe_batches: list[list[str]] = []
+
+    class _Pipe:
+        def __init__(self, present: set[str], *, fail: bool = False) -> None:
+            self._present = present
+            self._fail = fail
+            self._keys: list[str] = []
+
+        def exists(self, key: str):
+            self._keys.append(key)
+            return self
+
+        def execute(self):
+            if self._fail:
+                raise RuntimeError("pipeline down")
+            pipe_batches.append(list(self._keys))
+            return [1 if k in self._present else 0 for k in self._keys]
+
+    class _PipeRedis:
+        def __init__(self, present: set[str], *, fail_pipe: bool = False) -> None:
+            self._present = present
+            self._fail_pipe = fail_pipe
+
+        def hgetall(self, key: str):
+            if key == pcp.FEED_PREWARM_SHAPE_KEYS_KEY:
+                return dict(shape_hash)
+            if key == pcp.FEED_PREWARM_PAGE_BASE_KEYS_KEY:
+                return dict(pb_hash)
+            return {}
+
+        def pipeline(self, transaction: bool = False):
+            return _Pipe(self._present, fail=self._fail_pipe)
+
+        def exists(self, key: str):
+            direct_exists_calls.append(key)
+            return 1 if key in self._present else 0
+
+    present = {f"k:{labels[0]}:stale", f"pb:{labels[0]}:stale"}
+    rc_ok = _PipeRedis(present)
+    monkeypatch.setattr("app.routes.containers.containers_read_enabled", lambda: False)
+    assert pcp._absent_prewarm_labels(rc_ok) == {labels[1]}
+    assert len(pipe_batches) == 1
+    assert set(pipe_batches[0]) == {
+        f"k:{labels[0]}:stale",
+        f"pb:{labels[0]}:stale",
+        f"k:{labels[1]}:stale",
+    }
+    assert direct_exists_calls == []
+
+    rc_fallback = _PipeRedis(present, fail_pipe=True)
+    assert pcp._absent_prewarm_labels(rc_fallback) == {labels[1]}
+    assert len(direct_exists_calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_prewarm_live_standing_roundups_batches_exists_via_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_prewarm_live_standing_roundups batches warm-slug existence checks via pipeline."""
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    fake_producers = {
+        f"standing-{i}": SimpleNamespace(
+            slug=f"standing-{i}",
+            enabled=None,
+            valid_from=None,
+            valid_until=None,
+            rule={"cache": "short"},
+        )
+        for i in range(3)
+    }
+    monkeypatch.setattr(rc_mod, "ROUNDUP_PRODUCERS", fake_producers)
+
+    pipe_batches: list[list[str]] = []
+    present_keys = {rc_mod._redis_cache_key("standing-0")}
+
+    class _Pipe:
+        def __init__(self) -> None:
+            self._keys: list[str] = []
+
+        def exists(self, key: str):
+            self._keys.append(key)
+            return self
+
+        def execute(self):
+            pipe_batches.append(list(self._keys))
+            return [1 if k in present_keys else 0 for k in self._keys]
+
+    class _StandingPipeRedis:
+        def hgetall(self, key: str):
+            if key == rc_mod.STANDING_WARM_SLUGS_KEY:
+                return {slug: "1" for slug in fake_producers}
+            return {}
+
+        def pipeline(self, transaction: bool = False):
+            return _Pipe()
+
+        def exists(self, key: str):
+            raise AssertionError(f"unexpected unbatched rc.exists({key})")
+
+    seen_absent: list[list[str]] = []
+
+    async def _fake_warm_standing(*, deadline_s: float, slugs: list[str], rc):
+        seen_absent.append(list(slugs))
+        return {"outcome": "ok", "warmed": len(slugs), "slugs": {}}
+
+    monkeypatch.setattr(pcp, "_prewarm_standing_roundups", _fake_warm_standing)
+    res = await pcp._prewarm_live_standing_roundups(_StandingPipeRedis(), deadline_s=10.0)
+    assert len(pipe_batches) == 1
+    assert seen_absent == [["standing-1", "standing-2"]]
+    assert res["absent_slugs"] == ["standing-1", "standing-2"]
+
+
+def test_celery_prewarm_live_feed_shapes_propagates_soft_time_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any real overrun past the 20.5s wall still raises SoftTimeLimitExceeded for timeout accounting (#14183)."""
+    from celery.exceptions import SoftTimeLimitExceeded
+    from app import tasks
+
+    def _raise_soft_limit(_name, coro):
+        coro.close()
+        raise SoftTimeLimitExceeded()
+
+    monkeypatch.setattr(tasks, "_tracked_run", _raise_soft_limit)
+    with pytest.raises(SoftTimeLimitExceeded):
+        tasks.prewarm_live_feed_shapes()
+
+
+@pytest.mark.asyncio
+async def test_standing_roundups_exists_failure_excludes_key_from_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Standing warm-slug EXISTS errors must return None and never mark a slug absent (#14183)."""
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    fake_producers = {
+        f"standing-{i}": SimpleNamespace(
+            slug=f"standing-{i}",
+            enabled=None,
+            valid_from=None,
+            valid_until=None,
+            rule={"cache": "short"},
+        )
+        for i in range(3)
+    }
+    monkeypatch.setattr(rc_mod, "ROUNDUP_PRODUCERS", fake_producers)
+
+    key_present = rc_mod._redis_cache_key("standing-0")
+    key_error = rc_mod._redis_cache_key("standing-1")
+
+    class _ErrRedis:
+        def hgetall(self, key: str):
+            if key == rc_mod.STANDING_WARM_SLUGS_KEY:
+                return {slug: "1" for slug in fake_producers}
+            return {}
+
+        def pipeline(self, transaction: bool = False):
+            raise RuntimeError("pipeline down")
+
+        def exists(self, key: str):
+            if key == key_error:
+                raise RuntimeError("single EXISTS probe failed")
+            return 1 if key == key_present else 0
+
+    seen_absent: list[list[str]] = []
+
+    async def _fake_warm_standing(*, deadline_s: float, slugs: list[str], rc):
+        seen_absent.append(list(slugs))
+        return {"outcome": "ok", "warmed": len(slugs), "slugs": {}}
+
+    monkeypatch.setattr(pcp, "_prewarm_standing_roundups", _fake_warm_standing)
+    res = await pcp._prewarm_live_standing_roundups(_ErrRedis(), deadline_s=10.0)
+    assert seen_absent == [["standing-2"]]
+    assert res["absent_slugs"] == ["standing-2"]
+
+
+def test_absent_prewarm_labels_reader_copy_exists_failure_does_not_mark_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reader-copy (pagebase/machinery) EXISTS errors must skip without marking the shape absent (#14183)."""
+    labels = [s["label"] for s in pcp.FEED_PREWARM_SHAPES[:2]]
+    shape_hash = {lbl: f"k:{lbl}" for lbl in labels}
+    pb_hash = {labels[0]: f"pb:{labels[0]}"}
+    mach_hash = {labels[1]: f"mach:{labels[1]}"}
+    err_pb = f"pb:{labels[0]}:stale"
+    err_mach = f"mach:{labels[1]}:stale"
+    present = {f"k:{labels[0]}:stale", f"k:{labels[1]}:stale"}
+
+    class _ReaderCopyErrRedis:
+        def hgetall(self, key: str):
+            if key == pcp.FEED_PREWARM_SHAPE_KEYS_KEY:
+                return dict(shape_hash)
+            if key == pcp.FEED_PREWARM_PAGE_BASE_KEYS_KEY:
+                return dict(pb_hash)
+            if key == pcp.FEED_PREWARM_MACHINERY_KEYS_KEY:
+                return dict(mach_hash)
+            return {}
+
+        def pipeline(self, transaction: bool = False):
+            raise RuntimeError("pipeline down")
+
+        def exists(self, key: str):
+            if key in (err_pb, err_mach):
+                raise RuntimeError("reader-copy probe error")
+            return 1 if key in present else 0
+
+    monkeypatch.setattr("app.routes.containers.containers_read_enabled", lambda: True)
+    monkeypatch.setattr("app.utils.container_machinery.container_machinery_enabled", lambda: True)
+    assert pcp._absent_prewarm_labels(_ReaderCopyErrRedis()) == set()

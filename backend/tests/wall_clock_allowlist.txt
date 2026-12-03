@@ -247,6 +247,7 @@ tests/test_live_weighted_average_10764.py  clock-invariant at +1/+32/+190/+400 d
 tests/test_llm_model_registry_11042.py  clock-invariant at +1/+32/+190/+400 d and across 12 UTC clocks (timebomb_confirm 2026-12-01, --whole-clock; _install pins llm_models._today_utc and llm_request._utc_now)
 tests/test_market_staleness.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_midterms_collection.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
+tests/test_midterms_collection_source_mark_11920.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-03, --whole-clock); 2026-11 settled_at fixture dates only
 tests/test_midterms_publication.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_misfiled_subject.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
 tests/test_mlb_reschedule_ghosts_8547.py  clock-invariant at +1/+32/+190/+400 d (timebomb_confirm 2026-12-01, --whole-clock); the dates are fixture data
