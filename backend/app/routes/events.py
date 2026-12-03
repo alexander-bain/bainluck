@@ -30955,7 +30955,10 @@ async def _build_game_markets(
     from app.utils.game_prop_sources import blend_nba_prop_rows
 
     player_props = blend_nba_prop_rows(
-        player_props, markets=market_map, sport_key=sport_key,
+        player_props,
+        markets=market_map,
+        sport_key=sport_key,
+        is_live=_during_prop_candidates is not None,
     )
 
     # 9. Filter out boring player props where neither side is interesting
@@ -31713,6 +31716,7 @@ async def _build_game_markets(
                 commence_time=event.commence_time,
                 home_team=event.home_team_name,
                 away_team=event.away_team_name,
+                sport_key=sport_key,
             )
             if _during_prop_candidates is not None
             else None
