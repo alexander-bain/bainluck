@@ -99,6 +99,9 @@ struct DailyGameView12619: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .onAppear {
+            AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
+        }
     }
 
     // MARK: - Header & Steps
