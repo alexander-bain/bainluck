@@ -44,19 +44,85 @@ final class FuturesListViewModel: ObservableObject {
     @Published private(set) var page = 1
     @Published private(set) var hasMore = true
 
+    typealias MarketsFetcher = @Sendable (_ tags: [String], _ page: Int, _ search: String?, _ sort: String?) async throws -> FacetedFuturesResponse
+    typealias MoversFetcher = @Sendable (_ hours: Int, _ limit: Int) async throws -> FuturesMoversResponse
+
     private var totalCount = 0
     private var loadGeneration = 0
     private var searchDebounce: AnyCancellable?
+    private let fetchMarkets: MarketsFetcher
+    private let fetchMovers: MoversFetcher
 
-    init() {
-        // Debounce search input so we don't fire on every keystroke
+    init(
+        fetchMarkets: @escaping MarketsFetcher = { tags, page, search, sort in
+            try await APIClient.shared.fetchFacetedFutures(tags: tags, page: page, search: search, sort: sort)
+        },
+        fetchMovers: @escaping MoversFetcher = { hours, limit in
+            try await APIClient.shared.fetchFuturesMovers(hours: hours, limit: limit)
+        }
+    ) {
+        self.fetchMarkets = fetchMarkets
+        self.fetchMovers = fetchMovers
+        // Debounce user search input without firing a redundant load at init (#14341).
         searchDebounce = $searchText
+            .dropFirst()
             .removeDuplicates()
             .debounce(for: .milliseconds(350), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
                 Task { await self.load() }
             }
+    }
+
+    /// Loads initial markets and 24h Biggest Movers concurrently before clearing
+    /// `loading`, so `Biggest Movers` never inserts above `All markets` after
+    /// the list has already painted (`#14341`).
+    @MainActor
+    func loadInitial() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let category = selectedCategory
+        let search = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sort = sortOption
+
+        loading = markets.isEmpty
+        loadingMore = false
+        loadMoreError = nil
+        page = 1
+
+        let tags = category.isEmpty ? [] : [category]
+        let marketsFetcher = fetchMarkets
+        let moversFetcher = fetchMovers
+        let shouldLoadMovers = movers.isEmpty
+        if shouldLoadMovers {
+            moversLoading = true
+        }
+
+        async let marketsTask = marketsFetcher(tags, 1, search.isEmpty ? nil : search, sort.rawValue)
+        async let moversTask: [FuturesMover]? = shouldLoadMovers
+            ? (try? await moversFetcher(24, 10).movers)
+            : nil
+
+        do {
+            let response = try await marketsTask
+            let fetchedMovers = await moversTask
+            guard shouldApplyLoadResult(generation: generation, category: category, search: search) else {
+                moversLoading = false
+                return
+            }
+            if let fetchedMovers {
+                movers = fetchedMovers
+            }
+            moversLoading = false
+            applyFirstPage(response)
+        } catch {
+            _ = await moversTask
+            moversLoading = false
+            guard shouldApplyLoadResult(generation: generation, category: category, search: search) else { return }
+            self.error = error.localizedDescription
+            loading = false
+            logger.error("Futures initial load failed: \(error)")
+        }
     }
 
     @MainActor
@@ -73,25 +139,25 @@ final class FuturesListViewModel: ObservableObject {
         page = 1
         do {
             let tags = category.isEmpty ? [] : [category]
-            let response = try await APIClient.shared.fetchFacetedFutures(
-                tags: tags,
-                page: 1,
-                search: search.isEmpty ? nil : search,
-                sort: sort.rawValue
-            )
+            let response = try await fetchMarkets(tags, 1, search.isEmpty ? nil : search, sort.rawValue)
             guard shouldApplyLoadResult(generation: generation, category: category, search: search) else { return }
-            markets = response.markets
-            facets = response.facets
-            totalCount = response.total
-            hasMore = response.markets.count < response.total
-            error = nil
-            loading = false
+            applyFirstPage(response)
         } catch {
             guard shouldApplyLoadResult(generation: generation, category: category, search: search) else { return }
             self.error = error.localizedDescription
             loading = false
             logger.error("Futures load failed: \(error)")
         }
+    }
+
+    @MainActor
+    private func applyFirstPage(_ response: FacetedFuturesResponse) {
+        markets = response.markets
+        facets = response.facets
+        totalCount = response.total
+        hasMore = response.markets.count < response.total
+        error = nil
+        loading = false
     }
 
     @MainActor
@@ -106,12 +172,7 @@ final class FuturesListViewModel: ObservableObject {
         loadMoreError = nil
         do {
             let tags = category.isEmpty ? [] : [category]
-            let response = try await APIClient.shared.fetchFacetedFutures(
-                tags: tags,
-                page: nextPage,
-                search: search.isEmpty ? nil : search,
-                sort: sort.rawValue
-            )
+            let response = try await fetchMarkets(tags, nextPage, search.isEmpty ? nil : search, sort.rawValue)
             guard shouldApplyLoadResult(generation: generation, category: category, search: search) else {
                 loadingMore = false
                 return
@@ -137,7 +198,7 @@ final class FuturesListViewModel: ObservableObject {
         guard movers.isEmpty else { return }
         moversLoading = true
         do {
-            let response = try await APIClient.shared.fetchFuturesMovers(hours: 24, limit: 10)
+            let response = try await fetchMovers(24, 10)
             movers = response.movers
             moversLoading = false
         } catch {
