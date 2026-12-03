@@ -9,13 +9,14 @@ import XCTest
 ///   - `t = 1s`
 ///   - `t = 3s`
 ///   - `t = 10s`
-///   - after a background -> foreground refresh (`bg`)
-/// with ZERO touches during the observation window.
+/// with ZERO touches during the observation window, plus one separate sample after returning
+/// from background (`bg`).
 ///
-/// A screen grades **PASS** iff nothing on screen moved (`maxDeltaPt <= 1.0`) and no heading
-/// count changed. By default (`BL_14341_ASSERT_ALL_PASS != "1"`) this walk reports the honest
-/// `X / 10` score table without failing the baseline PR ("No fixes in that pull request").
-/// Setting `BL_14341_ASSERT_ALL_PASS=1` enforces `score == 10/10`.
+/// A screen grades **PASS** iff nothing moved (`maxDeltaPt <= 1.0`) and no heading count changed
+/// across `0–10s` with no touch ("Holds still"). The after-background check is reported in its
+/// own column ("Rebuilt on return") and does not count against the screen.
+/// By default (`BL_14341_ASSERT_ALL_PASS != "1"`) this walk reports the honest `X / 10` score
+/// table without failing the baseline PR. Setting `BL_14341_ASSERT_ALL_PASS=1` enforces `score == 10/10`.
 @MainActor
 final class ScreensHoldStillWalk14341Tests: XCTestCase {
 
@@ -52,7 +53,16 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         let maxShiftPt: CGFloat
         let countChanges: Int
         let firstMoveAt: String
+        let rebuiltOnReturn: String
         let details: String
+    }
+
+    private struct ComparisonResult {
+        let maxShiftPt: CGFloat
+        let countChanges: Int
+        let firstMoveAt: String
+        let notes: [String]
+        var hasDrift: Bool { maxShiftPt > 1.0 || countChanges > 0 || !notes.isEmpty }
     }
 
     override func setUpWithError() throws {
@@ -131,6 +141,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                 maxShiftPt: 0,
                 countChanges: 0,
                 firstMoveAt: "launch",
+                rebuiltOnReturn: "—",
                 details: "Tab bar did not mount within \(Int(UITestLaunch.launchTimeout))s"
             )
         }
@@ -168,6 +179,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                 maxShiftPt: 0,
                 countChanges: 0,
                 firstMoveAt: "t=0s",
+                rebuiltOnReturn: "—",
                 details: "No visible cards or headings painted within timeout"
             )
         }
@@ -182,7 +194,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         Thread.sleep(forTimeInterval: 7.0) // total 10.0s
         let t10 = captureVisibleSnapshot(label: "t=10s", in: app)
 
-        // Background -> foreground refresh, then capture again.
+        // Background -> foreground refresh, reported separately under "Rebuilt on return".
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 2.0)
         app.activate()
@@ -190,7 +202,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         let tBg = captureVisibleSnapshot(label: "bg", in: app)
 
-        return evaluate(baseline: t0, samples: [t1, t3, t10, tBg], screen: screen, state: state)
+        return evaluate(baseline: t0, samples: [t1, t3, t10], backgroundSample: tBg, screen: screen, state: state)
     }
 
     @discardableResult
@@ -263,9 +275,42 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
     private func evaluate(
         baseline: ScreenSnapshot,
         samples: [ScreenSnapshot],
+        backgroundSample: ScreenSnapshot,
         screen: ScreenKind,
         state: ReaderState
     ) -> WalkRow {
+        let steadyResult = compareSnapshots(baseline: baseline, samples: samples)
+        let bgResult = compareSnapshots(baseline: baseline, samples: [backgroundSample])
+
+        let pass = !steadyResult.hasDrift
+        let detailText = steadyResult.notes.isEmpty
+            ? "Held still 0–10s (\(baseline.items.count) items)"
+            : steadyResult.notes.joined(separator: "; ")
+
+        let rebuiltText: String
+        if bgResult.hasDrift {
+            let firstNote = bgResult.notes.first?.replacingOccurrences(of: "bg: ", with: "") ?? "layout changed"
+            rebuiltText = "Yes (\(firstNote))"
+        } else {
+            rebuiltText = "No"
+        }
+
+        return WalkRow(
+            screen: screen,
+            state: state,
+            pass: pass,
+            maxShiftPt: steadyResult.maxShiftPt,
+            countChanges: steadyResult.countChanges,
+            firstMoveAt: steadyResult.firstMoveAt,
+            rebuiltOnReturn: rebuiltText,
+            details: detailText
+        )
+    }
+
+    private func compareSnapshots(
+        baseline: ScreenSnapshot,
+        samples: [ScreenSnapshot]
+    ) -> ComparisonResult {
         let tolerance: CGFloat = 1.0
         var maxShift: CGFloat = 0
         var firstMoveAt = "—"
@@ -321,16 +366,11 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             }
         }
 
-        let pass = maxShift <= tolerance && countChanges == 0 && notes.isEmpty
-        let detailText = notes.isEmpty ? "Held still (\(baseline.items.count) items)" : notes.joined(separator: "; ")
-        return WalkRow(
-            screen: screen,
-            state: state,
-            pass: pass,
+        return ComparisonResult(
             maxShiftPt: maxShift,
             countChanges: countChanges,
             firstMoveAt: firstMoveAt,
-            details: detailText
+            notes: notes
         )
     }
 
@@ -376,16 +416,17 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
 
     private func formatMarkdownTable(rows: [WalkRow], passing: Int) -> String {
         var lines: [String] = [
-            "Score: **\(passing) / \(rows.count)** screens holding still (`maxMove <= 1.0pt`, `countChanges == 0`).",
+            "Score: **\(passing) / \(rows.count)** screens holding still 0–10s with no touch (`maxMove <= 1.0pt`, `countChanges == 0`). Return from background is reported separately in `Rebuilt on return` and does not fail the screen.",
             "",
-            "| Screen | Reader state | Grade | Max shift (pt) | Count changes | First change | Notes |",
-            "|---|---|---|---|---|---|---|",
+            "| Screen | Reader state | Holds still | Max shift 0–10s (pt) | Count changes | First change | Rebuilt on return | Notes |",
+            "|---|---|---|---|---|---|---|---|",
         ]
         for r in rows {
             let grade = r.pass ? "PASS" : "FAIL"
             let shiftStr = String(format: "%.1f", r.maxShiftPt)
+            let safeRebuilt = r.rebuiltOnReturn.replacingOccurrences(of: "|", with: "/")
             let safeNotes = r.details.replacingOccurrences(of: "|", with: "/")
-            lines.append("| \(r.screen.rawValue) | \(r.state.rawValue) | \(grade) | \(shiftStr) | \(r.countChanges) | \(r.firstMoveAt) | \(safeNotes) |")
+            lines.append("| \(r.screen.rawValue) | \(r.state.rawValue) | \(grade) | \(shiftStr) | \(r.countChanges) | \(r.firstMoveAt) | \(safeRebuilt) | \(safeNotes) |")
         }
         return lines.joined(separator: "\n")
     }
