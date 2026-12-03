@@ -238,7 +238,7 @@ def test_real_detail_serves_the_bound_clock_and_actual_method(actual_detail):
         assert {row["observed_at"] for row in mark["sources"]} == {
             read_at.isoformat().replace("+00:00", "Z")
         }
-        assert mark["method"] == "Bain Luck blend · a weighted average of these sources"
+        assert mark["method"] == "A weighted average of these sources"
 
 
 def test_real_detail_cache_keeps_the_price_and_its_own_read_together(actual_detail):

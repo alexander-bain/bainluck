@@ -131,7 +131,7 @@ async def test_source_mark_uses_only_quotes_in_the_pennant_average():
     assert step["probability"] == 0.021
     mark = step["source_mark"]
     assert mark["state"] == "blend"
-    assert mark["method"] == "Bain Luck blend · average of 3 prices before rounding"
+    assert mark["method"] == "Average of 3 sources before rounding"
     assert [(source["key"], source["probability"], source["observed_at"])
             for source in mark["sources"]] == [
         ("kalshi", 0.015, None), ("polymarket", 0.024, None),
