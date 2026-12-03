@@ -704,6 +704,11 @@ ENFORCED_TASKS = frozenset({
     # (`events_scanned < events_matched`, `terminal: "partial"`) is loud via both
     # the `_UNIT_PAIRS` check and explicit `terminal` rather than reading GREEN.
     "deliver_activitykit_starts",
+    # #12492/#12611: Calibration Sentinel (`calibration_sentinel`). Enrolled so a
+    # failed or timed-out canonical published-curve evaluation (`terminal: "failed"`)
+    # records an authoritative FAILED verdict instead of silently reading GREEN
+    # while skipping cohort filing.
+    "calibration_sentinel",            # terminal + errors
 })
 
 

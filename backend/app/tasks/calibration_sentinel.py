@@ -35,6 +35,7 @@ decide whether a cohort is broken; the published-curve exclusion counters are
 used only to *explain/suppress*, never to *detect*.
 """
 
+import asyncio
 import hashlib
 import logging
 import time as _time
@@ -1938,6 +1939,25 @@ async def _mine_capture_cohorts(session, prev_baseline: dict | None) -> dict:
 # Canonical published population helpers (#12492 / #12611)
 # ---------------------------------------------------------------------------
 CANONICAL_CHUNK_MARKETS = 2000
+# Bounded canonical step (#12492 / #12611):
+# Recorded in-repo rebuild timings on production-sized data:
+# - Stage-A roster (`read:futures_generation`, same `_calibration_population_ctes()`):
+#   18,784–25,919 ms (~19–26s) in `calibration_main_build.py` (Queue 300E);
+#   `time_horizon` grants `_HORIZON_ROSTER_TIMEOUT_S = 120`s.
+# - Frozen-vm chunks (`frozen_vm_roster=True`, `read:futures_unit`):
+#   62.6 s/unit (`626,242 ms / 10 units`) with census off (~860 markets/unit,
+#   `precompute_calibration.py`), ~72–80 s/unit in `CALIBRATION-EXIT-EXAM.md`,
+#   635,125 ms at `256:119` on grown population (`calibration_main_build.py`, #6868),
+#   and ~9.6s at ~225–231 markets/unit in `#13518` while 462+ markets hit 45s.
+# An inner 240s wall + per-query timeout ensures wide or slow runs fail loudly
+# in Python rather than colliding with Celery's 840s soft limit.
+CANONICAL_DEADLINE_SECONDS = 240.0
+CANONICAL_ROSTER_TIMEOUT_SECONDS = 90.0
+CANONICAL_CHUNK_TIMEOUT_SECONDS = 90.0
+
+
+class CanonicalDeadlineError(TimeoutError):
+    """Raised when canonical published-curve evaluation hits its wall budget."""
 
 
 def _resolve_publish_bar() -> int:
@@ -2099,9 +2119,48 @@ def fold_canonical_published_rows(rows: list[dict]) -> dict[str, Any]:
     }
 
 
+async def _execute_canonical_query(
+    session,
+    stmt,
+    params: dict[str, Any],
+    *,
+    deadline: float,
+    max_timeout_s: float,
+    stage: str,
+):
+    """Execute one canonical SQL query bounded by `deadline` and Postgres timeout."""
+    remaining = deadline - _time.monotonic()
+    if remaining <= 0:
+        raise CanonicalDeadlineError(
+            f"canonical {stage} skipped: wall budget exhausted"
+        )
+    step_timeout = min(max_timeout_s, remaining)
+    # Arm `SET LOCAL statement_timeout` on real PostgreSQL sessions only, so
+    # lightweight stub sessions in unit tests keep exact statement counts.
+    get_bind = getattr(session, "get_bind", None)
+    dialect_name = (
+        getattr(getattr(get_bind(), "dialect", None), "name", None)
+        if callable(get_bind)
+        else None
+    )
+    if dialect_name == "postgresql":
+        timeout_ms = max(1, int(step_timeout * 1000))
+        await session.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+    try:
+        return await asyncio.wait_for(
+            session.execute(stmt, params), timeout=step_timeout
+        )
+    except asyncio.TimeoutError as exc:
+        raise CanonicalDeadlineError(
+            f"canonical {stage} exceeded {step_timeout:.1f}s budget"
+        ) from exc
+
+
 async def _evaluate_canonical_published_futures(
     session,
     flagged_futures: list[dict],
+    *,
+    deadline_seconds: float | None = None,
 ) -> dict[str, Any] | None:
     """Evaluate canonical published `/calibration` counts for flagged futures cohorts."""
     from app.tasks.precompute_calibration import (
@@ -2129,6 +2188,11 @@ async def _evaluate_canonical_published_futures(
     if not all_source_cohorts and not needed_cats and not needed_series:
         return fold_canonical_published_rows([])
 
+    effective_budget = (
+        CANONICAL_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
+    )
+    canonical_deadline = _time.monotonic() + effective_budget
+
     filter_sources = bool(all_source_cohorts) and not needed_cats and not needed_series
     if filter_sources:
         roster_sql = build_canonical_futures_roster_sql(filter_sources=True)
@@ -2137,7 +2201,14 @@ async def _evaluate_canonical_published_futures(
         roster_sql = build_canonical_futures_roster_sql(filter_sources=False)
         roster_params = {}
 
-    roster_res = await session.execute(text(roster_sql), roster_params)
+    roster_res = await _execute_canonical_query(
+        session,
+        text(roster_sql),
+        roster_params,
+        deadline=canonical_deadline,
+        max_timeout_s=CANONICAL_ROSTER_TIMEOUT_SECONDS,
+        stage="roster",
+    )
     all_roster = [dict(r) for r in roster_res.mappings()]
     if not all_roster:
         return fold_canonical_published_rows([])
@@ -2169,13 +2240,21 @@ async def _evaluate_canonical_published_futures(
     filtered_roster = [r for r in all_roster if str(r["vm_id"]) in selected_vms]
     chunk_sql = text(build_canonical_futures_chunk_sql())
     all_chunk_rows: list[dict] = []
-    for chunk in _partition_vm_chunks(filtered_roster, CANONICAL_CHUNK_MARKETS):
+    chunks = _partition_vm_chunks(filtered_roster, CANONICAL_CHUNK_MARKETS)
+    for idx, chunk in enumerate(chunks, start=1):
         params = {
             VM_ROSTER_MARKET_IDS_PARAM: [int(r["market_id"]) for r in chunk],
             VM_ROSTER_VM_IDS_PARAM: [str(r["vm_id"]) for r in chunk],
             VM_ROSTER_IS_GROUPED_PARAM: [bool(r["is_grouped"]) for r in chunk],
         }
-        res = await session.execute(chunk_sql, params)
+        res = await _execute_canonical_query(
+            session,
+            chunk_sql,
+            params,
+            deadline=canonical_deadline,
+            max_timeout_s=CANONICAL_CHUNK_TIMEOUT_SECONDS,
+            stage=f"chunk {idx}/{len(chunks)}",
+        )
         all_chunk_rows.extend(dict(row) for row in res.mappings())
 
     return fold_canonical_published_rows(all_chunk_rows)
@@ -2217,6 +2296,7 @@ async def _run_calibration_sentinel(
     suppress_known: bool = True,
     deadline_seconds: float = 600.0,
     publish_bar: int | None = None,
+    canonical_deadline_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Mine cohorts, build evidence packs, and (in a live run) file deduped issues.
 
@@ -2257,6 +2337,8 @@ async def _run_calibration_sentinel(
     events_category_pub_n: dict[str, int] = {}
     events_source_pub_n: dict[str, int] = {}
     capture_findings_objs: list = []
+    mining_failed = False
+    canonical_failed = False
 
     async with get_task_session() as session:
         # --- Mining scan: fold both populations into every cohort view ---
@@ -2288,6 +2370,7 @@ async def _run_calibration_sentinel(
                             cohorts[ck] = c
                         _fold_row_into_cohort(c, row)
             except Exception as exc:
+                mining_failed = True
                 logger.error("Sentinel %s mining scan failed: %s", label, exc)
                 stats["errors"].append({"scan": label, "error": str(exc)[:200]})
                 try:
@@ -2310,10 +2393,29 @@ async def _run_calibration_sentinel(
         flagged_futures = [c for c in flagged if c.get("provenance") == "futures"]
         if flagged_futures:
             try:
-                canon = await _evaluate_canonical_published_futures(
-                    session, flagged_futures
+                if canonical_deadline_seconds is None:
+                    canon = await _evaluate_canonical_published_futures(
+                        session, flagged_futures
+                    )
+                else:
+                    canon = await _evaluate_canonical_published_futures(
+                        session,
+                        flagged_futures,
+                        deadline_seconds=canonical_deadline_seconds,
+                    )
+            except CanonicalDeadlineError as exc:
+                canonical_failed = True
+                logger.warning("Canonical futures evaluation timed out: %s", exc)
+                stats["errors"].append(
+                    {"scan": "canonical_futures", "deadline": str(exc)[:200]}
                 )
+                try:
+                    await session.rollback()
+                except Exception:
+                    pass
+                canon = None
             except Exception as exc:
+                canonical_failed = True
                 logger.warning("Canonical futures evaluation failed: %s", exc)
                 stats["errors"].append(
                     {"scan": "canonical_futures", "error": str(exc)[:200]}
@@ -2323,6 +2425,15 @@ async def _run_calibration_sentinel(
                 except Exception:
                     pass
                 canon = None
+            else:
+                if canon is None:
+                    canonical_failed = True
+                    stats["errors"].append(
+                        {
+                            "scan": "canonical_futures",
+                            "error": "canonical evaluation returned unavailable",
+                        }
+                    )
 
         # --- Evidence census (bounded) + classification (every flagged cohort) ---
         # #1911: the deadline bounds ONLY the snapshot-touching evidence census.
@@ -2562,6 +2673,7 @@ async def _run_calibration_sentinel(
         _write_capture_baseline(capture_stats["snapshot"])
 
     stats["duration_seconds"] = round(_time.monotonic() - start, 1)
+    stats["terminal"] = "failed" if (canonical_failed or mining_failed) else "complete"
     # #1202: stamp a run-level wall clock so /calibration-sentinel/last and the
     # cockpit can render age ("ran 6h ago") + apply the stale-RED silence check —
     # the same generated_at the flow/grid/settled sentinels already persist (#232).

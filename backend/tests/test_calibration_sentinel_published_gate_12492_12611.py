@@ -348,6 +348,11 @@ class TestSentinelEndToEndPublishFiltering:
         assert filed
         assert all(c["disposition"] == DISP_REAL_BREAK for c in filed)
         assert all(c["published_n"] == 1200 for c in filed)
+        assert stats["terminal"] == "complete"
+
+        from app.utils.task_verdict import COMPLETE, verdict_for
+
+        assert verdict_for("calibration_sentinel", stats).verdict == COMPLETE
 
     def test_canonical_query_failure_fails_closed_without_filing(self, monkeypatch):
         raw_rows = [
@@ -369,6 +374,129 @@ class TestSentinelEndToEndPublishFiltering:
         assert filed == []
         assert any(e.get("scan") == "canonical_futures" for e in stats["errors"])
         assert all(f["disposition"] == DISP_PUBLISHED_UNKNOWN for f in stats["findings"])
+        assert stats["terminal"] == "failed"
+
+        from app.utils.task_verdict import ENFORCED_TASKS, FAILED, verdict_for
+
+        assert "calibration_sentinel" in ENFORCED_TASKS
+        assert verdict_for("calibration_sentinel", stats).verdict == FAILED
+
+    def test_canonical_wall_deadline_fails_loudly_without_filing(self, monkeypatch):
+        from app.tasks.precompute_calibration import VM_ROSTER_MARKET_IDS_PARAM
+
+        raw_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=9,
+                n=2000,
+                winners=1200,
+                cp=0.92,
+            )
+        ]
+        roster_rows = [
+            {
+                "market_id": 101,
+                "source": "kalshi",
+                "vm_id": "vm-k-1",
+                "is_grouped": False,
+                "category": "energy",
+                "ext_prefix": "KXWTIH",
+            },
+            {
+                "market_id": 102,
+                "source": "kalshi",
+                "vm_id": "vm-k-2",
+                "is_grouped": False,
+                "category": "energy",
+                "ext_prefix": "KXWTIH",
+            },
+        ]
+
+        class _MapResult:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def mappings(self):
+                return iter(self._rows)
+
+        chunk_calls = 0
+
+        class _SlowSession:
+            async def execute(self, stmt, params=None):
+                nonlocal chunk_calls
+                sql = str(stmt)
+                if sql == cs._FUTURES_MINING_SQL:
+                    return _MapResult([dict(r) for r in raw_rows])
+                if sql == cs._EVENTS_MINING_SQL:
+                    return _MapResult([])
+                if VM_ROSTER_MARKET_IDS_PARAM in (params or {}):
+                    chunk_calls += 1
+                    await asyncio.sleep(0.05)
+                    return _MapResult([])
+                return _MapResult(roster_rows)
+
+            async def rollback(self):
+                return None
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield _SlowSession()
+
+        filed: list[dict] = []
+
+        async def _placeholder(session, dims):
+            return None
+
+        async def _samples(session, dims, limit=12):
+            return []
+
+        async def _no_capture(session, prev):
+            return {"findings": []}
+
+        async def _publish(**kwargs):
+            return {"durable": "ok", "volatile": "ok"}
+
+        def _file(cohort, explained_by, coverage):
+            filed.append(cohort)
+            return {"fingerprint": cohort["fingerprint"], "action": "filed"}
+
+        monkeypatch.setattr(cs, "_load_overrides", lambda: None)
+        monkeypatch.setattr(cs, "get_task_session", _session)
+        monkeypatch.setattr(cs, "CANONICAL_CHUNK_MARKETS", 1)
+        monkeypatch.setattr(cs, "_placeholder_fraction", _placeholder)
+        monkeypatch.setattr(cs, "_sample_rows", _samples)
+        monkeypatch.setattr(cs, "_read_capture_baseline", lambda: None)
+        monkeypatch.setattr(cs, "_write_capture_baseline", lambda snap: None)
+        monkeypatch.setattr(cs, "_mine_capture_cohorts", _no_capture)
+        monkeypatch.setattr(cs, "file_cohort_issue", _file)
+        import app.services.durable_snapshots as ds_mod
+        import app.utils.durable_state as dst_mod
+
+        monkeypatch.setattr(ds_mod, "publish_sentinel_evidence", _publish)
+        monkeypatch.setattr(
+            dst_mod,
+            "evaluate_publication",
+            lambda **kw: SimpleNamespace(raise_if_failed=lambda label: None),
+        )
+
+        stats = asyncio.run(
+            cs._run_calibration_sentinel(canonical_deadline_seconds=0.02)
+        )
+        assert chunk_calls <= 1
+        assert filed == []
+        assert stats["terminal"] == "failed"
+        assert any(
+            e.get("scan") == "canonical_futures" and "deadline" in e
+            for e in stats["errors"]
+        )
+        assert all(f["disposition"] == DISP_PUBLISHED_UNKNOWN for f in stats["findings"])
+
+        from app.utils.task_verdict import FAILED, verdict_for
+
+        assert verdict_for("calibration_sentinel", stats).verdict == FAILED
 
     def test_cross_source_category_counts_toward_publish_bar_when_one_source_flagged(
         self, monkeypatch
