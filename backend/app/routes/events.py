@@ -15456,9 +15456,7 @@ async def search_events(
                 warmer_rebuild=_force_search_cache_rebuild.get(),
             )
     elif _served_last_good and not debug_timing:
-        _publish_shed_search_answer(
-            _search_cache_key, _served_payload, SEARCH_THIN_RESPONSE_TTL_SECONDS
-        )
+        _publish_last_good_fallback_answer(_search_cache_key, _served_payload)
     elif (
         _shed_ttl := shed_answer_ttl_seconds(degraded, _payload, debug_timing=debug_timing)
     ) is not None:
@@ -15520,6 +15518,11 @@ def _write_search_last_good_answer(
         )
     except Exception:  # noqa: BLE001 — fail open
         pass
+
+
+def _publish_last_good_fallback_answer(cache_key: str, payload: dict) -> None:
+    """Publish a cold-restart last-good fallback onto the live key at thin TTL (#14162)."""
+    _publish_shed_search_answer(cache_key, payload, SEARCH_THIN_RESPONSE_TTL_SECONDS)
 
 
 def _publish_shed_search_answer(key: str, payload: dict, ttl: int) -> None:
