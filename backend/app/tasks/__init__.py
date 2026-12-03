@@ -7410,7 +7410,7 @@ def _prewarm_calibration_examples_best_effort() -> dict | None:
             try:
                 return await prewarm_calibration_examples(
                     db_factory=session_maker,
-                    skip_warm=False,
+                    skip_warm=True,
                     budget_seconds=120.0,
                 )
             finally:

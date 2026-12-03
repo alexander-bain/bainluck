@@ -876,3 +876,97 @@ async def test_candidate_sample_wave2_skips_seen_vm_ids_from_wave1(clock, monkey
     chunk_execs = [p["vm_roster_market_ids"] for _s, p in owned.statements if p and "vm_roster_market_ids" in p]
     assert chunk_execs == [[1]]
     assert [e["outcome_id"] for e in res["examples"]] == [1001]
+
+
+def test_prewarm_best_effort_hook_uses_skip_warm_true(monkeypatch) -> None:
+    """#11527: scheduled calibration prewarm hook passes skip_warm=True (fill what is missing)."""
+    from app import tasks
+    from app.tasks import base as tasks_base
+
+    class _FakeEngine:
+        async def dispose(self):
+            return None
+
+    seen_calls: list[dict] = []
+
+    async def _fake_prewarm(**kwargs):
+        seen_calls.append(dict(kwargs))
+        return {"warmed": 2, "skipped": 58, "failed": 0, "budget_exhausted": False}
+
+    monkeypatch.setattr(tasks_base, "_get_task_engine", lambda: _FakeEngine())
+    monkeypatch.setattr(cal, "prewarm_calibration_examples", _fake_prewarm)
+
+    summary = tasks._prewarm_calibration_examples_best_effort()
+    assert summary is not None and summary["skipped"] == 58
+    assert len(seen_calls) == 1
+    assert seen_calls[0]["skip_warm"] is True
+
+
+@pytest.mark.asyncio
+async def test_prewarm_budget_stop_is_completed_by_next_skip_warm_true_pass(
+    monkeypatch,
+) -> None:
+    """#11527: when pass 1 stops on budget, pass 2 with skip_warm=True skips warm points and fills the rest."""
+    from app.tasks import precompute_calibration as pc
+
+    cal._PREWARM_LAST_FAILED.clear()
+    monkeypatch.setattr(pc, "CALIBRATION_POPULATION_VERSION", "pop-resume-test")
+
+    redis_store: dict[str, dict] = {}
+
+    async def _fake_read(key: str):
+        return redis_store.get(key)
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(cal.time, "monotonic", lambda: clock["now"])
+
+    class _DummySessionCM:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    computed: list[tuple[str, int]] = []
+
+    async def _fake_examples(*, db, source: str, bucket: int, well_traded: int = 1, limit: int = 5):
+        computed.append((source, bucket))
+        clock["now"] += 3.0
+        redis_key = cal._examples_redis_key("pop-resume-test", source, bucket, bool(well_traded))
+        payload = {"examples": [{"outcome_id": bucket}]}
+        redis_store[redis_key] = payload
+        return payload
+
+    monkeypatch.setattr(cal, "_read_examples_redis", _fake_read)
+    monkeypatch.setattr(cal, "calibration_examples", _fake_examples)
+
+    # Pass 1 stops at budget=6.0s after filling sources s1/s2 bucket 0; s3/s4 remain unreached.
+    pass1 = await cal.prewarm_calibration_examples(
+        db_factory=lambda: _DummySessionCM(),
+        sources=("kalshi", "polymarket", "odds_api_spreads", "odds_api_totals"),
+        buckets=(0,),
+        well_traded_values=(True,),
+        skip_warm=True,
+        budget_seconds=6.0,
+    )
+    assert pass1["warmed"] == 2
+    assert pass1["skipped"] == 0
+    assert pass1["failed"] == 0
+    assert pass1["budget_exhausted"] is True
+    assert computed == [("kalshi", 0), ("polymarket", 0)]
+
+    # Pass 2 (skip_warm=True) skips already-warmed sources and reaches spreads/totals.
+    computed.clear()
+    pass2 = await cal.prewarm_calibration_examples(
+        db_factory=lambda: _DummySessionCM(),
+        sources=("kalshi", "polymarket", "odds_api_spreads", "odds_api_totals"),
+        buckets=(0,),
+        well_traded_values=(True,),
+        skip_warm=True,
+        budget_seconds=6.0,
+    )
+    assert pass2["warmed"] == 2
+    assert pass2["skipped"] == 2
+    assert pass2["failed"] == 0
+    assert pass2["budget_exhausted"] is False
+    assert computed == [("odds_api_spreads", 0), ("odds_api_totals", 0)]
