@@ -36,6 +36,14 @@
       "path": "/api/admin/ranking/label/summary",
       "templates": [],
       "description": "Read-only aggregate summary of recorded labels across batches (#11996, 247: A)."
+    },
+    {
+      "name": "celery_task_metrics",
+      "path": null,
+      "templates": [
+        "/api/admin/celery/task-metrics/{task_name}"
+      ],
+      "description": "Read-only stored metrics and verdict for any single Celery task (573: A, #14183)."
     }
   ]
 }
