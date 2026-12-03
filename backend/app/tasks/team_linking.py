@@ -5,10 +5,13 @@ market_tier on FuturesMarket records, and backfills league/canonical keys.
 Runs as a backfill task and is also called inline during futures polling.
 """
 
+import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select, func, or_, and_, update
 from sqlalchemy.exc import DBAPIError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +20,8 @@ from sqlalchemy.orm import selectinload
 from app.tasks.base import get_task_session
 
 logger = logging.getLogger(__name__)
+_monotonic = time.monotonic
+_BACKFILL_PASS_BUDGET_S = 180
 
 
 # --- Phase 2 selector: skip list, sport scope, and the resumable cursor (#7307) ---
@@ -207,6 +212,9 @@ def unlinked_outcomes_query(*, open_markets: bool, cursor: int, batch: int):
         if open_markets
         else FuturesMarket.status != "open"
     )
+    # Force Postgres off futures_outcomes_pkey (~10.6M unlinked rows) onto
+    # ix_futures_markets_status -> ix_futures_outcomes_market_id (~13.7k open markets).
+    order_expr = (FuturesOutcome.id + 0) if open_markets else FuturesOutcome.id
     return (
         select(FuturesOutcome)
         .options(selectinload(FuturesOutcome.market))
@@ -225,7 +233,7 @@ def unlinked_outcomes_query(*, open_markets: bool, cursor: int, batch: int):
             status_clause,
             FuturesOutcome.id > cursor,
         )
-        .order_by(FuturesOutcome.id)
+        .order_by(order_expr)
         .limit(batch)
     )
 
@@ -1039,7 +1047,8 @@ async def link_outcome_to_team(
         if not llm.is_available():
             return None
 
-        team_name = llm.classify_player_team_cached(
+        team_name = await asyncio.to_thread(
+            llm.classify_player_team_cached,
             player_name=outcome_name,
             sport_category=sport_category,
             market_name=market_name,
@@ -1078,6 +1087,8 @@ async def _unit(session: AsyncSession, stats: dict, label: str):
     try:
         async with session.begin_nested():
             yield
+    except SoftTimeLimitExceeded:
+        raise
     except Exception as e:
         stats.update(counts)
         stats["units_rolled_back"].append(label)
@@ -1123,10 +1134,31 @@ async def _backfill_team_links(limit: int = 200, use_llm: bool = True):
         "markets_tiered": 0,
         "units_rolled_back": [],
         "errors": [],
+        "terminal": None,
+        "reason": None,
+        "stopped_at": None,
+        "duration_s": 0.0,
     }
 
+    started = _monotonic()
+    deadline = started + _BACKFILL_PASS_BUDGET_S
     rc = _cursor_store()
     cursor_writes: list[tuple[str, Optional[int]]] = []
+    phase2_cursor_writes: list[tuple[str, Optional[int]]] = []
+    fixture_cursor_writes: list[tuple[str, Optional[int]]] = []
+    current_phase = "phase1_market_tiers"
+    phase2_done = False
+
+    def _stop_on_budget(phase: str) -> None:
+        stats["stopped_at"] = phase
+        stats["terminal"] = "partial"
+        stats["reason"] = f"pass_budget_exhausted_before:{phase}"
+        logger.warning(
+            "team-link drain stopped at %s after %.1fs (budget=%ds)",
+            phase,
+            _monotonic() - started,
+            _BACKFILL_PASS_BUDGET_S,
+        )
 
     try:
         async with get_task_session() as session:
@@ -1193,10 +1225,10 @@ async def _backfill_team_links(limit: int = 200, use_llm: bool = True):
                     # Ran off the end of this pass's population: wrap so the next
                     # run re-scans from the head and picks up new rows plus the
                     # ones that failed a full cycle ago.
-                    cursor_writes.append((key, None))
+                    phase2_cursor_writes.append((key, None))
                     stats[f"wrapped_{label}"] = True
                 else:
-                    cursor_writes.append((key, rows[-1].id))
+                    phase2_cursor_writes.append((key, rows[-1].id))
                 outcomes.extend(rows)
 
             # No early return on an empty batch: the cursor writes below are
@@ -1283,7 +1315,13 @@ async def _backfill_team_links(limit: int = 200, use_llm: bool = True):
 
             # Process each category
             ticker_league_cache: dict[str, list[dict]] = {}
+            phase2_truncated = False
             for category, cat_outcomes in category_outcomes.items():
+                if _monotonic() >= deadline:
+                    _stop_on_budget(f"phase2b:{category}")
+                    phase2_truncated = True
+                    break
+                current_phase = f"phase2b:{category}"
                 async with _unit(session, stats, f"Category '{category}'"):
                     # #10090: a link is an UPDATE and a row lock once anything
                     # autoflushes it, and the matching below is slow (Python over
@@ -1318,6 +1356,10 @@ async def _backfill_team_links(limit: int = 200, use_llm: bool = True):
                                 team_rosters[team["id"]] = players
 
                     for outcome in cat_outcomes:
+                        if _monotonic() >= deadline:
+                            _stop_on_budget(f"phase2b:{category}")
+                            phase2_truncated = True
+                            break
                         try:
                             stats["outcomes_processed"] += 1
 
@@ -1383,7 +1425,7 @@ async def _backfill_team_links(limit: int = 200, use_llm: bool = True):
                         except Exception as e:
                             # A statement that failed aborted the savepoint: every
                             # later outcome would fail on it too (#9790).
-                            if isinstance(e, (DBAPIError, PendingRollbackError)):
+                            if isinstance(e, (DBAPIError, PendingRollbackError, SoftTimeLimitExceeded)):
                                 raise
                             stats["errors"].append(
                                 f"Outcome {outcome.id} '{outcome.name}': {str(e)}"
@@ -1392,36 +1434,77 @@ async def _backfill_team_links(limit: int = 200, use_llm: bool = True):
                     for outcome, team_id in links:
                         outcome.team_id = team_id
 
-            # Stored game links have one authority, including settled markets.
-            # The older league/conference/name repairs below exclude event links.
-            await _relink_outside_fixture(session, stats, limit, rc, cursor_writes)
+                if phase2_truncated:
+                    break
 
-            # --- Phase 3: stored links outside their market's league (#5119) ---
-            async with _unit(session, stats, "Market-league relink"):
-                await _relink_outside_market_league(session, stats, limit)
+            if not phase2_truncated:
+                # Defer applying cursors until after get_task_session exits (#7307),
+                # while keeping Phase 2 cursors separate from Phase 3 so a budget stop
+                # in Phase 3 still advances Phase 2 cleanly once the session commits.
+                cursor_writes.extend(phase2_cursor_writes)
+                phase2_done = True
 
-            # --- Phase 3b: stored links in the other conference (#8072) ---
-            async with _unit(session, stats, "Market-conference relink"):
-                await _relink_outside_market_conference(session, stats, limit)
+                # Stored game links have one authority, including settled markets.
+                # The older league/conference/name repairs below exclude event links.
+                repair_phases = [
+                    ("phase2_fixture_relink", None),
+                    ("phase3_market_league_relink", "Market-league relink"),
+                    ("phase3b_market_conference_relink", "Market-conference relink"),
+                    ("phase3c_given_name_city_unlink", "Given-name city unlink"),
+                    ("phase3d_in_league_contradiction_relink", "In-league contradiction relink"),
+                ]
+                for phase_name, unit_label in repair_phases:
+                    if _monotonic() >= deadline:
+                        _stop_on_budget(phase_name)
+                        break
+                    current_phase = phase_name
+                    if phase_name == "phase2_fixture_relink":
+                        await _relink_outside_fixture(
+                            session, stats, limit, rc, fixture_cursor_writes
+                        )
+                        cursor_writes.extend(fixture_cursor_writes)
+                    elif phase_name == "phase3_market_league_relink":
+                        async with _unit(session, stats, unit_label):
+                            await _relink_outside_market_league(session, stats, limit)
+                    elif phase_name == "phase3b_market_conference_relink":
+                        async with _unit(session, stats, unit_label):
+                            await _relink_outside_market_conference(session, stats, limit)
+                    elif phase_name == "phase3c_given_name_city_unlink":
+                        async with _unit(session, stats, unit_label):
+                            await _unlink_given_name_city_alias(session, stats, limit)
+                    elif phase_name == "phase3d_in_league_contradiction_relink":
+                        async with _unit(session, stats, unit_label):
+                            await _relink_contradicted_in_league(session, stats, limit)
 
-            # --- Phase 3c: stored links on a surname that is a city (#9726) ---
-            async with _unit(session, stats, "Given-name city unlink"):
-                await _unlink_given_name_city_alias(session, stats, limit)
-
-            # --- Phase 3d: stored links on the wrong school in the right league (#9952) ---
-            async with _unit(session, stats, "In-league contradiction relink"):
-                await _relink_contradicted_in_league(session, stats, limit)
-
-        # Outside the session:``get_task_session`` commits on the way out and
+        # Outside the session: get_task_session commits on the way out and
         # rolls back on an exception, so reaching here is the proof the batch
-        # landed. Only now may the window move (#7307). It moves past a unit
-        # that rolled back too (#9790): those rows come round again at the next
-        # wrap, where holding the window would re-run a unit that deadlocks
-        # every hour and strand everything behind it.
+        # landed (#7307).
         _apply_cursor_writes(rc, cursor_writes)
+
+    except SoftTimeLimitExceeded:
+        stats["terminal"] = "partial"
+        stats["stopped_at"] = current_phase
+        stats["reason"] = f"soft_time_limit_during:{current_phase}"
+        logger.warning("team-link drain hit SoftTimeLimitExceeded during %s", current_phase)
+        if phase2_done:
+            _apply_cursor_writes(rc, cursor_writes)
 
     except Exception as e:
         stats["errors"].append(f"Top-level error: {str(e)}")
+        stats["terminal"] = "failed"
+        stats["reason"] = f"exception:{type(e).__name__}"
+
+    stats["duration_s"] = round(_monotonic() - started, 2)
+    if stats["terminal"] is None:
+        if stats["stopped_at"]:
+            stats["terminal"] = "partial"
+            stats["reason"] = stats["reason"] or f"pass_budget_exhausted_before:{stats['stopped_at']}"
+        elif stats["errors"] or stats["units_rolled_back"]:
+            stats["terminal"] = "partial"
+            stats["reason"] = "unit_or_outcome_errors"
+        else:
+            stats["terminal"] = "complete"
+            stats["reason"] = "complete"
 
     if stats["units_rolled_back"]:
         logger.warning(
