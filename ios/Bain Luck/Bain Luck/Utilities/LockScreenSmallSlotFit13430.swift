@@ -82,9 +82,18 @@ nonisolated enum LockScreenSmallSlotFit13430 {
             return trimmed
         }
         let lower = trimmed.lowercased()
-        if lower == "yes" || lower == "no", let rawSubject = subject {
+        if lower == "yes", let rawSubject = subject {
             if let shortSub = shortBinarySubject(rawSubject, sportKey: sportKey) {
                 return shortSub
+            }
+            return trimmed
+        }
+        if lower == "no", let rawSubject = subject {
+            if let shortSub = shortBinarySubject(rawSubject, sportKey: sportKey) {
+                let negated = "No \(shortSub)"
+                if negated.count <= circularLabelLimit {
+                    return negated
+                }
             }
             return trimmed
         }

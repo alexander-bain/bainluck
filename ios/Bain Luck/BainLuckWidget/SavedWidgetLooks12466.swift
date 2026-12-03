@@ -573,7 +573,7 @@ struct SavedLockCircle12466: View {
                 Text(LockScreenSmallSlotFit13430.circularSubjectLabel(
                     headline.shortLabel,
                     subject: model.reading.shortSubject,
-                    isGame: model.isGame
+                    isGame: model.reading.isGame
                 ))
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1)

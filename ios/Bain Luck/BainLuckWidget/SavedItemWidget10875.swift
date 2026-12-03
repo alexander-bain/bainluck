@@ -564,7 +564,7 @@ struct SavedCircular10875: View {
                 Text(LockScreenSmallSlotFit13430.circularSubjectLabel(
                     SavedLockScreenFit10875.ringHeadline(reading)?.shortLabel ?? reading.shortSubject,
                     subject: reading.shortSubject,
-                    isGame: reading.rows.count == 2
+                    isGame: reading.isGame
                 ))
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1)

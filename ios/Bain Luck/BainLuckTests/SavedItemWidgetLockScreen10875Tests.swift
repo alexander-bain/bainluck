@@ -295,9 +295,41 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Fed Cut", isGame: false), "Fed Cut")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Fed cut?", isGame: false), "Fed cut")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Will Paris Saint-Germain?", isGame: false), "PSG")
-        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics?", isGame: false), "Celtics")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Fed?", isGame: false), "No Fed")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Rate Cut", isGame: false), "No")
+        XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics?", isGame: false), "No")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Yes", subject: "Rate Cut by Dec", isGame: false), "Yes")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("No", subject: "Will the Celtics win a championship?", isGame: false), "No")
+
+        // A two-row Yes/No market (outcomeID == nil) keeps isGame == false across Lock Screen surfaces.
+        let twoRowYesJSON = """
+        {"id": 9410, "name": "Rate Cut", "status": "open", "lead_outcome_id": 1,
+         "outcomes": [
+           {"id": 1, "name": "Yes", "probability": 0.68, "observed_at": "\(iso(t0.addingTimeInterval(-60)))"},
+           {"id": 2, "name": "No", "probability": 0.32, "observed_at": "\(iso(t0.addingTimeInterval(-60)))"}
+         ]}
+        """
+        let twoRowMarket = try SavedWidgetDetailDecoding10875.decoder().decode(SavedWidgetMarketDetail10875.self, from: Data(twoRowYesJSON.utf8))
+        let yesReading = SavedWidgetReadingRules10875.market(twoRowMarket, outcomeID: nil, now: t0)
+        XCTAssertFalse(yesReading.isGame)
+        XCTAssertEqual(
+            LockScreenSmallSlotFit13430.circularSubjectLabel(
+                try XCTUnwrap(SavedLockScreenFit10875.ringHeadline(yesReading)?.shortLabel),
+                subject: yesReading.shortSubject,
+                isGame: yesReading.isGame
+            ),
+            "Rate Cut"
+        )
+        let noReading = SavedWidgetReadingRules10875.market(twoRowMarket, outcomeID: 2, now: t0)
+        XCTAssertFalse(noReading.isGame)
+        XCTAssertEqual(
+            LockScreenSmallSlotFit13430.circularSubjectLabel(
+                try XCTUnwrap(SavedLockScreenFit10875.ringHeadline(noReading)?.shortLabel),
+                subject: noReading.shortSubject,
+                isGame: noReading.isGame
+            ),
+            "No"
+        )
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Under", isGame: false), "Under")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Celtics", isGame: false), "Celtics")
         XCTAssertEqual(LockScreenSmallSlotFit13430.circularSubjectLabel("Boston Celtics", isGame: false), "Celtics")
@@ -320,14 +352,16 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
         )
         XCTAssertTrue(
             looksSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel(")
-                && looksSource.contains("subject: model.reading.shortSubject"),
-            "SavedLockCircle12466 must render its notch label through circularSubjectLabel with subject"
+                && looksSource.contains("subject: model.reading.shortSubject")
+                && looksSource.contains("isGame: model.reading.isGame"),
+            "SavedLockCircle12466 must render its notch label through circularSubjectLabel with reading.isGame"
         )
         let savedSource = try String(contentsOf: widgetDir.appendingPathComponent("SavedItemWidget10875.swift"), encoding: .utf8)
         XCTAssertTrue(
             savedSource.contains("LockScreenSmallSlotFit13430.circularSubjectLabel(")
-                && savedSource.contains("subject: reading.shortSubject"),
-            "SavedCircular10875 must route its non-gauge circular label through circularSubjectLabel with subject"
+                && savedSource.contains("subject: reading.shortSubject")
+                && savedSource.contains("isGame: reading.isGame"),
+            "SavedCircular10875 must route its non-gauge circular label through circularSubjectLabel with reading.isGame"
         )
     }
 
