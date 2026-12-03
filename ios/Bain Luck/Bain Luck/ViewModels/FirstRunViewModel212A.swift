@@ -788,6 +788,13 @@ final class FirstRunViewModel212A: ObservableObject {
             isFinishing = false
         }
         if defaults === UserDefaults.standard {
+            if !categoryInterests.isEmpty {
+                var merged = SportsInterestsCache14338.shared.loadTileAffinities()
+                for (key, value) in categoryInterests {
+                    merged[key] = value
+                }
+                SportsInterestsCache14338.shared.saveTileAffinities(merged)
+            }
             AnonymousLifecycleCounts424A.shared.recordFirstRunFinished(wasAlreadyOnboarded: wasAlreadyOnboarded)
         }
         onDismiss()
