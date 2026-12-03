@@ -498,6 +498,178 @@ class TestSentinelEndToEndPublishFiltering:
 
         assert verdict_for("calibration_sentinel", stats).verdict == FAILED
 
+    def test_large_flagged_population_hits_wall_cleanly_as_partial(self, monkeypatch):
+        from app.tasks.precompute_calibration import VM_ROSTER_MARKET_IDS_PARAM
+
+        raw_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=9,
+                n=2000,
+                winners=1200,
+                cp=0.92,
+            ),
+            _futures_row(
+                source="kalshi",
+                category="politics",
+                series_family="KXPRES",
+                structure_class="binary",
+                bucket=8,
+                n=2000,
+                winners=1100,
+                cp=0.80,
+            ),
+        ]
+        roster_rows = [
+            {
+                "market_id": 101,
+                "source": "kalshi",
+                "vm_id": "vm-e-1",
+                "is_grouped": False,
+                "category": "energy",
+                "ext_prefix": "KXWTIH",
+            },
+            {
+                "market_id": 201,
+                "source": "kalshi",
+                "vm_id": "vm-p-1",
+                "is_grouped": False,
+                "category": "politics",
+                "ext_prefix": "KXPRES",
+            },
+            {
+                "market_id": 202,
+                "source": "kalshi",
+                "vm_id": "vm-p-2",
+                "is_grouped": False,
+                "category": "politics",
+                "ext_prefix": "KXPRES",
+            },
+            {
+                "market_id": 203,
+                "source": "kalshi",
+                "vm_id": "vm-p-3",
+                "is_grouped": False,
+                "category": "politics",
+                "ext_prefix": "KXPRES",
+            },
+        ]
+        energy_chunk_rows = [
+            _futures_row(
+                source="kalshi",
+                category="energy",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=9,
+                n=24,
+                winners=12,
+                cp=0.5,
+                pub_n=24,
+                pub_winners=12,
+            )
+        ]
+
+        class _MapResult:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def mappings(self):
+                return iter(self._rows)
+
+        chunk_calls = 0
+
+        class _PartialSlowSession:
+            async def execute(self, stmt, params=None):
+                nonlocal chunk_calls
+                sql = str(stmt)
+                if sql == cs._FUTURES_MINING_SQL:
+                    return _MapResult([dict(r) for r in raw_rows])
+                if sql == cs._EVENTS_MINING_SQL:
+                    return _MapResult([])
+                if VM_ROSTER_MARKET_IDS_PARAM in (params or {}):
+                    chunk_calls += 1
+                    mids = list(params[VM_ROSTER_MARKET_IDS_PARAM])
+                    if mids == [101]:
+                        return _MapResult(energy_chunk_rows)
+                    await asyncio.sleep(0.08)
+                    return _MapResult([])
+                return _MapResult(roster_rows)
+
+            async def rollback(self):
+                return None
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield _PartialSlowSession()
+
+        filed: list[dict] = []
+
+        async def _placeholder(session, dims):
+            return None
+
+        async def _samples(session, dims, limit=12):
+            return []
+
+        async def _no_capture(session, prev):
+            return {"findings": []}
+
+        async def _publish(**kwargs):
+            return {"durable": "ok", "volatile": "ok"}
+
+        def _file(cohort, explained_by, coverage):
+            filed.append(cohort)
+            return {"fingerprint": cohort["fingerprint"], "action": "filed"}
+
+        import app.services.durable_snapshots as ds_mod
+        import app.utils.durable_state as dst_mod
+
+        monkeypatch.setattr(cs, "_load_overrides", lambda: None)
+        monkeypatch.setattr(cs, "get_task_session", _session)
+        monkeypatch.setattr(cs, "CANONICAL_CHUNK_MARKETS", 1)
+        monkeypatch.setattr(cs, "_placeholder_fraction", _placeholder)
+        monkeypatch.setattr(cs, "_sample_rows", _samples)
+        monkeypatch.setattr(cs, "_read_capture_baseline", lambda: None)
+        monkeypatch.setattr(cs, "_write_capture_baseline", lambda snap: None)
+        monkeypatch.setattr(cs, "_mine_capture_cohorts", _no_capture)
+        monkeypatch.setattr(cs, "file_cohort_issue", _file)
+        monkeypatch.setattr(ds_mod, "publish_sentinel_evidence", _publish)
+        monkeypatch.setattr(
+            dst_mod,
+            "evaluate_publication",
+            lambda **kw: SimpleNamespace(raise_if_failed=lambda label: None),
+        )
+
+        stats = asyncio.run(
+            cs._run_calibration_sentinel(canonical_deadline_seconds=0.05)
+        )
+        assert chunk_calls == 2
+        assert filed == []
+        assert stats["terminal"] == "partial"
+        assert stats["canonical_unread_markets"] == 3
+        assert stats["canonical_unread_chunks"] == 3
+        assert any(
+            e.get("scan") == "canonical_futures" and "partial" in e
+            for e in stats["errors"]
+        )
+
+        energy_findings = [
+            f for f in stats["findings"] if f["dims"].get("category") == "energy"
+        ]
+        politics_findings = [
+            f for f in stats["findings"] if f["dims"].get("category") == "politics"
+        ]
+        assert energy_findings
+        assert politics_findings
+        assert all(f["disposition"] == DISP_UNPUBLISHED for f in energy_findings)
+        assert all(f["disposition"] == DISP_PUBLISHED_UNKNOWN for f in politics_findings)
+
+        from app.utils.task_verdict import PARTIAL, verdict_for
+
+        assert verdict_for("calibration_sentinel", stats).verdict == PARTIAL
+
     def test_cross_source_category_counts_toward_publish_bar_when_one_source_flagged(
         self, monkeypatch
     ):

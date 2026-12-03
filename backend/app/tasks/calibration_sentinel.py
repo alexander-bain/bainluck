@@ -1938,22 +1938,22 @@ async def _mine_capture_cohorts(session, prev_baseline: dict | None) -> dict:
 # ---------------------------------------------------------------------------
 # Canonical published population helpers (#12492 / #12611)
 # ---------------------------------------------------------------------------
-CANONICAL_CHUNK_MARKETS = 2000
-# Bounded canonical step (#12492 / #12611):
+# Sized to fit comfortably inside the chunk timeout and 240s wall (#12492/#12611):
 # Recorded in-repo rebuild timings on production-sized data:
 # - Stage-A roster (`read:futures_generation`, same `_calibration_population_ctes()`):
 #   18,784–25,919 ms (~19–26s) in `calibration_main_build.py` (Queue 300E);
 #   `time_horizon` grants `_HORIZON_ROSTER_TIMEOUT_S = 120`s.
 # - Frozen-vm chunks (`frozen_vm_roster=True`, `read:futures_unit`):
-#   62.6 s/unit (`626,242 ms / 10 units`) with census off (~860 markets/unit,
-#   `precompute_calibration.py`), ~72–80 s/unit in `CALIBRATION-EXIT-EXAM.md`,
-#   635,125 ms at `256:119` on grown population (`calibration_main_build.py`, #6868),
-#   and ~9.6s at ~225–231 markets/unit in `#13518` while 462+ markets hit 45s.
-# An inner 240s wall + per-query timeout ensures wide or slow runs fail loudly
-# in Python rather than colliding with Celery's 840s soft limit.
+#   ~225–231 markets/chunk completed in ~9.6s in `#13518` (`precompute_calibration.py:1417-1418`,
+#   where 462+ markets hit 45s `_HORIZON_STMT_TIMEOUT_S`); ~860 markets/unit ran 62.6s–80s
+#   in `precompute_calibration.py` / `CALIBRATION-EXIT-EXAM.md`.
+# At ~225 markets/chunk (~10s/chunk) after a ~26s roster read, a 240s wall covers
+# ~21 chunks (~4,725–4,950 markets) cleanly under Celery's 840s soft limit. Larger sweeps
+# evaluate smaller scopes first and return completed scopes with `terminal="partial"`.
+CANONICAL_CHUNK_MARKETS = 225
 CANONICAL_DEADLINE_SECONDS = 240.0
 CANONICAL_ROSTER_TIMEOUT_SECONDS = 90.0
-CANONICAL_CHUNK_TIMEOUT_SECONDS = 90.0
+CANONICAL_CHUNK_TIMEOUT_SECONDS = 45.0
 
 
 class CanonicalDeadlineError(TimeoutError):
@@ -2213,51 +2213,119 @@ async def _evaluate_canonical_published_futures(
     if not all_roster:
         return fold_canonical_published_rows([])
 
-    # Include any category touched by a flagged series so category_n is complete
-    # for series-level publish-bar checks.
-    series_cats = set(needed_cats)
-    if needed_series:
+    # Group work into smallest-first scopes (series-touched categories first,
+    # then other categories, then source-only cohorts) so if the canonical wall
+    # expires on a huge sweep, smaller cohorts still finish and read `partial`.
+    series_cat_map: dict[tuple[str | None, str], set[str]] = {}
+    for src, fam in needed_series:
+        cats = set()
         for r in all_roster:
-            fam = series_family(r["ext_prefix"])
-            if (r["source"], fam) in needed_series:
-                series_cats.add(r["category"])
+            if r["source"] == src and series_family(r["ext_prefix"]) == fam:
+                cats.add(r["category"])
+        series_cat_map[(src, fam)] = cats
 
-    selected_vms = set()
+    cat_rows_map: dict[str, list[dict]] = {}
+    src_rows_map: dict[str, list[dict]] = {}
     for r in all_roster:
-        src = r["source"]
-        cat = r["category"]
-        fam = series_family(r["ext_prefix"])
-        if (
-            src in all_source_cohorts
-            or cat in series_cats
-            or (src, fam) in needed_series
-        ):
-            selected_vms.add(str(r["vm_id"]))
+        cat_rows_map.setdefault(r["category"], []).append(r)
+        if r["source"] in all_source_cohorts:
+            src_rows_map.setdefault(r["source"], []).append(r)
 
-    if not selected_vms:
+    ordered_cats = sorted(
+        {cat for cats in series_cat_map.values() for cat in cats} | needed_cats,
+        key=lambda cat: len(cat_rows_map.get(cat, ())),
+    )
+    ordered_sources = sorted(
+        all_source_cohorts,
+        key=lambda src: len(src_rows_map.get(src, ())),
+    )
+
+    planned_scopes: list[tuple[str, str, list[list[dict]], int]] = []
+    seen_vms: set[str] = set()
+    total_markets = 0
+    total_chunks = 0
+    for kind, key, raw_rows in (
+        [("category", cat, cat_rows_map.get(cat, [])) for cat in ordered_cats]
+        + [("source", src, src_rows_map.get(src, [])) for src in ordered_sources]
+    ):
+        scope_rows = [r for r in raw_rows if str(r["vm_id"]) not in seen_vms]
+        scope_vms = {str(r["vm_id"]) for r in scope_rows}
+        if not scope_rows:
+            planned_scopes.append((kind, key, [], 0))
+            continue
+        seen_vms |= scope_vms
+        scope_chunks = _partition_vm_chunks(scope_rows, CANONICAL_CHUNK_MARKETS)
+        total_markets += len(scope_rows)
+        total_chunks += len(scope_chunks)
+        planned_scopes.append((kind, key, scope_chunks, len(scope_rows)))
+
+    if total_chunks == 0:
         return fold_canonical_published_rows([])
 
-    filtered_roster = [r for r in all_roster if str(r["vm_id"]) in selected_vms]
     chunk_sql = text(build_canonical_futures_chunk_sql())
     all_chunk_rows: list[dict] = []
-    chunks = _partition_vm_chunks(filtered_roster, CANONICAL_CHUNK_MARKETS)
-    for idx, chunk in enumerate(chunks, start=1):
-        params = {
-            VM_ROSTER_MARKET_IDS_PARAM: [int(r["market_id"]) for r in chunk],
-            VM_ROSTER_VM_IDS_PARAM: [str(r["vm_id"]) for r in chunk],
-            VM_ROSTER_IS_GROUPED_PARAM: [bool(r["is_grouped"]) for r in chunk],
-        }
-        res = await _execute_canonical_query(
-            session,
-            chunk_sql,
-            params,
-            deadline=canonical_deadline,
-            max_timeout_s=CANONICAL_CHUNK_TIMEOUT_SECONDS,
-            stage=f"chunk {idx}/{len(chunks)}",
-        )
-        all_chunk_rows.extend(dict(row) for row in res.mappings())
+    complete_categories: set[str] = set()
+    complete_sources: set[str] = set()
+    evaluated_chunks = 0
+    evaluated_markets = 0
+    hit_partial_wall = False
 
-    return fold_canonical_published_rows(all_chunk_rows)
+    for kind, key, scope_chunks, scope_market_count in planned_scopes:
+        scope_done = True
+        for chunk in scope_chunks:
+            chunk_idx = evaluated_chunks + 1
+            params = {
+                VM_ROSTER_MARKET_IDS_PARAM: [int(r["market_id"]) for r in chunk],
+                VM_ROSTER_VM_IDS_PARAM: [str(r["vm_id"]) for r in chunk],
+                VM_ROSTER_IS_GROUPED_PARAM: [bool(r["is_grouped"]) for r in chunk],
+            }
+            try:
+                res = await _execute_canonical_query(
+                    session,
+                    chunk_sql,
+                    params,
+                    deadline=canonical_deadline,
+                    max_timeout_s=CANONICAL_CHUNK_TIMEOUT_SECONDS,
+                    stage=f"chunk {chunk_idx}/{total_chunks}",
+                )
+            except CanonicalDeadlineError:
+                if evaluated_chunks == 0:
+                    raise
+                hit_partial_wall = True
+                scope_done = False
+                try:
+                    await session.rollback()
+                except Exception:
+                    # Best-effort rollback after canonical wall timeout before returning partial results.
+                    pass
+                break
+            all_chunk_rows.extend(dict(row) for row in res.mappings())
+            evaluated_chunks += 1
+            evaluated_markets += len(chunk)
+        if hit_partial_wall:
+            break
+        if scope_done:
+            if kind == "category":
+                complete_categories.add(key)
+            else:
+                complete_sources.add(key)
+
+    complete_series = {
+        pair
+        for pair, cats in series_cat_map.items()
+        if cats <= complete_categories
+    }
+    folded = fold_canonical_published_rows(all_chunk_rows)
+    folded["partial"] = hit_partial_wall
+    folded["complete_categories"] = complete_categories
+    folded["complete_sources"] = complete_sources
+    folded["complete_series"] = complete_series
+    folded["evaluated_chunks"] = evaluated_chunks
+    folded["total_chunks"] = total_chunks
+    folded["evaluated_markets"] = evaluated_markets
+    folded["unread_markets"] = max(0, total_markets - evaluated_markets)
+    folded["unread_chunks"] = max(0, total_chunks - evaluated_chunks)
+    return folded
 
 
 # ---------------------------------------------------------------------------
@@ -2390,6 +2458,7 @@ async def _run_calibration_sentinel(
 
         # --- Canonical `/calibration` evaluation BEFORE bounded evidence loop ---
         canon: dict[str, Any] | None = None
+        canonical_partial = False
         flagged_futures = [c for c in flagged if c.get("provenance") == "futures"]
         if flagged_futures:
             try:
@@ -2412,6 +2481,7 @@ async def _run_calibration_sentinel(
                 try:
                     await session.rollback()
                 except Exception:
+                    # Best-effort rollback after canonical timeout before reporting failure.
                     pass
                 canon = None
             except Exception as exc:
@@ -2423,6 +2493,7 @@ async def _run_calibration_sentinel(
                 try:
                     await session.rollback()
                 except Exception:
+                    # Best-effort rollback after canonical failure before continuing cleanly.
                     pass
                 canon = None
             else:
@@ -2432,6 +2503,23 @@ async def _run_calibration_sentinel(
                         {
                             "scan": "canonical_futures",
                             "error": "canonical evaluation returned unavailable",
+                        }
+                    )
+                elif canon.get("partial"):
+                    canonical_partial = True
+                    unread_markets = int(canon.get("unread_markets") or 0)
+                    unread_chunks = int(canon.get("unread_chunks") or 0)
+                    stats["canonical_unread_markets"] = unread_markets
+                    stats["canonical_unread_chunks"] = unread_chunks
+                    stats["errors"].append(
+                        {
+                            "scan": "canonical_futures",
+                            "partial": (
+                                f"canonical evaluation hit wall after "
+                                f"{canon.get('evaluated_chunks', 0)} of "
+                                f"{canon.get('total_chunks', 0)} chunks; "
+                                f"{unread_markets} markets ({unread_chunks} chunks) left unread"
+                            ),
                         }
                     )
 
@@ -2490,7 +2578,25 @@ async def _run_calibration_sentinel(
             # `/calibration` actually publishes.
             dims = c["dims"]
             published_cell_n: int | None = None
+            canon_covered = False
             if c.get("provenance") == "futures" and canon is not None:
+                if not canon.get("partial"):
+                    canon_covered = True
+                elif "series" in dims:
+                    canon_covered = (
+                        dims.get("source"),
+                        dims["series"],
+                    ) in canon.get("complete_series", set())
+                elif "category" in dims:
+                    canon_covered = dims["category"] in canon.get(
+                        "complete_categories", set()
+                    )
+                elif "source" in dims:
+                    canon_covered = dims["source"] in canon.get(
+                        "complete_sources", set()
+                    )
+
+            if c.get("provenance") == "futures" and canon is not None and canon_covered:
                 cb = canon["by_cohort_key"].get(c["cohort_key"])
                 pub_n = int(cb["pub_n"]) if cb is not None else 0
                 c["published_basis"] = PUBLISHED_BASIS_CANONICAL
@@ -2673,7 +2779,12 @@ async def _run_calibration_sentinel(
         _write_capture_baseline(capture_stats["snapshot"])
 
     stats["duration_seconds"] = round(_time.monotonic() - start, 1)
-    stats["terminal"] = "failed" if (canonical_failed or mining_failed) else "complete"
+    if canonical_failed or mining_failed:
+        stats["terminal"] = "failed"
+    elif canonical_partial:
+        stats["terminal"] = "partial"
+    else:
+        stats["terminal"] = "complete"
     # #1202: stamp a run-level wall clock so /calibration-sentinel/last and the
     # cockpit can render age ("ran 6h ago") + apply the stale-RED silence check —
     # the same generated_at the flow/grid/settled sentinels already persist (#232).
