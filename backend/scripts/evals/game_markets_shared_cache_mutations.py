@@ -109,9 +109,9 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # keeping it distinctive is the only thing that does.
         "    for cache_id in _game_markets_cache_ids(event_id, response):\n"
         "        gmc.write(cache_id, enveloped)\n"
-        "        _write_game_markets_memo(cache_id, source_status, served)",
+        "        if http_only:",
         "    for cache_id in _game_markets_cache_ids(event_id, response):\n"
-        "        _write_game_markets_memo(cache_id, source_status, served)",
+        "        if http_only:",
     ),
     (
         "M6",
@@ -155,11 +155,13 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # #6975 re-target: same two lines, now inside the publish loop, so the
         # id is `cache_id` rather than `event_id`. The mutant is unchanged —
         # memoise `response` (un-enveloped) where `served` (enveloped) belongs.
-        "        _write_game_markets_memo(cache_id, source_status, served)\n"
-        "        _write_game_markets_encoded(cache_id, served, served_bytes)\n"
+        "        else:\n"
+        "            _write_game_markets_memo(cache_id, source_status, served)\n"
+        "            _write_game_markets_encoded(cache_id, served, served_bytes)\n"
         "    return served",
-        "        _write_game_markets_memo(cache_id, source_status, response)\n"
-        "        _write_game_markets_encoded(cache_id, served, served_bytes)\n"
+        "        else:\n"
+        "            _write_game_markets_memo(cache_id, source_status, response)\n"
+        "            _write_game_markets_encoded(cache_id, served, served_bytes)\n"
         "    return served",
     ),
     (
@@ -233,8 +235,8 @@ MUTANTS: list[tuple[str, str, pathlib.Path, str, str]] = [
         # The fix is to RE-TARGET, never to baseline the ambiguity — the mutant
         # still has to prove THIS reader is pinned, and a baselined needle
         # proves nothing while still being counted in the kill line.
-        "        else _GAME_MARKETS_LIVE_TTL\n    )\n    if age < ttl:\n        return cached_response",
-        '        else _GAME_MARKETS_LIVE_TTL\n    )\n    if cached_status in ("completed", "closed") or age < ttl:\n        return cached_response',
+        "    ttl = _game_markets_memo_ttl(cached_status, cached_response, gmc)\n    if age < ttl:\n        if isinstance(cached_response, _CompressedGameMarketsMemo):",
+        '    ttl = _game_markets_memo_ttl(cached_status, cached_response, gmc)\n    if cached_status in ("completed", "closed") or age < ttl:\n        if isinstance(cached_response, _CompressedGameMarketsMemo):',
     ),
     (
         "M17",

@@ -1,15 +1,12 @@
 import SwiftUI
 
-/// Worked 64% explainer + approved Ruling 189 tagline (`Step 6` of 212-A, #11934).
+/// Worked 64% percentage explainer (`#14225`, Decision `536: A`).
 ///
-/// Reuses `AboutCopy12672` verbatim so tagline and explanatory copy stay single-source.
+/// Reuses `AboutCopy12672.examplePercent` while holding no About-screen copy.
 /// Publishes NO unverified calibration outcome counts or error figures (ruling D137 / #7580).
 struct AboutBainLuckView212A: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-
-    var showsBackToDiscoverCTA: Bool = true
-    var onBackToDiscover: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct TenGameSlot: Identifiable {
         let id: Int
@@ -32,106 +29,48 @@ struct AboutBainLuckView212A: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerRow
+        ScrollView {
+            workedExampleCard
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    taglineCard
-                    workedExampleCard
-                    if showsBackToDiscoverCTA {
-                        bottomCTA
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.top, 16)
                 .padding(.bottom, 28)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
-            }
         }
         .background(DS.surface)
-        .navigationTitle("About Bain Luck")
+        .navigationTitle("What a percentage means")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }
 
-    private var headerRow: some View {
-        HStack {
-            Text(AboutCopy12672.eyebrow.uppercased())
-                .font(.caption.weight(.bold))
-                .tracking(0.8)
-                .foregroundStyle(DS.blueReadable)
-            Spacer()
-            Button(showsBackToDiscoverCTA ? "Discover" : "Done") {
-                if let onBackToDiscover {
-                    onBackToDiscover()
-                } else {
-                    dismiss()
-                }
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(DS.blueReadable)
-        }
-    }
-
-    private var taglineCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("\u{1F340}")
-                    .font(.title3)
-                Text("Bain Luck")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(DS.textPrimary)
-            }
-
-            Text(AboutCopy12672.heroTitle)
-                .font(.title2.weight(.heavy))
+    private var workedExampleCard: some View {
+        let headerCopy = VStack(alignment: .leading, spacing: 3) {
+            Text("What \(AboutCopy12672.examplePercent) means")
+                .font(.headline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-
-            Text(AboutCopy12672.heroSubtitle)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("Combined from prediction markets and sportsbooks — for games, awards, culture, and the economy, with no betting.")
+            Text("About 2 times out of 3 — not a sure thing.")
                 .font(.footnote)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(DS.border, lineWidth: 1)
-        )
-    }
+        let headerPercent = Text(AboutCopy12672.examplePercent)
+            .font(.title.weight(.heavy).monospacedDigit())
+            .foregroundStyle(DS.blueReadable)
 
-    private var workedExampleCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("What \(AboutCopy12672.examplePercent) means")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("About 2 times out of 3 — not a sure thing.")
-                        .font(.footnote)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 14) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    headerPercent
+                    headerCopy
                 }
-                Spacer(minLength: 8)
-                Text(AboutCopy12672.examplePercent)
-                    .font(.title.weight(.heavy).monospacedDigit())
-                    .foregroundStyle(DS.blueReadable)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    headerCopy
+                    Spacer(minLength: 8)
+                    headerPercent
+                }
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -141,23 +80,9 @@ struct AboutBainLuckView212A: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(tenGameStrip) { slot in
-                            slotBadge(slot)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            ForEach(tenGameStrip.prefix(5)) { slot in
-                                slotBadge(slot)
-                            }
-                        }
-                        HStack(spacing: 6) {
-                            ForEach(tenGameStrip.suffix(5)) { slot in
-                                slotBadge(slot)
-                            }
-                        }
-                    }
+                    badgeRow(tenGameStrip[...])
+                    badgeRows([0..<5, 5..<10])
+                    badgeRows([0..<4, 4..<8, 8..<10])
                 }
 
                 Text("The 64% favorite wins 6 or 7 times, and the 36% underdog still wins 3 or 4 times. An upset isn\u{2019}t a broken number \u{2014} it\u{2019}s the 36% happening.")
@@ -177,6 +102,22 @@ struct AboutBainLuckView212A: View {
         )
     }
 
+    private func badgeRows(_ ranges: [Range<Int>]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(ranges.enumerated()), id: \.offset) { _, range in
+                badgeRow(tenGameStrip[range])
+            }
+        }
+    }
+
+    private func badgeRow(_ slots: ArraySlice<TenGameSlot>) -> some View {
+        HStack(spacing: 6) {
+            ForEach(slots) { slot in
+                slotBadge(slot)
+            }
+        }
+    }
+
     private func slotBadge(_ slot: TenGameSlot) -> some View {
         let fg: Color
         let bg: Color
@@ -194,6 +135,7 @@ struct AboutBainLuckView212A: View {
 
         return Text(slot.label)
             .font(.caption.weight(.bold).monospacedDigit())
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(fg)
             .frame(minWidth: 26, minHeight: 28)
             .padding(.horizontal, 2)
@@ -205,26 +147,5 @@ struct AboutBainLuckView212A: View {
                         style: slot.style == .swing ? StrokeStyle(lineWidth: 1.5, dash: [3, 2]) : StrokeStyle(lineWidth: 1)
                     )
             )
-    }
-
-    private var bottomCTA: some View {
-        Button {
-            if let onBackToDiscover {
-                onBackToDiscover()
-            } else {
-                dismiss()
-            }
-        } label: {
-            Text("Back to Discover")
-                .font(.headline)
-                .foregroundStyle(colorScheme == .dark ? Color(hex: "#0F172A") : .white)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .background(
-                    DS.textPrimary,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("about212A.backToDiscover")
     }
 }

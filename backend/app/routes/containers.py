@@ -722,7 +722,7 @@ async def get_machinery_preview(
         evaluate_machinery_candidates_preview,
     )
 
-    if not await _check_admin_auth(None, request, db):
+    if not await _check_admin_auth(None, request, db, allow_readonly=True):
         raise HTTPException(status_code=403, detail="Admin authentication required")
     wanted = (
         [s.strip() for s in slugs.split(",") if s.strip()]

@@ -614,11 +614,11 @@ class FactoryRules(unittest.TestCase):
 
     def test_timer_publication_has_one_master_only_job(self):
         workflow = (ROOT / ".github/workflows/factory.yml").read_text()
+        post_ci = (ROOT / ".github/workflows/post-ci-helpers.yml").read_text()
         for event in (
             "schedule:",
             "push:",
             "workflow_dispatch:",
-            "workflow_run:",
         ):
             self.assertIn(event, workflow)
         self.assertIn('cron: "*/5 * * * *"', workflow)
@@ -635,8 +635,10 @@ class FactoryRules(unittest.TestCase):
         self.assertNotIn("pull_request.head", workflow)
         self.assertIn("github.ref == 'refs/heads/master'", workflow)
         self.assertIn("ref: master", workflow)
-        self.assertIn("workflows: [CI]", workflow)
-        self.assertIn("types: [completed]", workflow)
+        self.assertIn("workflow_run:", post_ci)
+        self.assertIn("workflows: [CI]", post_ci)
+        self.assertIn("types: [completed]", post_ci)
+        self.assertIn("python3 scripts/factory/collect.py --output /tmp/factory.json --publish", post_ci)
         self.assertIn("timeout-minutes: 5", workflow)
         self.assertFalse((ROOT / ".github/workflows/factory-tests.yml").exists())
         collector = (ROOT / "scripts/factory/collect.py").read_text()

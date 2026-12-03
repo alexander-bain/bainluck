@@ -282,11 +282,11 @@ def test_the_datagolf_unbank_removes_the_mark_with_the_bank(sweep) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _outcome(oid=7, change=Decimal("0.0005"), prob=0.15, market=None, name="Matthew Jordan"):
+def _outcome(oid=7, change=Decimal("0.0005"), prob=0.15, market=None, name="Matthew Jordan", market_id=1):
     return SimpleNamespace(
         id=oid,
         name=name,
-        market_id=1,
+        market_id=market_id,
         market=market,
         current_probability=prob,
         probability_change_24h=change,
@@ -301,7 +301,7 @@ def _outcome(oid=7, change=Decimal("0.0005"), prob=0.15, market=None, name="Matt
 def test_the_movers_strip_serves_a_datagolf_legs_dated_move() -> None:
     from app.routes.futures import _movers_payload
 
-    dg = _outcome(market=SimpleNamespace(name="Dunhill - Winner", **vars(_market(now=None))))
+    dg = _outcome(market=SimpleNamespace(name="Dunhill - Winner", **vars(_market(now=None))), market_id=1)
     other = _outcome(
         oid=8,
         change=Decimal("0.05"),
@@ -309,6 +309,7 @@ def test_the_movers_strip_serves_a_datagolf_legs_dated_move() -> None:
             name="K",
             **vars(_market(source="kalshi", oid=8, basis=0.10, now=None)),
         ),
+        market_id=2,
     )
     rows = {r["outcome_id"]: r for r in _movers_payload([dg, other], 24)["movers"]}
     assert rows[7]["probability_change_24h"] == pytest.approx(0.13)

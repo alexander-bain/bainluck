@@ -117,11 +117,12 @@ ADJACENT_LEGS = (
     ("all_losers on empty book", 0.490, 0.0100, 0.9700, "all_losers", False),
 )
 
-#: The shipped #6757 arm: ungraded empty-book legs beside one real bid.
+#: The shipped #6757 arm: ungraded empty-book legs beside two usable quotes.
 A_LEGS = (
     ("ungraded empty-book #1", 0.480, 0.0100, 0.9500, None, False, False),
     ("ungraded empty-book #2", 0.480, 0.0100, 0.9500, None, False, False),
     ("ungraded, a real bid", 0.740, 0.5200, 0.9600, None, False, True),
+    ("ungraded, another real quote", 0.260, 0.2500, 0.2700, None, False, True),
 )
 
 #: A healthy two-sided field. Nothing here may move.
@@ -501,6 +502,7 @@ class TestA_TheShippedArm:
         assert prices[_label("ungraded empty-book #1")] is None
         assert prices[_label("ungraded empty-book #2")] is None
         assert prices[_label("ungraded, a real bid")] == pytest.approx(0.74)
+        assert prices[_label("ungraded, another real quote")] == pytest.approx(0.26)
         assert detail["prices_withheld"] == 2
         drawn = _drawn(await _history(client, ids["A"]["market"]))
         assert drawn.get(_label("ungraded empty-book #1"), []) == []

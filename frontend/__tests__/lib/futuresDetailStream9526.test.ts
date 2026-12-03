@@ -36,6 +36,21 @@ test('initial unknown-clock withdrawal is also fenced; older null cannot erase n
   expect(r.adopt(market(null, .7, clock(1))).outcomes[0].probability).toBe(.4);
 });
 
+test('an unchanged quote can return when a second choice becomes priced', () => {
+  const field = (a: number | null, b: number | null, timeB: string) => {
+    const body = market(a, b, clock(1), timeB);
+    body.outcomes.push({ ...body.outcomes[1], id: 3, probability: null });
+    return body;
+  };
+  const r = createFuturesDetailReconciler({
+    ...field(null, null, clock(1)),
+    lone_quote_withheld_outcome_id: 1,
+  });
+  expect(r.adopt(field(.3, null, clock(1))).outcomes[0].probability).toBeNull();
+  expect(r.adopt(field(.3, .7, clock(2))).outcomes.map(row => row.probability))
+    .toEqual([.3, .7, null]);
+});
+
 test('settled winner survives stale open responses and conflicting verdicts', () => {
   const r = createFuturesDetailReconciler(market());
   const final = { ...market(1, 0, null, null), status: 'resolved' as const };

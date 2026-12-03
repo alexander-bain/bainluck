@@ -348,8 +348,14 @@ struct DiscoverPairedMetricCardView: View {
         colorScheme == .dark ? Color(white: 0.62) : DS.textSecondary
     }
 
-    private var greenReadableInk: Color {
+    /// #14411 — footer links and stage-2 callouts need >= 4.5:1 on Light cards (`DS.greenReadable`, 5.49:1)
+    /// while preserving `DS.emerald` (6.79:1+) on Dark cards.
+    static func readableGreenInk(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? DS.emerald : DS.greenReadable
+    }
+
+    private var greenReadableInk: Color {
+        Self.readableGreenInk(for: colorScheme)
     }
 
     init(
@@ -525,7 +531,7 @@ struct DiscoverPairedMetricCardView: View {
     private func marketFooterLink(marketId: Int, title: String, identifier: String, wraps: Bool = false) -> some View {
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
-            .foregroundStyle(DS.emerald)
+            .foregroundStyle(greenReadableInk)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenMarket {
@@ -552,7 +558,7 @@ struct DiscoverPairedMetricCardView: View {
         let identifier = isOscars ? "discover.pairedMetric.allOscarsCategories" : "discover.pairedMetric.collectionLink"
         let label = Text(title)
             .font(.system(size: effectiveKickerSize, weight: .semibold))
-            .foregroundStyle(DS.emerald)
+            .foregroundStyle(greenReadableInk)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: !wraps, vertical: wraps)
         if let onOpenCollection {
@@ -870,11 +876,13 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage1SourceMarkButton(for entry: PairedSubjectEntry) -> some View {
+        let ctx = PairedMetricPresentation.sourceSheetContext(for: entry, in: metricSet, stage: .stage1)
         if let mark = SourceMarkButton(
-            entry.stage1SourceMark,
-            number: entry.stage1SourceMark?.state == .settled ? nil : entry.stage1Probability,
-            subject: entry.subject,
-            subtitle: "\(metricSet.title) · \(metricSet.stage1Label)",
+            ctx.mark,
+            number: ctx.number,
+            renderedPercent: ctx.renderedPercent,
+            subject: ctx.subject,
+            subtitle: ctx.subtitle,
             numberSize: effectiveDetailSize,
             compactRow: true
         ) {
@@ -884,11 +892,13 @@ struct DiscoverPairedMetricCardView: View {
 
     @ViewBuilder
     private func stage2SourceMarkButton(for entry: PairedSubjectEntry, numberSize: CGFloat? = nil) -> some View {
+        let ctx = PairedMetricPresentation.sourceSheetContext(for: entry, in: metricSet, stage: .stage2)
         if let mark = SourceMarkButton(
-            entry.stage2SourceMark,
-            number: entry.stage2SourceMark?.state == .settled ? nil : entry.stage2Probability,
-            subject: entry.subject,
-            subtitle: "\(metricSet.title) · \(metricSet.stage2Label)",
+            ctx.mark,
+            number: ctx.number,
+            renderedPercent: ctx.renderedPercent,
+            subject: ctx.subject,
+            subtitle: ctx.subtitle,
             numberSize: numberSize ?? effectiveSubjectSize,
             compactRow: true
         ) {

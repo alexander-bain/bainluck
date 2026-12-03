@@ -235,6 +235,7 @@ export interface Event {
   bookmaker_odds?: BookmakerOddsDetail[];
   highlight?: Highlight;
   opening_odds?: OpeningOdds;
+  prematch_odds?: FeedEventData["prematch_odds"];
   /**
    * #11296 — on a settled row only: each sportsbook's last projected pair
    * before the scheduled start (`/api/events/{id}` and search serve it), or the
@@ -1312,6 +1313,8 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
   canonical_market_id?: number | null;
   outcomes: FuturesOutcome[];
   outcome_prices_are_independent?: boolean;
+  /** 559 A: the page withheld the only usable quote on a board of three or more choices. */
+  lone_quote_withheld_outcome_id?: number;
   display_category?: string;
   /** #8892: on a game container, the id of the match-winner outcome a hero leads
    *  with. Null everywhere else; absent on builds before #8894. */

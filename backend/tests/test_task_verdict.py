@@ -585,6 +585,9 @@ class TestEnforcementScope:
             "update_max_movement",
             # #13081: Live Activity push-to-start dispatch sweep.
             "deliver_activitykit_starts",
+            # #14002 Order #3 (517: A): stored-chart maintenance & scope fill.
+            "maintain_futures_chart_cache",
+            "fill_futures_chart_cache_scope",
             # #14183 row 6: hourly theme collection assembly pass.
             "assemble_theme_collections",
         }
@@ -614,6 +617,50 @@ class TestEnforcementScope:
             verdict = verdict_for("deliver_activitykit_starts", summary)
             assert verdict.verdict == COMPLETE
             assert verdict.is_green is True
+
+    def test_deliver_activitykit_starts_rejected_is_not_green(self):
+        failed = verdict_for(
+            "deliver_activitykit_starts",
+            {
+                "status": "ok",
+                "terminal": "ok",
+                "events_scanned": 1,
+                "events_matched": 1,
+                "accepted": 0,
+                "rejected": 2,
+            },
+        )
+        assert failed.verdict == FAILED
+        assert failed.blocks_success is True
+        assert failed.reason == "rejected=2"
+
+        partial = verdict_for(
+            "deliver_activitykit_starts",
+            {
+                "status": "ok",
+                "terminal": "ok",
+                "events_scanned": 1,
+                "events_matched": 1,
+                "accepted": 1,
+                "rejected": 1,
+            },
+        )
+        assert partial.verdict == PARTIAL
+        assert partial.blocks_success is True
+        assert partial.reason == "complete_with:rejected=1"
+
+    def test_assemble_containers_with_rejected_dict_stays_complete(self):
+        verdict = verdict_for(
+            "assemble_containers",
+            {
+                "terminal": "complete",
+                "members": 5,
+                "edges_written": 5,
+                "rejected": {"bad_anchor": 1},
+            },
+        )
+        assert verdict.verdict == COMPLETE
+        assert verdict.is_green is True
 
     def test_enforced_task_partial_blocks_success(self):
         verdict = verdict_for(

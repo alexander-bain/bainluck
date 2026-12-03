@@ -17,6 +17,7 @@ struct TournamentHubView: View {
     let displayName: String
 
     @StateObject private var vm: TournamentHubViewModel
+    @Environment(\.firstRunChecklistStore364A) private var checklistStore
 
     init(slug: String, displayName: String) {
         self.slug = slug
@@ -55,6 +56,9 @@ struct TournamentHubView: View {
                 subject: .set(slug: slug, setKind: .tournament, name: displayName),
                 pageContextId: "tournament-hub:\(slug)"
             )
+        }
+        .onAppear {
+            checklistStore.markCompleted(.exploreSets)
         }
         .task {
             await vm.load()
