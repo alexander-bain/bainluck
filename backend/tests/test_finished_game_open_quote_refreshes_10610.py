@@ -36,13 +36,16 @@ This is NOT a 30-second venue-to-screen guarantee: it bounds how long a cached
 body may go on claiming the quote is open, not how fast the builder learns.
 """
 
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+from starlette.requests import Request
 
 from app.routes import events as events_route
+from app.utils import cache_envelope_store
 from app.utils import event_concept_cache as concept_cache
 from app.utils import game_markets_cache as gmc
 
@@ -392,3 +395,78 @@ class TestTheWholeLadder:
         assert builds == [7]
         assert body["open_winner_quote"] is None
         assert rc.ttls[gmc.keys_for(7).primary] == gmc.FRESH_TTL_FINAL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending_market_is_streamed", [True, False])
+@pytest.mark.parametrize("promoted_from_redis", [True, False])
+async def test_ordinary_final_game_response_picks_up_official_grades(
+    monkeypatch, pending_market_is_streamed, promoted_from_redis
+):
+    """Official grades written after a final must reach ordinary HTTP reads (#14368)."""
+    final = datetime(2026, 12, 3, 2, 44, 35, tzinfo=timezone.utc)
+    clock = final + timedelta(seconds=8)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
+
+    monkeypatch.setattr("time.time", lambda: clock.timestamp())
+    monkeypatch.setattr(gmc, "datetime", Clock)
+    monkeypatch.setattr(cache_envelope_store, "_utcnow", lambda: clock)
+    redis = _FakeRedis()
+    monkeypatch.setattr(gmc, "get_client", lambda: redis)
+    official = False
+    builds = 0
+
+    async def build(event_id, db):
+        nonlocal builds
+        builds += 1
+        body = _body(None, event_id)
+        body["player_props"] = [{"hit": False, "resolution_source": None}]
+        body["stream_market_ids"] = (
+            [31] if pending_market_is_streamed and not official else []
+        )
+        # An open market can be omitted from the page until its grade arrives.
+        # A closed market can still show a row whose official result is missing.
+        if official or not pending_market_is_streamed:
+            body["spreads"] = [
+                {
+                    "_market_id": 31,
+                    "resolution_source": "api_settlement" if official else None,
+                    "is_winner": False if official else None,
+                }
+            ]
+        return body, "completed", []
+
+    monkeypatch.setattr(events_route, "_build_game_markets", build)
+    request = Request({"type": "http"})
+    first = await events_route.get_game_markets(7, _Session(), request=request)
+    first_rows = json.loads(first.body)["spreads"]
+    assert len(first_rows) == (0 if pending_market_is_streamed else 1)
+    assert all(row["resolution_source"] is None for row in first_rows)
+    short_ttl = redis.ttls[gmc.keys_for(7).primary]
+    if promoted_from_redis:
+        events_route._game_markets_cache.clear()
+        again = await events_route.get_game_markets(7, _Session(), request=request)
+        assert again.body == first.body
+        assert builds == 1
+
+    def unexpected_mirror_refresh(*_args):
+        pytest.fail("the old mirror should be too old to serve")
+
+    monkeypatch.setattr(
+        events_route, "_serve_stale_and_refresh", unexpected_mirror_refresh
+    )
+    official = True
+    # This fake Redis retains both old slots. The primary read and the mirror
+    # must each decline the old bytes, even if written with the old hour TTL.
+    clock += timedelta(seconds=151)
+    updated = await events_route.get_game_markets(7, _Session(), request=request)
+    assert json.loads(updated.body)["spreads"] == [
+        {"_market_id": 31, "resolution_source": "api_settlement", "is_winner": False}
+    ]
+    assert builds == 2
+    assert short_ttl == gmc.FRESH_TTL_LIVE
+    assert redis.ttls[gmc.keys_for(7).primary] == gmc.FRESH_TTL_FINAL

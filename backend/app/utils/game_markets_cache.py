@@ -58,8 +58,8 @@ player props through `prop_window_closed` and it publishes
 windows that closed hours ago — a formatting lie of exactly the kind the
 FORMATTING pillar exists to stop, arriving through a latency fix. So the mirror
 is only served while it is younger than `STALE_SERVE_CEILING` x the tier's own
-fresh TTL for that payload (150 s live, 5 h final, 150 s for a final body still
-carrying an open winner quote — #10610); past that the reader blocks
+fresh TTL for that payload (150 s live or awaiting results, 5 h for other
+finals); past that the reader blocks
 and rebuilds, which is the pre-existing behaviour. A permanently-failing refresh
 degrades to slow, never to wrong. The ceiling multiple is LAT-P116's, from the
 same file, deliberately: two serve-stale ceilings in one route that disagree
@@ -117,12 +117,7 @@ CACHE_PREFIX = "bainluck:game_markets:standard_props_v2:"
 #: fresh the content is, so the freshness rule is carried across verbatim.
 FRESH_TTL_LIVE = 30
 
-#: Fresh TTL for a finished game. The in-memory dict cached these **for the life
-#: of the process**, which was never a decision — it was what a dict with no
-#: expiry does. A finished game's markets stop moving except for winner
-#: backfill, which runs every 6h, so an hour bounds how long a payload can go on
-#: claiming a prop is ungraded after it was graded. That is strictly tighter
-#: than what this replaces, not looser.
+#: Fresh TTL for a finished game whose payload has no pending results.
 FRESH_TTL_FINAL = 3600
 
 #: The mirror. **Imported, not re-declared.** `write_payload` does not
@@ -212,26 +207,50 @@ def holds_open_winner_quote(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get(OPEN_WINNER_QUOTE_FIELD) is not None
 
 
+def _has_ungraded_rows(rows: Any) -> bool:
+    return isinstance(rows, list) and any(
+        isinstance(row, dict)
+        and "resolution_source" in row
+        and row["resolution_source"] is None
+        and row.get("hit") is None
+        for row in rows
+    )
+
+
+def _has_pending_results(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    # The stream also names still-open markets with no visible row. A closed
+    # market can be off the stream and still be waiting for a grade.
+    if payload.get("stream_market_ids") or any(
+        _has_ungraded_rows(payload.get(bucket))
+        for bucket in (
+            "totals",
+            "team_totals",
+            "player_props",
+            "spreads",
+            "period_markets",
+            "other",
+        )
+    ):
+        return True
+    matchups = payload.get("matchups")
+    return isinstance(matchups, list) and any(
+        isinstance(matchup, dict) and _has_ungraded_rows(matchup.get("outcomes"))
+        for matchup in matchups
+    )
+
+
 def payload_fresh_ttl(status: Any, payload: Any) -> int:
-    """The fresh TTL this payload earns: its status, unless the body is still moving.
+    """Keep refreshing a final if an open quote or ungraded market remains.
 
-    🔴 #10610 — A FINISHED GAME WITH AN OPEN WINNER QUOTE IS NOT A SETTLED BODY.
-    `FRESH_TTL_FINAL` is an hour because "a finished game's markets stop moving",
-    but `open_winner_quote` is non-null precisely while one of them has NOT
-    stopped: the venue contract is still trading after the final whistle. On
-    production 2026-10-06 ev15324542 served Polymarket 64252764 as open at 99%
-    at 10:59Z although it resolved at 10:37Z — one payload, held for the hour.
-
-    So a final body with a non-null quote takes the live TTL until a rebuild
-    withholds or closes the quote; a null or absent quote keeps the hour. The
-    marker is read as-is: this never decides a winner or a settlement, it only
-    decides how soon to ask the builder again.
-
-    ONE decision for every consumer — the Redis primary write, the primary
-    read, the mirror ceiling and the L1 memo — because a single layer still
-    choosing by status alone would hand the hour back to the reader.
+    A final game can still have an open winner quote (#10610) or pending
+    results on its other markets (#14368). Use the same rule for the Redis
+    primary read and write, the mirror, and the in-process cache.
     """
-    if is_final(status) and holds_open_winner_quote(payload):
+    if is_final(status) and (
+        holds_open_winner_quote(payload) or _has_pending_results(payload)
+    ):
         return FRESH_TTL_LIVE
     return fresh_ttl(status)
 
@@ -246,17 +265,15 @@ def stale_serve_ceiling_seconds(status: Any, payload: Any = None) -> int:
 
 
 def primary_outlived_fresh_ttl(payload: Any, now: datetime | None = None) -> bool:
-    """Has a primary slot outlived the TTL its body earns? (#10610)
+    """Has a primary slot outlived the TTL its body earns?
 
     Redis expires the primary at whatever TTL it was WRITTEN with, so for every
     payload whose TTL is still its status TTL the key's own expiry is the bound
     and this returns False — live and scheduled reads are unchanged.
 
-    It only bites where `payload_fresh_ttl` is SHORTER than the status TTL: a
-    final body with an open quote that a pre-#10610 writer stored for 3600 s.
-    Those bytes would otherwise read as `live` for the rest of the hour. An age
-    we cannot compute counts as outlived — the mirror path then refuses it as
-    `no_created_at` and the reader rebuilds, never trusts it for an hour.
+    Apply the shorter TTL to pending results even when an older writer gave
+    the slot the full hour. An unknown age sends the read to the mirror check,
+    which also requires a parseable creation time.
     """
     status = source_status_of(payload)
     ttl = payload_fresh_ttl(status, payload)
@@ -397,10 +414,8 @@ def read(event_id: int, rc=None) -> tuple[dict[str, Any] | None, str]:
         and payload_is_current_version(primary)
         and primary_outlived_fresh_ttl(primary)
     ):
-        # #10610: a final body with an open quote, older than the TTL it earns
-        # (a pre-#10610 writer stored it for the hour). Not `live` — it goes to
-        # the mirror path, whose ceiling is 150 s from its ORIGINAL build:
-        # `stale_ok` with one rebuild behind it, or a blocking rebuild past that.
+        # A final body awaiting results takes the mirror path after 30 s.
+        # After 150 s from the original build even that path must rebuild.
         primary = None
     if primary is not None:
         if payload_is_current_version(primary):
