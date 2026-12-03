@@ -934,7 +934,7 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
-    # #12031: daily 90-day search_query_logs aggregation/purge (dry run unless SEARCH_LOG_RETENTION_ENABLED=1).
+    # #12031: daily 90-day search_query_logs dry-run audit (no deletion until PR #2).
     "app.tasks.enforce_search_log_retention",
 }
 
@@ -2767,14 +2767,13 @@ def backfill_canonical_keys(self, limit: int = 500):
 def enforce_search_log_retention(
     self,
     retention_days: int = 90,
-    dry_run: Optional[bool] = None,
     max_days: int = 14,
 ):
-    """Aggregate and purge search_query_logs older than 90 days (#12031).
+    """Count >90d search_query_logs rows and days in dry-run mode (#12031 PR #1).
 
-    Runs daily on Beat; with SEARCH_LOG_RETENTION_ENABLED unset it performs a
-    dry run that logs eligible row and day counts without deleting. Setting
-    SEARCH_LOG_RETENTION_ENABLED=1 enables deletion in 14-day slices.
+    Runs daily on Beat (08:35 UTC / 12:35 AM PT) as a pure dry run with no
+    runtime/env path to delete. Switching deletion on ships together with the
+    /privacy copy in a follow-up PR on the owner's own line.
     """
     from app.tasks.search_query_retention import _enforce_search_log_retention
 
@@ -2782,7 +2781,7 @@ def enforce_search_log_retention(
         "enforce_search_log_retention",
         _enforce_search_log_retention(
             retention_days=retention_days,
-            dry_run=dry_run,
+            dry_run=True,
             max_days=max_days,
         ),
     )

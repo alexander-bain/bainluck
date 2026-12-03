@@ -1,16 +1,17 @@
-"""90-day retention and daily aggregation for ``search_query_logs`` (#12031).
+"""90-day retention dry-run & aggregation support for ``search_query_logs`` (#12031).
 
 Alex ruling A (2026-11-04): keep raw search query text for 90 days, aggregate
 after, and disclose on ``/privacy``.
 
-Nothing deletes on its own at import or on Celery Beat until the owner's own
-line sets ``SEARCH_LOG_RETENTION_ENABLED=1`` and invokes ``dry_run=False``.
+In PR #1 (#14316), the daily Celery task runs exclusively as a dry run (counts
+eligible rows and days with zero deletes and no env toggle). Switching deletion
+on in code ships together with the ``/privacy`` disclosure in PR #2 on the
+owner's own line.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -22,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 SEARCH_LOG_RETENTION_DAYS = 90
 SEARCH_LOG_AGGREGATE_ORIGIN = "daily_aggregate"
-SEARCH_LOG_RETENTION_ENV = "SEARCH_LOG_RETENTION_ENABLED"
 
 
 def _utc_day(ts: datetime) -> date:
@@ -60,27 +60,29 @@ async def _collect_oldest_eligible_days(
 
 async def _enforce_search_log_retention(
     retention_days: int = SEARCH_LOG_RETENTION_DAYS,
-    dry_run: Optional[bool] = None,
+    dry_run: bool = True,
     max_days: int = 14,
     now: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Summarize raw ``search_query_logs`` older than ``retention_days`` and delete raw text.
+    """Summarize raw ``search_query_logs`` older than ``retention_days``.
 
     Summarizes complete UTC calendar days strictly before the UTC midnight
     boundary of ``now - timedelta(days=retention_days)`` so each day is
     aggregated once, atomically, with zero raw query text retained.
 
-    When ``dry_run`` is ``None`` (the daily Beat schedule default), runs a dry
-    run unless ``SEARCH_LOG_RETENTION_ENABLED=1`` is set.
+    Defaults to ``dry_run=True`` with no environment toggle; the scheduled
+    Celery task passes ``dry_run=True`` unconditionally until PR #2 enables
+    deletion in code alongside the ``/privacy`` copy.
     """
     from app.models.models import SearchQueryLog
 
+    effective_dry_run = bool(dry_run)
     if retention_days < 1:
         return {
             "terminal": "failed",
             "reason": "invalid_retention_days",
             "retention_days": retention_days,
-            "dry_run": bool(dry_run) if dry_run is not None else os.getenv(SEARCH_LOG_RETENTION_ENV) != "1",
+            "dry_run": effective_dry_run,
             "deleted_rows": 0,
             "aggregated_days": 0,
         }
@@ -93,20 +95,6 @@ async def _enforce_search_log_retention(
         cutoff_instant.day,
         tzinfo=timezone.utc,
     )
-
-    env_enabled = os.getenv(SEARCH_LOG_RETENTION_ENV) == "1"
-    effective_dry_run = (not env_enabled) if dry_run is None else dry_run
-
-    if not effective_dry_run and not env_enabled:
-        return {
-            "terminal": "skipped",
-            "reason": f"{SEARCH_LOG_RETENTION_ENV}_unset",
-            "retention_days": retention_days,
-            "cutoff_utc": cutoff_day_start.isoformat(),
-            "dry_run": False,
-            "deleted_rows": 0,
-            "aggregated_days": 0,
-        }
 
     raw_origin_filter = or_(
         SearchQueryLog.origin.is_(None),
