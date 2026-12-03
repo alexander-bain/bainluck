@@ -13,7 +13,7 @@ export default function PrivacyPage() {
       <div className="space-y-3 pb-6 border-b border-surface-border">
         <h1 className="text-title-1 text-text-primary">Privacy Policy</h1>
         <p className="text-text-secondary">
-          Last updated: December 2, 2026
+          Last updated: December 3, 2026
         </p>
       </div>
 

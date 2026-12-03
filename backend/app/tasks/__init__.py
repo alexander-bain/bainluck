@@ -23,6 +23,7 @@ import asyncio
 import logging
 import os
 from threading import Thread
+from typing import Optional
 
 import sentry_sdk
 from celery import Celery
@@ -933,6 +934,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
+    # #12031: daily 90-day search_query_logs aggregation/purge (dry run unless SEARCH_LOG_RETENTION_ENABLED=1).
+    "app.tasks.enforce_search_log_retention",
 }
 
 # The heavy lane = the calibration/precompute cache-warmer family PLUS the
@@ -2759,13 +2762,14 @@ def backfill_canonical_keys(self, limit: int = 500):
 def enforce_search_log_retention(
     self,
     retention_days: int = 90,
-    dry_run: bool = True,
+    dry_run: Optional[bool] = None,
     max_days: int = 14,
 ):
     """Aggregate and purge search_query_logs older than 90 days (#12031).
 
-    Not scheduled on Beat and gated by SEARCH_LOG_RETENTION_ENABLED=1 when
-    dry_run=False so the first deleting pass awaits the owner's line.
+    Runs daily on Beat; with SEARCH_LOG_RETENTION_ENABLED unset it performs a
+    dry run that logs eligible row and day counts without deleting. Setting
+    SEARCH_LOG_RETENTION_ENABLED=1 enables deletion in 14-day slices.
     """
     from app.tasks.search_query_retention import _enforce_search_log_retention
 
@@ -11104,6 +11108,13 @@ celery_app.conf.beat_schedule = {
     "guess-daily-maintenance": {
         "task": "app.tasks.guess_daily_maintenance",
         "schedule": crontab(minute=5, hour=8),
+        "options": {"queue": "background"},
+    },
+    # #12031 — daily 90-day search_query_logs retention (dry-run log until SEARCH_LOG_RETENTION_ENABLED=1).
+    "enforce-search-log-retention-daily": {
+        "task": "app.tasks.enforce_search_log_retention",
+        "schedule": crontab(minute=35, hour=8),
+        "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
 }

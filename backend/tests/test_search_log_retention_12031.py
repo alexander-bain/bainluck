@@ -6,7 +6,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -28,11 +27,6 @@ from app.tasks import search_query_retention  # noqa: E402
 from app.utils.task_verdict import COMPLETE, PARTIAL, UNKNOWN, verdict_for  # noqa: E402
 
 NOW = datetime(2025, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
-
-
-@pytest.fixture(autouse=True)
-def _freeze_test_clock(monkeypatch):
-    monkeypatch.setattr("datetime.datetime", datetime, raising=False)  # noqa: ERA001 — pin for #12252/#14091
 
 
 def _make_engine():
@@ -190,17 +184,106 @@ def test_enabled_run_aggregates_and_deletes_only_over_90d_idempotently(monkeypat
     assert verdict_for("enforce_search_log_retention", again).verdict == UNKNOWN
 
 
-def test_celery_task_unscheduled_with_limits_and_partial_verdict():
+def test_celery_task_scheduled_daily_behind_env_with_limits_and_partial_verdict():
     from app.tasks import celery_app, enforce_search_log_retention
 
     assert enforce_search_log_retention.soft_time_limit == 180
     assert enforce_search_log_retention.time_limit == 210
-    scheduled = {
-        entry.get("task")
-        for entry in (celery_app.conf.beat_schedule or {}).values()
-    }
-    assert "app.tasks.enforce_search_log_retention" not in scheduled
+    entry = (celery_app.conf.beat_schedule or {}).get("enforce-search-log-retention-daily")
+    assert entry is not None
+    assert entry["task"] == "app.tasks.enforce_search_log_retention"
+    assert entry["kwargs"] == {"retention_days": 90, "max_days": 14}
     assert verdict_for(
         "enforce_search_log_retention",
         {"terminal": "partial", "deleted_rows": 5},
     ).verdict == PARTIAL
+
+
+def test_default_beat_invocation_logs_dry_run_until_env_enabled(monkeypatch, caplog):
+    engine = _make_engine()
+    _seed(engine)
+    _patch_session(monkeypatch, engine)
+    monkeypatch.delenv(search_query_retention.SEARCH_LOG_RETENTION_ENV, raising=False)
+
+    with caplog.at_level("INFO", logger=search_query_retention.logger.name):
+        dry = asyncio.run(search_query_retention._enforce_search_log_retention(now=NOW))
+
+    assert dry["dry_run"] is True
+    assert dry["terminal"] == "complete"
+    assert dry["eligible_rows"] == 2
+    assert dry["eligible_days"] == 1
+    assert dry["deleted_rows"] == 0
+    assert "eligible_rows=2 eligible_days=1" in caplog.text
+
+    with Session(engine) as s:
+        assert len(s.execute(select(SearchQueryLog)).scalars().all()) == 3
+
+    monkeypatch.setenv(search_query_retention.SEARCH_LOG_RETENTION_ENV, "1")
+    applied = asyncio.run(search_query_retention._enforce_search_log_retention(now=NOW))
+    assert applied["dry_run"] is False
+    assert applied["terminal"] == "complete"
+    assert applied["deleted_rows"] == 2
+
+
+def test_bounded_select_only_reads_oldest_max_days_without_loading_later_days(monkeypatch):
+    engine = _make_engine()
+    base_old = NOW - timedelta(days=120)
+    with Session(engine) as s:
+        for idx in range(16):
+            label = f"never-loaded-day{idx}" if idx >= 14 else f"query-day{idx}"
+            s.add(
+                SearchQueryLog(
+                    id=idx + 1,
+                    user_id=None,
+                    session_id=f"s-{idx}",
+                    query=label,
+                    result_count=1,
+                    top_result_id=None,
+                    origin="user",
+                    created_at=base_old + timedelta(days=idx),
+                )
+            )
+        s.commit()
+
+    loaded_values: list[str] = []
+
+    @asynccontextmanager
+    async def _ctx():
+        with Session(engine) as s:
+            orig_exec = s.execute
+
+            def _tracked(stmt, *a, **kw):
+                res = orig_exec(stmt, *a, **kw)
+                # Inspect columns returned on any raw-row query without draining non-tuple scalars.
+                sql = str(stmt)
+                if "search_query_logs.query" in sql:
+                    rows = res.all()
+                    for r in rows:
+                        loaded_values.append(str(r[1]))
+                    # Re-execute cleanly so caller receives unread cursor.
+                    return orig_exec(stmt, *a, **kw)
+                return res
+
+            s.execute = _tracked  # type: ignore[method-assign]
+            yield _AsyncShim(s)
+
+    monkeypatch.setattr(search_query_retention, "get_task_session", _ctx)
+    monkeypatch.setenv(search_query_retention.SEARCH_LOG_RETENTION_ENV, "1")
+
+    res = asyncio.run(
+        search_query_retention._enforce_search_log_retention(max_days=14, now=NOW)
+    )
+    assert res["terminal"] == "partial"
+    assert res["reason"] == "max_days_cap_reached"
+    assert res["aggregated_days"] == 14
+    assert res["deleted_rows"] == 14
+    assert "never-loaded-day14" not in loaded_values
+    assert "never-loaded-day15" not in loaded_values
+
+    with Session(engine) as s:
+        remaining = {
+            r.query
+            for r in s.execute(select(SearchQueryLog)).scalars().all()
+            if r.origin != search_query_retention.SEARCH_LOG_AGGREGATE_ORIGIN
+        }
+    assert remaining == {"never-loaded-day14", "never-loaded-day15"}
