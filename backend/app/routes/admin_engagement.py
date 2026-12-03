@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update, and_, case, text, func
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import or_
 from sqlalchemy.orm import selectinload
 
 from app.models import Event, FuturesMarket
@@ -74,7 +75,17 @@ async def list_recent_search_queries(
     the search-miss tail (the Instant Answers program's #1 target)."""
     _check_admin_secret(secret, request=request)
 
-    stmt = select(SearchQueryLog).order_by(SearchQueryLog.created_at.desc())
+    from app.tasks.search_query_retention import SEARCH_LOG_AGGREGATE_ORIGIN
+
+    raw_filter = or_(
+        SearchQueryLog.origin.is_(None),
+        SearchQueryLog.origin != SEARCH_LOG_AGGREGATE_ORIGIN,
+    )
+    stmt = (
+        select(SearchQueryLog)
+        .where(raw_filter)
+        .order_by(SearchQueryLog.created_at.desc())
+    )
     if zero_only:
         stmt = stmt.where(SearchQueryLog.result_count == 0)
     rows = (await db.execute(stmt.limit(limit))).scalars().all()
@@ -83,11 +94,11 @@ async def list_recent_search_queries(
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     total_24h = (await db.execute(
         select(func.count()).select_from(SearchQueryLog)
-        .where(SearchQueryLog.created_at >= since)
+        .where(raw_filter, SearchQueryLog.created_at >= since)
     )).scalar() or 0
     zero_24h = (await db.execute(
         select(func.count()).select_from(SearchQueryLog)
-        .where(SearchQueryLog.created_at >= since, SearchQueryLog.result_count == 0)
+        .where(raw_filter, SearchQueryLog.created_at >= since, SearchQueryLog.result_count == 0)
     )).scalar() or 0
 
     return {

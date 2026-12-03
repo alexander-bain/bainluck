@@ -2015,35 +2015,78 @@ async def read_cached_market_rows(
     now_utc = datetime.now(timezone.utc)
     cutoff_utc = ensure_utc(cutoff) if cutoff is not None else None
 
-    async def _load_market_cache_row() -> FuturesChartCache | None:
+    candidate_keys = [scope_key]
+    if not full_range and hours is not None and int(hours) > 168:
+        candidate_keys.append("market:full")
+        if int(hours) <= 4320:
+            candidate_keys.append("market:h4320")
+
+    async def _load_market_cache_rows() -> list[FuturesChartCache]:
         async with db.begin_nested():
-            return (
-                await db.execute(
-                    select(FuturesChartCache).where(
-                        FuturesChartCache.market_id == market.id,
-                        FuturesChartCache.scope_key == scope_key,
-                    )
-                )
-            ).scalar_one_or_none()
+            stmt = select(FuturesChartCache).where(
+                FuturesChartCache.market_id == market.id,
+                FuturesChartCache.scope_key.in_(candidate_keys)
+                if len(candidate_keys) > 1
+                else FuturesChartCache.scope_key == scope_key,
+            )
+            res = await db.execute(stmt)
+            if hasattr(res, "scalars"):
+                return list(res.scalars().all())
+            single = res.scalar_one_or_none()
+            return [single] if single is not None else []
 
     try:
-        row = await run_budgeted_db_call(db, _load_market_cache_row)
+        rows = await run_budgeted_db_call(db, _load_market_cache_rows)
     except ChartBudgetExceeded:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.debug("futures_chart_cache market read skipped (%s)", exc)
         return MarketRowsCacheReadResult(hit=False, reason="cache_unavailable", rows=[])
 
-    usable, reason = _cache_row_is_usable(
-        row,
-        fingerprint=fingerprint,
-        market=market,
-        request_cutoff=None if full_range else cutoff_utc,
-        now_utc=now_utc,
-    )
+    by_scope = {
+        getattr(cand, "scope_key", None): cand
+        for cand in rows
+        if cand is not None
+    }
+    row: FuturesChartCache | None = None
+    usable = False
+    reason = "miss"
+    req_cutoff = None if full_range else cutoff_utc
+    for key in candidate_keys:
+        cand = by_scope.get(key)
+        if cand is None:
+            continue
+        cand_usable, cand_reason = _cache_row_is_usable(
+            cand,
+            fingerprint=fingerprint,
+            market=market,
+            request_cutoff=req_cutoff,
+            now_utc=now_utc,
+        )
+        if key == scope_key:
+            reason = cand_reason
+        if cand_usable:
+            row = cand
+            usable = True
+            reason = cand_reason
+            break
+
     if not usable:
+        exact_row = by_scope.get(scope_key)
+        if exact_row is None and rows and len(candidate_keys) == 1:
+            exact_row = rows[0]
+            _, reason = _cache_row_is_usable(
+                exact_row,
+                fingerprint=fingerprint,
+                market=market,
+                request_cutoff=req_cutoff,
+                now_utc=now_utc,
+            )
         if enqueue_on_miss and (
-            row is None or row.fill_status != "failed" or row.dirty or reason == "fingerprint_mismatch"
+            exact_row is None
+            or exact_row.fill_status != "failed"
+            or exact_row.dirty
+            or reason == "fingerprint_mismatch"
         ):
             enqueue_futures_chart_cache_fill(market.id, scope_key)
         return MarketRowsCacheReadResult(hit=False, reason=reason, rows=[])

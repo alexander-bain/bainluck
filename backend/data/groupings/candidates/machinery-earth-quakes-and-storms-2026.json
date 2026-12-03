@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ODD · EARTH & SKY",
-  "name": "Earth, Quakes & Storms",
+  "name": "Earthquakes, Storms & Global Heat",
   "category": "weather",
   "tag": "ODD",
   "section_title": "Natural Extremes 2026",
@@ -47,6 +47,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Keeping tabs on shaky fault lines, spinning cyclones, and the weather record book."
   }
 }

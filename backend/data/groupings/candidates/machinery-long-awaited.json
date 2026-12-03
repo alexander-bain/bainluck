@@ -20,7 +20,10 @@
     "producer": "container_machinery",
     "refusal": "all-or-nothing",
     "materialize": "read-time",
-    "extra_llm_categories": ["culture", "tech"],
+    "extra_llm_categories": [
+      "culture",
+      "tech"
+    ],
     "card_rows": 3,
     "card_section_key": "long_awaited_releases",
     "suppress_card_photo": true,
@@ -57,6 +60,7 @@
           "initial_visible_limit": 3
         }
       }
-    ]
+    ],
+    "card_subtitle": "The sequels, albums, and novels fans have circled on five straight calendars."
   }
 }

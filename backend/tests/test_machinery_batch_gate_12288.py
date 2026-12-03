@@ -114,7 +114,7 @@ def test_wording_doubled_word_across_label_and_answer() -> None:
 
     good_card = {
         "slug": "machinery-pop-culture-oddities",
-        "title": "Mariah Carey leads holiday charts at 45%",
+        "title": "Music, Food & Culture Milestones",
         "rows": [
             {"name": '"All I Want for Christmas Is You" Hot 100 rank on Dec 19: Rank 11 or lower'},
             {"name": "Best Game Direction: Grand Theft Auto VI"},
@@ -127,7 +127,7 @@ def test_wording_doubled_word_across_label_and_answer() -> None:
 def test_wording_repeated_name_in_single_row() -> None:
     bad_card = {
         "slug": "machinery-test",
-        "title": "Clean headline at 50%",
+        "title": "Clean grouping title",
         "rows": [
             {"name": "Trump on SNL: Trump"},
             {"name": "Grand Theft Auto VI for Best Game Direction: Grand Theft Auto VI"},
@@ -140,7 +140,7 @@ def test_wording_repeated_name_in_single_row() -> None:
 
     good_card = {
         "slug": "machinery-cast-delayed-cancelled",
-        "title": "Avengers cast leads 2026 at 96%",
+        "title": "Movie Castings, Delays & Cancellations",
         "rows": [
             {"name": "Dune vs Avengers score: Dune: Part Three"},
             {"name": "Avengers: Doomsday cast: Benedict Cumberbatch as Doctor Strange"},
@@ -172,7 +172,7 @@ def test_wording_banned_words_ignore_substrings_like_alphabet_or_better() -> Non
     clean = check_machinery_wording(
         {
             "slug": "machinery-test",
-            "title": "Alphabet is better positioned for AI leadership at 83%",
+            "title": "Alphabet is better positioned for AI hardware",
             "rows": [{"name": "Alphabet leads AI hardware: Google TPU"}],
         }
     )
@@ -180,10 +180,10 @@ def test_wording_banned_words_ignore_substrings_like_alphabet_or_better() -> Non
 
 
 def test_wording_headline_over_five_lines_at_390px() -> None:
-    # Longest live headline currently on Discover (144 chars) must fit cleanly <= 5 lines.
+    # A multi-line headline without percentages must still pass <= 5 lines.
     longest_live = (
-        "Blue Origin beating SpaceX to the Moon leads the race to the Moon and Mars at 66%, "
-        "with the United States as the next country on the Moon at 57%"
+        "Blue Origin lunar lander milestones alongside crewed Artemis missions "
+        "and next Mars rover timelines across spaceflight"
     )
     assert estimate_headline_lines_390px(longest_live) <= MAX_HEADLINE_LINES_390PX
     assert check_machinery_wording({"slug": "machinery-space-race", "title": longest_live, "rows": []}).ok
@@ -191,7 +191,7 @@ def test_wording_headline_over_five_lines_at_390px() -> None:
     oversized = (
         "Benedict Cumberbatch returning as Doctor Strange in Avengers Doomsday alongside "
         "Robert Downey Jr returning as Doctor Doom and Timothee Chalamet hosting Saturday Night Live "
-        "is at 96 percent while Dune Part Three leads the summer box office"
+        "in summer while Dune Part Three leads the summer box office"
     )
     assert estimate_headline_lines_390px(oversized) > MAX_HEADLINE_LINES_390PX
     res = check_machinery_wording({"slug": "machinery-long", "title": oversized, "rows": []})
@@ -371,8 +371,8 @@ def test_wording_rejects_card_face_venues_jargon_units_and_ellipsis() -> None:
 
     # Source metadata keys alone must not trigger venue_name_on_card_face; normal words must pass.
     clean_card = {
-        "slug": "machinery-long-shots",
-        "title": "Houston leads the Dec 7 AP #1 race at 54%",
+        "slug": "machinery-march-madness-2027",
+        "title": "March Madness 2027",
         "subtitle": "Tracking top scripts, copper shipments, and apple harvest estimates.",
         "source": "polymarket",
         "source_mark": "Kalshi",
@@ -592,10 +592,7 @@ def test_scripts_discover_changed_machinery_slugs(
 
 def test_wording_rejects_duplicate_card_headline_in_footer_or_subslots() -> None:
     """343: A gate rule: a card must never print its headline twice."""
-    headline = (
-        "Julianne Moore leads Best Actress (Comedy or Musical) at 78%, "
-        "with 4 contenders at 75%+ to be nominated"
-    )
+    headline = "Golden Globes Best Actress nominees and festival contenders across major categories"
     bad_paired_feed_item = {
         "type": "bundle",
         "headline": headline,
@@ -650,9 +647,9 @@ def test_wording_rejects_duplicate_card_headline_in_footer_or_subslots() -> None
     bad_card_res = check_machinery_wording(
         card={
             "slug": "test-dup",
-            "title": "Houston leads the Dec 7 AP poll #1 team at 54%",
-            "subtitle": "Houston leads the Dec 7 AP poll #1 team at 54%",
-            "footer": "Houston leads the Dec 7 AP poll #1 team at 54%",
+            "title": "College Basketball Poll & Final Four Contenders",
+            "subtitle": "College Basketball Poll & Final Four Contenders",
+            "footer": "College Basketball Poll & Final Four Contenders",
         }
     )
     assert not bad_card_res.ok

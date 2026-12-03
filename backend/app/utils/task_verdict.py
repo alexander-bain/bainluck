@@ -281,6 +281,7 @@ ENFORCED_TASKS = frozenset({
     "compute_time_horizon_calibration",  # status + horizons_done/total
     "precompute_calibration_main",     # phase_ledger.terminal + .health
     "coverage_metrics",                # terminal + published + failed_chunks
+    "backfill_winners",                 # terminal + terminal_reason + phase times
     # CAL-P008 (#683): terminal from `_trade_backfill_terminal`. Added because
     # this task is the exact false-GREEN shape 300H was built for and was not
     # covered: 500 fetched, 500 empty, 0 snapshots, recorded healthy, every 6h
@@ -715,6 +716,8 @@ ENFORCED_TASKS = frozenset({
     # (`complete`/`partial`/`failed`) and slice/byte counters.
     "maintain_futures_chart_cache",
     "fill_futures_chart_cache_scope",
+    # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
+    "enforce_search_log_retention",
     # #14183: half-hourly Kalshi settlement fast lane (`grade_fresh_kalshi_settlements`).
     # Enrolled so partial/failed venue reads and batch commit failures report
     # honestly instead of reading non-authoritative unknown.

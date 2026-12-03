@@ -260,10 +260,8 @@ async def test_batch2_headlines_use_short_labels_leading_answers_and_long_shots_
     assert satoshi["title"] == "Satoshi's identity proven by Dec 31"
     quake = next(it for it in ls_items if it["market_id"] == 109398)
     assert quake["title"] == "Magnitude 8 California earthquake before 2027"
-    assert ls_fi["data"]["roundup"]["machinery_card"]["title"] == (
-        "U.S. confirming aliens before Jan 20, 2029 is the likeliest long shot at 16%, "
-        "with Trump on SNL at 16%"
-    )
+    assert ls_fi["data"]["roundup"]["machinery_card"]["title"] == "Pop-Culture & Sci-Fi Long Shots"
+    assert ls_fi["data"]["roundup"]["machinery_card"]["subtitle"] == ls_defn["rule"]["card_subtitle"]
     ls_cp_p, ls_fi_p = _compute_member_number_parity(ls_fi, ls_cp)
     assert ls_cp_p["passes"] is True and ls_fi_p["passes"] is True
 
@@ -301,11 +299,8 @@ async def test_batch2_headlines_use_short_labels_leading_answers_and_long_shots_
     assert by_mid[112760]["title"] == "Frank Ocean's next album in 2027"
     assert by_mid[59693617]["title"] == "Drake's next album before Dec 1, 2026"
     assert by_mid[114237]["title"] == "New Stranger Things episode by Mar 31, 2027"
-    # Headline names ONLY non-date Yes/No rows under "likeliest"
-    assert la_fi["data"]["roundup"]["machinery_card"]["title"] == (
-        "Johnny Depp in Pirates is the likeliest long-awaited release at 74%, "
-        "with Robert Downey Jr. back as Iron Man at 41%"
-    )
+    assert la_fi["data"]["roundup"]["machinery_card"]["title"] == "Long-Awaited Releases"
+    assert "%" not in la_fi["data"]["roundup"]["machinery_card"]["title"]
     la_cp_p, la_fi_p = _compute_member_number_parity(la_fi, la_cp)
     assert la_cp_p["passes"] is True and la_fi_p["passes"] is True
 
@@ -330,7 +325,5 @@ async def test_batch2_headlines_use_short_labels_leading_answers_and_long_shots_
     sp_items = sp_cp["sections"][0]["visual_block"]["items"]
     assert [it["market_id"] for it in sp_items] == [108300, 108247, 108236]
     assert sp_items[1]["title"] == "Next country on the Moon: United States"
-    assert sp_fi["data"]["roundup"]["machinery_card"]["title"] == (
-        "Blue Origin beating SpaceX to the Moon leads the race to the Moon and Mars at 68%, "
-        "with the United States as the next country on the Moon at 57%"
-    )
+    assert sp_fi["data"]["roundup"]["machinery_card"]["title"] == "Spaceflight & Mars Missions"
+    assert "%" not in sp_fi["data"]["roundup"]["machinery_card"]["title"]

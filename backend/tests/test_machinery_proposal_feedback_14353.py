@@ -268,3 +268,46 @@ def test_keep_rate_cli_prints_daily_table(tmp_path, capsys):
     assert "Overall" in out
     assert "66.7%" in out
     assert "Day" in format_keep_rate_table({"by_day": [], "overall": {"keep": 0, "kill": 0, "total": 0, "keep_rate": None}})
+
+
+def test_machinery_proposals_readonly_allowlist_and_token_575a(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from app.routes import admin_utils
+
+    repo_root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "bainluck_readonly_read_575a", repo_root / "tools" / "admin" / "readonly_read.py"
+    )
+    assert spec is not None and spec.loader is not None
+    rr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rr)
+
+    endpoint = "/api/admin/ranking-judgments/machinery-proposals"
+    path, query = rr.validate_request(endpoint)
+    assert path == endpoint and query == ""
+
+    ro_token = "-".join(["readonly", "token", "for", "575a", "machinery", "proposals"])
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", ro_token)
+    monkeypatch.setenv("ADMIN_SECRET", "-".join(["admin", "secret", "for", "575a", "test"]))
+    assert admin_utils.READONLY_TOKEN_MIN_LENGTH <= len(ro_token)
+
+    fake_db = _FakeAsyncDB()
+    prior = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = lambda: fake_db
+    app.dependency_overrides[get_db_rw] = lambda: fake_db
+    try:
+        client = TestClient(app)
+        ro_headers = {"Authorization": f"Bearer {ro_token}"}
+        assert client.get(endpoint, headers=ro_headers).status_code == 200
+        assert (
+            client.post(
+                endpoint,
+                headers=ro_headers,
+                json={"grouping_id": "roundup:machinery-fed-and-macro", "label": "keep"},
+            ).status_code
+            == 403
+        )
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prior)

@@ -204,8 +204,12 @@ class TestTheUntimedRegionIsNamed:
 
     def test_the_region_between_polymarket_api_and_link_props_is_timed(self):
         src = _code(inspect.getsource(bw))
-        assert '_start_phase("prob_and_datagolf")' in src
-        assert '_end_phase("prob_and_datagolf")' in src
+        assert 'async with _bounded_phase("prob_and_datagolf"):' in src
+        timer = src.split("async def _bounded_phase(name):", 1)[1].split(
+            "def _cannot_afford", 1
+        )[0]
+        assert "_start_phase(name)" in timer
+        assert "_end_phase(name)" in timer
 
     def test_every_start_phase_has_a_matching_end_phase(self):
         """The general form, so the next orphan fails here instead of shipping.

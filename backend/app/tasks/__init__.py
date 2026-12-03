@@ -23,6 +23,7 @@ import asyncio
 import logging
 import os
 from threading import Thread
+from typing import Optional
 
 import sentry_sdk
 from celery import Celery
@@ -935,6 +936,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
+    # #12031: daily 90-day search_query_logs dry-run audit (no deletion until PR #2).
+    "app.tasks.enforce_search_log_retention",
 }
 
 # The heavy lane = the calibration/precompute cache-warmer family PLUS the
@@ -2755,6 +2758,35 @@ def backfill_canonical_keys(self, limit: int = 500):
     """Backfill canonical_market_key and llm_league on futures markets."""
     from app.tasks.team_linking import _backfill_canonical_keys
     return run_async(_backfill_canonical_keys(limit))
+
+
+@celery_app.task(
+    bind=True,
+    soft_time_limit=180,
+    time_limit=210,
+    name="app.tasks.enforce_search_log_retention",
+)
+def enforce_search_log_retention(
+    self,
+    retention_days: int = 90,
+    max_days: int = 14,
+):
+    """Count >90d search_query_logs rows and days in dry-run mode (#12031 PR #1).
+
+    Runs daily on Beat (08:35 UTC / 12:35 AM PT) as a pure dry run with no
+    runtime/env path to delete. Switching deletion on ships together with the
+    /privacy copy in a follow-up PR on the owner's own line.
+    """
+    from app.tasks.search_query_retention import _enforce_search_log_retention
+
+    return _tracked_run(
+        "enforce_search_log_retention",
+        _enforce_search_log_retention(
+            retention_days=retention_days,
+            dry_run=True,
+            max_days=max_days,
+        ),
+    )
 
 
 @celery_app.task(
@@ -11124,6 +11156,13 @@ celery_app.conf.beat_schedule = {
     "guess-daily-maintenance": {
         "task": "app.tasks.guess_daily_maintenance",
         "schedule": crontab(minute=5, hour=8),
+        "options": {"queue": "background"},
+    },
+    # #12031 — daily 90-day search_query_logs retention (dry-run log until SEARCH_LOG_RETENTION_ENABLED=1).
+    "enforce-search-log-retention-daily": {
+        "task": "app.tasks.enforce_search_log_retention",
+        "schedule": crontab(minute=35, hour=8),
+        "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
     # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:00 UTC (7:00 PM PT).

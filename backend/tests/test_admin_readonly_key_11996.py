@@ -40,6 +40,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/analytics/retention"),
         ("GET", "/api/admin/board-sentinel/last"),
         ("GET", "/api/admin/calibration-sentinel/last"),
+        ("GET", "/api/admin/celery/task-metrics/{task_name}"),
         ("GET", "/api/admin/cohort-market-type"),
         ("GET", "/api/admin/dashboard"),
         ("GET", "/api/admin/data-quality"),
@@ -52,6 +53,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/prediction-markets/tier1-compliance"),
         ("GET", "/api/admin/prediction-markets/tier1-gaps"),
         ("GET", "/api/admin/ranking-judgments/coverage"),
+        ("GET", "/api/admin/ranking-judgments/machinery-proposals"),
         ("GET", "/api/admin/ranking-judgments/summary"),
         ("GET", "/api/admin/ranking/grades"),
         ("GET", "/api/admin/ranking/grading-sheet"),
@@ -408,3 +410,28 @@ def test_planted_fault_removing_method_check_is_caught():
             raise AssertionError("Planted fault allowed POST with ADMIN_READONLY_TOKEN")
         except HTTPException:
             pass
+
+
+def test_readonly_key_opens_celery_task_metrics_and_refuses_celery_write(monkeypatch):
+    """573: A (#14183) — read-only key reads a task's stored result; writes remain 403."""
+    sample = {
+        "task": "recategorize_other",
+        "terminal": "complete",
+        "duration_s": 12.5,
+        "verdict": {"terminal": "complete"},
+    }
+    monkeypatch.setattr("app.tasks.redis_state.get_task_metrics", lambda name: sample)
+
+    client = TestClient(app)
+    ok_res = client.get(
+        "/api/admin/celery/task-metrics/recategorize_other",
+        headers={"Authorization": f"Bearer {READONLY_KEY}"},
+    )
+    assert ok_res.status_code == 200
+    assert ok_res.json() == sample
+
+    write_res = client.post(
+        "/api/admin/celery-purge-background",
+        headers={"Authorization": f"Bearer {READONLY_KEY}"},
+    )
+    assert write_res.status_code == 403

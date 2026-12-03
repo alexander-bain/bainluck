@@ -56,6 +56,8 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "ranking_label_batches",
         "ranking_label_summary",
         "calibration_sentinel_last",
+        "machinery_proposals",
+        "celery_task_metrics",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -64,8 +66,11 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/admin/ranking/label/batches",
         "/api/admin/ranking/label/summary",
         "/api/admin/calibration-sentinel/last",
+        "/api/admin/ranking-judgments/machinery-proposals",
+        None,
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
+    assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
@@ -376,3 +381,37 @@ def test_cli_refuses_allowlist_override_flag(tmp_path):
             "/api/admin/db-query",
         ])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/api/admin/celery/task-metrics/recategorize_other",
+        "/api/admin/celery/task-metrics/app.tasks.kalshi-fresh_grades.v2",
+    ],
+)
+def test_celery_task_metrics_allows_valid_task_names(address):
+    path, query = rr.validate_request(address)
+    assert path == address
+    assert query == ""
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/api/admin/celery/task-metrics",
+        "/api/admin/celery/task-metrics/",
+        "/api/admin/celery/task-metrics/a/b",
+        "/api/admin/celery/task-metrics/a%2fb",
+        "/api/admin/celery/task-metrics/a%2Fb",
+        "/api/admin/celery/task-metrics/..",
+        "/api/admin/celery/task-metrics/../dashboard",
+        "/api/admin/celery/task-metrics/a..b",
+        "/api/admin/celery/task-metrics/a%2e%2eb",
+        "/api/admin/celery/task-metrics/a\\b",
+        "/api/admin/celery/task-metrics/a%5cb",
+    ],
+)
+def test_celery_task_metrics_refuses_slash_dotdot_and_bare_root(address):
+    with pytest.raises(rr.ReadOnlyRefusedError):
+        rr.validate_request(address)

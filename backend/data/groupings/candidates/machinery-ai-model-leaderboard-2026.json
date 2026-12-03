@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "TECH · AI MODELS",
-  "name": "The 2026 AI Model Leaderboard",
+  "name": "2026 AI Model Leaderboard",
   "category": "tech",
   "tag": "TECH",
   "section_title": "Year-End Model Rankings",
@@ -51,6 +51,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Who tops the coding charts before another midnight model drop resets the scoreboard."
   }
 }

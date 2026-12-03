@@ -508,9 +508,8 @@ class TestSubPhaseTiming:
 
     def test_every_resolver_in_the_phase_is_timed(self):
         src = inspect.getsource(bw._backfill_all_winners)
-        for name in self._NAMES:
-            assert '_timed_sub(\n        "%s"' % name in src \
-                or '_timed_sub("%s"' % name in src, name
+        timed_names = set(re.findall(r'\b_timed_sub\(\s*"([a-z_]+)"', src))
+        assert set(self._NAMES) <= timed_names
 
     def test_the_split_is_reported_on_both_exit_paths(self):
         src = inspect.getsource(bw._backfill_all_winners)

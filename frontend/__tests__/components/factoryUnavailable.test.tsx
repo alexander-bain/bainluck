@@ -112,6 +112,60 @@ it("draws the fresh floor on the first visit after the cache ages out", async ()
   }
 });
 
+it("keeps the newer publication when a cache result was checked later", async () => {
+  const published = { ...snapshot, generated_at: "2026-11-30T19:40:38Z" };
+  const firstReadAt = "2026-11-30T19:41:00.000Z";
+  const secondReadAt = "2026-11-30T19:42:19.000Z";
+  const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse(secondReadAt));
+  const cache = jest.fn()
+    .mockResolvedValueOnce({ data: published, checkedAt: Date.parse(firstReadAt) })
+    .mockResolvedValueOnce({
+      data: { ...snapshot, generated_at: "2026-11-30T19:27:12Z" },
+      checkedAt: Date.parse(secondReadAt),
+    })
+    .mockResolvedValueOnce({ data: published, checkedAt: Date.parse(secondReadAt) });
+  const fetcher = jest.fn();
+  const read = createFactoryReader(fetcher, () => cache);
+  try {
+    expect(await read()).toMatchObject({ data: published, readAt: firstReadAt });
+    expect(await read()).toMatchObject({ data: published, readAt: firstReadAt, readFailed: false });
+    expect(await read()).toMatchObject({ data: published, readAt: secondReadAt });
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("retries an older publication and never caches it over the newest floor", async () => {
+  const published = { ...snapshot, generated_at: "2026-11-30T19:40:38Z" };
+  const firstReadAt = "2026-11-30T19:41:00.000Z";
+  const later = "2026-11-30T19:44:00Z";
+  const old = { ...snapshot, generated_at: "2026-11-30T19:27:12Z" };
+  const cacheWrite = jest.fn();
+  const fetcher = jest.fn()
+    .mockResolvedValueOnce({ ...response, json: async () => published })
+    .mockResolvedValue({ ...response, json: async () => old });
+  const read = createFactoryReader(fetcher, load => async () => {
+    const entry = await load();
+    cacheWrite(entry);
+    return entry;
+  });
+  const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse(firstReadAt));
+  try {
+    expect((await read()).data).toEqual(published);
+    clock.mockReturnValue(Date.parse(later));
+    const kept = await read();
+    expect(kept).toMatchObject({ data: published, readAt: firstReadAt, readFailed: true });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(cacheWrite).toHaveBeenCalledTimes(1);
+    const html = renderToStaticMarkup(<FactoryFloor {...kept} renderedAt={later} />);
+    expect(html).toContain("Last read 11:41 AM PT, 3 min ago. The latest read failed.");
+    expect(html).not.toContain("11:27 AM");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("shows the unreadable state when no read has succeeded", async () => {
   const fetcher = jest.fn().mockRejectedValue(timeout);
   const read = createFactoryReader(fetcher);

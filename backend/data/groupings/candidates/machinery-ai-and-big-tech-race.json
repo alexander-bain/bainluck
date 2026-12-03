@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "TECH · BUSINESS",
-  "name": "The AI & Big Tech Race",
+  "name": "AI & Big Tech Race",
   "category": "tech",
   "tag": "TECH",
   "section_title": "Models, Valuations & IPOs",
@@ -50,6 +50,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "Trillion-dollar scoreboard watching, IPO whispers, and who builds the loudest demo next."
   }
 }

@@ -26,10 +26,24 @@ const data = {
   coverage: [],
 } as FactoryData;
 
-it("keeps a whole-floor truck count out of the Server truck bay", () => {
+it("shows 106 crates in the Apps truck and a clear Server truck beneath the shared phone notes", () => {
   const caption = "106 crates on the truck.";
   const reading: FactoryData = {
     ...data,
+    changes: Array.from({ length: 106 }, (_, index) => ({
+      ...data.changes[0],
+      number: 12800 + index,
+      line: "Apps",
+      station: "Ship",
+      last_activity: data.generated_at,
+      merged_at: data.generated_at,
+      live_at: null,
+      side_track: false,
+      parked: false,
+      held_for_108: false,
+      bot_update: false,
+    })),
+    stops: [],
     notes: {
       snapshot_at: data.generated_at,
       source: "counts",
@@ -42,9 +56,14 @@ it("keeps a whole-floor truck count out of the Server truck bay", () => {
   );
   const mobileNotes = html.split("Station notes for all three lines</summary>")[1]?.split("</details>")[0];
   const serverTruck = html.split('data-line="Server" data-bay="Ship"')[1]?.split('data-line="Server" data-bay="Live"')[0];
+  const appsTruck = html.split('data-line="Apps" data-bay="Ship"')[1]?.split('data-line="Apps" data-bay="Live"')[0];
   expect(mobileNotes).toContain("<dt>Truck</dt><dd>" + caption + "</dd>");
-  expect(serverTruck).toBeDefined();
+  expect(serverTruck).toContain('data-waiting="0"');
+  expect(serverTruck).toContain(">Clear</span>");
   expect(serverTruck).not.toContain(caption);
+  expect(appsTruck).toContain('data-waiting="106"');
+  expect(appsTruck).toContain(">106 here</span>");
+  expect(appsTruck).not.toContain(caption);
 });
 
 it("shows real bay states while keeping a quiet floor motionless", () => {

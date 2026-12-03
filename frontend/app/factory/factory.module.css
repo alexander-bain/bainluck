@@ -2195,6 +2195,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .stationHeadings > span { background-position: center 68%; }
   .stationSign {
     --sign-type: var(--screen-type);
+    --plaque-top: calc(var(--sign-type) * 0.8);
+    --plaque-bottom: calc(var(--sign-type) * 0.41);
     min-height: calc(var(--sign-type) * 4.35);
     padding: calc(var(--sign-type) * 0.43) 11% calc(var(--sign-type) * 0.56);
   }
@@ -2202,7 +2204,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .stationSign::before {
     background: none;
     border-image: url("/factory/workshop/station-plaque.webp") 78 0 70 fill /
-      calc(var(--sign-type) * 0.8) 0 calc(var(--sign-type) * 0.41) stretch;
+      var(--plaque-top) 0 var(--plaque-bottom) stretch;
   }
   .stationSign svg {
     width: var(--sign-type);
@@ -2810,8 +2812,84 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .crewRest > span { line-height: 1.05; }
   .factory .speechBubble button > strong { font-size: calc(var(--screen-type) * 1.4); }
 }
+
+@media (min-width: 1200px) and (min-height: 680px) and (orientation: landscape) {
+  .factory:has(> .statusBand) {
+    --crew-height: max(46px, calc(var(--screen-type) * 3.6));
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    column-gap: var(--screen-gap);
+  }
+  .factory:has(> .statusBand) > * { grid-column: 1 / -1; min-width: 0; }
+  .factory:has(> .statusBand) > .heading {
+    grid-area: 1 / 1;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .65fr);
+    gap: 0 var(--screen-gap);
+    align-content: center;
+    min-height: 0;
+    padding-inline-start: clamp(22px, 3vw, 56px);
+  }
+  .factory > .statusBand {
+    grid-area: 1 / 2;
+    grid-template-columns: 1fr;
+    align-content: center;
+  }
+  .titlePlate { grid-row: 1 / 3; }
+  .titlePlate h1 { line-height: 1; }
+  .titlePlate, .injurySign, .updated { border-width: 6px; border-image-width: 6px; }
+  .injurySign {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    column-gap: .3em;
+  }
+  .injurySign > small { grid-column: 1 / -1; }
+  .heading .updated { grid-column: 2; padding-block: 0; }
+  .heading .updated > div { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .3em; }
+  .foremanNote > div { display: block; }
+  .foremanNote :is(strong, p, small) { display: inline; }
+  .foremanNote :is(p, small)::before { content: " "; white-space: pre; }
+
+  .floorCard:has(> :is(.waitNotices, .mobileStationNotes):not([open])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .floorCard > .sectionHeading { grid-area: 1 / 1 / 3 / 2; }
+  .floorCard > :not(.sectionHeading, .waitNotices:not([open]), .mobileStationNotes:not([open])) {
+    grid-column: 1 / -1;
+  }
+  .waitNotices:not([open]) { grid-area: 1 / 2; align-self: center; }
+  .mobileStationNotes { display: block; }
+  .mobileStationNotes:not([open]) { grid-area: 2 / 2; align-self: center; }
+  .stationNote { display: none; }
+  .sectionHeading {
+    grid-template-columns: minmax(125px, .24fr) minmax(0, 1fr) max-content;
+    grid-template-areas: "title queue actions" "speech queue actions";
+    column-gap: .4em;
+  }
+  .sectionHeading h2 { grid-area: title; }
+  .floorSpeech { grid-area: speech; }
+  .floorActions { grid-area: actions; }
+  .checksQueue { grid-area: queue; column-gap: 8px; }
+  .checksQueue .queueHelp { grid-column: 1 / -1; }
+
+  .stationSign {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 .45em;
+    align-content: center;
+    min-height: 0;
+    padding: calc(var(--plaque-top) + 4px) 16% calc(var(--plaque-bottom) + 3px);
+    text-align: start;
+  }
+  .stationSign svg { grid-row: span 2; }
+  .stationSign :is(strong, span) { line-height: 1.1; }
+  .machine:has(.dockTurns) .emptySlot { display: none; }
+  .floorFooter .builderDay { line-height: 1.07; align-items: center; }
+}
+
 @media (min-width: 1000px) and (min-height: 1100px) and (orientation: portrait) {
   .machineTop > .bayWorkerName { grid-area: 2 / 1 / auto / -1; }
+  .floorCard { min-height: calc(100svh - var(--screen-type) * 15); }
 }
 @media (max-width: 640px) {
   .crewStrip .eventAction > svg { width: 12px; }

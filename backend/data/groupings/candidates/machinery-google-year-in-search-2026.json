@@ -10,7 +10,7 @@
   ],
   "level": "member",
   "kicker": "ODD · SEARCH",
-  "name": "Google's 2026 Year in Search",
+  "name": "Google Top Searches of 2026",
   "category": "entertainment",
   "tag": "ODD",
   "section_title": "#1 Searches of 2026",
@@ -73,6 +73,7 @@
           "min_lifetime_volume": 1
         }
       }
-    ]
+    ],
+    "card_subtitle": "What everyone quietly typed into the search bar when nobody was looking."
   }
 }

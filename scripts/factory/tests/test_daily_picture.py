@@ -452,6 +452,8 @@ class DailyPictureTests(unittest.TestCase):
                 ), patch("collect.collect", return_value=run), patch(
                     "collect.machine_queue", return_value={}
                 ), patch(
+                    "collect.read_test_wait", return_value=([], {})
+                ), patch(
                     "collect.metered_picture", return_value=((record, self.image), {"status": "drawn"})
                 ) as draw, patch("collect.publish_asset"), redirect_stdout(io.StringIO()) as out:
                     main()
@@ -478,6 +480,8 @@ class DailyPictureTests(unittest.TestCase):
             "collect.read_published", return_value=(release, {}, {})
         ), patch("collect.collect", return_value=run), patch(
             "collect.machine_queue", return_value={}
+        ), patch(
+            "collect.read_test_wait", return_value=([], {})
         ), patch("collect.ModelBudget", return_value=self.budget), patch(
             "collect.metered_picture"
         ) as draw, patch("collect.publish_asset"), redirect_stdout(io.StringIO()) as out:
