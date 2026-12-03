@@ -184,7 +184,10 @@ def _check_admin_secret(
     # #11996 (Ruling 552): scoped read-only bearer token, fail-closed on method,
     # explicit route opt-in, and minimum configured token length.
     if allow_readonly and request is not None:
-        method = (getattr(request, "method", "") or "").upper()
+        try:
+            method = (getattr(request, "method", "") or "").upper()
+        except (KeyError, AttributeError):
+            method = ""
         readonly_expected = _valid_readonly_token()
         if (
             method in ("GET", "HEAD")
