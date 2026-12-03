@@ -28595,6 +28595,7 @@ async def _build_game_markets(
     Everything below this line is the pre-LAT-P121 route body, moved unchanged.
     """
     from app.models import FuturesOddsSnapshot
+    from app.utils.game_markets_cache import mark_pending_results_refresh
     from app.utils.game_market_stream_envelope import game_market_stream_envelope
 
     # 1. Load event with sport
@@ -31445,6 +31446,10 @@ async def _build_game_markets(
         resolve_outcome_name=resolve_binary_matchup_outcome_name,
         normalize_probs=normalize_display_probs,
     ))
+    if event_is_finished:
+        mark_pending_results_refresh(
+            response, getattr(event, "completed_at", None), now=_gm_now
+        )
     _expunge_orm_rows(db, markets)
     _expunge_orm_rows(db, outcomes)
     return response, event.status or "", market_ids

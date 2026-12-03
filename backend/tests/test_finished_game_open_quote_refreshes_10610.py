@@ -159,6 +159,27 @@ class TestThePrimaryWrite:
         gmc.write(7, _stamped("completed", age_s=0, quote=quote), rc=rc)
         assert rc.ttls[gmc.keys_for(7).primary] == gmc.FRESH_TTL_FINAL == 3600
 
+    @pytest.mark.parametrize(
+        ("since_final", "expected_ttl"),
+        [
+            (timedelta(minutes=10), 30),
+            (timedelta(hours=1), 3600),
+            (timedelta(days=3), 3600),
+        ],
+    )
+    def test_pending_result_refresh_ends_after_the_first_hour(
+        self, since_final, expected_ttl
+    ):
+        now = datetime(2026, 12, 3, 3, tzinfo=timezone.utc)
+        body = _body(None)
+        body["spreads"] = [{"resolution_source": None, "is_winner": None}]
+        gmc.mark_pending_results_refresh(body, now - since_final, now=now)
+        payload = gmc.stamp(body, source_status="completed", created_at=now)
+        rc = _FakeRedis()
+        assert gmc.write(7, payload, rc=rc)
+        assert rc.ttls[gmc.keys_for(7).primary] == expected_ttl
+        assert gmc.stale_serve_ceiling_seconds("completed", payload) == 5 * expected_ttl
+
     @pytest.mark.parametrize("status", ["live", "scheduled", "in_progress", ""])
     @pytest.mark.parametrize("quote", [_QUOTE, None, _ABSENT])
     def test_unfinished_bodies_are_unchanged(self, status, quote):
@@ -404,13 +425,13 @@ async def test_ordinary_final_game_response_picks_up_official_grades(
     monkeypatch, pending_market_is_streamed, promoted_from_redis
 ):
     """Official grades written after a final must reach ordinary HTTP reads (#14368)."""
-    final = datetime(2026, 12, 3, 2, 44, 35, tzinfo=timezone.utc)
-    clock = final + timedelta(seconds=8)
-
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
             return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
+
+    final = Clock(2026, 12, 3, 2, 44, 35, tzinfo=timezone.utc)
+    clock = final + timedelta(seconds=8)
 
     monkeypatch.setattr("time.time", lambda: clock.timestamp())
     monkeypatch.setattr(gmc, "datetime", Clock)
@@ -438,6 +459,7 @@ async def test_ordinary_final_game_response_picks_up_official_grades(
                     "is_winner": False if official else None,
                 }
             ]
+        gmc.mark_pending_results_refresh(body, final, now=clock)
         return body, "completed", []
 
     monkeypatch.setattr(events_route, "_build_game_markets", build)

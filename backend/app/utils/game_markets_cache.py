@@ -80,7 +80,7 @@ WHAT IS NOT DONE HERE, NAMED SO IT IS A DECISION.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.utils.db_session_identity import (
@@ -119,6 +119,10 @@ FRESH_TTL_LIVE = 30
 
 #: Fresh TTL for a finished game whose payload has no pending results.
 FRESH_TTL_FINAL = 3600
+
+# Allow one extra grading interval after the 30-minute settlement target.
+PENDING_RESULTS_REFRESH_WINDOW = timedelta(hours=1)
+PENDING_RESULTS_REFRESH_FIELD = "refresh_pending_results"
 
 #: The mirror. **Imported, not re-declared.** `write_payload` does not
 #: parameterize the stale TTL — "the mirror's job is to outlive an outage, and
@@ -217,9 +221,7 @@ def _has_ungraded_rows(rows: Any) -> bool:
     )
 
 
-def _has_pending_results(payload: Any) -> bool:
-    if not isinstance(payload, dict):
-        return False
+def _has_pending_results(payload: dict[str, Any]) -> bool:
     # The stream also names still-open markets with no visible row. A closed
     # market can be off the stream and still be waiting for a grade.
     if payload.get("stream_market_ids") or any(
@@ -241,15 +243,26 @@ def _has_pending_results(payload: Any) -> bool:
     )
 
 
-def payload_fresh_ttl(status: Any, payload: Any) -> int:
-    """Keep refreshing a final if an open quote or ungraded market remains.
+def mark_pending_results_refresh(
+    payload: dict[str, Any], completed_at: datetime | None, *, now: datetime
+) -> None:
+    """Choose the refresh policy once, while the build has the game's final time."""
+    if not isinstance(completed_at, datetime):
+        return
+    if completed_at.tzinfo is None:
+        completed_at = completed_at.replace(tzinfo=timezone.utc)
+    if (
+        timedelta() <= now - completed_at < PENDING_RESULTS_REFRESH_WINDOW
+        and _has_pending_results(payload)
+    ):
+        payload[PENDING_RESULTS_REFRESH_FIELD] = True
 
-    A final game can still have an open winner quote (#10610) or pending
-    results on its other markets (#14368). Use the same rule for the Redis
-    primary read and write, the mirror, and the in-process cache.
-    """
-    if is_final(status) and (
-        holds_open_winner_quote(payload) or _has_pending_results(payload)
+
+def payload_fresh_ttl(status: Any, payload: Any) -> int:
+    """Apply the same refresh policy in Redis and the in-process cache."""
+    if is_final(status) and isinstance(payload, dict) and (
+        holds_open_winner_quote(payload)
+        or payload.get(PENDING_RESULTS_REFRESH_FIELD) is True
     ):
         return FRESH_TTL_LIVE
     return fresh_ttl(status)
