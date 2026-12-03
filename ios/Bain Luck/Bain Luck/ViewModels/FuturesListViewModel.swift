@@ -52,6 +52,9 @@ final class FuturesListViewModel: ObservableObject {
     private var searchDebounce: AnyCancellable?
     private let fetchMarkets: MarketsFetcher
     private let fetchMoversOverride: MoversFetcher?
+    /// Bounds the initial concurrent wait for 24h Biggest Movers (1.2 s default) so warm/normal loads
+    /// commit Movers and All markets together without shift, while slower loads paint All markets at once,
+    /// keep the movers request alive for late arrival, and retry on subsequent `load()` calls if failed.
     private let moversWaitBudget: Duration
 
     init(
