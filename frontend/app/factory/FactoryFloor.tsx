@@ -42,6 +42,7 @@ import {
 import CrateJourney from "./CrateJourney";
 import ChecksQueue from "./ChecksQueue";
 import LiveToday from "./LiveToday";
+import TestWaitHistory from "./TestWaitHistory";
 import ServerDock from "./ServerDock";
 import FactoryMascot, { MascotMove, mascotAction } from "./FactoryMascot";
 import InjurySign from "./InjurySign";
@@ -1210,6 +1211,7 @@ export default function FactoryFloor(initial: {
         {checkLesson && <p className={styles.checkLesson} data-check-lesson>{testDefinition} {checkLesson}</p>}
       </aside>
       <LiveToday shipped={shipped} names={names} />
+      {data.test_wait && <TestWaitHistory history={data.test_wait} today={pacificDay(now)} />}
       <div className={styles.records}>
         <div className={styles.shelfGroup}>
           <section className={styles.shelf} aria-label="Side shelves">

@@ -416,7 +416,10 @@ class PublicationTests(TestCase):
         api = Mock()
         api.metrics.return_value = {}
         previous = {"generated_at": AT, "observed_since": BEFORE}
-        cache = {"pulls": {}, "crew_week": {"since": BEFORE, "builders": {}}}
+        history = [{"day": "2026-11-23", "runs": 1, "median_minutes": 3}]
+        history_cache = {"2026-11-23": {"runs": 1, "median_minutes": 3, "read_at": NOW}}
+        cache = {"pulls": {}, "crew_week": {"since": BEFORE, "builders": {}},
+                 "test_wait": history_cache}
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "prior.json").write_text(json.dumps(previous))
@@ -431,6 +434,7 @@ class PublicationTests(TestCase):
                 patch("collect.GitHub", return_value=api) as client,
                 patch("collect.collect", return_value=snapshot) as run,
                 patch("collect.machine_queue", return_value={}),
+                patch("collect.read_test_wait", return_value=(history, history_cache)) as read_wait,
                 redirect_stdout(io.StringIO()),
             ):
                 collect.main()
@@ -438,9 +442,15 @@ class PublicationTests(TestCase):
             self.assertEqual(output["crew_posts"], snapshot["crew_posts"])
             self.assertEqual(output["lane_updates"], snapshot["lane_updates"])
             self.assertEqual(json.loads((root / "fixture" / "capture.json").read_text()), snapshot)
-            self.assertEqual(json.loads((root / "cache-out.json").read_text())["generated_at"], NOW)
+            cache_out = json.loads((root / "cache-out.json").read_text())
+            self.assertEqual(cache_out["generated_at"], NOW)
+            self.assertEqual(output["test_wait"], history)
+            self.assertEqual(cache_out["test_wait"], history_cache)
         client.assert_called_once_with(read_only=True)
-        run.assert_called_once_with(api, previous, {"crew_week": cache["crew_week"]}, None)
+        run.assert_called_once_with(api, previous, {
+            "crew_week": cache["crew_week"], "test_wait": history_cache,
+        }, None)
+        read_wait.assert_called_once_with(api, collect.REPO, collect.instant(NOW), history_cache)
         api.request.assert_not_called()
 
     def test_first_publish_creates_one_release_and_publishes_both_assets(self):
@@ -459,6 +469,7 @@ class PublicationTests(TestCase):
             patch("collect.GitHub", return_value=api),
             patch("collect.collect", return_value=snapshot),
             patch("collect.machine_queue", return_value={}),
+            patch("collect.read_test_wait", return_value=([], {})),
             patch("collect.git", return_value="master-head"),
             patch("collect.publish_asset") as upload,
             redirect_stdout(io.StringIO()),
