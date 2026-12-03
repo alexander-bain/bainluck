@@ -638,9 +638,9 @@ def probability_to_american(prob: float) -> Optional[int]:
 
 
 def _fast_mean_preserving_display_boundaries(values: Sequence[float]) -> float:
-    """Use C fsum mean on interior points and fall back to statistics.mean near 0.5%/1% boundaries."""
+    """Use C fsum mean on interior points and fall back to statistics.mean near 0.05%/0.1% (and 0.5%/1%) boundaries."""
     fast = math.fsum(values) / len(values)
-    scaled = fast * 200.0
+    scaled = fast * 2000.0
     if abs(scaled - round(scaled)) < 1e-8:
         return mean(values)
     return fast
