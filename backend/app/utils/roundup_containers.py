@@ -887,18 +887,21 @@ def _clean_row_label_segment(segment: str, *, min_tokens: int = 1) -> str:
 
 
 def clean_roundup_row_label(label: str) -> str:
-    """Normalize a round-up row label so no ``·`` segment ends mid-phrase (#14372)."""
+    """Clean only the title segment so it never ends on a dangling connector (#14372).
+
+    Outcome segments after ``" · "`` (such as ``Over``, ``Under``, ``Before``,
+    ``After``, ``Between``, ``Within``, ``Without``) are whole answers and are
+    never modified or dropped.
+    """
     raw = str(label or "").strip()
     if not raw:
         return ""
     if " · " in raw:
         parts = raw.split(" · ")
-        cleaned_parts = [
-            _clean_row_label_segment(part, min_tokens=1 if idx == 0 else 0)
-            for idx, part in enumerate(parts)
-        ]
-        non_empty = [part for part in cleaned_parts if part]
-        return " · ".join(non_empty) if non_empty else _clean_row_label_segment(parts[0], min_tokens=1)
+        cleaned_head = _clean_row_label_segment(parts[0], min_tokens=1)
+        if not cleaned_head:
+            return raw
+        return " · ".join([cleaned_head, *parts[1:]])
     return _clean_row_label_segment(raw, min_tokens=1)
 
 

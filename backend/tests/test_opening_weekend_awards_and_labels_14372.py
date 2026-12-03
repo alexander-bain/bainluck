@@ -183,7 +183,8 @@ async def test_awards_markets_are_never_admitted_to_opening_weekend_roundup():
 
 
 def test_roundup_row_labels_never_end_mid_phrase_and_preserve_clean_labels():
-    # Cleaning helper drops dangling connectors/prepositions at the end of any segment.
+    # Cleaning helper strips dangling connectors/prepositions from the title segment
+    # only, and never alters or drops outcome segments (e.g. Over/Under/Before).
     assert (
         clean_roundup_row_label(
             'Will "Mr. Irrelevant" be nominated for the award for Cinematic and · No'
@@ -195,7 +196,13 @@ def test_roundup_row_labels_never_end_mid_phrase_and_preserve_clean_labels():
         == 'Will "The Odyssey" be nominated · Yes'
     )
     assert clean_roundup_row_label("Cinematic and") == "Cinematic"
-    assert clean_roundup_row_label("The Odyssey · of the") == "The Odyssey"
+    assert clean_roundup_row_label("Total points · Over") == "Total points · Over"
+    assert (
+        clean_roundup_row_label("Knicks at Bucks total 220.5 · Under")
+        == "Knicks at Bucks total 220.5 · Under"
+    )
+    for outcome in ("Before", "After", "Between", "Within", "Without"):
+        assert clean_roundup_row_label(f"Rate cut · {outcome}") == f"Rate cut · {outcome}"
     assert clean_roundup_row_label('"Violent Night 2" · 10m-12m') == '"Violent Night 2" · 10m-12m'
     assert clean_roundup_row_label("By August 15, 2025") == "By August 15, 2025"
 
@@ -224,11 +231,29 @@ def test_roundup_row_labels_never_end_mid_phrase_and_preserve_clean_labels():
                 "probability": 0.9,
                 "rendered_percent": 90,
             },
+            {
+                "market_id": 2,
+                "outcome_id": 21,
+                "label": "Total points · Over",
+                "probability": 0.55,
+                "rendered_percent": 55,
+            },
+            {
+                "market_id": 3,
+                "outcome_id": 31,
+                "label": "Knicks at Bucks total 220.5 · Under",
+                "probability": 0.45,
+                "rendered_percent": 45,
+            },
         ),
     )
     item = compose_roundup_feed_item(producer, members)
     assert item is not None
-    assert item["data"]["roundup"]["rows"][0]["label"] == 'Will "Mr. Irrelevant" lead · No'
+    assert [r["label"] for r in item["data"]["roundup"]["rows"]] == [
+        'Will "Mr. Irrelevant" lead · No',
+        "Total points · Over",
+        "Knicks at Bucks total 220.5 · Under",
+    ]
 
     # select_field_leaders cleans any dangling trailing word in extracted subject labels.
     synthetic = _real_opening_weekend_markets()
