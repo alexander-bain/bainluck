@@ -16,7 +16,7 @@ import {
 } from "@/lib/story-content";
 import CaseStudyCard from "@/components/story/CaseStudyCard";
 import AboutPage189 from "@/components/story/AboutPage189";
-import ProbabilitySourceDiagram from "@/components/story/ProbabilitySourceDiagram";
+import AboutProbabilityStatement from "@/components/story/AboutProbabilityStatement";
 
 /* ── Intersection Observer hook for scroll-triggered reveals ── */
 function useScrollReveal(threshold = 0.1) {
@@ -183,9 +183,7 @@ export default function AboutPage() {
       <RevealSection>
         <section className="space-y-5">
           <h2 className="text-title-1 text-text-primary">{STORY_BLEND.heading}</h2>
-          <p className="text-body text-text-secondary leading-relaxed">{STORY_BLEND.body}</p>
-
-          <ProbabilitySourceDiagram />
+          <AboutProbabilityStatement />
 
           {/* public calibration proof */}
           <EmbedAwareLink

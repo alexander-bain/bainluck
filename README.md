@@ -27,7 +27,7 @@ It isn't just sports. The same probability lines tracked who would stand in Tayl
 
 - **One number per outcome.** Sources are combined into a single probability with a weighted median (staleness-decayed, share-capped) — not an average, because one heavy source must not be able to straddle the midpoint alone. Weights are hand-set priors today; a fitted-skill harness is specified in [docs/aggregation-weighting-methodology.md](docs/aggregation-weighting-methodology.md) and will only replace them if it beats them out-of-time. See [`aggregation.py`](backend/app/utils/aggregation.py). When sources disagree, that's a data problem to fix, not a feature to display.
 - **Public calibration.** The [calibration page](https://bainluck.com/calibration) shows how often our probabilities were right, broken out by category, over every graded outcome back to 2021 — `curl -s https://api.bainluck.com/api/calibration | jq .total_outcomes` for the current count. Each outcome is graded against a registered settlement authority. It's the scoreboard we hold ourselves to.
-- **No gambling formats.** Prices like -140 or +3000 never appear anywhere. Every number is a probability.
+- **No gambling formats.** Formats like -140 or +3000 never appear anywhere. Every number is a probability.
 - **Honest charts.** No smoothing and a fixed 0-100 axis. Real movement is the product.
 
 ## Features

@@ -211,7 +211,7 @@ def _blend_source_mark(rows: list[dict], rule: str) -> dict:
         return no_source_mark("source_evidence_incomplete")
     method = {
         "equal_weight_midpoint": "Bain Luck blend · the average of these sources",
-        "weighted_median": "Bain Luck blend · the weighted middle of these sources",
+        "weighted_median": "the weighted middle of these sources",
     }.get(rule)
     return quote_source_mark(inputs, method=method)
 

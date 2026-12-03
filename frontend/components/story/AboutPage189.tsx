@@ -1,8 +1,7 @@
 "use client";
 
 import EmbedAwareLink from "@/components/EmbedAwareLink";
-import { ABOUT_PROBABILITY_COPY } from "@/lib/story-content";
-import ProbabilitySourceDiagram from "./ProbabilitySourceDiagram";
+import AboutProbabilityStatement from "./AboutProbabilityStatement";
 
 const EXPLORE_DOMAINS = [
   { label: "Sports", href: "/sports" },
@@ -60,12 +59,8 @@ export default function AboutPage189() {
         <section className="bg-surface-card rounded-2xl border border-surface-border shadow-card p-6 flex flex-col justify-between gap-4">
           <div className="space-y-2.5">
             <h2 className="text-title-2 font-bold text-text-primary">One number.</h2>
-            <p className="text-body text-text-secondary leading-relaxed">
-              {ABOUT_PROBABILITY_COPY}
-            </p>
+            <AboutProbabilityStatement />
           </div>
-
-          <ProbabilitySourceDiagram />
         </section>
 
         {/* 2. How to read it */}

@@ -101,7 +101,7 @@ def verified_futures_source_mark(
         return no_source_mark("no_probability")
     method = {
         "equal_weight_midpoint": "Bain Luck blend · the average of these sources",
-        "weighted_median": "Bain Luck blend · the weighted middle of these sources",
+        "weighted_median": "the weighted middle of these sources",
     }.get(rule)
     return quote_source_mark(
         (

@@ -24,10 +24,10 @@
 import alcarazSeries from "./data/alcaraz-ao-2026-series.json";
 import { PROBABILITY_SOURCE_LIST } from "./probabilitySourceCopy";
 
-export const ABOUT_PROBABILITY_COPY =
-  "This is NOT a gambling product. " +
-  `We show you one clean number, thoughtfully blended from ${PROBABILITY_SOURCE_LIST}. ` +
-  "Nothing to bet, nothing to buy.";
+export const ABOUT_PROBABILITY_COPY = {
+  lead: "This is NOT a gambling product.",
+  body: `We show you one clean number, thoughtfully blended from ${PROBABILITY_SOURCE_LIST}. Nothing to bet, nothing to buy.`,
+};
 
 /* ── 1. THE ONE-LINER ── */
 export const STORY_ONE_LINER =
@@ -49,7 +49,7 @@ export const STORY_ANTI_THESIS = {
 /* ── 3. THE BLEND (+ public calibration proof) ── */
 export const STORY_BLEND = {
   heading: "One number.",
-  body: ABOUT_PROBABILITY_COPY,
+  body: `${ABOUT_PROBABILITY_COPY.lead} ${ABOUT_PROBABILITY_COPY.body}`,
   // Proof line is written to survive without live stats; the page fills in the
   // exact figure when the calibration API responds.
   proofLead: "And we grade ourselves in public:",

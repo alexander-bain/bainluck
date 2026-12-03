@@ -76,7 +76,7 @@ class TestActualHeadlineInputs:
         assert traced == plain
         assert traced.home_probability == 0.62
         assert dict(sources) == {"betting": 0.6, "kalshi": 0.62, "polymarket": 0.64}
-        assert method == ["Bain Luck blend · the weighted middle of these sources"]
+        assert method == ["the weighted middle of these sources"]
         home, away = headline_source_marks(fixture, traced, sources, method=method[0])
         assert home["method"] == away["method"] == method[0]
 

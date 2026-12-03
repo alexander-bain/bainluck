@@ -2046,7 +2046,7 @@ def compute_aggregate_probability_tiered(
                     "One source" if sum(weight > 0 for weight in used_weights) == 1
                     else "Bain Luck blend · a weighted average of these sources"
                     if live_inputs is not None
-                    else "Bain Luck blend · the weighted middle of these sources"
+                    else "the weighted middle of these sources"
                 )
             if source_inputs is not None:
                 used_keys = live_keys if live_inputs is not None else keys
