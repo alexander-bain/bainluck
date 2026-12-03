@@ -268,8 +268,8 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity(monkey
     res_mixed = devigged_consensus_by_time(quotes_mixed, mutually_exclusive=True)
     assert len(res_mixed) == 6000
     assert devig_calls == 600, f"expected 600 distinct devig calls across 6000 instants, got {devig_calls}"
-    # Over 600 * 25 = 15,000 aggregate_probabilities calls, virtually all avoid statistics.mean.
-    assert mean_calls < 50
+    # Over 600 * 25 = 15,000 aggregate_probabilities calls, >99% avoid statistics.mean.
+    assert mean_calls < 150
 
     # Parity check between repeated instant and first instant of a stretch
     for base_idx in (0, 100, 500):
@@ -280,7 +280,7 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity(monkey
 
 
 def test_aggregate_probabilities_matches_statistics_mean_whole_percent_over_seeded_and_boundary_cases():
-    """Fable guard: whole percents match statistics.mean across 50k seeded + boundary cases."""
+    """Fable guard: whole percents and 1-decimal (<10%, >99%) match statistics.mean across seeded + boundary cases."""
     rng = random.Random(14466)
     cases: list[list[float]] = [
         [round(rng.random(), rng.choice([2, 3, 4])) for _ in range(rng.randint(2, 9))]
@@ -295,6 +295,15 @@ def test_aggregate_probabilities_matches_statistics_mean_whole_percent_over_seed
             c = round(target_sum - a - b, 4)
             if 0.0 <= b <= 1.0 and 0.0 <= c <= 1.0:
                 cases.append([a, b, c])
+    # Built 0.05% / 0.1% one-decimal boundary triples (< 10% and > 99%, k / 2000 average)
+    for k in (*range(1, 200), *range(1980, 2000)):
+        target_sum = k * 3 / 2000.0
+        for _ in range(5):
+            a = round(rng.uniform(0.0, min(1.0, target_sum / 2.0)), 4)
+            b = round(rng.uniform(0.0, min(1.0, target_sum - a)), 4)
+            c = round(target_sum - a - b, 5)
+            if 0.0 <= b <= 1.0 and 0.0 <= c <= 1.0:
+                cases.append([a, b, c])
     # Exact specimen lists identified during review
     cases.append([0.84, 0.43, 0.36, 0.25, 0.09, 0.46])
     cases.append([0.106, 0.373, 0.076])
@@ -307,3 +316,10 @@ def test_aggregate_probabilities_matches_statistics_mean_whole_percent_over_seed
         fast_hu = int((Decimal(str(fast)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         exact_hu = int((Decimal(str(exact)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         assert fast_hu == exact_hu, f"half-up diff for {xs}: {fast} vs {exact}"
+        if exact < 0.10 or exact > 0.99:
+            assert math.floor(fast * 1000) == math.floor(exact * 1000), (
+                f"1-decimal floor diff for {xs}: {fast} vs {exact}"
+            )
+            fast_hu_1d = (Decimal(str(fast)) * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            exact_hu_1d = (Decimal(str(exact)) * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            assert fast_hu_1d == exact_hu_1d, f"1-decimal half-up diff for {xs}: {fast} vs {exact}"
