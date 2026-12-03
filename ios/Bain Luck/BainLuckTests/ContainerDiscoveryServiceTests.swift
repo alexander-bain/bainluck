@@ -51,8 +51,9 @@ final class ContainerDiscoveryServiceTests: XCTestCase {
     func testBankedBrowsePayloadUsesRealEndpointAndExactLeagueSeasonLimit() async throws {
         Origin.reset(body: try ContainerHubFixture.responseData("browse_mlb"))
         let request = ContainerDiscoveryRequest(league: .mlb, season: 2026)
+        let bankedNow = ISO8601DateFormatter().date(from: "2026-09-30T12:00:00Z")!
         let response = try await service().load(request)
-        XCTAssertEqual(request.entries(in: response).first?.collection.name, "MLB 2026 · Postseason")
+        XCTAssertEqual(request.entries(in: response, asOf: bankedNow).first?.collection.name, "MLB 2026 · Postseason")
         let sent = try XCTUnwrap(Origin.requests.first)
         XCTAssertEqual(sent.url?.path, "/api/containers/discover")
         XCTAssertEqual(sent.httpMethod, "GET")
