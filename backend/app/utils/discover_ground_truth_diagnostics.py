@@ -163,6 +163,9 @@ def fetch_debug_payload(
     limit: int,
     timeout: float = 60.0,
 ) -> dict[str, Any]:
+    """Fetch `/api/feed?debug=true` using Bearer admin auth (#14183)."""
+    from app.utils.agent_origin import tagged as _tag_origin
+
     response = httpx.get(
         feed_url,
         params={
@@ -170,8 +173,11 @@ def fetch_debug_payload(
             "include_events": "false",
             "include_futures": "true",
             "debug": "true",
-            "secret": admin_secret,
         },
+        headers=_tag_origin(
+            "discover_ground_truth_snapshot",
+            {"Authorization": f"Bearer {admin_secret}"},
+        ),
         timeout=timeout,
     )
     response.raise_for_status()

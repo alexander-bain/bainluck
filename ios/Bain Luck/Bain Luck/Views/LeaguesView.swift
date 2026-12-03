@@ -113,6 +113,8 @@ struct LeaguesView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var path = NavigationPath()
+    @State private var setsRefreshNonce = 0
+    @State private var didLeaveBrowseTab = false
     private let previewDiscoveryService: (any ContainerDiscoveryLoading)?
     private let previewSets: [BrowsePublicSet402A]
     private let preloadedSetImages: [String: Image]
@@ -140,13 +142,15 @@ struct LeaguesView: View {
                             service: previewDiscoveryService,
                             previewSets: previewSets,
                             preloadedSetImages: preloadedSetImages,
-                            publicSetsService: previewPublicSetsService
+                            publicSetsService: previewPublicSetsService,
+                            refreshNonce: setsRefreshNonce
                         )
                     } else {
                         BrowseCollectionsView(
                             previewSets: previewSets,
                             preloadedSetImages: preloadedSetImages,
-                            publicSetsService: previewPublicSetsService
+                            publicSetsService: previewPublicSetsService,
+                            refreshNonce: setsRefreshNonce
                         )
                     }
                     topicSection
@@ -159,11 +163,21 @@ struct LeaguesView: View {
                 .padding(.vertical, 12)
                 .frame(maxWidth: 1100, alignment: .leading)
             }
+            .refreshable {
+                setsRefreshNonce += 1
+            }
             .background(Color.groupedBackground.opacity(0.35))
             .navigationTitle("Browse")
             .navigationDestination(for: Route.self) { RouteDestination(route: $0) }
             .onAppear {
                 AnalyticsService.trackScreen(name: "leagues", type: "leagues_index")
+                if didLeaveBrowseTab {
+                    didLeaveBrowseTab = false
+                    setsRefreshNonce += 1
+                }
+            }
+            .onDisappear {
+                didLeaveBrowseTab = true
             }
             // #2998 — Browse was the one tab `navigate(to:tab:)` could target and
             // could not receive. `bainluck://playoffs/<slug>` and `/calibration`

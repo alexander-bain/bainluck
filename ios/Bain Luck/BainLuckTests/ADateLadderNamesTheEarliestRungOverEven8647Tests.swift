@@ -52,8 +52,11 @@ final class ADateLadderNamesTheEarliestRungOverEven8647Tests: XCTestCase {
 
     // MARK: - The defect
 
+    /// Fixed clock inside the 2026 specimen window so calendar progression never ages out this fixture.
+    private let specimenNow = Date(timeIntervalSince1970: 1_792_065_600) // 2026-10-15T12:00:00Z
+
     func testTheProductionDateLadderNamesDecemberNotApril() {
-        XCTAssertEqual(heatMapBetterThanEvenRung(anthropicIpo)?.label, "Before Dec 1, 2026")
+        XCTAssertEqual(heatMapBetterThanEvenRung(anthropicIpo, now: specimenNow)?.label, "Before Dec 1, 2026")
     }
 
     /// The card draws five cells; the caption reads every rung. The answer the
@@ -61,7 +64,7 @@ final class ADateLadderNamesTheEarliestRungOverEven8647Tests: XCTestCase {
     func testTheAnswerDoesNotDependOnHowManyRungsAreServed() {
         for count in 6...anthropicIpo.count {
             XCTAssertEqual(
-                heatMapBetterThanEvenRung(Array(anthropicIpo.prefix(count)))?.label,
+                heatMapBetterThanEvenRung(Array(anthropicIpo.prefix(count)), now: specimenNow)?.label,
                 "Before Dec 1, 2026",
                 "with the first \(count) rungs"
             )
@@ -77,7 +80,7 @@ final class ADateLadderNamesTheEarliestRungOverEven8647Tests: XCTestCase {
             above("Above 64", 64, 0.64),
             above("Above 70", 70, 0.41),
         ]
-        XCTAssertEqual(heatMapBetterThanEvenRung(ladder)?.label, "Above 64")
+        XCTAssertEqual(heatMapBetterThanEvenRung(ladder, now: specimenNow)?.label, "Above 64")
     }
 
     func testAnExclusiveDateLadderReadsTheSame() {
@@ -86,7 +89,7 @@ final class ADateLadderNamesTheEarliestRungOverEven8647Tests: XCTestCase {
             date("2027", 20270100, 0.24),
             date("2029 or later", 20290100, 0.08),
         ]
-        XCTAssertEqual(heatMapBetterThanEvenRung(ladder)?.label, "Before 2027")
+        XCTAssertEqual(heatMapBetterThanEvenRung(ladder, now: specimenNow)?.label, "Before 2027")
     }
 
     func testADateLadderWithNoRungOverEvenNamesNothing() {
@@ -95,7 +98,7 @@ final class ADateLadderNamesTheEarliestRungOverEven8647Tests: XCTestCase {
             date("Before Nov 1, 2026", 20261101, 0.11),
             date("Before Dec 1, 2026", 20261201, 0.30),
         ]
-        XCTAssertNil(heatMapBetterThanEvenRung(ladder))
+        XCTAssertNil(heatMapBetterThanEvenRung(ladder, now: specimenNow))
     }
 
     /// Web's rule (`ladderKind`): a ladder is a date ladder only when EVERY rung is
@@ -105,6 +108,6 @@ final class ADateLadderNamesTheEarliestRungOverEven8647Tests: XCTestCase {
             date("Before Dec 1, 2026", 20261201, 0.56),
             above("Above 70", 20270101, 0.73),
         ]
-        XCTAssertEqual(heatMapBetterThanEvenRung(ladder)?.label, "Above 70")
+        XCTAssertEqual(heatMapBetterThanEvenRung(ladder, now: specimenNow)?.label, "Above 70")
     }
 }

@@ -230,7 +230,7 @@ def test_three_pushes_ten_seconds_apart_complete_head_without_cancelling_or_leav
     assert _superseded(c2_repo, c2) == "true"
     assert _superseded(c1_repo, c1) == "true"
 
-    # C1 and C2 see C3 on master, so they skip full suite + deploys cleanly without cancelling C3.
+    # C1 and C2 see C3 on master, so they skip full suite + deploy cleanly without cancelling C3.
     for stale_sha, scope in ((c1, "frontend"), (c2, "full")):
         stale_states = _evaluate_ci_graph(
             wf,
@@ -244,7 +244,6 @@ def test_three_pushes_ten_seconds_apart_complete_head_without_cancelling_or_leav
         assert stale_states["backend-tests"] == "skipped"
         assert stale_states["database-integration"] == "skipped"
         assert stale_states["frontend-build"] == "skipped"
-        assert stale_states["deploy"] == "skipped"
         assert stale_states["deploy-after-full"] == "skipped"
 
     # C3 checks release-required from live base_sha..C3: sees C2's backend change and releases C3!
@@ -274,10 +273,10 @@ def test_three_pushes_ten_seconds_apart_complete_head_without_cancelling_or_leav
         "database-integration",
         "search-recall",
         "frontend-build",
-        "deploy",
+        "deploy-after-full",
     ):
         assert head_states[job_name] == "success", (job_name, head_states)
-    assert head_states["deploy-after-full"] == "skipped"
+    assert "deploy" not in wf["jobs"]
 
     # If C2 already deployed before C3 (docs-only), release-required logs why nothing deploys.
     no_rel = subprocess.run(
@@ -298,7 +297,6 @@ def test_three_pushes_ten_seconds_apart_complete_head_without_cancelling_or_leav
         release_required=no_rel.stdout.strip(),
         wait_full="false",
     )
-    assert noop_states["deploy"] == "skipped"
     assert noop_states["deploy-after-full"] == "skipped"
 
 
@@ -450,4 +448,4 @@ def test_unresolved_health_on_overtaken_server_commit_forces_full_and_release_re
         "deploy-after-full",
     ):
         assert states[job_name] == "success", (job_name, states)
-    assert states["deploy"] == "skipped"
+    assert "deploy" not in wf["jobs"]

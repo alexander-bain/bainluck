@@ -61,6 +61,7 @@ class _Session:
         self.in_savepoint = []
         self.rollbacks = 0
         self.released = []  # "rollback" / "close" / "invalidate", in order
+        self.cancelled_ops = []  # "execute" / "rollback" / "invalidate" when cancelled
         self._nested = False
 
     @asynccontextmanager
@@ -75,7 +76,11 @@ class _Session:
         self.statements.append((str(statement), params))
         self.in_savepoint.append(self._nested)
         if self.delay:
-            await asyncio.sleep(self.delay)
+            try:
+                await asyncio.sleep(self.delay)
+            except asyncio.CancelledError:
+                self.cancelled_ops.append("execute")
+                raise
         if self.error:
             raise self.error
         sql = str(statement)
@@ -88,7 +93,11 @@ class _Session:
         self.rollbacks += 1
         self.released.append("rollback")
         if self.rollback_delay:
-            await asyncio.sleep(self.rollback_delay)
+            try:
+                await asyncio.sleep(self.rollback_delay)
+            except asyncio.CancelledError:
+                self.cancelled_ops.append("rollback")
+                raise
         if self.rollback_error:
             raise self.rollback_error
 
@@ -624,21 +633,27 @@ async def _timed(coro):
     return value, loop.time() - started
 
 
+def test_cleanup_step_timeout_constant_is_at_most_one_second():
+    assert tcr.THEME_REF_CLEANUP_STEP_SECONDS <= 1.0
+
+
 async def test_a_slow_rollback_after_a_timeout_does_not_extend_the_wait(short_cleanup):
-    # The statement outlives the 50 ms budget, and its rollback would take 5 s:
-    # the caller is back at the budget, and the read's own cleanup gives up on
-    # the rollback at its step bound and invalidates the connection instead.
-    db = _Session(edges=AI_EDGES, delay=5.0, rollback_delay=5.0)
+    # The statement outlives the 50 ms budget, and its rollback would take 30 s:
+    # the caller returns early without waiting out `delay`, and the read's own
+    # cleanup cancels the stalled rollback at its step bound and invalidates
+    # the connection instead (#13934: widen slack far below 30s to survive slow CI runners).
+    db = _Session(edges=AI_EDGES, delay=30.0, rollback_delay=30.0)
     items = [story_bundle("story:ai", AI_IDS)]
     out, elapsed = await _timed(tcr.attach_theme_collection_refs(
         items, published=published((AI_CID, 18)), budget_seconds=0.05,
         read_snapshot=_Snapshots(SNAPS), session_factory=factory(db),
     ))
-    assert elapsed < 0.5, elapsed
+    assert elapsed < 10.0, elapsed
     assert reason_of(out[0]) == tcr.READ_FAILED and ref_of(out[0]) is None
     tail, tail_elapsed = await _timed(_drain_abandoned())
-    assert tail_elapsed < 0.5, tail_elapsed
+    assert tail_elapsed < 10.0, tail_elapsed
     assert db.released == ["rollback", "invalidate"]
+    assert db.cancelled_ops == ["execute", "rollback"]
 
 
 async def test_a_rollback_error_never_escapes_into_the_feed(short_cleanup):
@@ -660,17 +675,22 @@ async def test_cleanup_that_cannot_even_invalidate_is_abandoned_not_raised(short
     class _Stuck(_Session):
         async def invalidate(self):
             self.released.append("invalidate")
-            await asyncio.sleep(5.0)
+            try:
+                await asyncio.sleep(30.0)
+            except asyncio.CancelledError:
+                self.cancelled_ops.append("invalidate")
+                raise
 
-    db = _Stuck(edges=AI_EDGES, error=RuntimeError("x"), rollback_delay=5.0)
+    db = _Stuck(edges=AI_EDGES, error=RuntimeError("x"), rollback_delay=30.0)
     out, elapsed = await _timed(tcr.attach_theme_collection_refs(
         [story_bundle("story:ai", AI_IDS)], published=published((AI_CID, 18)),
         budget_seconds=0.05, read_snapshot=_Snapshots(SNAPS), session_factory=factory(db),
     ))
-    assert elapsed < 0.5 and reason_of(out[0]) == tcr.READ_FAILED
+    assert elapsed < 10.0 and reason_of(out[0]) == tcr.READ_FAILED
     _, tail_elapsed = await _timed(_drain_abandoned())
-    assert tail_elapsed < 0.5
+    assert tail_elapsed < 10.0
     assert db.released == ["rollback", "invalidate"]
+    assert db.cancelled_ops == ["rollback", "invalidate"]
     assert tcr._abandoned_reads == set()
 
 
@@ -690,11 +710,11 @@ async def test_cancelling_the_request_cancels_the_read_and_still_releases_it(sho
 
 async def test_a_stalled_publication_read_returns_could_not_tell_inside_its_budget(short_cleanup):
     tcr._reset_published_cache_for_tests()
-    db = _Session(published=[(AI_CID, "ai", 18)], delay=5.0, rollback_delay=5.0)
+    db = _Session(published=[(AI_CID, "ai", 18)], delay=30.0, rollback_delay=30.0)
     got, elapsed = await _timed(
         tcr.read_published_themes(budget_seconds=0.05, session_factory=factory(db))
     )
-    assert got is None and elapsed < 0.5, elapsed
+    assert got is None and elapsed < 10.0, elapsed
     # Could-not-tell is never cached: the next request reads again, and a
     # healthy read is believed at once.
     fresh = _Session(published=[(AI_CID, "ai", 19)])
@@ -702,6 +722,7 @@ async def test_a_stalled_publication_read_returns_could_not_tell_inside_its_budg
     assert got.revision_of(AI_CID) == 19 and len(fresh.statements) == 1
     await _drain_abandoned()
     assert db.released == ["rollback", "invalidate"]
+    assert db.cancelled_ops == ["execute", "rollback"]
     tcr._reset_published_cache_for_tests()
 
 

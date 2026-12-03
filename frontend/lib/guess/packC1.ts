@@ -323,7 +323,7 @@ export const GUESS_PACK_C1: GamePack = {
       "short": "Lively and Swift seen together",
       "context": "The two were close friends for years. The year has five weeks left.",
       "answer": 9,
-      "roastHigh": "{n} said {g}%. {n} still believe{s} in best friends forever. The world says {w}%.",
+      "roastHigh": "{n} said {g}%. {n} still believe{s} in best friends forever.",
       "id": "t11"
     },
     {
@@ -359,7 +359,7 @@ export const GUESS_PACK_C1: GamePack = {
       "context": "The actor and the music manager were first linked in 2025. The year has five weeks left.",
       "answer": 24,
       "roastHigh": "{n} said {g}%. {n} {has} already picked an outfit for the wedding.",
-      "roastLow": "{n} said {g}%. {n} think{s} love is dead. The world says {w}%.",
+      "roastLow": "{n} said {g}%. {n} think{s} love is dead.",
       "id": "t13"
     },
     {
@@ -394,7 +394,7 @@ export const GUESS_PACK_C1: GamePack = {
       "short": "GTA VI on PC before 2028",
       "context": "Rockstar has announced GTA VI for consoles only so far. Its last two big games took more than a year to reach PC.",
       "answer": 90,
-      "roastLow": "{n} said {g}%. {n} think{s} PC players can wait. They always do. The world says {w}%.",
+      "roastLow": "{n} said {g}%. {n} think{s} PC players can wait. They always do.",
       "id": "t15"
     }
   ]

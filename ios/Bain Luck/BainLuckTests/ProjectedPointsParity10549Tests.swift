@@ -151,7 +151,8 @@ final class ProjectedPointsParity10549Tests: XCTestCase {
         XCTAssertFalse(view.contains("Slider("), "the horizontal slider is gone")
         XCTAssertFalse(view.contains("chartXSelection"), "no drag-only selection left without a spoken equivalent")
         XCTAssertFalse(view.contains("Recorded captures"), "no bare source branding under the heading")
-        XCTAssertTrue(view.contains(#"DisclosureGroup("How to read this""#))
+        XCTAssertTrue(view.contains("DisclosureGroup(isExpanded: details)"))
+        XCTAssertTrue(view.contains(#"Text("How to read this")"#))
         XCTAssertTrue(view.contains(#"Button("Done") { expanded = false }"#), "full screen still returns")
         // Opening the details in full screen must not grow the card behind the sheet.
         XCTAssertTrue(view.contains("height: Self.inlinePlotHeight, details: $detailsShown"), "the card owns its details")

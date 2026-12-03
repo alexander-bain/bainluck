@@ -146,6 +146,14 @@ SEARCH_CACHE_HEADER = "x-search-cache"
 #: one. The warmer's rebuilds are exempt (see `search_response_ttl_seconds`).
 SEARCH_THIN_RESPONSE_TTL_SECONDS = 30
 
+#: #14162: How long the most recent COMPLETE ``/search`` answer is kept in a
+#: sibling Redis key so a freshly-restarted worker whose cold futures arm exceeds
+#: its 1,000 ms bound serves the last complete answer on the first ask instead
+#: of a partial answer missing the leading market. Capped at the D81 reader
+#: ceiling (180s) for reader builds and ``SEARCH_HEAD_WARMER_TTL_SECONDS`` (600s)
+#: for warmer rebuilds.
+SEARCH_LAST_GOOD_TTL_SECONDS = SEARCH_RESPONSE_TTL_SECONDS
+
 #: The futures outcome-arm states that mean the page carries the name matches
 #: ALONE. ``not_reached`` is absent on purpose: it only occurs when the futures
 #: stage itself was shed, which already marks the answer ``degraded`` and keeps
@@ -153,17 +161,50 @@ SEARCH_THIN_RESPONSE_TTL_SECONDS = 30
 THIN_FUTURES_OUTCOME_ARM_STATES = frozenset({"shed", "budget_exceeded"})
 
 
+def search_last_good_cache_key(cache_key: str) -> str:
+    """Derive the sibling Redis key holding the last COMPLETE answer for ``cache_key``."""
+    prefix = f"{SEARCH_RESPONSE_CACHE_PREFIX}:"
+    if cache_key.startswith(prefix):
+        return f"{SEARCH_RESPONSE_CACHE_PREFIX}:lg:{cache_key[len(prefix):]}"
+    return f"{cache_key}:lg"
+
+
+def is_complete_search_answer(
+    *,
+    degraded: list,
+    futures_outcome_arm: str,
+    futures_split_arm: str = "absent",
+    futures_sunk_slot_arm: str = "not_fired",
+    super_bowl_arm: str = "not_fired",
+) -> bool:
+    """True when no stage was degraded and no futures arm shed or exceeded its bound."""
+    if degraded:
+        return False
+    return not any(
+        arm in THIN_FUTURES_OUTCOME_ARM_STATES
+        for arm in (
+            futures_outcome_arm,
+            futures_split_arm,
+            futures_sunk_slot_arm,
+            super_bowl_arm,
+        )
+    )
+
+
 def search_response_ttl_seconds(
     futures_outcome_arm: str,
     *,
     warmer_rebuild: bool,
     futures_split_arm: str = "absent",
+    futures_sunk_slot_arm: str = "not_fired",
+    super_bowl_arm: str = "not_fired",
 ) -> int:
     """The cache life of one ``/search`` answer about to be written.
 
-    The full :data:`SEARCH_RESPONSE_TTL_SECONDS` unless the futures outcome arm
-    or the futures SPLIT arm did not merge (:data:`THIN_FUTURES_OUTCOME_ARM_STATES`)
-    on a reader's request, which gets :data:`SEARCH_THIN_RESPONSE_TTL_SECONDS`.
+    The full :data:`SEARCH_RESPONSE_TTL_SECONDS` unless the futures outcome arm,
+    the futures SPLIT arm, the sunk-slot outcome arm, or the Super Bowl route
+    lookup did not merge (:data:`THIN_FUTURES_OUTCOME_ARM_STATES`) on a reader's
+    request, which gets :data:`SEARCH_THIN_RESPONSE_TTL_SECONDS`.
 
     #10024: the split arm is the outcome arm's twin for a team + competition
     query. `phillies world series` names the board in its title (`world series`)
@@ -188,6 +229,8 @@ def search_response_ttl_seconds(
     if (
         futures_outcome_arm in THIN_FUTURES_OUTCOME_ARM_STATES
         or futures_split_arm in THIN_FUTURES_OUTCOME_ARM_STATES
+        or futures_sunk_slot_arm in THIN_FUTURES_OUTCOME_ARM_STATES
+        or super_bowl_arm in THIN_FUTURES_OUTCOME_ARM_STATES
     ):
         return SEARCH_THIN_RESPONSE_TTL_SECONDS
     return SEARCH_RESPONSE_TTL_SECONDS

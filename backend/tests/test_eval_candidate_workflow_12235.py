@@ -32,14 +32,14 @@ def test_the_actual_ci_job_graph_queues_no_runner_for_an_eval_candidate():
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const jobs = JSON.parse(fs.readFileSync(0, 'utf8'));
-function queued(labels, eventName = 'pull_request') {
+function queued(labels, eventName = 'pull_request', scopeOutputs = {}) {
   const github = {event_name: eventName,
     ref: eventName === 'push' ? 'refs/heads/master' : 'refs/pull/12169/merge',
     event: {pull_request: {labels: labels.map(name => ({name}))}}};
   const states = {}, selected = [];
   for (const [name, job] of Object.entries(jobs)) {
     const dependencies = typeof job.needs === 'string' ? [job.needs] : job.needs || [];
-    const needs = Object.fromEntries(dependencies.map(id => [id, {result: states[id], outputs: {}}]));
+    const needs = Object.fromEntries(dependencies.map(id => [id, {result: states[id], outputs: id === 'change-scope' ? scopeOutputs : {}}]));
     const parentsPassed = dependencies.every(id => states[id] === 'success');
     let expression = String(job.if ?? 'true').replace(/^\$\{\{\s*|\s*\}\}$/g, '')
       .replaceAll('github.event.pull_request.labels.*.name',
@@ -56,14 +56,18 @@ function queued(labels, eventName = 'pull_request') {
   return selected;
 }
 assert.deepEqual(queued(['tier-b', 'eval-candidate']), []);
+const fullOutputs = {pr_mode: 'full_pr', run_db_groups: 'true', has_frontend: 'true'};
 for (const labels of [[], ['tier-b'], ['tier-b', 'eval-candidate-other']]) {
-  const ordinary = queued(labels);
+  const ordinary = queued(labels, 'pull_request', fullOutputs);
   for (const name of ['change-scope', 'backend-tests', 'database-integration', 'frontend-build', 'search-recall'])
-    assert.ok(ordinary.includes(name), `${name} disappeared from ordinary PR CI for ${labels}`);
+    assert.ok(ordinary.includes(name), `${name} disappeared from full PR CI for ${labels}`);
+  const bounded = queued(labels, 'pull_request', {pr_mode: 'subset'});
+  for (const name of ['change-scope', 'fast-gate', 'backend-tests', 'e2e-contract'])
+    assert.ok(bounded.includes(name), `${name} disappeared from bounded PR CI for ${labels}`);
   assert.ok(!ordinary.includes('deploy'));
   assert.ok(!ordinary.includes('deploy-after-full'));
 }
-assert.ok(queued([], 'push').includes('deploy') || queued([], 'push').includes('deploy-after-full'), 'master pushes retain their release path');
+assert.ok(queued([], 'push').includes('deploy-after-full'), 'master pushes retain their release path');
 """
     result = subprocess.run(
         ["node", "-e", script],

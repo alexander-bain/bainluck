@@ -47,9 +47,10 @@ final class PregameQuiet12578Tests: XCTestCase {
 
     func testTheMethodNotesLiveBehindHowToReadThis() throws {
         let source = try Self.source("Bain Luck/Components/ProjectedFinalPointsChartView.swift")
-        let disclosure = try XCTUnwrap(source.range(of: "DisclosureGroup(\"How to read this\""))
+        let disclosure = try XCTUnwrap(source.range(of: "DisclosureGroup(isExpanded: details)"))
+        let label = try XCTUnwrap(source.range(of: "Text(\"How to read this\")", range: disclosure.upperBound..<source.endIndex))
         let card = String(source[..<disclosure.lowerBound])
-        let inside = String(source[disclosure.upperBound...].prefix(900))
+        let inside = String(source[disclosure.upperBound..<label.lowerBound])
         XCTAssertFalse(card.contains("Text(Self.legend(for: full))"), "the legend is not on the card itself")
         XCTAssertTrue(inside.contains("Text(Self.legend(for: full))"))
         XCTAssertTrue(inside.contains("Latest interval unavailable. Last recorded projection shown."))

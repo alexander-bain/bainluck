@@ -78,6 +78,9 @@ class GameActivitySnapshot:
     # #13000 (250-A) — True only on a scoreless live game whose league has no
     # live score feed; omitted otherwise to stay byte-identical for 1.0.6.
     score_source_unavailable: bool | None = None
+    # #14184 — source-reported stoppage/called-off word on a suspended row;
+    # omitted when silent so 1.0.7/1.0.8 payloads stay byte-identical.
+    source_stoppage: str | None = None
     # True-only threshold marks so pushed Live Activities preserve "<1%" / ">99%"
     # on open markets (0 <= p < 0.01, 0.99 < p <= 1); omitted otherwise.
     home_sub_one: bool | None = None
@@ -192,6 +195,15 @@ class GameActivitySnapshot:
                 raise ActivityKitPayloadError(
                     "score_source_unavailable may only be True on a scoreless live game"
                 )
+        if self.source_stoppage is not None:
+            if (
+                self.lifecycle != "suspended"
+                or not isinstance(self.source_stoppage, str)
+                or not 1 <= len(self.source_stoppage.strip()) <= 32
+            ):
+                raise ActivityKitPayloadError(
+                    "source_stoppage requires a suspended lifecycle and 1..32 chars"
+                )
         for sub_name, above_name, pct in (
             ("home_sub_one", "home_above_ninety_nine", self.home_rendered_percent),
             ("away_sub_one", "away_above_ninety_nine", self.away_rendered_percent),
@@ -252,6 +264,7 @@ class GameActivitySnapshot:
             ("pregameAwayPercent", self.pregame_away_percent),
             ("pregameHomePercent", self.pregame_home_percent),
             ("scoreSourceUnavailable", self.score_source_unavailable),
+            ("sourceStoppage", self.source_stoppage),
             ("homeSubOne", self.home_sub_one),
             ("homeAboveNinetyNine", self.home_above_ninety_nine),
             ("awaySubOne", self.away_sub_one),
@@ -291,6 +304,7 @@ class ActivityKitPush:
 
     body: bytes
     priority: str = "5"
+    title_not_fitted: bool = False
 
     def __post_init__(self) -> None:
         _priority(self.priority)

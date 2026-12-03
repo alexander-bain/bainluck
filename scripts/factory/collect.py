@@ -242,7 +242,7 @@ def collect_pull(api, summary, cached=None):
     core.update(
         branch=summary["head"]["ref"],
         head_sha=summary["head"]["sha"],
-        reader_copy=copy_fields(body, core["title"], login),
+        reader_copy=copy_fields(body, login),
         fable_needed=bool(re.search(r"Fable\s*:\s*needed", body, re.I)),
         fable_not_needed=bool(re.search(r"Fable\s*:\s*not needed", body, re.I)),
         hold_for_108=hold_for_108(body),
@@ -1063,7 +1063,7 @@ def main():
             summaries = api.pages("pulls?state=open&sort=updated&direction=desc")
         snapshot = collect(api, previous, cache, summaries)
         result = build(snapshot, previous)
-        add_live_today(result, snapshot, api, REPO)
+        add_live_today(result, snapshot)
         if posts := snapshot.get("crew_posts"):
             result["crew_posts"] = posts
         if updates := snapshot.get("lane_updates"):

@@ -127,6 +127,9 @@ RESULT_CONSUMER_TASKS: frozenset[str] = frozenset(
         # stale. Nobody polls it, and it is declared for the reason given on the
         # line above: the derived set and the declared set match mechanically.
         "app.tasks.fill_generic_market_history",
+        # #14002 Order #3: dispatched on cold/miss/drift from
+        # `app/services/futures_chart_cache.py` via `enqueue_futures_chart_cache_fill`.
+        "app.tasks.fill_futures_chart_cache_scope",
         "app.tasks.fix_outcome_names",
         "app.tasks.flow_sentinel",
         "app.tasks.grid_register_sentinel",

@@ -142,7 +142,7 @@ export default function CategoryPage({
       {/* Header */}
       <div className="flex items-center gap-3">
         <span className="text-2xl">{categoryEmoji}</span>
-        <div>
+        <div className="min-w-0 flex-1">
           <h1 className="text-lg font-bold text-text-primary">
             {categoryName}
           </h1>

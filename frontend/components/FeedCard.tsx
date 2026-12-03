@@ -1235,7 +1235,7 @@ function EventFeedCard({
             {unavailableLabel250A}
           </p>
         )}
-        {!isFinished && !isSuspended && sportPricesADraw(data.sport) && displayHomeProb === null && (
+        {!isFinished && !isSuspended && displayHomeProb === null && (
           <p className="mt-1.5 text-[11px] text-text-muted" data-testid="feed-card-prob-unavailable">
             {unavailableLabel250A}
           </p>

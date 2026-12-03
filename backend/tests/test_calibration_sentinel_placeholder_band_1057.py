@@ -95,7 +95,7 @@ class _Result:
 
 
 def _run(monkeypatch, futures_rows, *, band_fraction, file_issues=True,
-         suppress_known=True, evidence_budget=None):
+         suppress_known=True, evidence_budget=None, canonical_available=True):
     """Drive the real run over synthetic mining rows. ``band_fraction`` is what
     the bounded snapshot census returns for the band cohort: a float, ``None``
     (it read nothing) or an exception instance (it failed)."""
@@ -129,6 +129,11 @@ def _run(monkeypatch, futures_rows, *, band_fraction, file_issues=True,
     async def _no_capture(session, prev):
         return {"findings": []}
 
+    async def _canon(session, flagged_futures):
+        if not canonical_available:
+            return None
+        return cs.fold_canonical_published_rows([dict(r) for r in futures_rows])
+
     async def _publish(**kwargs):
         return {"durable": "ok", "volatile": "ok"}
 
@@ -138,6 +143,7 @@ def _run(monkeypatch, futures_rows, *, band_fraction, file_issues=True,
 
     monkeypatch.setattr(cs, "_load_overrides", lambda: None)
     monkeypatch.setattr(cs, "get_task_session", _session)
+    monkeypatch.setattr(cs, "_evaluate_canonical_published_futures", _canon)
     monkeypatch.setattr(cs, "_placeholder_fraction", _placeholder)
     monkeypatch.setattr(cs, "_sample_rows", _samples)
     monkeypatch.setattr(cs, "_read_capture_baseline", lambda: None)
@@ -465,11 +471,13 @@ def _section(text_):
 
 
 def _rendered(monkeypatch, fraction):
-    # suppress_known=False so a threshold-meeting cohort reaches the renderer:
-    # the bar it meets is the one the live run suppresses on, and its prose is
-    # what a backtest or recurrence prints.
+    # suppress_known=False and canonical_available=False so a threshold-meeting
+    # cohort reaches the renderer as DISP_PUBLISHED_UNKNOWN — preserving the
+    # #1057 bounded-placeholder prose check even now that live runs skip filing
+    # DISP_PUBLISHED_UNKNOWN (#12492/#12611).
     stats, filed, _ = _run(monkeypatch, _HEALTHY_TAILS + _BAND_MISS,
-                           band_fraction=fraction, suppress_known=False)
+                           band_fraction=fraction, suppress_known=False,
+                           canonical_available=False)
     (f,) = _band_findings(stats)
     (c,) = _band_cohorts(filed)
     body = cs.build_issue_body(c, c.get("explained_by"), c.get("coverage", 0.0))

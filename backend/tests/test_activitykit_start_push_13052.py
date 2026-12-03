@@ -134,7 +134,9 @@ def _dummy_sessions(db: _DummyDB):
 
 def test_start_payload_shape_ios18_with_input_push_token():
     snap = _live_snapshot(home_pct=62, prob_age_seconds=30)
-    push = build_activitykit_start(snap, sent_at=_T0, input_push_token=True)
+    push = build_activitykit_start(
+        snap, sent_at=_T0, input_push_token=True, locations=("New York", "Boston")
+    )
 
     assert push.priority == "10"
     assert push.headers == {
@@ -152,7 +154,7 @@ def test_start_payload_shape_ios18_with_input_push_token():
     assert aps["stale-date"] == int((_T0 + START_STALE_WINDOW).timestamp())
     assert aps["content-state"] == snap.content_state()
     assert aps["alert"] == {
-        "title": "New York Knicks at Boston Celtics",
+        "title": "New York at Boston",
         "body": "Starting now · Boston Celtics 62%",
     }
 
@@ -167,13 +169,17 @@ def test_start_payload_omits_input_push_token_on_ios17():
 
 def test_start_alert_omits_number_when_probability_is_old_or_missing():
     old_snap = _live_snapshot(home_pct=62, prob_age_seconds=600)
-    assert build_activitykit_start_alert(old_snap, sent_at=_T0) == {
-        "title": "New York Knicks at Boston Celtics",
+    assert build_activitykit_start_alert(
+        old_snap, sent_at=_T0, locations=("New York", "Boston")
+    ) == {
+        "title": "New York at Boston",
         "body": "Starting now",
     }
     no_prob_snap = _live_snapshot(home_pct=None, prob_age_seconds=None)
-    assert build_activitykit_start_alert(no_prob_snap, sent_at=_T0) == {
-        "title": "New York Knicks at Boston Celtics",
+    assert build_activitykit_start_alert(
+        no_prob_snap, sent_at=_T0, locations=("New York", "Boston")
+    ) == {
+        "title": "New York at Boston",
         "body": "Starting now",
     }
 
@@ -364,6 +370,55 @@ async def test_dispatch_routes_prod_and_sandbox_dedups_and_handles_410_and_retry
     assert summary2.accepted == 1
     assert summary2.skipped_dedup == 3
     assert summary2.skipped_active == 1
+
+
+@pytest.mark.asyncio
+async def test_dispatch_counts_only_card_starts_with_unfitted_titles():
+    target = StartTarget(uuid4(), "production", True, "1.0.8", "aa" * 32)
+    details = {
+        4201: {
+            "id": 4201,
+            "status": "live",
+            "away_team": "Cultural Leonesa",
+            "home_team": "Club Deportivo Castellón",
+        },
+        4202: {
+            "id": 4202,
+            "status": "live",
+            "away_team": "Aston Villa",
+            "home_team": "Everton",
+        },
+    }
+    pool = _FakeTransportPool()
+    with (
+        patch(
+            "app.services.activitykit_start_dispatch.kickoff_plan",
+            new=AsyncMock(return_value=KickoffPlan(start=[target], alert=[], next_after=None)),
+        ),
+        patch(
+            "app.services.activitykit_start_dispatch._active_device_ids_for_event",
+            new=AsyncMock(return_value=set()),
+        ),
+    ):
+        summary = await dispatch_kickoff_starts(
+            _dummy_sessions(_DummyDB()),
+            pool,
+            AsyncMock(return_value="hdr.pay.sig"),
+            _MemoryDedup(),
+            now=_T0,
+            detail_reader=AsyncMock(side_effect=lambda _db, event_id: details[event_id]),
+            candidate_finder=AsyncMock(return_value=list(details)),
+        )
+
+    assert summary.attempted == summary.accepted == 2
+    assert summary.as_dict()["title_not_fitted"] == 1
+    titles = [
+        call["body"]["aps"]["alert"]["title"] for call in pool.by_env["production"].calls
+    ]
+    assert titles == [
+        "Cultural Leonesa at Club Deportivo Castellón",
+        "Aston Villa at Everton",
+    ]
 
 
 @pytest.mark.asyncio

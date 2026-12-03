@@ -1,16 +1,9 @@
 [
   {
-    "nodeid": "tests/test_theme_collection_ref_9925.py::test_a_slow_rollback_after_a_timeout_does_not_extend_the_wait",
-    "issue": 13934,
-    "added": "2026-11-28",
-    "expires": "2026-12-05",
-    "reason": "Ruling 241: A — failed on master run 46108123275 shard 9 attempt 1 (5.15s vs 0.5s wall bound), passed on attempt 2, untouched by #13919; repair or delete by 2026-12-05."
-  },
-  {
-    "nodeid": "tests/integration/test_sports_size_lookup_isolation_11937_pg.py::test_100_live_games_cold_postgres_lookup_meets_budget",
-    "issue": 14259,
+    "nodeid": "tests/test_kalshi_idle_wake_10090.py::test_a_burst_behind_a_woken_write_waits_the_full_period_and_lands_once",
+    "issue": 14321,
     "added": "2026-12-02",
     "expires": "2026-12-09",
-    "reason": "Ruling 241: A — failed on master run 46853102607 attempt 1 on 6e445f66cd (#14254 website tests-only merge), passed on attempt 2, untouched by #14254; repair or delete by 2026-12-09."
+    "reason": "Ruling 241: A \u2014 failed backend-tests (11) attempt 1 on PR #14295 run 46938387844 (0.63 vs 0.66) and PR #14299 run 46941197746 (0.64 vs 0.66), passed attempt 2 on both, untouched by either PR; repair or delete by 2026-12-09."
   }
 ]
