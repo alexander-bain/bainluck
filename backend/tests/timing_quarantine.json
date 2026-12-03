@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "nodeid": "tests/integration/test_sports_size_lookup_isolation_11937_pg.py::test_100_live_games_cold_postgres_lookup_meets_budget",
+    "issue": 14259,
+    "added": "2026-12-03",
+    "expires": "2026-12-10",
+    "reason": "Failed on master 35399d77 (run 47199513855), passed on automatic rerun, untouched by batch (Ruling 241: A)"
+  }
+]
