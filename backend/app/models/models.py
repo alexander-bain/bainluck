@@ -3989,6 +3989,26 @@ class GuessGroupEntry(Base):
     )
 
 
+class GuessCardRating(Base):
+    """Aggregate per-card and per-roast player rating counters (#14482 Part 2, #14495).
+
+    Stores ONLY `(day_pt, card_id)` and integer counters `card_up`, `card_down`,
+    `roast_up`, `roast_down` — zero user/account/device/IP/session columns.
+    """
+
+    __tablename__ = "guess_card_ratings"
+
+    day_pt: Mapped[date] = mapped_column(Date, primary_key=True)
+    card_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    card_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    card_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class CuFactLabel(Base):
     """Human fact-labeling and blind dual-rater agreement record (#13900).
 

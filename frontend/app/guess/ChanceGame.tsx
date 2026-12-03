@@ -75,10 +75,15 @@ import {
   groupEntryToPlayerEntry,
   GuessApiError,
   isAllowedNicknameChars,
+  loadCardVote,
   mergeGroupPlayers,
   readerSafeBoardError,
+  saveCardVote,
+  submitCardRating,
   submitGroupEntry,
   type AdminHiddenEntry,
+  type CardRatingTarget,
+  type CardRatingVote,
   type PublicBoardResponse,
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, stepShareMessage, uniqueName } from "@/lib/guess/link";
@@ -791,6 +796,7 @@ export default function ChanceGame({
   const [hideBusy, setHideBusy] = useState(false);
   const [unhideBusyId, setUnhideBusyId] = useState<number | null>(null);
   const [moderationError, setModerationError] = useState<string | null>(null);
+  const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
   const savedKeysRef = useRef<Set<string>>(new Set());
@@ -1129,6 +1135,31 @@ export default function ChanceGame({
       return { ...g, here, turn: 0, phase: "reveal" };
     });
   }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack]);
+
+  const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
+
+  const currentCardVote = useMemo<CardRatingVote | null>(() => {
+    const k = voteKey(card.id, "card");
+    return cardVotes[k] ?? loadCardVote(pack.id, card.id, "card");
+  }, [card.id, cardVotes, pack.id, voteKey]);
+
+  const currentRoastVote = useMemo<CardRatingVote | null>(() => {
+    const k = voteKey(card.id, "roast");
+    return cardVotes[k] ?? loadCardVote(pack.id, card.id, "roast");
+  }, [card.id, cardVotes, pack.id, voteKey]);
+
+  const handleThumbVote = useCallback(
+    (cardId: string, target: CardRatingTarget, vote: CardRatingVote) => {
+      const k = voteKey(cardId, target);
+      if (cardVotes[k] || loadCardVote(pack.id, cardId, target)) return;
+      saveCardVote(pack.id, cardId, target, vote);
+      setCardVotes((prev) => ({ ...prev, [k]: vote }));
+      if (!isLegacyPack) {
+        void submitCardRating({ day: pack.id, cardId, target, vote }).catch(() => {});
+      }
+    },
+    [cardVotes, isLegacyPack, pack.id, voteKey],
+  );
 
   const next = useCallback(
     (rating: number) => {
@@ -1825,11 +1856,65 @@ export default function ChanceGame({
             <p className="text-sm leading-snug text-text-secondary" data-testid="context">
               {card.context}
             </p>
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
+              <span className="text-xs font-bold text-text-secondary">Was this a good card?</span>
+              <div className="flex items-center gap-1.5">
+                {(["up", "down"] as const).map((vote) => {
+                  const selected = currentCardVote === vote;
+                  const locked = currentCardVote !== null;
+                  return (
+                    <button
+                      key={vote}
+                      type="button"
+                      disabled={locked}
+                      aria-pressed={selected}
+                      aria-label={vote === "up" ? "Thumbs up card" : "Thumbs down card"}
+                      data-testid={`rate-card-${vote}`}
+                      onClick={() => handleThumbVote(card.id, "card", vote)}
+                      className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition ${
+                        selected
+                          ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
+                          : "border-surface-border bg-surface-card text-text-primary disabled:opacity-50"
+                      }`}
+                    >
+                      {vote === "up" ? "👍" : "👎"}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             {line ? (
               <div className="space-y-3">
                 <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
                   {line.text}
                 </p>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="roast-rating-bar">
+                  <span className="text-xs font-bold text-text-secondary">Rate this roast</span>
+                  <div className="flex items-center gap-1.5">
+                    {(["up", "down"] as const).map((vote) => {
+                      const selected = currentRoastVote === vote;
+                      const locked = currentRoastVote !== null;
+                      return (
+                        <button
+                          key={vote}
+                          type="button"
+                          disabled={locked}
+                          aria-pressed={selected}
+                          aria-label={vote === "up" ? "Thumbs up roast" : "Thumbs down roast"}
+                          data-testid={`rate-roast-${vote}`}
+                          onClick={() => handleThumbVote(card.id, "roast", vote)}
+                          className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition ${
+                            selected
+                              ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
+                              : "border-surface-border bg-surface-card text-text-primary disabled:opacity-50"
+                          }`}
+                        >
+                          {vote === "up" ? "👍" : "👎"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div>
                   <div className="mb-1.5 text-center text-sm font-bold text-text-secondary">How was that line? Tap one to go on.</div>
                   <div className="grid grid-cols-5 gap-1.5">

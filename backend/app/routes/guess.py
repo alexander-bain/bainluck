@@ -18,15 +18,17 @@ import logging
 import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import GuessDailyEdition, GuessGroupEntry
+from app.models.models import GuessCardRating, GuessDailyEdition, GuessGroupEntry
 from app.routes.admin_utils import _check_admin_secret, admin_account_identity
 from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import (
@@ -59,6 +61,8 @@ _CLIENT_WINDOW_S = 300
 _CLIENT_LIMIT = 8
 _GROUP_WINDOW_S = 60
 _GROUP_LIMIT = 20
+_RATE_WINDOW_S = 3600
+_RATE_LIMIT = 60
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
 _PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v1:"
@@ -297,6 +301,138 @@ class GuessEntrySubmission(BaseModel):
     nickname: str = Field(..., min_length=1, max_length=32)
     answers: list[int] = Field(..., min_length=15, max_length=15)
     step_times: list[int] = Field(..., min_length=3, max_length=3)
+
+
+class GuessCardRatingRequest(BaseModel):
+    """Aggregate card/roast thumbs vote (#14482 Part 2) — zero user/session identifiers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    day: date
+    card_id: str = Field(..., min_length=1, max_length=80)
+    target: Literal["card", "roast"]
+    vote: Literal["up", "down"]
+
+
+_RATING_COL_BY_KEY: dict[tuple[str, str], str] = {
+    ("card", "up"): "card_up",
+    ("card", "down"): "card_down",
+    ("roast", "up"): "roast_up",
+    ("roast", "down"): "roast_down",
+}
+
+
+async def _enforce_rate_burst_limit(request: Request) -> None:
+    now_s = int(time.time())
+    salt = await _get_daily_rate_limit_salt(now_s)
+    client_count = await _hit_window(
+        f"rate:{_ephemeral_client_bucket(request, salt)}", _RATE_WINDOW_S, now_s
+    )
+    if client_count > _RATE_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many ratings sent from here right now. Please try again later.",
+        )
+
+
+@router.post("/rate")
+async def rate_guess_card(
+    payload: GuessCardRatingRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Increment aggregate card or roast thumbs counter for one frozen daily card."""
+    await _enforce_rate_burst_limit(request)
+
+    edition = await db.scalar(
+        select(GuessDailyEdition).where(GuessDailyEdition.day_pt == payload.day)
+    )
+    if (
+        edition is None
+        or not isinstance(edition.pack_json, dict)
+        or edition.pack_json.get("status") == "draft"
+    ):
+        raise HTTPException(status_code=404, detail="Daily edition not found.")
+
+    clean_cid = payload.card_id.strip()
+    matched_card = next(
+        (
+            c
+            for c in (edition.pack_json.get("cards") or ())
+            if isinstance(c, dict) and str(c.get("id") or "") == clean_cid
+        ),
+        None,
+    )
+    if matched_card is None:
+        raise HTTPException(status_code=404, detail="Card not found in edition.")
+
+    if payload.target == "roast" and matched_card.get("kind") not in ("chance", "count", "duo"):
+        raise HTTPException(
+            status_code=422, detail="Only slider cards show roast lines to rate."
+        )
+
+    col_name = _RATING_COL_BY_KEY[(payload.target, payload.vote)]
+    now_utc = datetime.now(timezone.utc)
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    dialect_name = bind.dialect.name if bind is not None else ""
+
+    if dialect_name == "postgresql":
+        insert_vals = {
+            "day_pt": payload.day,
+            "card_id": clean_cid,
+            "card_up": 1 if col_name == "card_up" else 0,
+            "card_down": 1 if col_name == "card_down" else 0,
+            "roast_up": 1 if col_name == "roast_up" else 0,
+            "roast_down": 1 if col_name == "roast_down" else 0,
+            "updated_at": now_utc,
+        }
+        col_attr = getattr(GuessCardRating, col_name)
+        stmt = (
+            pg_insert(GuessCardRating)
+            .values(**insert_vals)
+            .on_conflict_do_update(
+                index_elements=["day_pt", "card_id"],
+                set_={
+                    col_name: col_attr + 1,
+                    "updated_at": now_utc,
+                },
+            )
+        )
+        await db.execute(stmt)
+        await db.commit()
+    else:
+        existing_row = await db.scalar(
+            select(GuessCardRating).where(
+                GuessCardRating.day_pt == payload.day,
+                GuessCardRating.card_id == clean_cid,
+            )
+        )
+        if existing_row is None:
+            existing_row = GuessCardRating(
+                day_pt=payload.day,
+                card_id=clean_cid,
+                card_up=1 if col_name == "card_up" else 0,
+                card_down=1 if col_name == "card_down" else 0,
+                roast_up=1 if col_name == "roast_up" else 0,
+                roast_down=1 if col_name == "roast_down" else 0,
+                updated_at=now_utc,
+            )
+            db.add(existing_row)
+        else:
+            setattr(existing_row, col_name, int(getattr(existing_row, col_name) or 0) + 1)
+            existing_row.updated_at = now_utc
+        await db.commit()
+
+    return {
+        "status": "recorded",
+        "day": payload.day.isoformat(),
+        "card_id": clean_cid,
+        "target": payload.target,
+        "vote": payload.vote,
+    }
 
 
 @router.get("/today")
@@ -677,11 +813,28 @@ async def get_guess_admin_eval_summary(
         )
     ).all()
 
+    try:
+        rating_rows = (
+            await db.scalars(
+                select(GuessCardRating).where(
+                    GuessCardRating.day_pt >= start_day,
+                    GuessCardRating.day_pt <= target_end,
+                )
+            )
+        ).all()
+    except (OperationalError, ProgrammingError):
+        # Allow callers (including rolling-deploy reads & isolated tests) before migration finishes.
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        rating_rows = ()
+
     summary = summarize_guess_eval_window(
         editions_by_day,
         entries,
         end_day=target_end,
         days=days,
+        ratings=rating_rows,
     )
     return {
         "authorized": True,

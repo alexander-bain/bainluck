@@ -362,6 +362,50 @@ export function formatDayLabel(dayIso: string): string {
   return `${monthName} ${dayNum}`;
 }
 
+export type CardRatingTarget = "card" | "roast";
+export type CardRatingVote = "up" | "down";
+
+export function loadCardVote(day: string, cardId: string, target: CardRatingTarget): CardRatingVote | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(`guess_vote:${day}:${cardId}:${target}`);
+    return raw === "up" || raw === "down" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCardVote(day: string, cardId: string, target: CardRatingTarget, vote: CardRatingVote): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.setItem(`guess_vote:${day}:${cardId}:${target}`, vote);
+  } catch {
+    // Ignore private-browsing storage errors cleanly.
+  }
+}
+
+export async function submitCardRating(payload: {
+  day: string;
+  cardId: string;
+  target: CardRatingTarget;
+  vote: CardRatingVote;
+}): Promise<void> {
+  const res = await fetch(`${API_URL}/api/guess/rate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      day: payload.day,
+      card_id: payload.cardId,
+      target: payload.target,
+      vote: payload.vote,
+    }),
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not save rating right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+}
+
 /** Decide whether a finished local player opening a group link lands on Results and needs one-tap Add. */
 export function evaluateGroupVisitOnResults(
   isLegacyPack: boolean,
