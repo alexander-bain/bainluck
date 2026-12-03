@@ -45,9 +45,21 @@ async def run_write_guess_daily_cards(
     day = target_day or (today_pt(now) + timedelta(days=1))
 
     if client is None:
-        from app.services.llm import _get_client
+        from app.services.llm_models import MODELS, resolve_model
 
-        client = _get_client()
+        resolved_model = resolve_model("guess_daily_writer", today=now.date())
+        if MODELS[resolved_model].provider == "anthropic":
+            from app.utils.discover_fun_scout import build_scout_anthropic_client
+
+            try:
+                client = build_scout_anthropic_client()
+            except Exception as exc:
+                logger.warning("Anthropic client unavailable for guess_daily_writer: %s", exc)
+                client = None
+        else:
+            from app.services.llm import _get_client
+
+            client = _get_client()
     if client is None:
         return {
             "terminal": "failed",
@@ -61,35 +73,38 @@ async def run_write_guess_daily_cards(
             "estimated_cost_usd": 0.0,
         }
 
+    # Point 5: read candidates & played claims, close DB session, THEN call model.
     async with get_task_session() as db:
         played_fps = await collect_all_played_fingerprints(db, day)
         candidates, market_details = await load_candidate_markets_for_writer(
-            db, reference_time=now
+            db, reference_time=now, played_fps=played_fps
         )
-        day_entry, metrics = await write_guess_daily_day(
-            target_day=day,
-            candidates=candidates,
-            market_details=market_details,
-            played_fps=played_fps,
-            reference_time=now,
-            client=client,
-            today=now.date(),
-        )
-        if day_entry is None:
-            reason = metrics.get("stopped_reason") or "insufficient_valid_cards"
-            logger.error(
-                "write_guess_daily_cards FAILED for %s PT: reason=%s metrics=%s",
-                day.isoformat(),
-                reason,
-                metrics,
-            )
-            return {
-                "terminal": "failed",
-                "reason": reason,
-                "target_day": day.isoformat(),
-                **metrics,
-            }
 
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=day,
+        candidates=candidates,
+        market_details=market_details,
+        played_fps=played_fps,
+        reference_time=now,
+        client=client,
+        today=now.date(),
+    )
+    if day_entry is None:
+        reason = metrics.get("stopped_reason") or "insufficient_valid_cards"
+        logger.error(
+            "write_guess_daily_cards FAILED for %s PT: reason=%s metrics=%s",
+            day.isoformat(),
+            reason,
+            metrics,
+        )
+        return {
+            "terminal": "failed",
+            "reason": reason,
+            "target_day": day.isoformat(),
+            **metrics,
+        }
+
+    async with get_task_session() as db:
         await stage_written_daily_draft(
             db,
             day,

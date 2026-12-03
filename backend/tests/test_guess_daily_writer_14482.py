@@ -18,11 +18,13 @@ from app.models.models import GuessDailyEdition, GuessGroupEntry
 from app.routes import guess as guess_routes
 from app.services import llm_request
 from app.services.database import get_db_rw
+from app.services.llm_models import CLAUDE_SONNET_MODEL, default_model_for_task
 from app.services.llm_request import MemoryBudgetLedger, set_ledger
 from app.tasks import guess_daily as guess_tasks
 from app.utils import guess_daily as gd_mod
 from app.utils.guess_daily_writer import (
     MAX_WRITER_CALLS_PER_NIGHT,
+    _extract_json_cards,
     collect_all_played_fingerprints,
     validate_written_card,
     write_guess_daily_day,
@@ -69,10 +71,12 @@ def _detail_for(
     *,
     stamp: str,
     status: str = "open",
+    name: str | None = None,
+    resolution_date: str | None = None,
 ) -> dict:
-    return {
+    detail = {
         "id": market_id,
-        "name": f"Test Market {market_id}",
+        "name": name or f"Test Market {market_id}",
         "status": status,
         "representation": "verified_title",
         "outcomes": [
@@ -86,6 +90,9 @@ def _detail_for(
             for idx, (oname, prob) in enumerate(outcomes, start=1)
         ],
     }
+    if resolution_date is not None:
+        detail["resolution_date"] = resolution_date
+    return detail
 
 
 def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
@@ -267,33 +274,72 @@ def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
 def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[int, dict]:
     stamp = (now - timedelta(hours=1)).isoformat()
     details: dict[int, dict] = {
-        base_mid + 1: _detail_for(base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp),
-        base_mid + 2: _detail_for(base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp),
-        base_mid + 3: _detail_for(base_mid + 3, [("Yes", 0.29), ("No", 0.71)], stamp=stamp),
-        base_mid + 4: _detail_for(base_mid + 4, [("Yes", 0.28), ("No", 0.72)], stamp=stamp),
-        base_mid + 5: _detail_for(base_mid + 5, [("Yes", 0.33), ("No", 0.67)], stamp=stamp),
-        base_mid + 6: _detail_for(base_mid + 6, [("Yes", 0.61), ("No", 0.39)], stamp=stamp),
-        base_mid + 7: _detail_for(base_mid + 7, [("Yes", 0.74), ("No", 0.26)], stamp=stamp),
-        base_mid + 11: _detail_for(base_mid + 11, [("Yes", 0.36), ("No", 0.64)], stamp=stamp),
-        base_mid + 12: _detail_for(base_mid + 12, [("Yes", 0.63), ("No", 0.37)], stamp=stamp),
-        base_mid + 13: _detail_for(base_mid + 13, [("Yes", 0.44), ("No", 0.56)], stamp=stamp),
+        base_mid + 1: _detail_for(
+            base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"
+        ),
+        base_mid + 2: _detail_for(
+            base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune sweep best sound?"
+        ),
+        base_mid + 3: _detail_for(
+            base_mid + 3, [("Yes", 0.29), ("No", 0.71)], stamp=stamp, name="Will Severance win best drama series?"
+        ),
+        base_mid + 4: _detail_for(
+            base_mid + 4,
+            [("Yes", 0.28), ("No", 0.72)],
+            stamp=stamp,
+            name="Will Starship complete orbital refuel test by May?",
+            resolution_date="2027-05-31T23:59:00+00:00",
+        ),
+        base_mid + 5: _detail_for(
+            base_mid + 5, [("Yes", 0.33), ("No", 0.67)], stamp=stamp, name="Will Edmonton reach West finals?"
+        ),
+        base_mid + 6: _detail_for(
+            base_mid + 6, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Florida win the East?"
+        ),
+        base_mid + 7: _detail_for(
+            base_mid + 7, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Taylor Swift announce stadium shows?"
+        ),
+        base_mid + 11: _detail_for(
+            base_mid + 11,
+            [("Yes", 0.36), ("No", 0.64)],
+            stamp=stamp,
+            name="Will nuclear fusion startup sign a utility deal by July?",
+            resolution_date="2027-07-31T23:59:00+00:00",
+        ),
+        base_mid + 12: _detail_for(
+            base_mid + 12, [("Yes", 0.63), ("No", 0.37)], stamp=stamp, name="Will Denver finish with twelve regular wins?"
+        ),
+        base_mid + 13: _detail_for(
+            base_mid + 13, [("Yes", 0.44), ("No", 0.56)], stamp=stamp, name="Will Wicked finish top two at the weekend box office?"
+        ),
         base_mid + 20: _detail_for(
             base_mid + 20,
             [("AlphaCell", 0.44), ("BetaVolt", 0.24), ("GammaGrid", 0.16), ("DeltaIon", 0.10)],
             stamp=stamp,
+            name="Battery cost race leader",
         ),
         base_mid + 21: _detail_for(
             base_mid + 21,
             [("FilmOne", 0.25), ("FilmTwo", 0.46), ("FilmThree", 0.15), ("FilmFour", 0.08)],
             stamp=stamp,
+            name="Best picture frontrunner",
         ),
     }
-    for idx in range(1, 6):
+    hard_names = [
+        ("Will Portland finish above Seattle?", None),
+        ("Will The Bear win best comedy acting?", None),
+        ("Will Austin robotaxi permits pass by August?", "2027-08-31T23:59:00+00:00"),
+        ("Will Kansas claim a top-four seed?", None),
+        ("Will Nevada high-speed rail clear review?", None),
+    ]
+    for idx, (mname, res_dt) in enumerate(hard_names, start=1):
         prob = 0.71 if idx % 2 else 0.34
         details[base_mid + 30 + idx] = _detail_for(
             base_mid + 30 + idx,
             [("Yes", prob), ("No", round(1.0 - prob, 2))],
             stamp=stamp,
+            name=mname,
+            resolution_date=res_dt,
         )
     return details
 
@@ -301,7 +347,14 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
 def _fake_openai_client(cards_payload: list[dict], *, p_tok: int = 1200, c_tok: int = 1800):
     calls: list[dict] = []
 
-    def _create(**kwargs):
+    def _msg_create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps({"cards": cards_payload}))],
+            usage=SimpleNamespace(input_tokens=p_tok, output_tokens=c_tok),
+        )
+
+    def _chat_create(**kwargs):
         calls.append(kwargs)
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"cards": cards_payload})))],
@@ -309,7 +362,8 @@ def _fake_openai_client(cards_payload: list[dict], *, p_tok: int = 1200, c_tok: 
         )
 
     client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=_create)),
+        messages=SimpleNamespace(create=_msg_create),
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_chat_create)),
         calls=calls,
     )
     return client
@@ -629,3 +683,217 @@ async def test_call_116_missing_draft_serves_15_bank_cards_and_reports_failed_ve
 def test_task_verdict_enforces_write_guess_daily_cards():
     assert verdict_for("write_guess_daily_cards", {"terminal": "complete"}).verdict == COMPLETE
     assert verdict_for("write_guess_daily_cards", {"terminal": "failed", "reason": "no_cards"}).verdict == FAILED
+
+
+def test_truth_grounding_end_date_and_outcome_words_and_sonnet_default():
+    assert default_model_for_task("guess_daily_writer") == CLAUDE_SONNET_MODEL
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    details[900001] = _detail_for(
+        900001,
+        [("Boston Celtics", 0.72), ("Other", 0.28)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="NBA Eastern Conference Winner",
+        resolution_date="2027-11-15T00:00:00+00:00",
+    )
+    base_card = dict(_sample_written_cards()[0], source={"market_id": 900001, "outcome_name": "Boston Celtics"})
+
+    # 1. Wrong month ("by March" vs November resolution_date) refused
+    r_month: list[str] = []
+    assert not validate_written_card(
+        dict(base_card, prompt="Boston Celtics reach the finals by March"),
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=r_month,
+    )
+    assert r_month == ["deadline_mismatch_end_date"]
+
+    # 2. Month mentioned with no end date on market refused
+    no_end_details = dict(details)
+    no_end_details[900001] = _detail_for(
+        900001,
+        [("Boston Celtics", 0.72), ("Other", 0.28)],
+        stamp=(now - timedelta(hours=1)).isoformat(),
+        name="NBA Eastern Conference Winner",
+        resolution_date=None,
+    )
+    r_no_end: list[str] = []
+    assert not validate_written_card(
+        dict(base_card, prompt="Boston Celtics finish top two by March"),
+        expected_step="easy",
+        market_details=no_end_details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=r_no_end,
+    )
+    assert r_no_end == ["deadline_unverified_no_end_date"]
+
+    # 3. Unrelated copy missing named outcome words refused
+    r_ungrounded: list[str] = []
+    assert not validate_written_card(
+        dict(base_card, prompt="Miami takes the league crown", short="Miami league crown"),
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-06",
+        played_fps=set(),
+        reasons_out=r_ungrounded,
+    )
+    assert r_ungrounded == ["outcome_not_grounded"]
+
+
+@pytest.mark.asyncio
+async def test_call_117_scheduled_day_beats_draft_and_preserves_draft_for_reading():
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+        sched = gd_mod.load_daily_schedule()
+        sched_day = date(2026, 12, 4)
+        sched_entry = sched["days"][sched_day.isoformat()]
+        now = datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc)
+        details = _build_full_bank_details(sched, stamp=(now - timedelta(hours=1)).isoformat())
+        draft_details = _market_details_for_sample(now)
+        merged_details = {**draft_details, **details}
+
+        cards = _sample_written_cards()
+        draft_entry = {
+            "steps": gd_mod.copy.deepcopy(sched_entry["steps"]),
+            "topics": ["Sports", "Stars", "Odd stuff"],
+            "step_cards": {
+                "easy": cards[:5],
+                "medium": cards[5:10],
+                "hard": cards[10:15],
+            },
+            "spares": {"easy": [], "medium": [], "hard": []},
+        }
+        await gd_mod.stage_written_daily_draft(
+            async_db,
+            sched_day,
+            draft_entry,
+            written_at=now - timedelta(hours=12),
+            writer_metrics={"llm_calls": 3},
+        )
+
+        edition = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            sched_day,
+            now_utc=now,
+            schedule=sched,
+            market_details=merged_details,
+        )
+        # Scheduled set wins (never overwritten by draft), while draft stays inspectable in snapshot
+        assert edition.pack_json["cards"][0]["id"] == sched_entry["step_cards"]["easy"][0]["id"]
+        meta = gd_mod.extract_edition_writer_meta(edition)
+        assert meta.get("draft_used") is False
+        assert meta.get("scheduled_precedence") is True
+        assert meta.get("kept_draft_day_entry") is not None
+        assert meta.get("writer_metrics") == {"llm_calls": 3}
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_session(monkeypatch):
+    # 1. Salvage complete cards from truncated JSON array
+    first_card = _sample_written_cards()[0]
+    second_card = _sample_written_cards()[1]
+    truncated_reply = (
+        '{"cards": ['
+        + json.dumps(first_card)
+        + ", "
+        + json.dumps(second_card)
+        + ', {"kind": "side", "prompt": "Cut off mid-card'
+    )
+    salvaged = _extract_json_cards(truncated_reply)
+    assert len(salvaged) == 2
+
+    # 2. Step-by-step calls pass step/count and retry carries accepted ids + rejection reasons
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+    calls: list[dict] = []
+    # Return step-by-step with one intentional bad card on easy so retry receives feedback
+    bad_card = dict(cards[0], prompt="Boston wins by March", source={"market_id": 900001, "outcome_name": "Yes"})
+    responses = [
+        {"cards": [bad_card, *cards[:5]]},
+        {"cards": cards[5:10]},
+        {"cards": cards[10:15]},
+    ]
+
+    def _msg_create(**kwargs):
+        idx = len(calls)
+        calls.append(kwargs)
+        payload = responses[idx] if idx < len(responses) else {"cards": []}
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=json.dumps(payload))],
+            usage=SimpleNamespace(input_tokens=600, output_tokens=900),
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_msg_create))
+    day_entry, metrics = await write_guess_daily_day(
+        target_day=date(2026, 12, 6),
+        candidates=[{"id": mid, "t": "Sports" if i % 3 == 0 else ("Stars" if i % 3 == 1 else "Odd stuff"), "q": d["name"], "end": None, "o": [[o["name"], o["rendered_percent"]] for o in d["outcomes"]]} for i, (mid, d) in enumerate(details.items())],
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=client,
+        today=date(2026, 12, 5),
+    )
+    assert day_entry is not None
+    # Calls 1..3 write easy/medium/hard primaries (5 each); call 4 asks for remaining spares.
+    assert metrics["llm_calls"] == 4
+    assert metrics["cards_written"] == 15
+    assert sum(metrics["cards_per_topic"].values()) == 15
+    assert sum(metrics["candidate_pool_per_topic"].values()) == len(details)
+    assert metrics["rejections"].get("deadline_unverified_no_end_date") == 1
+    second_user_payload = json.loads(calls[1]["messages"][-1]["content"])
+    assert second_user_payload["step"] == "medium"
+    assert second_user_payload["previous_rejection_reasons"]["deadline_unverified_no_end_date"] == 1
+    assert 900001 in second_user_payload["already_accepted_market_ids"]
+
+    # 3. Point 5: DB session is closed BEFORE write_guess_daily_day is invoked in run_write_guess_daily_cards
+    session_states: list[str] = []
+
+    class _TrackedDb:
+        def __init__(self, label: str):
+            self.label = label
+            self.closed = False
+
+        async def __aenter__(self):
+            session_states.append(f"enter:{self.label}")
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+            session_states.append(f"exit:{self.label}")
+            return False
+
+    sessions = iter([_TrackedDb("read"), _TrackedDb("write")])
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: next(sessions))
+    monkeypatch.setattr(guess_tasks, "collect_all_played_fingerprints", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        guess_tasks,
+        "load_candidate_markets_for_writer",
+        AsyncMock(return_value=([{"id": 900001, "t": "Sports"}], details)),
+    )
+
+    async def _checked_write(**kwargs):
+        assert session_states == ["enter:read", "exit:read"]
+        session_states.append("llm_run")
+        return ({"steps": gd_mod.copy.deepcopy(gd_mod.load_daily_schedule()["days"]["2026-12-04"]["steps"]), "topics": ["Sports", "Stars", "Odd stuff"], "step_cards": {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:15]}, "spares": {"easy": [], "medium": [], "hard": []}}, {"llm_calls": 3})
+
+    monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _checked_write)
+    monkeypatch.setattr(guess_tasks, "stage_written_daily_draft", AsyncMock())
+
+    res = await guess_tasks.run_write_guess_daily_cards(now_utc=now, target_day=date(2026, 12, 6), client=client)
+    assert res["terminal"] == "complete"
+    assert session_states == ["enter:read", "exit:read", "llm_run", "enter:write", "exit:write"]

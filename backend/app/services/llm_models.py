@@ -183,6 +183,7 @@ TASKS: dict[str, str] = {
 #: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).
 _TASK_DEFAULT_MODEL: dict[str, str] = {
     "fun_scout_sets": CLAUDE_SONNET_MODEL,
+    "guess_daily_writer": CLAUDE_SONNET_MODEL,
 }
 
 
