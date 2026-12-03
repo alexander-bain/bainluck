@@ -472,11 +472,10 @@ enum EventAtlasGolfTournament11666 {
             recordedMissing = "Not recorded"
 
         case .recorded:
-            let hasPreTeeBaseline = isPreTeeTimeMarket(market: market, tournamentCommenceTime: tournamentCommenceTime)
-            if hasPreTeeBaseline, let openProb = validChance(outcome?.openingProbability ?? fallbackWinRow?.openingProbability) {
+            if let pregameProb = validChance(fallbackWinRow?.pregameProbability ?? outcome?.pregameProbability) {
                 beforeObs = GolfFinishObservation10868(
-                    probability: openProb,
-                    text: formatProbability(openProb),
+                    probability: pregameProb,
+                    text: formatProbability(pregameProb),
                     accessibilityDetail: "Pregame · \(sourceText)"
                 )
                 beforeMissing = "Not recorded"
@@ -498,11 +497,10 @@ enum EventAtlasGolfTournament11666 {
             }
 
         case .final:
-            let hasPreTeeBaseline = isPreTeeTimeMarket(market: market, tournamentCommenceTime: tournamentCommenceTime)
-            if hasPreTeeBaseline, let openProb = validChance(outcome?.openingProbability ?? fallbackWinRow?.openingProbability) {
+            if let pregameProb = validChance(fallbackWinRow?.pregameProbability ?? outcome?.pregameProbability) {
                 beforeObs = GolfFinishObservation10868(
-                    probability: openProb,
-                    text: formatProbability(openProb),
+                    probability: pregameProb,
+                    text: formatProbability(pregameProb),
                     accessibilityDetail: "Pregame · \(sourceText)"
                 )
             } else {
@@ -807,7 +805,7 @@ enum EventAtlasGolfTournament11666 {
         var id: String { name }
         let name: String
         let colorIndex: Int
-        let openingProbability: Double?
+        let pregameProbability: Double?
         let currentProbability: Double?
         let finalVerdict: OutcomeVerdict?
         var loadFailed: Bool = false
@@ -819,8 +817,8 @@ enum EventAtlasGolfTournament11666 {
     nonisolated static func yAxisCeiling(contenders: [JourneyContender], fullScale: Bool) -> Double {
         let maxPoint = contenders.flatMap { $0.points.map(\.probability) }.max() ?? 0
         let maxCurrent = contenders.compactMap(\.currentProbability).max() ?? 0
-        let maxOpen = contenders.compactMap(\.openingProbability).max() ?? 0
-        let peak = max(maxPoint, max(maxCurrent, maxOpen))
+        let maxPregame = contenders.compactMap(\.pregameProbability).max() ?? 0
+        let peak = max(maxPoint, max(maxCurrent, maxPregame))
         return ChartScaleRule201.zeroToTopCeilingFraction(peakFraction: peak, fullScale: fullScale)
     }
 
@@ -945,7 +943,7 @@ enum EventAtlasGolfTournament11666 {
             return JourneyContender(
                 name: c.name,
                 colorIndex: c.colorIndex,
-                openingProbability: c.openingProbability,
+                pregameProbability: c.pregameProbability,
                 currentProbability: c.currentProbability,
                 finalVerdict: c.finalVerdict,
                 loadFailed: c.loadFailed,
@@ -1027,13 +1025,9 @@ enum EventAtlasGolfTournament11666 {
                 return nil
             }
 
-            let winnerHasPreTeeBaseline = isPreTeeTimeMarket(
-                market: atlasData.winnerMarket,
-                tournamentCommenceTime: presentation.commenceTime
-            )
-            let openProb: Double? = {
-                guard phase != .before, !winFailed, winnerHasPreTeeBaseline else { return nil }
-                return validChance(outcome?.openingProbability ?? meta?.openingProbability ?? fieldRow?.openingProbability)
+            let pregameProb: Double? = {
+                guard phase != .before, !winFailed else { return nil }
+                return validChance(fieldRow?.pregameProbability ?? outcome?.pregameProbability ?? meta?.pregameProbability)
             }()
 
             let observedIso = outcome?.observedAt ?? outcome?.lastUpdated ?? meta?.observedAt ?? atlasData.winnerMarket?.updatedAt
@@ -1086,7 +1080,7 @@ enum EventAtlasGolfTournament11666 {
             return JourneyContender(
                 name: name,
                 colorIndex: idx % palette.count,
-                openingProbability: openProb,
+                pregameProbability: pregameProb,
                 currentProbability: currentProb,
                 finalVerdict: verdict,
                 loadFailed: winFailed,
@@ -1318,7 +1312,7 @@ struct EventAtlasGolfHeadlineCardView192A: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var showsPregameColumn: Bool {
-        phase != .before && contenders.contains { $0.openingProbability != nil }
+        phase != .before && contenders.contains { $0.pregameProbability != nil }
     }
 
     private var showsParColumn: Bool {
@@ -1545,8 +1539,8 @@ struct EventAtlasGolfHeadlineCardView192A: View {
                         Text(parLabel)
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                     }
-                    if showsPregameColumn, let open = contender.openingProbability {
-                        Text(EventAtlasGolfTournament11666.wholePercentProbabilityText(open))
+                    if showsPregameColumn, let pregame = contender.pregameProbability {
+                        Text(EventAtlasGolfTournament11666.wholePercentProbabilityText(pregame))
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(DS.textSecondaryReadable)
                     }
@@ -1583,7 +1577,7 @@ struct EventAtlasGolfHeadlineCardView192A: View {
                 }
 
                 if showsPregameColumn {
-                    Text(contender.openingProbability.map { EventAtlasGolfTournament11666.wholePercentProbabilityText($0) } ?? "—")
+                    Text(contender.pregameProbability.map { EventAtlasGolfTournament11666.wholePercentProbabilityText($0) } ?? "—")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
                         .frame(width: 54, alignment: .trailing)
@@ -1657,7 +1651,7 @@ struct EventAtlasGolfJourneyCardView11666: View {
     }
 
     private var footerJourneyCaption: String {
-        let hasPregame = contenders.contains { $0.openingProbability != nil }
+        let hasPregame = contenders.contains { $0.pregameProbability != nil }
         switch phase {
         case .before:
             return "Pre-tournament win history"
@@ -1953,8 +1947,8 @@ struct EventAtlasGolfFullscreenChartSheet192A: View {
                                 Text(contender.name)
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
-                                if let open = contender.openingProbability {
-                                    Text("Pregame \(formatProbability(open))")
+                                if let pregame = contender.pregameProbability {
+                                    Text("Pregame \(formatProbability(pregame))")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(DS.textSecondaryReadable)
                                 }
@@ -2020,10 +2014,6 @@ struct EventAtlasGolfFieldSheet192A: View {
                     EventAtlasGolfContenderChooserView11666(
                         field: presentation.field,
                         phase: phase,
-                        showsPregameBaseline: EventAtlasGolfTournament11666.isPreTeeTimeMarket(
-                            market: atlasData.winnerMarket,
-                            tournamentCommenceTime: presentation.commenceTime
-                        ),
                         selectedGolferName: effectiveSelectedGolfer,
                         mode: $mode,
                         band: $band,
@@ -2372,7 +2362,6 @@ struct EventAtlasGolfRoundsCardView11666: View {
 struct EventAtlasGolfContenderChooserView11666: View {
     let field: [GolfTournamentFieldRow]
     let phase: GolfFinishPhase10868
-    var showsPregameBaseline: Bool = false
     let selectedGolferName: String
     @Binding var mode: EventAtlasGolfTournament11666.ChooserMode
     @Binding var band: EventAtlasGolfTournament11666.SurnameBand
@@ -2607,15 +2596,15 @@ struct EventAtlasGolfContenderChooserView11666: View {
                         mark.buttonStyle(.borderless)
                     }
                 }
-            } else if showsPregameBaseline, let open = row.openingProbability, open > 0, open < 1 {
+            } else if let pregame = row.pregameProbability, pregame > 0, pregame < 1 {
                 HStack(spacing: 4) {
-                    Text("○ Pregame \(formatProbability(open))")
+                    Text("○ Pregame \(formatProbability(pregame))")
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .monospacedDigit()
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    if let mark = SourceMarkButton(row.sourceMark, number: nil, subject: row.name, numberSize: 13, compactRow: true) {
+                    if let mark = SourceMarkButton(row.pregameSourceMark ?? row.sourceMark, number: nil, subject: row.name, numberSize: 13, compactRow: true) {
                         mark.buttonStyle(.borderless)
                     }
                 }
