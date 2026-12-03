@@ -71,12 +71,15 @@ struct GameActivityRecord {
     private let isForeground: () -> Bool
     private let hasPushUpdates: () -> Bool
     private let now: () -> Date
+    private let defaults: UserDefaults
     private var activationObserver: AnyCancellable?
     private var pendingSnapshot: (snapshot: GameActivitySnapshot, generation: Int)?
     private var pendingStops: Set<Int> = []
     private var pendingStale: [Int: Int] = [:]
     private var viewingEventID: Int?
     private var viewingGeneration = 0
+    private var manuallyStartedEventIDs: Set<Int> = []
+    private static let manuallyStartedKey = "bainluck.liveActivity.manuallyStartedEventIDs.v1"
     private struct ObservationFence {
         var score: Date?
         var probability: Date?
@@ -95,11 +98,14 @@ struct GameActivityRecord {
     init(service: any GameActivityServing, isForeground: @escaping () -> Bool,
          hasPushUpdates: @escaping () -> Bool = { false },
          now: @escaping () -> Date = Date.init,
-         notificationCenter: NotificationCenter = .default) {
+         notificationCenter: NotificationCenter = .default,
+         defaults: UserDefaults = .standard) {
         self.service = service
         self.isForeground = isForeground
         self.hasPushUpdates = hasPushUpdates
         self.now = now
+        self.defaults = defaults
+        self.manuallyStartedEventIDs = Set(defaults.array(forKey: Self.manuallyStartedKey) as? [Int] ?? [])
         reconcile()
         // A hidden SwiftUI Group has no child lifecycle callbacks. Observe app
         // activation independently so returning from Settings refreshes availability.
@@ -116,9 +122,22 @@ struct GameActivityRecord {
         isEnabled = service.isEnabled
         let records = service.records
         activeEventIDs = Set(records.map(\.eventID))
+        let prunedManual = manuallyStartedEventIDs.intersection(activeEventIDs)
+        if prunedManual != manuallyStartedEventIDs {
+            manuallyStartedEventIDs = prunedManual
+            saveManuallyStartedEventIDs()
+        }
         let activeIDs = Set(records.map(\.id))
         observationFences = observationFences.filter { activeIDs.contains($0.key) }
         for record in records { rememberClocks(record.snapshot, id: record.id) }
+    }
+
+    private func saveManuallyStartedEventIDs() {
+        if manuallyStartedEventIDs.isEmpty {
+            defaults.removeObject(forKey: Self.manuallyStartedKey)
+        } else {
+            defaults.set(Array(manuallyStartedEventIDs).sorted(), forKey: Self.manuallyStartedKey)
+        }
     }
 
     /// The consumer supplies its event even before its view task begins.
@@ -174,6 +193,8 @@ struct GameActivityRecord {
         }
         do {
             try service.request(snapshot, staleDate: staleDate(for: snapshot))
+            manuallyStartedEventIDs.insert(snapshot.eventID)
+            saveManuallyStartedEventIDs()
             beginViewing(eventID: snapshot.eventID)
             // #12827: success needs no sentence; the button now reads "Stop Live Activity".
             feedback = nil
@@ -230,6 +251,8 @@ struct GameActivityRecord {
     }
 
     func stop(eventID: Int) async {
+        manuallyStartedEventIDs.remove(eventID)
+        saveManuallyStartedEventIDs()
         if pendingSnapshot?.snapshot.eventID == eventID { pendingSnapshot = nil }
         if isBusy { pendingStops.insert(eventID); return }
         isBusy = true
@@ -247,6 +270,15 @@ struct GameActivityRecord {
         }
         setStatus("Live Activity stopped.", for: eventID, completion: true)
         await finishOperation()
+    }
+
+    /// #14357 — Unpinning a game ends its Lock Screen Live Activity unless the reader started
+    /// that card by hand from the game's page without relying on the pin.
+    func stopIfNotManuallyStarted(eventID: Int) async {
+        guard eventID > 0 else { return }
+        reconcile()
+        guard !manuallyStartedEventIDs.contains(eventID) else { return }
+        await stop(eventID: eventID)
     }
 
     /// Suspension never implies that a later server update will arrive.
