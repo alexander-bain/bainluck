@@ -226,6 +226,10 @@ jobs:
           python-version: "3.11"
       - run: pip install -q -r backend/requirements.txt
         if: steps.ci.outputs.ready == 'true'
+      - name: Record the review start
+        id: review_started
+        if: steps.ci.outputs.ready == 'true'
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@v1
         if: steps.ci.outputs.ready == 'true'
         with:
@@ -240,6 +244,27 @@ jobs:
           claude_args: >-
             --model claude-sonnet-5-5 --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(gh pr review:*),Bash(gh pr comment:*),Bash(cd:*),Bash(python -m pytest:*),Bash(python3 -m pytest:*),Bash(gh run view:*),Bash(echo:*),Bash(tail:*)" --max-turns 60
             ${{ startsWith(steps.select.outputs.branch, 'codex/eval-reviewer-') && '--max-budget-usd 0.40' || '' }}
+      - name: Require a submitted reviewer verdict
+        if: always() && !cancelled() && steps.review_started.outcome == 'success'
+        uses: actions/github-script@v8
+        env:
+          REVIEW_PR: ${{ steps.select.outputs.number }}
+          REVIEW_HEAD: ${{ steps.select.outputs.head }}
+          REVIEW_STARTED_AT: ${{ steps.review_started.outputs.at }}
+        with:
+          script: |
+            const number = Number(process.env.REVIEW_PR);
+            const head = process.env.REVIEW_HEAD;
+            const startedAt = Date.parse(process.env.REVIEW_STARTED_AT);
+            const reviews = await github.paginate(github.rest.pulls.listReviews,
+              {...context.repo, pull_number: number, per_page: 100});
+            const submitted = reviews.some(review =>
+              review.user?.login === 'claude[bot]' && review.commit_id === head &&
+              ['APPROVED', 'CHANGES_REQUESTED'].includes(review.state) &&
+              Date.parse(review.submitted_at) > startedAt);
+            if (!submitted) {
+              core.setFailed(`No Claude verdict was submitted for #${number} at ${head} after the review started.`);
+            }
       # workflow_run has no PR association of its own. Use the same installed
       # evaluator, pinned to the trusted workflow commit, for this selected PR.
       - name: Load the trusted approval evaluator
