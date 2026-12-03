@@ -3,7 +3,7 @@ import SwiftUI
 /// Search relevance and the two-card bound belong to the server. Validate only
 /// the supplied edition/destination, using the unchanged Browse contract.
 nonisolated enum SearchCollectionRows {
-    static func entries(in response: SearchResponse) -> [ContainerDiscoveryEntry] {
+    static func entries(in response: SearchResponse, asOf now: Date = Date()) -> [ContainerDiscoveryEntry] {
         guard let discovery = response.collectionDiscovery else { return [] }
         var seen = Set<String>()
         return discovery.collections.compactMap { card in
@@ -11,7 +11,7 @@ nonisolated enum SearchCollectionRows {
                   let season = card.edition.season, season > 0,
                   let league = ContainerDiscoveryLeague(rawValue: rawLeague) else { return nil }
             let request = ContainerDiscoveryRequest(league: league, season: season)
-            guard let entry = request.entries(in: discovery).first(where: {
+            guard let entry = request.entries(in: discovery, asOf: now).first(where: {
                 $0.collection.id == card.id && $0.collection.slug == card.slug
             }), seen.insert(entry.id).inserted else { return nil }
             return entry

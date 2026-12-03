@@ -158,10 +158,10 @@ final class ContainerDiscoveryContractTests: XCTestCase {
         XCTAssertTrue(leagues.contains(".navigationDestination(for: Route.self)"))
         XCTAssertTrue(leagues.contains("path.append(route)"))
         let view = try String(contentsOf: root.appendingPathComponent("Bain Luck/Views/BrowseCollectionsView.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains("if !combinedSets.isEmpty"))
+        XCTAssertTrue(view.contains("else if !visibleSets.isEmpty"))
         XCTAssertTrue(view.contains("NavigationLink(value: setItem.route)"))
         XCTAssertTrue(view.contains("Text(setItem.title)"))
-        XCTAssertTrue(view.contains("Text(setItem.subtitle)"))
+        XCTAssertTrue(view.contains("let trimmedSubtitle = setItem.subtitle") && view.contains("Text(trimmedSubtitle)"))
     }
 }
 
