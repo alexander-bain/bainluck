@@ -352,10 +352,6 @@ _FULL_AND_ABBR_MONTH_RE = re.compile(
     r"august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b",
     re.IGNORECASE,
 )
-_MAY_DATE_RE = re.compile(
-    r"(?:\bMay\b|\b(?:by|in|on|before|after|until|through|during|of)\s+may\b)",
-    re.IGNORECASE,
-)
 _YEAR_MENTION_RE = re.compile(r"\b(20\d{2})\b")
 _YES_NO_OUTCOMES: frozenset[str] = frozenset({"yes", "no"})
 
