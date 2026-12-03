@@ -44,6 +44,100 @@ final class BrowseHoldStill14341Tests: XCTestCase {
         }
     }
 
+    private enum MockLoadError14341: Error {
+        case failed
+    }
+
+    private actor AsyncGate14341 {
+        private var released = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if released { return }
+            await withCheckedContinuation { cont in
+                waiters.append(cont)
+            }
+        }
+
+        func release() {
+            released = true
+            for cont in waiters { cont.resume() }
+            waiters.removeAll()
+        }
+    }
+
+    private final class FailingDiscoveryService14341: ContainerDiscoveryLoading {
+        let delayNanoseconds: UInt64
+        let gate: AsyncGate14341?
+
+        init(delayMs: UInt64, gate: AsyncGate14341? = nil) {
+            self.delayNanoseconds = delayMs * 1_000_000
+            self.gate = gate
+        }
+
+        func load(_ request: ContainerDiscoveryRequest) async throws -> ContainerDiscoveryResponse {
+            if let gate {
+                await gate.wait()
+            }
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            throw MockLoadError14341.failed
+        }
+    }
+
+    private final class ControllablePublicSetsService14341: BrowsePublicSetsLoading {
+        let delayNanoseconds: UInt64
+        let sets: [BrowsePublicSet402A]
+        var shouldThrow: Bool
+        let gate: AsyncGate14341?
+
+        init(delayMs: UInt64, sets: [BrowsePublicSet402A], shouldThrow: Bool = false, gate: AsyncGate14341? = nil) {
+            self.delayNanoseconds = delayMs * 1_000_000
+            self.sets = sets
+            self.shouldThrow = shouldThrow
+            self.gate = gate
+        }
+
+        func loadPublicSets() async throws -> [BrowsePublicSet402A] {
+            if let gate {
+                await gate.wait()
+            }
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            if shouldThrow {
+                throw MockLoadError14341.failed
+            }
+            return sets
+        }
+    }
+
+    private final class RefreshTrigger14341: ObservableObject {
+        @Published var nonce = 0
+    }
+
+    private struct RefreshableCollectionsHost14341: View {
+        let discoveryService: any ContainerDiscoveryLoading
+        let publicSetsService: any BrowsePublicSetsLoading
+        @ObservedObject var trigger: RefreshTrigger14341
+
+        var body: some View {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 16) {
+                    BrowseCollectionsView(
+                        service: discoveryService,
+                        publicSetsService: publicSetsService,
+                        refreshNonce: trigger.nonce
+                    )
+                    Text("CATEGORIES")
+                        .font(.caption.weight(.bold))
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+    }
+
     private final class TraitContainer14341: UIViewController {
         let child: UIViewController
         let traits: UITraitCollection
@@ -230,6 +324,12 @@ final class BrowseHoldStill14341Tests: XCTestCase {
         observations.first { $0.text.localizedCaseInsensitiveContains(needle) }?.topPt
     }
 
+    private func topY(exact needle: String, in observations: [TextObservation14341]) -> CGFloat? {
+        observations.first {
+            $0.text.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(needle) == .orderedSame
+        }?.topPt
+    }
+
     func testColdOpenHoldsCategoriesAndLeaguesStillAtDefaultAndLargeText() async throws {
         let emptyDiscovery = try decodeDiscovery(names: [])
         for (size, tag, tolerance, h) in [
@@ -251,14 +351,14 @@ final class BrowseHoldStill14341Tests: XCTestCase {
             let img0 = snapshot(container, height: h)
             let obs0 = try ocrObservations(img0, heightPt: h)
             let obs0Texts = obs0.map { $0.text }
-            let catY0 = try XCTUnwrap(topY(containing: "CATEGORIES", in: obs0), "t=0 missing CATEGORIES [\(tag)] in \(obs0Texts)")
+            let catY0 = try XCTUnwrap(topY(exact: "CATEGORIES", in: obs0), "t=0 missing CATEGORIES [\(tag)] in \(obs0Texts)")
             let polY0 = try XCTUnwrap(topY(containing: "Politics", in: obs0), "t=0 missing Politics [\(tag)] in \(obs0Texts)")
             let leaguesY0 = try XCTUnwrap(topY(containing: "MAJOR US LEAGUES", in: obs0), "t=0 missing MAJOR US LEAGUES [\(tag)] in \(obs0Texts)")
 
             try? await Task.sleep(for: .milliseconds(1000))
             let img1 = snapshot(container, height: h)
             let obs1 = try ocrObservations(img1, heightPt: h)
-            let catY1 = try XCTUnwrap(topY(containing: "CATEGORIES", in: obs1), "t=1s missing CATEGORIES [\(tag)]")
+            let catY1 = try XCTUnwrap(topY(exact: "CATEGORIES", in: obs1), "t=1s missing CATEGORIES [\(tag)]")
             let polY1 = try XCTUnwrap(topY(containing: "Politics", in: obs1), "t=1s missing Politics [\(tag)]")
             let leaguesY1 = try XCTUnwrap(topY(containing: "MAJOR US LEAGUES", in: obs1), "t=1s missing MAJOR US LEAGUES [\(tag)]")
 
@@ -300,7 +400,7 @@ final class BrowseHoldStill14341Tests: XCTestCase {
 
         try? await Task.sleep(for: .milliseconds(60))
         let obs0 = try ocrObservations(snapshot(container))
-        let catY0 = try XCTUnwrap(topY(containing: "CATEGORIES", in: obs0))
+        let catY0 = try XCTUnwrap(topY(exact: "CATEGORIES", in: obs0))
 
         // Mid-flight after discovery resolved (120ms) but before publicSets resolved (650ms).
         try? await Task.sleep(for: .milliseconds(250))
@@ -310,7 +410,7 @@ final class BrowseHoldStill14341Tests: XCTestCase {
 
         try? await Task.sleep(for: .milliseconds(700))
         let obsFinal = try ocrObservations(snapshot(container))
-        let catYFinal = try XCTUnwrap(topY(containing: "CATEGORIES", in: obsFinal))
+        let catYFinal = try XCTUnwrap(topY(exact: "CATEGORIES", in: obsFinal))
         XCTAssertLessThanOrEqual(abs(catYFinal - catY0), 1.0, "CATEGORIES shifted across delayed dual-read (\(catY0) -> \(catYFinal))")
 
         let finalText = obsFinal.map(\.text).joined(separator: " ")
@@ -325,5 +425,90 @@ final class BrowseHoldStill14341Tests: XCTestCase {
         )
         XCTAssertEqual(merged.count, 8, "Both 6 public sets and 2 NFL discovery sets must remain available via See all sets")
         XCTAssertTrue(merged.contains { $0.slug == "nfl-2026-week-13" })
+    }
+
+    func testColdOpenWithFailedAndEmptyReadsReleasesPlaceholderHeight() async throws {
+        let gate = AsyncGate14341()
+        let (window, container) = makeHostedBrowse(
+            discoveryService: FailingDiscoveryService14341(delayMs: 0, gate: gate),
+            publicSetsService: ControllablePublicSetsService14341(delayMs: 0, sets: [], shouldThrow: true, gate: gate),
+            dynamicTypeSize: .large,
+            height: 1120
+        )
+        defer {
+            Task { await gate.release() }
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        try? await Task.sleep(for: .milliseconds(80))
+        let obs0 = try ocrObservations(snapshot(container, height: 1120), heightPt: 1120)
+        let catY0 = try XCTUnwrap(topY(exact: "CATEGORIES", in: obs0), "Missing t=0 CATEGORIES")
+        let polY0 = try XCTUnwrap(topY(containing: "Politics", in: obs0), "Missing t=0 Politics")
+
+        await gate.release()
+        try? await Task.sleep(for: .milliseconds(250))
+        let obs1 = try ocrObservations(snapshot(container, height: 1120), heightPt: 1120)
+        let catY1 = try XCTUnwrap(topY(exact: "CATEGORIES", in: obs1), "Missing t=1 CATEGORIES")
+        let polY1 = try XCTUnwrap(topY(containing: "Politics", in: obs1), "Missing t=1 Politics")
+        XCTAssertLessThan(catY1, catY0 - 150, "CATEGORIES must collapse placeholder space when both reads fail (\(catY0) -> \(catY1))")
+        XCTAssertLessThan(polY1, polY0 - 150, "Politics must collapse placeholder space when both reads fail (\(polY0) -> \(polY1))")
+    }
+
+    func testFailedRefreshPreservesAlreadyDisplayedSets() async throws {
+        let trigger = RefreshTrigger14341()
+        let emptyDiscovery = try decodeDiscovery(names: [])
+        let discovery = DelayedDiscoveryService14341(delayMs: 30, nflResponse: emptyDiscovery)
+        let publicSets = ControllablePublicSetsService14341(delayMs: 30, sets: sixSetsWithTwoLineTitle, shouldThrow: false)
+
+        let view = RefreshableCollectionsHost14341(
+            discoveryService: discovery,
+            publicSetsService: publicSets,
+            trigger: trigger
+        )
+        .frame(width: 390, height: 920, alignment: .topLeading)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.colorScheme, .light)
+        .environment(\.dynamicTypeSize, .large)
+
+        let host = hostForMeasurement(view, at: .large)
+        let traits = UITraitCollection(traitsFrom: [
+            UITraitCollection(horizontalSizeClass: .compact),
+            UITraitCollection(userInterfaceStyle: .light),
+            UITraitCollection(preferredContentSizeCategory: .large),
+        ])
+        let container = TraitContainer14341(child: host, traits: traits)
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 920)
+        container.view.frame = frame
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = container
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        container.view.setNeedsLayout()
+        container.view.layoutIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        try? await Task.sleep(for: .milliseconds(250))
+        let obsBefore = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+        let textBefore = obsBefore.map(\.text).joined(separator: " ")
+        XCTAssertTrue(textBefore.contains("World Chess & Grandmaster Races"), "Initial sets missing: \(textBefore)")
+        let catYBefore = try XCTUnwrap(topY(exact: "CATEGORIES", in: obsBefore))
+
+        publicSets.shouldThrow = true
+        trigger.nonce += 1
+        try? await Task.sleep(for: .milliseconds(250))
+
+        let obsAfter = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+        let textAfter = obsAfter.map(\.text).joined(separator: " ")
+        XCTAssertTrue(textAfter.contains("World Chess & Grandmaster Races"), "Failed refresh wiped already-displayed sets: \(textAfter)")
+        let catYAfter = try XCTUnwrap(topY(exact: "CATEGORIES", in: obsAfter))
+        XCTAssertLessThanOrEqual(abs(catYAfter - catYBefore), 1.0, "CATEGORIES shifted after failed refresh (\(catYBefore) -> \(catYAfter))")
     }
 }

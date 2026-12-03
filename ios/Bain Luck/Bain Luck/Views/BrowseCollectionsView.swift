@@ -314,7 +314,7 @@ struct BrowseCollectionsView: View {
         .onPreferenceChange(BrowseCollectionsHeightKey14341.self) { measured in
             guard showPlaceholder, lockedColdHeight == nil, measured > 0 else { return }
             DispatchQueue.main.async {
-                if self.lockedColdHeight == nil {
+                if !self.hasResolvedInitialLoad, self.displayedSets.isEmpty, self.lockedColdHeight == nil {
                     self.lockedColdHeight = measured
                 }
             }
@@ -417,27 +417,41 @@ struct BrowseCollectionsView: View {
 
     private func loadAllSets(forceDisplayCommit: Bool) async {
         async let discoveryTask: Void = vm.load()
-        async let publicSetsTask: [BrowsePublicSet402A] = {
-            guard let publicSetsService else { return [] }
-            return (try? await publicSetsService.loadPublicSets()) ?? []
+        async let publicSetsTask: (sets: [BrowsePublicSet402A], failed: Bool) = {
+            guard let publicSetsService else { return ([], false) }
+            do {
+                return (try await publicSetsService.loadPublicSets(), false)
+            } catch {
+                return ([], true)
+            }
         }()
         _ = await discoveryTask
-        let fetchedPublicSets = await publicSetsTask
+        let publicSetsResult = await publicSetsTask
         guard !Task.isCancelled else { return }
 
         let merged = Self.mergeSets(
             previewSets: previewSets,
-            publicSets: fetchedPublicSets,
+            publicSets: publicSetsResult.sets,
             discoveryEntries: vm.entries
         )
+        let anyReadFailed = publicSetsResult.failed || !vm.failedLeagues.isEmpty
 
         if usesLiveServices && !merged.isEmpty {
             BrowseSetsCache14341.save(merged)
         }
 
+        if !displayedSets.isEmpty && merged.isEmpty && anyReadFailed {
+            hasResolvedInitialLoad = true
+            lockedColdHeight = nil
+            return
+        }
+
         if forceDisplayCommit || !hasResolvedInitialLoad || displayedSets.isEmpty {
             displayedSets = merged
             hasResolvedInitialLoad = true
+            if merged.isEmpty {
+                lockedColdHeight = nil
+            }
         }
     }
 }
