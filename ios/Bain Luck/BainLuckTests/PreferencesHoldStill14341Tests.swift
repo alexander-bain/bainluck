@@ -38,13 +38,14 @@ final class PreferencesHoldStill14341Tests: XCTestCase {
 
     private func makeHostedPreferences(
         dynamicTypeSize: DynamicTypeSize = .large,
-        height: CGFloat = 920
+        height: CGFloat = 920,
+        notificationStatusReader: @escaping @Sendable () async -> UNAuthorizationStatus = { .denied }
     ) -> (UIWindow, TraitContainer14341) {
         let width: CGFloat = 390
         let uiSize: UIContentSizeCategory = dynamicTypeSize == .xxxLarge ? .extraExtraExtraLarge : .large
 
         let view = NavigationStack {
-            PreferencesView()
+            PreferencesView(notificationStatusReaderForTest: notificationStatusReader)
         }
         .frame(width: width, height: height, alignment: .topLeading)
         .background(Color(UIColor.systemGroupedBackground))
@@ -165,5 +166,62 @@ final class PreferencesHoldStill14341Tests: XCTestCase {
                 try XCTUnwrap(img1.pngData()).write(to: dir.appendingPathComponent("prefs-after-\(tag)-390.png"))
             }
         }
+    }
+
+    func testStaleDeniedCacheClearsBannerWhenFreshOSStatusIsAuthorized() async throws {
+        let prevEnabled = UserDefaults.standard.object(forKey: GameAlertsPreference13083.enabledKey)
+        let cachedKey = "bainluck_last_known_notification_auth_status_v1"
+        let prevAuth = UserDefaults.standard.object(forKey: cachedKey)
+        let prevCachedEnum = NotificationManager.shared.cachedAuthorizationStatus
+
+        defer {
+            if let prevEnabled {
+                UserDefaults.standard.set(prevEnabled, forKey: GameAlertsPreference13083.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: GameAlertsPreference13083.enabledKey)
+            }
+            if let prevAuth {
+                UserDefaults.standard.set(prevAuth, forKey: cachedKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: cachedKey)
+            }
+            NotificationManager.shared.recordAuthorizationStatus(prevCachedEnum)
+        }
+
+        GameAlertsPreference13083.shared.setEnabled(true)
+        NotificationManager.shared.recordAuthorizationStatus(.denied)
+
+        let (window, container) = makeHostedPreferences(
+            dynamicTypeSize: .large,
+            height: 920,
+            notificationStatusReader: {
+                try? await Task.sleep(for: .milliseconds(150))
+                return .authorized
+            }
+        )
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        try? await Task.sleep(for: .milliseconds(40))
+        let obs0 = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+        let t0Text = obs0.map { $0.text }.joined(separator: " ")
+        XCTAssertTrue(
+            t0Text.localizedCaseInsensitiveContains("open Settings"),
+            "Frame 0 should reflect seeded .denied cache before fresh status resolves: \(t0Text)"
+        )
+
+        var cleared = false
+        for _ in 0..<20 {
+            try? await Task.sleep(for: .milliseconds(100))
+            let obs = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+            let text = obs.map { $0.text }.joined(separator: " ")
+            if !text.localizedCaseInsensitiveContains("open Settings") {
+                cleared = true
+                break
+            }
+        }
+        XCTAssertTrue(cleared, "Stale .denied Settings banner must clear when fresh OS status is .authorized")
     }
 }

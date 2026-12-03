@@ -96,13 +96,17 @@ struct PreferencesView: View {
     @ScaledMetric(relativeTo: .subheadline) private var interestNameSizeAX: CGFloat = 15
     @ScaledMetric(relativeTo: .caption2) private var capsuleFontSizeAX: CGFloat = 11
 
+    private let notificationStatusReader: @Sendable () async -> UNAuthorizationStatus
+
     init() {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
 
     #if DEBUG
     init(loadedPrefsForTest: PreferencesResponse) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
 
     init(gameAlertsEnabledForTest: Bool, notificationAuthStatusForTest: UNAuthorizationStatus) {
@@ -110,6 +114,12 @@ struct PreferencesView: View {
         _gameAlertsEnabled = State(initialValue: gameAlertsEnabledForTest)
         _notificationAuthStatus = State(initialValue: notificationAuthStatusForTest)
         _pinGameAlertsStateForTest = State(initialValue: true)
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
+    }
+
+    init(notificationStatusReaderForTest: @escaping @Sendable () async -> UNAuthorizationStatus) {
+        _viewModel = StateObject(wrappedValue: PreferencesViewModel())
+        self.notificationStatusReader = notificationStatusReaderForTest
     }
 
     #if os(iOS)
@@ -117,6 +127,7 @@ struct PreferencesView: View {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
         _appIconSwitcher = State(initialValue: appIconSwitcherForTest)
         _selectedAppIconChoice = State(initialValue: appIconSwitcherForTest.activeChoice)
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
     #endif
     #endif
@@ -173,19 +184,11 @@ struct PreferencesView: View {
             #if DEBUG
             if !pinGameAlertsStateForTest {
                 gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-                let freshStatus = await NotificationManager.shared.notificationAuthorizationStatus()
-                // Hold the on-screen row height steady on this visit; return/background
-                // refresh or transitions that preserve banner visibility update immediately (#14341).
-                if !gameAlertsEnabled || (notificationAuthStatus != .denied && freshStatus != .denied) || freshStatus == notificationAuthStatus {
-                    notificationAuthStatus = freshStatus
-                }
+                notificationAuthStatus = await notificationStatusReader()
             }
             #else
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-            let freshStatus = await NotificationManager.shared.notificationAuthorizationStatus()
-            if !gameAlertsEnabled || (notificationAuthStatus != .denied && freshStatus != .denied) || freshStatus == notificationAuthStatus {
-                notificationAuthStatus = freshStatus
-            }
+            notificationAuthStatus = await notificationStatusReader()
             #endif
             if authManager.isAuthenticated {
                 await viewModel.load()
@@ -206,7 +209,7 @@ struct PreferencesView: View {
                 guard !pinGameAlertsStateForTest else { return }
                 #endif
                 Task {
-                    notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+                    notificationAuthStatus = await notificationStatusReader()
                 }
             default:
                 break
