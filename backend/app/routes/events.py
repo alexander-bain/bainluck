@@ -21543,11 +21543,11 @@ async def resolve_served_event(
                 fold = fold_twin_events([*candidates, event])
                 survivor_id = fold.survivor_of.get(event_id)
                 if survivor_id is not None and survivor_id != event_id:
-                    canonical = next(
+                    day1_canonical = next(
                         (c for c in candidates if c.id == survivor_id), None
                     )
-                    if canonical is not None:
-                        event = canonical
+                    if day1_canonical is not None:
+                        event = day1_canonical
                         event_id = survivor_id
         except Exception:  # noqa: BLE001 — serve requested row on fold failure
             logger.exception("event detail: multiday cricket resolve failed for %s", event_id)
