@@ -1366,6 +1366,12 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         onOpenDetails={atlasEnabled ? () => setDetailsSheetOpen(true) : undefined}
       />
 
+      {!isResolved && market.lone_quote_withheld_outcome_id != null && (
+        <p className="text-sm text-text-secondary" data-testid="futures-lone-quote-withheld">
+          {ATLAS_STATE_COPY.noRecentPrice}
+        </p>
+      )}
+
       {atlasEnabled && (
         <AtlasDetailsSheet
           open={detailsSheetOpen}

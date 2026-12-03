@@ -7,14 +7,17 @@ final class FuturesStreamingTests: XCTestCase {
                         xClock: String? = "2030-01-01T00:00:00Z",
                         yClock: String? = "2030-01-01T00:00:00Z",
                         status: String = "open", source: String = "kalshi",
-                        winner: Bool? = nil, mutuallyExclusive: Bool = false) throws -> FuturesMarketDetail {
+                        winner: Bool? = nil, mutuallyExclusive: Bool = false,
+                        thirdChoice: Bool = false, loneQuote: Int? = nil) throws -> FuturesMarketDetail {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
         func string(_ value: String?) -> String { value.map { "\"\($0)\"" } ?? "null" }
+        let third = thirdChoice ? #",{"id":3,"name":"Z","probability":null}"# : ""
         return try d.decode(FuturesMarketDetail.self, from: Data("""
         {"id":7,"name":"Held prop","status":"\(status)","source":"\(source)","mutually_exclusive":\(mutuallyExclusive),
+         "lone_quote_withheld_outcome_id":\(loneQuote.map(String.init) ?? "null"),
          "outcomes":[{"id":1,"name":"X","probability":\(x.map(String.init(describing:)) ?? "null"),"last_updated":\(string(xClock)),"is_winner":\(winner.map(String.init) ?? "null")},
-                     {"id":2,"name":"Y","probability":\(y.map(String.init(describing:)) ?? "null"),"last_updated":\(string(yClock))}]}
+                     {"id":2,"name":"Y","probability":\(y.map(String.init(describing:)) ?? "null"),"last_updated":\(string(yClock))}\(third)]}
         """.utf8))
     }
 
@@ -116,6 +119,20 @@ final class FuturesStreamingTests: XCTestCase {
         let fresh = FuturesPriceReconciliation.adopting(try detail(0.4),
             over: cached, withdrawals: &fences)
         XCTAssertEqual(fresh.outcomes[0].probability, 0.4)
+    }
+
+    func testLoneQuoteCanReturnAtTheSameTimeWhenASecondChoiceIsPriced() throws {
+        var fences: [Int: FuturesPriceReconciliation.Withdrawal] = [:]
+        let hidden = FuturesPriceReconciliation.adopting(
+            try detail(nil, nil, thirdChoice: true, loneQuote: 1),
+            over: nil, withdrawals: &fences)
+        let replay = FuturesPriceReconciliation.adopting(
+            try detail(0.31, nil, thirdChoice: true), over: hidden, withdrawals: &fences)
+        XCTAssertNil(replay.outcomes[0].probability)
+        let recovered = FuturesPriceReconciliation.adopting(
+            try detail(0.31, 0.22, yClock: "2030-01-01T00:00:01Z", thirdChoice: true),
+            over: replay, withdrawals: &fences)
+        XCTAssertEqual(recovered.outcomes.map(\.probability), [0.31, 0.22, nil])
     }
 
     func testStrictlyOlderWithdrawalCannotHideNewerQuote() throws {

@@ -33,6 +33,7 @@ THE FIXTURE IS THE SPECIMEN'S OWN STORED ROWS, read off production 2026-09-18 vi
 make anything fire.
 """
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -298,6 +299,49 @@ class TestTheGroupRouteApplies:
 
 
 class TestTheTwoRoutesAgree:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("count", "refuse_second"), [(31, False), (31, True), (2, False)])
+    async def test_lone_market_page_quote_and_old_two_choice_control(
+        self, monkeypatch, count, refuse_second,
+    ):
+        from app.routes import futures
+
+        stamp = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
+        leg_template = vars(_legs()[0])
+        legs = [
+            SimpleNamespace(
+                **{
+                    **leg_template,
+                    "id": idx,
+                    "name": "Boston" if idx == 1 else f"Team {idx} Club",
+                    "external_id": f"NEXTTEAM-{idx}",
+                    "current_probability": (
+                        0.92 if idx == 1 else 0.08 if idx == 2 and refuse_second else None
+                    ),
+                    "is_winner": False,
+                    "resolution_source": None,
+                    "last_updated": stamp,
+                }
+            )
+            for idx in range(1, count + 1)
+        ]
+        market = _market(legs)
+        market.name = "Paul George Next Team"
+        market.market_type = "field"
+        withheld = {2} if refuse_second else set()
+        _stub_union(monkeypatch, withheld)
+
+        detail = futures._format_market_detail(
+            market, unsupported_price_outcome_ids=withheld, normalize_numbers=False,
+        )
+        group = await futures.get_group(GROUP_ID, _DB([market]))
+        expected = None if count == 31 else 0.92
+        assert len(detail["outcomes"]) == len(_served(group)) == count
+        boston = next(row for row in detail["outcomes"] if row["id"] == 1)
+        assert boston["probability"] == _served(group)[1]["probability"] == expected
+        assert boston["last_updated"] == stamp.isoformat()
+        assert detail.get("lone_quote_withheld_outcome_id") == (1 if count == 31 else None)
+
     @pytest.mark.asyncio
     async def test_detail_and_group_serve_one_answer_for_one_leg(self, monkeypatch):
         """🔴 THE PROPERTY #6993 IS ABOUT, asserted across both handlers.
