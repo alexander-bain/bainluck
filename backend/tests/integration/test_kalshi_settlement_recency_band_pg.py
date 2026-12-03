@@ -1341,6 +1341,7 @@ async def test_early_band_checks_authority_and_winners_by_market(pg_engine):
     assert len(list(correlated_outcome_checks(plan[0]["Plan"]))) == 3
 
 
+@needs_postgres
 @pytest.mark.asyncio
 async def test_a_resolved_market_NO_band_can_see_is_asked_about(pg_engine):
     """`HHH` is resolved, every leg authoritative, and NOT ONE BAND CAN SEE IT.
