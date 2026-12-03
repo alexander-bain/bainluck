@@ -825,3 +825,97 @@ def test_manual_export_options_rejects_expired_mapped_profile_even_if_another_va
     assert rc == 2, out
     assert "EXPIRED" in out, out
     assert not rig.built()
+
+
+# ── borrowed SourcePackages & Crashlytics run-script phase ───────────────────
+
+
+CRASHLYTICS_PBXPROJ = (
+    "CURRENT_PROJECT_VERSION = 7;\n"
+    'shellScript = "if [ \\"${CONFIGURATION}\\" = \\"Release\\" ]; then\\n'
+    '  \\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run\\"\\n'
+    'fi\\n";\n'
+)
+
+
+def _make_spm_store(dd_root: Path, hash_name: str, *, with_crashlytics: bool, extra_entries: int = 0) -> Path:
+    sp = dd_root / f"Bain_Luck-{hash_name}" / "SourcePackages"
+    (sp / "artifacts").mkdir(parents=True, exist_ok=True)
+    (sp / "checkouts").mkdir(parents=True, exist_ok=True)
+    if with_crashlytics:
+        runner = sp / "checkouts" / "firebase-ios-sdk" / "Crashlytics" / "run"
+        runner.parent.mkdir(parents=True, exist_ok=True)
+        runner.write_text("#!/bin/sh\nexit 0\n")
+        runner.chmod(0o755)
+    for i in range(extra_entries):
+        (sp / "artifacts" / f"pkg-{i}").mkdir(exist_ok=True)
+    return sp
+
+
+def test_auto_discovers_non_hardcoded_spm_store_by_entry_count(rig, tmp_path_factory):
+    """When the legacy DerivedData hash does not exist (different checkout/machine),
+    native-upload.sh finds the Bain_Luck-*/SourcePackages containing Crashlytics/run
+    and prefers the store with the most resolved artifacts/checkouts."""
+    (rig.project / "project.pbxproj").write_text(CRASHLYTICS_PBXPROJ)
+    dd_root = tmp_path_factory.mktemp("derived-data")
+    _make_spm_store(dd_root, "incompletehash1", with_crashlytics=False, extra_entries=10)
+    _make_spm_store(dd_root, "smallvalidhash2", with_crashlytics=True, extra_entries=1)
+    best = _make_spm_store(dd_root, "fullvalidhash3", with_crashlytics=True, extra_entries=5)
+
+    rc, out = rig.run("--dry-run", env_extra={"NATIVE_DERIVED_DATA_ROOT": str(dd_root)})
+    assert rc == 0, out
+    assert f"borrowing {best}" in out, out
+    assert not rig.built()
+
+
+def test_crashlytics_phase_without_borrowed_source_packages_fails_early(rig, tmp_path_factory):
+    """If Upload Crashlytics dSYMs is in project.pbxproj and no borrowed SourcePackages
+    with Crashlytics/run exists, preflight refuses before archiving so xcodebuild
+    does not fail mid-build with exit 65."""
+    (rig.project / "project.pbxproj").write_text(CRASHLYTICS_PBXPROJ)
+    empty_dd = tmp_path_factory.mktemp("empty-derived-data")
+    _make_spm_store(empty_dd, "partialonly", with_crashlytics=False, extra_entries=3)
+
+    for args in (("--dry-run",), ("--archive", "--build", "8")):
+        rc, out = rig.run(*args, env_extra={"NATIVE_DERIVED_DATA_ROOT": str(empty_dd)})
+        assert rc == 2, out
+        assert "Upload Crashlytics dSYMs" in out, out
+        assert "exit 65" in out, out
+        assert not rig.built(), out
+
+
+def test_explicit_bainluck_spm_store_missing_is_refused(rig, tmp_path_factory):
+    """A caller-supplied BAINLUCK_SPM_STORE pointing nowhere fails early in preflight
+    instead of falling back silently."""
+    (rig.project / "project.pbxproj").write_text(CRASHLYTICS_PBXPROJ)
+    missing = tmp_path_factory.mktemp("missing-base") / "SourcePackages"
+    rc, out = rig.run("--dry-run", env_extra={"BAINLUCK_SPM_STORE": str(missing)})
+    assert rc == 2, out
+    assert "BAINLUCK_SPM_STORE does not exist" in out, out
+    assert not rig.built()
+
+
+def test_archive_links_borrowed_spm_into_archive_derived_data(rig, tmp_path_factory):
+    """Archiving with a borrowed SourcePackages store passes -derivedDataPath and
+    links SourcePackages inside it so Crashlytics/run resolves on worktrees."""
+    (rig.project / "project.pbxproj").write_text(CRASHLYTICS_PBXPROJ)
+    dd_root = tmp_path_factory.mktemp("derived-data-link")
+    best = _make_spm_store(dd_root, "worktreehash9", with_crashlytics=True, extra_entries=3)
+    archive_dd = rig.root / "custom-archive-dd"
+
+    rc, out = rig.run(
+        "--archive",
+        "--build",
+        "8",
+        env_extra={
+            "NATIVE_DERIVED_DATA_ROOT": str(dd_root),
+            "NATIVE_UPLOAD_DERIVED_DATA": str(archive_dd),
+        },
+    )
+    _assert_reached_xcodebuild(rc, out, rig)
+    link_path = archive_dd / "SourcePackages"
+    assert link_path.is_symlink(), f"Expected symlink at {link_path}"
+    assert link_path.resolve() == best.resolve()
+    sentinel = rig.sentinel.read_text()
+    assert f"-derivedDataPath {archive_dd}" in sentinel, sentinel
+    assert f"-clonedSourcePackagesDirPath {best}" in sentinel, sentinel
