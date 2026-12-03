@@ -20,6 +20,15 @@ logger = logging.getLogger(__name__)
 _monotonic = time.monotonic
 _RECATEGORIZE_PASS_BUDGET_S = 240  # under 300 s soft_time_limit (#14183)
 _RECATEGORIZE_CURSOR_KEY = "recategorize_other:cursor:v1"
+_RECATEGORIZE_OPEN_CURSOR_KEY = "recategorize_other:open_cursor:v1"
+_RESOLVED_FLOOR_DIVISOR = 4
+
+
+def _resolved_floor(limit: int) -> int:
+    """Rows of each recategorize pass reserved for resolved backlog (#14183)."""
+    if limit <= 1:
+        return 0
+    return max(1, limit // _RESOLVED_FLOOR_DIVISOR)
 
 
 def _infer_base_sport(sport_key: str) -> str:
@@ -890,8 +899,14 @@ async def _recategorize_other_impl(limit: int = 500, from_category: str = None):
     target_label = from_category or "other/NULL"
     started = _monotonic()
     deadline = started + _RECATEGORIZE_PASS_BUDGET_S
+    open_deadline = started + (_RECATEGORIZE_PASS_BUDGET_S * 0.75)
     rc = _recategorize_cursor_store() if not from_category else None
     persisted_cursor = _read_recategorize_cursor(rc) if not from_category else 0
+    open_cursor = (
+        _read_recategorize_cursor(rc, key=_RECATEGORIZE_OPEN_CURSOR_KEY)
+        if not from_category
+        else 0
+    )
 
     stats = {
         "processed": 0,
@@ -909,6 +924,9 @@ async def _recategorize_other_impl(limit: int = 500, from_category: str = None):
         "cursor_start": persisted_cursor,
         "cursor_end": persisted_cursor,
         "wrapped": False,
+        "open_cursor_start": open_cursor,
+        "open_cursor_end": open_cursor,
+        "open_wrapped": False,
         "errors": [],
         "terminal": "complete",
         "reason": None,
@@ -921,25 +939,76 @@ async def _recategorize_other_impl(limit: int = 500, from_category: str = None):
     top_failed = False
 
     logger.info(
-        "Recategorize starting: target=%s, limit=%d, batch_size=%d, llm=%s, cursor=%d",
-        target_label, limit, BATCH_SIZE, llm_available, persisted_cursor,
+        "Recategorize starting: target=%s, limit=%d, batch_size=%d, llm=%s, open_cursor=%d, cursor=%d",
+        target_label, limit, BATCH_SIZE, llm_available, open_cursor, persisted_cursor,
     )
 
     if from_category:
-        phases = [("from_category", 0)]
+        phases = [
+            {
+                "name": "from_category",
+                "cursor": 0,
+                "max_rows": limit,
+                "cursor_key": None,
+                "end_stat": None,
+                "wrap_stat": None,
+                "deadline": deadline,
+            }
+        ]
     else:
-        phases = [("open", 0), ("resolved", persisted_cursor)]
+        floor = _resolved_floor(limit)
+        open_budget = max(0, limit - floor)
+        phases = [
+            {
+                "name": "open",
+                "cursor": open_cursor,
+                "max_rows": open_budget,
+                "cursor_key": _RECATEGORIZE_OPEN_CURSOR_KEY,
+                "end_stat": "open_cursor_end",
+                "wrap_stat": "open_wrapped",
+                "deadline": open_deadline,
+            },
+            {
+                "name": "resolved",
+                "cursor": persisted_cursor,
+                "max_rows": None,
+                "cursor_key": _RECATEGORIZE_CURSOR_KEY,
+                "end_stat": "cursor_end",
+                "wrap_stat": "wrapped",
+                "deadline": deadline,
+            },
+        ]
+
+    unchanged_cats = {from_category} if from_category else {"other", None}
+
+    def _record_cursor(phase_cfg: dict, value: Optional[int], *, wrapped: bool = False) -> None:
+        ckey = phase_cfg["cursor_key"]
+        if ckey is None:
+            return
+        _write_recategorize_cursor(rc, None if wrapped else value, key=ckey)
+        phase_cfg["cursor"] = 0 if wrapped else (value or 0)
+        stats[phase_cfg["end_stat"]] = phase_cfg["cursor"]
+        if wrapped:
+            stats[phase_cfg["wrap_stat"]] = True
 
     try:
-        for phase_name, id_cursor in phases:
-            if remaining <= 0:
-                break
-            while remaining > 0:
-                if _monotonic() >= deadline:
+        for phase_cfg in phases:
+            phase_name = phase_cfg["name"]
+            id_cursor = phase_cfg["cursor"]
+            phase_remaining = (
+                remaining if phase_cfg["max_rows"] is None else min(remaining, phase_cfg["max_rows"])
+            )
+            phase_deadline = phase_cfg["deadline"]
+            if remaining <= 0 or phase_remaining <= 0:
+                continue
+            phase_budget_hit = False
+            while remaining > 0 and phase_remaining > 0:
+                if _monotonic() >= phase_deadline:
+                    phase_budget_hit = True
                     budget_hit = True
                     break
 
-                batch_size = min(BATCH_SIZE, remaining)
+                batch_size = min(BATCH_SIZE, remaining, phase_remaining)
                 async with get_task_session() as session:
                     query = (
                         select(FuturesMarket)
@@ -965,21 +1034,25 @@ async def _recategorize_other_impl(limit: int = 500, from_category: str = None):
                     markets = result.scalars().all()
 
                     if not markets:
-                        if phase_name == "resolved" and persisted_cursor > 0:
-                            _write_recategorize_cursor(rc, None)
-                            stats["cursor_end"] = 0
-                            stats["wrapped"] = True
+                        if id_cursor > 0:
+                            _record_cursor(phase_cfg, None, wrapped=True)
                         logger.info("No more '%s' (%s) markets to process", target_label, phase_name)
                         break
 
-                    batch_llm = []
+                    last_asked_id: Optional[int] = None
+                    batch_completed = 0
+
                     for market in markets:
+                        if _monotonic() >= phase_deadline:
+                            phase_budget_hit = True
+                            budget_hit = True
+                            break
+
                         old_category = market.llm_sport_category or "NULL"
-                        stats["processed"] += 1
-                        if phase_name == "open":
-                            stats["open_processed"] += 1
-                        elif phase_name == "resolved":
-                            stats["resolved_processed"] += 1
+                        placed = False
+                        aborted_mid_market = False
+                        detected_league = market.llm_league
+
                         try:
                             sport_key = (
                                 market.external_id
@@ -1007,200 +1080,213 @@ async def _recategorize_other_impl(limit: int = 500, from_category: str = None):
                                         "new": category,
                                         "method": "rules",
                                     })
-                                continue
+                                placed = True
 
-                            league = market.llm_league
-                            if not league:
-                                league = detect_league(market.name, sport_key)
-                                if league:
-                                    market.llm_league = league
+                            if not placed:
+                                if not detected_league:
+                                    detected_league = detect_league(market.name, sport_key)
+                                if detected_league:
+                                    sport = infer_sport_from_league(detected_league)
+                                    if sport and sport != "other":
+                                        if not market.llm_league:
+                                            market.llm_league = detected_league
+                                        market.llm_sport_category = sport
+                                        market.category_tags = generate_category_tags(
+                                            market.name, sport, detected_league,
+                                            market.category,
+                                        )
+                                        _refresh_canonical_key(market)
+                                        stats["reclassified"] += 1
+                                        stats["reclassified_by_league"] += 1
+                                        stats["by_category"][sport] = (
+                                            stats["by_category"].get(sport, 0) + 1
+                                        )
+                                        if len(stats["sample_results"]) < 20:
+                                            stats["sample_results"].append({
+                                                "id": market.id,
+                                                "name": market.name,
+                                                "old": old_category,
+                                                "new": sport,
+                                                "method": f"league:{detected_league}",
+                                            })
+                                        placed = True
 
-                            if league:
-                                sport = infer_sport_from_league(league)
-                                if sport and sport != "other":
-                                    market.llm_sport_category = sport
-                                    market.category_tags = generate_category_tags(
-                                        market.name, sport, league,
-                                        market.category,
-                                    )
-                                    _refresh_canonical_key(market)
-                                    stats["reclassified"] += 1
-                                    stats["reclassified_by_league"] += 1
-                                    stats["by_category"][sport] = (
-                                        stats["by_category"].get(sport, 0) + 1
-                                    )
-                                    if len(stats["sample_results"]) < 20:
-                                        stats["sample_results"].append({
-                                            "id": market.id,
-                                            "name": market.name,
-                                            "old": old_category,
-                                            "new": sport,
-                                            "method": f"league:{league}",
-                                        })
-                                    continue
-
-                            if llm_available:
-                                batch_llm.append(market)
-
-                        except Exception as e:
-                            stats["errors"].append(f"{market.id}: {str(e)}")
-
-                    # ── Phase 3: LLM with outcome context ──
-                    for market in batch_llm:
-                        if _monotonic() >= deadline:
-                            budget_hit = True
-                            break
-                        try:
-                            outcome_names = [
-                                o.name for o in market.outcomes
-                                if o.name and o.name not in ("Yes", "No")
-                            ]
-
-                            if outcome_names:
-                                result_cat = await asyncio.to_thread(
-                                    llm.classify_futures_market_with_outcomes,
-                                    market.name,
-                                    outcome_names,
-                                )
-                            else:
-                                result_cat = await asyncio.to_thread(
-                                    llm.classify_futures_market,
-                                    market.name,
-                                )
-
-                            if result_cat and result_cat != "other":
-                                market.llm_sport_category = result_cat
-                                market.category_tags = generate_category_tags(
-                                    market.name, result_cat, market.llm_league,
-                                    market.category,
-                                )
-                                _refresh_canonical_key(market)
-                                stats["reclassified"] += 1
-                                stats["reclassified_by_llm"] += 1
-                                stats["by_category"][result_cat] = (
-                                    stats["by_category"].get(result_cat, 0) + 1
-                                )
-                                if len(stats["sample_results"]) < 20:
-                                    stats["sample_results"].append({
-                                        "id": market.id,
-                                        "name": market.name,
-                                        "old": "other",
-                                        "new": result_cat,
-                                        "method": f"llm+outcomes({len(outcome_names)})",
-                                    })
-                        except Exception as e:
-                            stats["errors"].append(f"LLM {market.id}: {str(e)}")
-
-                    # ── Phase 4: Open-ended classification ──
-                    unchanged_cats = (
-                        {from_category} if from_category
-                        else {"other", None}
-                    )
-                    still_other = [
-                        m for m in batch_llm
-                        if m.llm_sport_category in unchanged_cats
-                    ]
-
-                    for market in still_other:
-                        if _monotonic() >= deadline:
-                            budget_hit = True
-                            break
-                        try:
-                            outcome_names = [
-                                o.name for o in market.outcomes
-                                if o.name and o.name not in ("Yes", "No")
-                            ]
-                            result_cat = await asyncio.to_thread(
-                                llm.classify_open_ended,
-                                market.name,
-                                outcome_names or None,
-                            )
-                            if result_cat and result_cat != "other":
-                                known = [c.lower() for c in llm.SPORT_CATEGORIES]
-                                if result_cat.lower() not in known:
-                                    stats["novel_categories"].append(result_cat)
-
-                                market.llm_sport_category = result_cat
-                                tags = generate_category_tags(
-                                    market.name, result_cat,
-                                    market.llm_league, market.category,
-                                )
-                                if result_cat not in tags:
-                                    tags = sorted(set(tags) | {result_cat})
-                                market.category_tags = tags
-                                _refresh_canonical_key(market)
-                                stats["reclassified"] += 1
-                                stats["reclassified_by_open_ended"] += 1
-                                stats["by_category"][result_cat] = (
-                                    stats["by_category"].get(result_cat, 0) + 1
-                                )
-                                if len(stats["sample_results"]) < 30:
-                                    stats["sample_results"].append({
-                                        "id": market.id,
-                                        "name": market.name,
-                                        "old": "other",
-                                        "new": result_cat,
-                                        "method": "open_ended",
-                                    })
-                        except Exception as e:
-                            stats["errors"].append(
-                                f"Open-ended {market.id}: {str(e)}"
-                            )
-
-                    # ── Finalize: set still-uncategorized NULL markets to "other" ──
-                    for market in markets:
-                        if market.llm_sport_category is None:
-                            market.llm_sport_category = "other"
-
-                    # ── Tag enrichment (open / explicit from_category only) ──
-                    if llm_available and phase_name != "resolved":
-                        sparse_markets = [
-                            m for m in markets
-                            if len(m.category_tags or []) <= 1
-                        ]
-
-                        for market in sparse_markets:
-                            if _monotonic() >= deadline:
-                                budget_hit = True
-                                break
-                            try:
+                            if not placed and llm_available:
                                 outcome_names = [
                                     o.name for o in market.outcomes
                                     if o.name and o.name not in ("Yes", "No")
                                 ]
-                                new_tags = await asyncio.to_thread(
-                                    llm.generate_tags_via_llm,
-                                    market.name,
-                                    outcome_names=outcome_names or None,
-                                    existing_tags=market.category_tags,
-                                )
-                                if len(new_tags) > len(market.category_tags or []):
-                                    market.category_tags = new_tags
-                                    stats["tags_enriched"] += 1
-                            except Exception as e:
-                                stats["errors"].append(
-                                    f"Tags {market.id}: {str(e)}"
-                                )
+                                # Phase 3: LLM with outcome context
+                                if _monotonic() >= phase_deadline:
+                                    phase_budget_hit = True
+                                    budget_hit = True
+                                    aborted_mid_market = True
+                                else:
+                                    try:
+                                        if outcome_names:
+                                            result_cat = await asyncio.to_thread(
+                                                llm.classify_futures_market_with_outcomes,
+                                                market.name,
+                                                outcome_names,
+                                            )
+                                        else:
+                                            result_cat = await asyncio.to_thread(
+                                                llm.classify_futures_market,
+                                                market.name,
+                                            )
+
+                                        if result_cat and result_cat != "other":
+                                            if detected_league and not market.llm_league:
+                                                market.llm_league = detected_league
+                                            market.llm_sport_category = result_cat
+                                            market.category_tags = generate_category_tags(
+                                                market.name, result_cat, detected_league,
+                                                market.category,
+                                            )
+                                            _refresh_canonical_key(market)
+                                            stats["reclassified"] += 1
+                                            stats["reclassified_by_llm"] += 1
+                                            stats["by_category"][result_cat] = (
+                                                stats["by_category"].get(result_cat, 0) + 1
+                                            )
+                                            if len(stats["sample_results"]) < 20:
+                                                stats["sample_results"].append({
+                                                    "id": market.id,
+                                                    "name": market.name,
+                                                    "old": "other",
+                                                    "new": result_cat,
+                                                    "method": f"llm+outcomes({len(outcome_names)})",
+                                                })
+                                            placed = True
+                                    except Exception as e:
+                                        stats["errors"].append(f"LLM {market.id}: {str(e)}")
+
+                                # Phase 4: Open-ended classification
+                                if (
+                                    not aborted_mid_market
+                                    and not placed
+                                    and market.llm_sport_category in unchanged_cats
+                                ):
+                                    if _monotonic() >= phase_deadline:
+                                        phase_budget_hit = True
+                                        budget_hit = True
+                                        aborted_mid_market = True
+                                    else:
+                                        try:
+                                            result_cat = await asyncio.to_thread(
+                                                llm.classify_open_ended,
+                                                market.name,
+                                                outcome_names or None,
+                                            )
+                                            if result_cat and result_cat != "other":
+                                                known = [c.lower() for c in llm.SPORT_CATEGORIES]
+                                                if result_cat.lower() not in known:
+                                                    stats["novel_categories"].append(result_cat)
+
+                                                if detected_league and not market.llm_league:
+                                                    market.llm_league = detected_league
+                                                market.llm_sport_category = result_cat
+                                                tags = generate_category_tags(
+                                                    market.name, result_cat,
+                                                    detected_league, market.category,
+                                                )
+                                                if result_cat not in tags:
+                                                    tags = sorted(set(tags) | {result_cat})
+                                                market.category_tags = tags
+                                                _refresh_canonical_key(market)
+                                                stats["reclassified"] += 1
+                                                stats["reclassified_by_open_ended"] += 1
+                                                stats["by_category"][result_cat] = (
+                                                    stats["by_category"].get(result_cat, 0) + 1
+                                                )
+                                                if len(stats["sample_results"]) < 30:
+                                                    stats["sample_results"].append({
+                                                        "id": market.id,
+                                                        "name": market.name,
+                                                        "old": "other",
+                                                        "new": result_cat,
+                                                        "method": "open_ended",
+                                                    })
+                                                placed = True
+                                        except Exception as e:
+                                            stats["errors"].append(
+                                                f"Open-ended {market.id}: {str(e)}"
+                                            )
+
+                            if aborted_mid_market:
+                                break
+
+                            # Finalize ONLY asked markets whose classification pass finished
+                            if detected_league and not market.llm_league:
+                                market.llm_league = detected_league
+                            if market.llm_sport_category is None:
+                                market.llm_sport_category = "other"
+
+                            stats["processed"] += 1
+                            if phase_name == "open":
+                                stats["open_processed"] += 1
+                            elif phase_name == "resolved":
+                                stats["resolved_processed"] += 1
+                            last_asked_id = market.id
+                            batch_completed += 1
+
+                            # Tag enrichment (open / explicit from_category only)
+                            if (
+                                llm_available
+                                and phase_name != "resolved"
+                                and len(market.category_tags or []) <= 1
+                            ):
+                                if _monotonic() >= phase_deadline:
+                                    phase_budget_hit = True
+                                    budget_hit = True
+                                    break
+                                try:
+                                    tag_outcomes = [
+                                        o.name for o in market.outcomes
+                                        if o.name and o.name not in ("Yes", "No")
+                                    ]
+                                    new_tags = await asyncio.to_thread(
+                                        llm.generate_tags_via_llm,
+                                        market.name,
+                                        outcome_names=tag_outcomes or None,
+                                        existing_tags=market.category_tags,
+                                    )
+                                    if len(new_tags) > len(market.category_tags or []):
+                                        market.category_tags = new_tags
+                                        stats["tags_enriched"] += 1
+                                except Exception as e:
+                                    stats["errors"].append(
+                                        f"Tags {market.id}: {str(e)}"
+                                    )
+                        except Exception as e:
+                            stats["errors"].append(f"{market.id}: {str(e)}")
+                            stats["processed"] += 1
+                            if phase_name == "open":
+                                stats["open_processed"] += 1
+                            elif phase_name == "resolved":
+                                stats["resolved_processed"] += 1
+                            last_asked_id = market.id
+                            batch_completed += 1
 
                     await session.commit()
 
-                id_cursor = markets[-1].id
-                if phase_name == "resolved":
+                if phase_budget_hit:
+                    if last_asked_id is not None:
+                        id_cursor = last_asked_id
+                        _record_cursor(phase_cfg, id_cursor, wrapped=False)
+                else:
+                    id_cursor = markets[-1].id
                     if len(markets) < batch_size:
-                        _write_recategorize_cursor(rc, None)
-                        stats["cursor_end"] = 0
-                        stats["wrapped"] = True
-                        persisted_cursor = 0
+                        _record_cursor(phase_cfg, None, wrapped=True)
                     else:
-                        _write_recategorize_cursor(rc, id_cursor)
-                        stats["cursor_end"] = id_cursor
-                        persisted_cursor = id_cursor
+                        _record_cursor(phase_cfg, id_cursor, wrapped=False)
 
-                remaining -= len(markets)
-                if len(markets) < batch_size or budget_hit:
+                remaining -= batch_completed
+                phase_remaining -= batch_completed
+                if len(markets) < batch_size or phase_budget_hit:
                     break
 
-            if budget_hit:
+            if budget_hit and phase_name != "open":
                 break
 
         # Final count of remaining markets in target category
