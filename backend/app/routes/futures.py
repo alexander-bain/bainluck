@@ -12225,6 +12225,7 @@ def _format_market_detail(
             market.llm_sport_category,
         )
     except Exception:
+        # Related-page links are optional. Keep the market detail available.
         pass
 
     # Installed clients still read probability for a graded No on an open

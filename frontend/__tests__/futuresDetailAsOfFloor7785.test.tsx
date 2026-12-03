@@ -361,6 +361,23 @@ describe("the own page's lone-quote rule", () => {
     expect(html).not.toContain('data-testid="hero-percent"');
   });
 
+  it("shows the result on a resolved board carrying a lone-quote marker", () => {
+    const html = render(board({
+      name: "Paul George Next Team",
+      status: "resolved",
+      outcome_count: 31,
+      lone_quote_withheld_outcome_id: 1,
+      outcomes: [
+        { ...outcome(1, "Boston", 1, 1, APRIL), is_winner: true, resolution_source: "api_settlement" },
+        ...Array.from({ length: 30 }, (_, i) =>
+          outcome(i + 2, `Club ${i + 2}`, null, i + 2, APRIL),
+        ),
+      ],
+    }), "67792478");
+    expect(html).toContain("Boston");
+    expect(html).not.toContain('data-testid="futures-lone-quote-withheld"');
+  });
+
   it("keeps the chance and its As of date on an old two-choice market", () => {
     const html = render(board({
       outcome_count: 2,

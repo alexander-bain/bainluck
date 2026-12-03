@@ -452,7 +452,7 @@ struct FuturesDetailView: View {
                         .padding(.vertical, 3)
                         .background(DS.emerald.opacity(0.6), in: Capsule())
                 }
-            } else if market.loneQuoteWithheldOutcomeId != nil {
+            } else if !isResolved && market.loneQuoteWithheldOutcomeId != nil {
                 Text(ExternalSurfaceProbabilityFormat.missingProbabilityText)
                     .font(.headline)
                     .foregroundStyle(.white)

@@ -300,14 +300,24 @@ class TestTheGroupRouteApplies:
 
 class TestTheTwoRoutesAgree:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("count", "refuse_second"), [(31, False), (31, True), (2, False)])
-    async def test_lone_market_page_quote_and_old_two_choice_control(
-        self, monkeypatch, count, refuse_second,
+    @pytest.mark.parametrize(
+        ("count", "refuse_second", "status", "graded", "expected"),
+        [
+            pytest.param(31, False, "open", False, None, id="lone-quote"),
+            pytest.param(31, True, "open", False, None, id="refused-peer"),
+            pytest.param(2, False, "open", False, 0.92, id="old-two-choice"),
+            pytest.param(31, False, "open", True, 1.0, id="graded-winner"),
+            pytest.param(31, False, "closed", False, 0.92, id="closed-board"),
+        ],
+    )
+    async def test_lone_market_page_quote_and_controls(
+        self, monkeypatch, count, refuse_second, status, graded, expected,
     ):
         from app.routes import futures
 
         stamp = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
         leg_template = vars(_legs()[0])
+        lead_probability = 1.0 if graded else 0.92
         legs = [
             SimpleNamespace(
                 **{
@@ -316,10 +326,10 @@ class TestTheTwoRoutesAgree:
                     "name": "Boston" if idx == 1 else f"Team {idx} Club",
                     "external_id": f"NEXTTEAM-{idx}",
                     "current_probability": (
-                        0.92 if idx == 1 else 0.08 if idx == 2 and refuse_second else None
+                        lead_probability if idx == 1 else 0.08 if idx == 2 and refuse_second else None
                     ),
-                    "is_winner": False,
-                    "resolution_source": None,
+                    "is_winner": graded and idx == 1,
+                    "resolution_source": "api_settlement" if graded and idx == 1 else None,
                     "last_updated": stamp,
                 }
             )
@@ -328,6 +338,7 @@ class TestTheTwoRoutesAgree:
         market = _market(legs)
         market.name = "Paul George Next Team"
         market.market_type = "field"
+        market.status = status
         withheld = {2} if refuse_second else set()
         _stub_union(monkeypatch, withheld)
 
@@ -335,12 +346,11 @@ class TestTheTwoRoutesAgree:
             market, unsupported_price_outcome_ids=withheld, normalize_numbers=False,
         )
         group = await futures.get_group(GROUP_ID, _DB([market]))
-        expected = None if count == 31 else 0.92
         assert len(detail["outcomes"]) == len(_served(group)) == count
         boston = next(row for row in detail["outcomes"] if row["id"] == 1)
         assert boston["probability"] == _served(group)[1]["probability"] == expected
         assert boston["last_updated"] == stamp.isoformat()
-        assert detail.get("lone_quote_withheld_outcome_id") == (1 if count == 31 else None)
+        assert detail.get("lone_quote_withheld_outcome_id") == (1 if expected is None else None)
 
     @pytest.mark.asyncio
     async def test_detail_and_group_serve_one_answer_for_one_leg(self, monkeypatch):
