@@ -425,6 +425,10 @@ class TestSentinelEndToEndPublishFiltering:
                 return iter(self._rows)
 
         chunk_calls = 0
+        now = [0.0]
+
+        def _clock() -> float:
+            return now[0]
 
         class _SlowSession:
             async def execute(self, stmt, params=None):
@@ -436,8 +440,9 @@ class TestSentinelEndToEndPublishFiltering:
                     return _MapResult([])
                 if VM_ROSTER_MARKET_IDS_PARAM in (params or {}):
                     chunk_calls += 1
-                    await asyncio.sleep(0.05)
                     return _MapResult([])
+                # Exhaust canonical budget deterministically before chunk 1 executes.
+                now[0] += 11.0
                 return _MapResult(roster_rows)
 
             async def rollback(self):
@@ -485,9 +490,12 @@ class TestSentinelEndToEndPublishFiltering:
         )
 
         stats = asyncio.run(
-            cs._run_calibration_sentinel(canonical_deadline_seconds=0.02)
+            cs._run_calibration_sentinel(
+                canonical_deadline_seconds=10.0,
+                monotonic=_clock,
+            )
         )
-        assert chunk_calls <= 1
+        assert chunk_calls == 0
         assert filed == []
         assert stats["terminal"] == "failed"
         assert any(
@@ -582,6 +590,10 @@ class TestSentinelEndToEndPublishFiltering:
                 return iter(self._rows)
 
         chunk_calls = 0
+        now = [0.0]
+
+        def _clock() -> float:
+            return now[0]
 
         class _PartialSlowSession:
             async def execute(self, stmt, params=None):
@@ -595,8 +607,9 @@ class TestSentinelEndToEndPublishFiltering:
                     chunk_calls += 1
                     mids = list(params[VM_ROSTER_MARKET_IDS_PARAM])
                     if mids == [101]:
+                        # Step the controlled clock past canonical_deadline after chunk 1 completes.
+                        now[0] += 11.0
                         return _MapResult(energy_chunk_rows)
-                    await asyncio.sleep(0.08)
                     return _MapResult([])
                 return _MapResult(roster_rows)
 
@@ -645,9 +658,12 @@ class TestSentinelEndToEndPublishFiltering:
         )
 
         stats = asyncio.run(
-            cs._run_calibration_sentinel(canonical_deadline_seconds=0.05)
+            cs._run_calibration_sentinel(
+                canonical_deadline_seconds=10.0,
+                monotonic=_clock,
+            )
         )
-        assert chunk_calls == 2
+        assert chunk_calls == 1
         assert filed == []
         assert stats["terminal"] == "partial"
         assert stats["canonical_unread_markets"] == 3
