@@ -1,10 +1,11 @@
 "use client";
 
 import { Suspense, useState, useEffect, useMemo, useRef } from "react";
+import useSWR from "swr";
 import { useSearchParams, useRouter } from "next/navigation";
 import { markSearchDestination } from "@/lib/searchFunnel";
 import Link from "next/link";
-import { searchEvents, fetchSearchSuggestions } from "@/lib/api";
+import { searchEvents, fetchSearchSuggestions, fetchFuturesCategories } from "@/lib/api";
 import { getLeagueDisplay, getEmojiForLeague, getSportLabel } from "@/lib/sportCategories";
 import { usePinnedEvents, usePinnedFutures, usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
 import { useSearchPriceStream } from "@/hooks/useSearchPriceStream";
@@ -212,7 +213,13 @@ function SearchContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
-  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [suggestionsSettled, setSuggestionsSettled] = useState(false);
+
+  const isZeroState = !query || query.length < 2;
+  const { isLoading: categoriesLoading } = useSWR(
+    isZeroState ? "futures-categories" : null,
+    fetchFuturesCategories,
+  );
 
   const { isPinned, togglePin, isMaxReached } = usePinnedEvents();
   const {
@@ -312,21 +319,21 @@ function SearchContent() {
   }, [query, sportFilter, currentPage]);
 
   useEffect(() => {
-    if (query && query.length >= 2) return;
-    setSuggestionsLoading(true);
+    if (!isZeroState) return;
+    setSuggestionsSettled(false);
     let ignore = false;
     fetchSearchSuggestions()
       .then((data) => {
         if (ignore) return;
         setSuggestions(data.suggestions);
-        setSuggestionsLoading(false);
+        setSuggestionsSettled(true);
       })
       .catch(() => {
         if (ignore) return;
-        setSuggestionsLoading(false);
+        setSuggestionsSettled(true);
       });
     return () => { ignore = true; };
-  }, [query]);
+  }, [isZeroState]);
 
   const setFilter = (sport: string | undefined) => {
     const params = new URLSearchParams();
@@ -343,17 +350,22 @@ function SearchContent() {
     router.push(`/search?${params.toString()}`);
   };
 
-  // Zero-state
-  if (!query || query.length < 2) {
-    return (
-      <div className="max-w-3xl mx-auto">
-        {suggestionsLoading ? (
+  // Zero-state: wait for both suggestions and categories before painting
+  // either section so CategoryBrowser never mounts high and jumps when
+  // suggestions settle (#14341).
+  if (isZeroState) {
+    if (!suggestionsSettled || categoriesLoading) {
+      return (
+        <div className="max-w-3xl mx-auto">
           <div className="text-center py-8">
             <p className="text-sm text-text-secondary">Loading suggestions...</p>
           </div>
-        ) : (
-          <SuggestionChips suggestions={suggestions} />
-        )}
+        </div>
+      );
+    }
+    return (
+      <div className="max-w-3xl mx-auto">
+        <SuggestionChips suggestions={suggestions} />
         <div className="mt-8">
           <CategoryBrowser />
         </div>
