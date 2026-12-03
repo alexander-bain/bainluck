@@ -34,9 +34,7 @@ name: Shard hints refresh
 # `backend/tests/test_shard_hints_refresh_3497.py`.
 
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
+  # `workflow_run: [CI]` moved to `.github/workflows/post-ci-helpers.yml` (#14355).
   workflow_dispatch:
 
 permissions:
@@ -165,7 +163,7 @@ jobs:
             echo "::error::the refresh did not reduce the unmeasured count ($BEFORE -> $AFTER); not uploading."
             exit 1
           fi
-          python3 scripts/ci_shard.py --verify --of 16
+          python3 scripts/ci_shard.py --verify --of 8
 
       - name: Upload the timings every CI run applies
         if: steps.logs.outputs.have

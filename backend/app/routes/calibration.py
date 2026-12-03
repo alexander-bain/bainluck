@@ -1,18 +1,20 @@
 """Public calibration endpoint — no auth required, cached for 1 hour."""
 
 import asyncio
+from contextvars import ContextVar
 import hashlib as _hashlib
 import json
 import logging
 import random
 import time
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.routes.admin_utils import _check_admin_secret
 from app.services import get_db, get_db_rw
@@ -1934,6 +1936,10 @@ async def public_calibration(
 
 _examples_cache: dict = {}
 _EXAMPLES_TTL = 3600
+_EXAMPLES_REDIS_TTL = 50 * 3600
+_EXAMPLES_EMPTY_REDIS_TTL = 3600
+_EXAMPLES_BYPASS_CACHE: ContextVar[bool] = ContextVar("_EXAMPLES_BYPASS_CACHE", default=False)
+_PREWARM_LAST_FAILED: set[tuple[str, bool, int]] = set()
 _FUTURES_EXAMPLE_SOURCES = {"kalshi", "polymarket", "datagolf"}
 
 # #994: sources sampled from the canonical chain SCOPED to the source's own
@@ -1949,6 +1955,12 @@ _FUTURES_EXAMPLE_SOURCES = {"kalshi", "polymarket", "datagolf"}
 # event_id — every vm_id is ``m:``. Kalshi/Polymarket share event ids with each
 # other, so they keep the unscoped chain.
 _SOURCE_SCOPED_EXAMPLE_SOURCES = {"datagolf"}
+_CANDIDATE_CHUNKED_EXAMPLE_SOURCES = {"kalshi", "polymarket"}
+_EXAMPLES_FAST_CANDIDATE_MARKETS = 15
+_EXAMPLES_CANDIDATE_MARKETS = 60
+_EXAMPLES_MAX_VM_MARKETS = 80
+_EXAMPLES_EARLY_STOP_MULTIPLIER = 2
+_EXAMPLES_EARLY_STOP_MIN_ROWS = 10
 _EXAMPLES_SCOPED_MARKET_INFO_EXTRA = "AND fm.source = :source"
 # ONE request budget for the scoped branch, measured from handler entry — not a
 # cap per statement. Two 20 s per-statement caps let the closure check and the
@@ -2090,6 +2102,163 @@ def _examples_chunk_sql(wt: bool):
     )
 
 
+def _examples_redis_enabled(db: Any) -> bool:
+    """Use shared Redis on real AsyncSession requests, never in fake-DB unit tests."""
+    return isinstance(db, AsyncSession)
+
+
+def _examples_redis_key(
+    population_version: str, source: str, bucket: int, wt: bool
+) -> str:
+    return (
+        f"bainluck:calibration:examples:v1:"
+        f"{population_version}:{source}:{bucket}:{int(wt)}"
+    )
+
+
+async def _read_examples_redis(redis_key: str) -> dict | None:
+    """Read cached calibration examples from shared async Redis; fail open."""
+    from app.utils import request_cache as _rc
+
+    try:
+        client = await _rc.get_shared_async_redis()
+        res = await _rc.bounded_redis_call(lambda: client.get(redis_key))
+    except Exception:  # noqa: BLE001 — fail open to DB compute
+        return None
+    if res.status != _rc.OK or not res.value:
+        return None
+    try:
+        parsed = json.loads(res.value)
+    except Exception:  # noqa: BLE001 — corrupt cache entry is treated as miss
+        return None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("examples"), list):
+        return None
+    return parsed
+
+
+async def _write_examples_redis(
+    redis_key: str,
+    payload: dict,
+    *,
+    ttl_seconds: int | None = None,
+) -> None:
+    """Persist a 200 examples payload in shared async Redis; fail open."""
+    from app.utils import request_cache as _rc
+
+    ttl = (
+        ttl_seconds
+        if ttl_seconds is not None
+        else (_EXAMPLES_REDIS_TTL if payload.get("examples") else _EXAMPLES_EMPTY_REDIS_TTL)
+    )
+    try:
+        client = await _rc.get_shared_async_redis()
+        encoded = json.dumps(payload)
+        await _rc.bounded_redis_call(
+            lambda: client.set(redis_key, encoded, ex=ttl)
+        )
+    except Exception:  # noqa: BLE001 — cache write never fails a served response
+        return
+
+
+def _examples_candidate_seeds_sql(wt: bool, *, use_settled_at: bool = True) -> str:
+    """Select bounded resolved seed market ids matching source/bucket cleanly."""
+    from app.utils.resolution_authority import CALIBRATION_TRUTH_ELIGIBLE_SOURCES_SQL
+
+    settled_clause = "AND fm.settled_at IS NOT NULL" if use_settled_at else ""
+    order_col = "fm.settled_at DESC" if use_settled_at else "fm.id DESC"
+    wt_prefilter = (
+        "AND fo.calibration_probability IS NOT NULL "
+        "AND fo.calibration_probability <> fo.opening_probability"
+        if wt
+        else ""
+    )
+    return f"""
+        SELECT fm.id AS market_id, fm.group_id, fm.event_id
+        FROM futures_markets fm
+        WHERE fm.source = :source
+          AND fm.status = 'resolved'
+          {settled_clause}
+          AND EXISTS (
+              SELECT 1
+              FROM futures_outcomes fo
+              WHERE fo.market_id = fm.id
+                AND fo.opening_probability IS NOT NULL
+                AND fo.opening_probability > 0
+                AND fo.opening_probability < 1
+                AND fo.resolution_source IN {CALIBRATION_TRUTH_ELIGIBLE_SOURCES_SQL}
+                AND LEAST(
+                    FLOOR(COALESCE(fo.calibration_probability, fo.opening_probability) * 10)::int,
+                    9
+                ) = :bucket
+                {wt_prefilter}
+          )
+        ORDER BY {order_col}
+        LIMIT :candidate_limit
+    """
+
+
+def _examples_candidate_roster_sql() -> str:
+    """Expand seed markets to full same-source virtual questions matching virtual_market."""
+    return """
+        WITH seed_pool AS (
+            SELECT fm.id AS market_id, fm.source, fm.group_id, fm.event_id
+            FROM futures_markets fm
+            WHERE fm.source = :source
+              AND fm.status = 'resolved'
+              AND (
+                  fm.id = ANY(CAST(:seed_ids AS bigint[]))
+                  OR (fm.group_id IS NOT NULL AND fm.group_id = ANY(CAST(:group_ids AS text[])))
+                  OR (fm.event_id IS NOT NULL AND fm.event_id = ANY(CAST(:event_ids AS bigint[])))
+              )
+        ),
+        group_sizes AS (
+            SELECT group_id, COUNT(*) AS group_size
+            FROM seed_pool
+            WHERE group_id IS NOT NULL
+            GROUP BY group_id
+        ),
+        event_sizes AS (
+            SELECT event_id, COUNT(*) AS event_size
+            FROM seed_pool
+            WHERE event_id IS NOT NULL
+            GROUP BY event_id
+        ),
+        candidate_vm AS (
+            SELECT
+                sp.market_id,
+                sp.event_id,
+                COALESCE(es.event_size >= 3, false) AS event_grouped,
+                COALESCE(gs.group_size >= 3, false) AS group_grouped,
+                CASE WHEN gs.group_size >= 3
+                     THEN 'g:' || sp.group_id
+                     WHEN es.event_size >= 3
+                     THEN 'e:' || sp.event_id::text
+                     ELSE 'm:' || sp.market_id::text
+                END AS vm_id,
+                COALESCE(gs.group_size >= 3, false)
+                  OR COALESCE(es.event_size >= 3, false) AS is_grouped
+            FROM seed_pool sp
+            LEFT JOIN group_sizes gs ON gs.group_id = sp.group_id
+            LEFT JOIN event_sizes es ON es.event_id = sp.event_id
+        )
+        SELECT market_id, vm_id, is_grouped
+        FROM candidate_vm cv
+        WHERE NOT (
+            cv.event_grouped
+            AND NOT cv.group_grouped
+            AND cv.event_id IS NOT NULL
+            AND EXISTS (
+                SELECT 1
+                FROM futures_markets o
+                WHERE o.event_id = cv.event_id
+                  AND o.source <> :source
+                  AND o.status = 'resolved'
+            )
+        )
+        ORDER BY market_id
+    """
+
+
 def _examples_chunk_params(chunk: list, source: str, bucket: int) -> dict:
     from app.tasks.precompute_calibration import (
         VM_ROSTER_IS_GROUPED_PARAM,
@@ -2131,7 +2300,20 @@ async def _arm_remaining_statement_budget(db: AsyncSession, started: float) -> i
 _examples_inflight: set[asyncio.Task] = set()
 
 
-def _owned_examples_session(db: AsyncSession) -> AsyncSession:
+class _BorrowedExamplesSession:
+    """Async context-manager adapter when ``db`` is a non-engine test stub."""
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    async def __aenter__(self) -> Any:
+        return self._db
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+def _owned_examples_session(db: Any):
     """A session the scoped sample OWNS, on the request session's own engine.
 
     The sample can outlive the request: by up to ``_EXAMPLES_SCOPED_CLEANUP_S``
@@ -2141,7 +2323,12 @@ def _owned_examples_session(db: AsyncSession) -> AsyncSession:
     closed by the task's own ``async with`` as the cancellation unwinds it, so
     the request's ``db`` is never touched by the scoped branch at all.
     """
-    return AsyncSession(bind=db.bind, expire_on_commit=False)
+    bind = getattr(db, "bind", None)
+    if isinstance(db, AsyncSession) and isinstance(
+        bind, (AsyncEngine, AsyncConnection, Engine, Connection)
+    ):
+        return AsyncSession(bind=bind, expire_on_commit=False)
+    return _BorrowedExamplesSession(db)
 
 
 def _retrieve_outcome(t: asyncio.Future) -> None:
@@ -2210,14 +2397,39 @@ async def calibration_examples(
     Cached in-process for 1h. Never mutates anything.
     """
     # #994: the scoped branch's one request budget starts here, at entry.
+    from app.tasks.precompute_calibration import CALIBRATION_POPULATION_VERSION
+
     started = _examples_clock()
     source = (source or "").strip()
     wt = str(well_traded) not in ("0", "false", "False", "")
     cache_key = f"{source}|{bucket}|{int(wt)}|{limit}"
     now = time.time()
-    hit = _examples_cache.get(cache_key)
-    if hit and (now - hit[1]) < _EXAMPLES_TTL:
-        return hit[0]
+    bypass_cache = _EXAMPLES_BYPASS_CACHE.get()
+    if not bypass_cache:
+        hit = _examples_cache.get(cache_key)
+        if hit and (now - hit[1]) < _EXAMPLES_TTL:
+            return hit[0]
+
+    redis_enabled = _examples_redis_enabled(db)
+    redis_key = _examples_redis_key(CALIBRATION_POPULATION_VERSION, source, bucket, wt)
+    if redis_enabled and not bypass_cache:
+        redis_hit = await _read_examples_redis(redis_key)
+        if redis_hit is not None:
+            cached_examples = redis_hit.get("examples") or []
+            cached_sampling = redis_hit.get("sampling")
+            cached_limit = (
+                int(cached_sampling.get("limit") or 0)
+                if isinstance(cached_sampling, dict)
+                else 0
+            )
+            if len(cached_examples) >= limit or cached_limit >= limit or not cached_examples:
+                served = dict(redis_hit)
+                if len(cached_examples) > limit:
+                    served["examples"] = list(cached_examples[:limit])
+                    if isinstance(cached_sampling, dict):
+                        served["sampling"] = {**cached_sampling, "limit": limit}
+                _examples_cache[cache_key] = (served, now)
+                return served
 
     examples: list[dict] = []
     note: str | None = None
@@ -2247,12 +2459,13 @@ async def calibration_examples(
         from app.utils.db_cancellation import is_query_canceled
 
         scoped = source in _SOURCE_SCOPED_EXAMPLE_SOURCES
+        candidate_chunked = source in _CANDIDATE_CHUNKED_EXAMPLE_SOURCES
         # Well-traded cohort for futures = the price actually moved off its open
         # (matches the page's price_moved !== false default) — the canonical flag.
         wt_clause = "AND d.price_moved = true" if wt else ""
-        # The scoped branch evaluates the same SELECT chunk by chunk
-        # (``_examples_chunk_sql``); only the unscoped sources run it whole.
-        sql = None if scoped else text(
+        # The scoped and candidate-chunked branches evaluate `_examples_chunk_sql`
+        # under the shared request budget; only fallback sources run it whole.
+        sql = None if (scoped or candidate_chunked) else text(
             "WITH " + _calibration_population_ctes() + f"""
             SELECT d.market_id AS market_id, d.outcome_id AS outcome_id,
                 fm.name AS market_name, d.outcome_name AS outcome_name,
@@ -2268,7 +2481,10 @@ async def calibration_examples(
             LIMIT :limit
         """)
         params = {"source": source, "bucket": bucket, "limit": limit}
-        if scoped:
+        if scoped or candidate_chunked:
+            sample_target = max(
+                limit * _EXAMPLES_EARLY_STOP_MULTIPLIER, _EXAMPLES_EARLY_STOP_MIN_ROWS
+            )
 
             async def _scoped_sample():
                 # Its own session: this task may outlive the request (see
@@ -2294,12 +2510,138 @@ async def calibration_examples(
                         members.extend((await owned.execute(
                             chunk_sql, _examples_chunk_params(chunk, source, bucket)
                         )).all())
+                        if len(members) >= sample_target:
+                            break
                     # The single statement's ORDER BY RANDOM() LIMIT, drawn once
-                    # over the whole bucket: uniform, without replacement.
+                    # over the collected bucket members: uniform, without replacement.
                     return random.sample(members, min(limit, len(members)))
 
+            candidate_seed_limit = min(_EXAMPLES_FAST_CANDIDATE_MARKETS, _EXAMPLES_CANDIDATE_MARKETS)
+
+            async def _evaluate_seed_batch(
+                owned,
+                batch_seeds: list,
+                chunk_sql,
+                seen_vm_ids: set[str],
+                members: list,
+            ) -> None:
+                if not batch_seeds:
+                    return
+                seed_ids = sorted({int(s.market_id) for s in batch_seeds})
+                group_ids = sorted({str(s.group_id) for s in batch_seeds if s.group_id})
+                event_ids = sorted({int(s.event_id) for s in batch_seeds if s.event_id is not None})
+                await _arm_remaining_statement_budget(owned, started)
+                roster = (await owned.execute(
+                    text(_examples_candidate_roster_sql()),
+                    {
+                        "source": source,
+                        "seed_ids": seed_ids,
+                        "group_ids": group_ids,
+                        "event_ids": event_ids,
+                    },
+                )).all()
+                unseen_roster = [r for r in roster if str(r.vm_id) not in seen_vm_ids]
+                seen_vm_ids.update(str(r.vm_id) for r in unseen_roster)
+                if not unseen_roster:
+                    return
+                chunks = _examples_roster_chunks(unseen_roster)
+                small_chunks = [c for c in chunks if len(c) <= _EXAMPLES_MAX_VM_MARKETS]
+                run_chunks = small_chunks or chunks
+                for chunk in run_chunks:
+                    await _arm_remaining_statement_budget(owned, started)
+                    members.extend((await owned.execute(
+                        chunk_sql, _examples_chunk_params(chunk, source, bucket)
+                    )).all())
+                    if len(members) >= sample_target:
+                        break
+
+            async def _candidate_sample():
+                nonlocal candidate_seed_limit
+                async with _owned_examples_session(db) as owned:
+                    fast_limit = min(_EXAMPLES_FAST_CANDIDATE_MARKETS, _EXAMPLES_CANDIDATE_MARKETS)
+                    candidate_seed_limit = fast_limit
+                    await _arm_remaining_statement_budget(owned, started)
+                    wave1_seeds = list((await owned.execute(
+                        text(_examples_candidate_seeds_sql(wt, use_settled_at=True)),
+                        {
+                            "source": source,
+                            "bucket": bucket,
+                            "candidate_limit": fast_limit,
+                        },
+                    )).all())
+
+                    seeds = list(wave1_seeds)
+                    seen_ids = {int(s.market_id) for s in seeds}
+                    if len(seeds) < limit:
+                        await _arm_remaining_statement_budget(owned, started)
+                        fallback_seeds = (await owned.execute(
+                            text(_examples_candidate_seeds_sql(wt, use_settled_at=False)),
+                            {
+                                "source": source,
+                                "bucket": bucket,
+                                "candidate_limit": _EXAMPLES_CANDIDATE_MARKETS,
+                            },
+                        )).all()
+                        for row in fallback_seeds:
+                            mid = int(row.market_id)
+                            if mid not in seen_ids:
+                                seeds.append(row)
+                                seen_ids.add(mid)
+                                if len(seeds) >= _EXAMPLES_CANDIDATE_MARKETS:
+                                    break
+
+                    chunk_sql = _examples_chunk_sql(wt)
+                    members: list = []
+                    seen_vm_ids: set[str] = set()
+                    await _evaluate_seed_batch(owned, seeds, chunk_sql, seen_vm_ids, members)
+                    if len(members) >= limit:
+                        return random.sample(members, limit)
+
+                    # Sparse-bucket escalation: keep fast 15-seed latency when enough rows exist,
+                    # and widen to _EXAMPLES_CANDIDATE_MARKETS only when Wave 1 yielded < limit rows.
+                    wave1_ids = set(seen_ids)
+                    if len(wave1_seeds) >= fast_limit and _EXAMPLES_CANDIDATE_MARKETS > fast_limit:
+                        candidate_seed_limit = _EXAMPLES_CANDIDATE_MARKETS
+                        await _arm_remaining_statement_budget(owned, started)
+                        wave2_seeds = (await owned.execute(
+                            text(_examples_candidate_seeds_sql(wt, use_settled_at=True)),
+                            {
+                                "source": source,
+                                "bucket": bucket,
+                                "candidate_limit": _EXAMPLES_CANDIDATE_MARKETS,
+                            },
+                        )).all()
+                        for row in wave2_seeds:
+                            mid = int(row.market_id)
+                            if mid not in seen_ids:
+                                seeds.append(row)
+                                seen_ids.add(mid)
+                        if len(seeds) < limit:
+                            await _arm_remaining_statement_budget(owned, started)
+                            fallback_seeds = (await owned.execute(
+                                text(_examples_candidate_seeds_sql(wt, use_settled_at=False)),
+                                {
+                                    "source": source,
+                                    "bucket": bucket,
+                                    "candidate_limit": _EXAMPLES_CANDIDATE_MARKETS,
+                                },
+                            )).all()
+                            for row in fallback_seeds:
+                                mid = int(row.market_id)
+                                if mid not in seen_ids:
+                                    seeds.append(row)
+                                    seen_ids.add(mid)
+                                    if len(seeds) >= _EXAMPLES_CANDIDATE_MARKETS:
+                                        break
+                        extra_seeds = [s for s in seeds if int(s.market_id) not in wave1_ids]
+                        await _evaluate_seed_batch(owned, extra_seeds, chunk_sql, seen_vm_ids, members)
+                    if not members:
+                        return []
+                    return random.sample(members, min(limit, len(members)))
+
+            sample_fn = _scoped_sample if scoped else _candidate_sample
             try:
-                rows = await _within_examples_deadline(_scoped_sample, started)
+                rows = await _within_examples_deadline(sample_fn, started)
             except (_ExamplesBudgetSpent, _ExamplesDeadline) as exc:
                 reason = (
                     "examples_deadline"
@@ -2359,7 +2701,11 @@ async def calibration_examples(
             # curve on the page can be an older durable generation, and nothing
             # here proves a row was a member of THAT generation.
             "basis": "live_canonical_population",
-            "scope": "source_markets" if scoped else "full_population",
+            "scope": (
+                "source_markets"
+                if scoped
+                else ("candidate_chunks" if candidate_chunked else "full_population")
+            ),
             "cohort": "price_moved" if wt else "all",
             "bucket_rule": "LEAST(FLOOR(adj_opening_probability * 10), 9)",
             "truth": "is_winner",
@@ -2367,6 +2713,14 @@ async def calibration_examples(
             "limit": limit,
             "sampled_at": datetime.now(timezone.utc).isoformat(),
             "published_generation_membership": "unverified",
+            **(
+                {
+                    "seed_rule": "recent_settled_at_desc",
+                    "seed_limit": candidate_seed_limit,
+                }
+                if candidate_chunked
+                else {}
+            ),
         }
     elif source in ("odds_api", "odds_api_spreads", "odds_api_totals"):
         # Event-sourced markets: reconstruct the same outcome rows the curve buckets.
@@ -2534,8 +2888,6 @@ async def calibration_examples(
     if not examples and note is None:
         note = "No examples matched this bucket for the current view."
 
-    from app.tasks.precompute_calibration import CALIBRATION_POPULATION_VERSION
-
     result = {
         "source": source,
         "bucket_idx": bucket,
@@ -2549,7 +2901,101 @@ async def calibration_examples(
         "sampling": sampling,
     }
     _examples_cache[cache_key] = (result, now)
+    if redis_enabled:
+        await _write_examples_redis(redis_key, result)
     return result
+
+
+_PREWARM_EXAMPLE_SOURCES: tuple[str, ...] = (
+    "kalshi",
+    "polymarket",
+    "datagolf",
+    "odds_api",
+    "odds_api_spreads",
+    "odds_api_totals",
+)
+
+
+async def prewarm_calibration_examples(
+    db_factory=None,
+    *,
+    sources: Sequence[str] | None = None,
+    buckets: Sequence[int] = tuple(range(10)),
+    well_traded_values: Sequence[bool] = (True,),
+    limit: int = 5,
+    budget_seconds: float = 120.0,
+    skip_warm: bool = True,
+) -> dict[str, Any]:
+    """Best-effort prewarmer filling Redis for tapped calibration curve buckets (#11527)."""
+    from app.services.database import async_session_maker
+    from app.tasks.precompute_calibration import CALIBRATION_POPULATION_VERSION
+
+    factory = db_factory or async_session_maker
+    target_sources = tuple(sources) if sources is not None else _PREWARM_EXAMPLE_SOURCES
+    started = time.monotonic()
+    warmed = 0
+    skipped = 0
+    failed = 0
+    budget_exhausted = False
+
+    target_keys = [
+        (source, bool(wt), bucket)
+        for source in target_sources
+        for wt in well_traded_values
+        for bucket in buckets
+    ]
+    ordered_keys = [k for k in target_keys if k not in _PREWARM_LAST_FAILED] + [
+        k for k in target_keys if k in _PREWARM_LAST_FAILED
+    ]
+
+    for source, wt_bool, bucket in ordered_keys:
+        if (time.monotonic() - started) >= budget_seconds:
+            budget_exhausted = True
+            break
+        redis_key = _examples_redis_key(
+            CALIBRATION_POPULATION_VERSION, source, bucket, wt_bool
+        )
+        if skip_warm and await _read_examples_redis(redis_key) is not None:
+            skipped += 1
+            continue
+        cache_key = f"{source}|{bucket}|{int(wt_bool)}|{limit}"
+        if not skip_warm:
+            _examples_cache.pop(cache_key, None)
+        token = _EXAMPLES_BYPASS_CACHE.set(not skip_warm)
+        try:
+            async with factory() as session:
+                res = await calibration_examples(
+                    db=session,
+                    source=source,
+                    bucket=bucket,
+                    well_traded=int(wt_bool),
+                    limit=limit,
+                )
+            if isinstance(res, dict) and getattr(res, "status_code", 200) < 400:
+                _PREWARM_LAST_FAILED.discard((source, wt_bool, bucket))
+                warmed += 1
+            else:
+                _PREWARM_LAST_FAILED.add((source, wt_bool, bucket))
+                failed += 1
+        except Exception as exc:  # noqa: BLE001 — per-bucket errors must not abort prewarm
+            _PREWARM_LAST_FAILED.add((source, wt_bool, bucket))
+            failed += 1
+            logger.warning(
+                "calibration examples prewarm failed (%s/%s): %s",
+                source,
+                bucket,
+                exc,
+            )
+        finally:
+            _EXAMPLES_BYPASS_CACHE.reset(token)
+
+    return {
+        "warmed": warmed,
+        "skipped": skipped,
+        "failed": failed,
+        "budget_exhausted": budget_exhausted,
+        "elapsed_s": round(time.monotonic() - started, 2),
+    }
 
 
 # ---------------------------------------------------------------------------

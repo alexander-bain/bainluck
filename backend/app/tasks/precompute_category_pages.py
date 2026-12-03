@@ -33,6 +33,9 @@ _PREWARM_MACHINERY_CONCURRENCY_VAR: contextvars.ContextVar[int | None] = (
 _PREWARM_MACHINERY_WALL_BUDGET_VAR: contextvars.ContextVar[bool] = (
     contextvars.ContextVar("_PREWARM_MACHINERY_WALL_BUDGET_VAR", default=False)
 )
+_PREWARM_STANDING_WALL_BUDGET_VAR: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("_PREWARM_STANDING_WALL_BUDGET_VAR", default=False)
+)
 _PREWARM_DERIVED_SIBLINGS_VAR: contextvars.ContextVar[
     tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None
 ] = contextvars.ContextVar("_PREWARM_DERIVED_SIBLINGS_VAR", default=None)
@@ -46,6 +49,12 @@ _PREWARM_MACHINERY_SKIP_TRICKLE_VAR: contextvars.ContextVar[bool] = (
 #: 2-minute main 27-set job still refreshes it without consulting this cooldown.
 MACHINERY_TRICKLE_COOLDOWN_PREFIX = "bainluck:roundup:machinery:trickle_cooldown:"
 MACHINERY_TRICKLE_COOLDOWN_TTL_S = 180
+
+#: Outer wall grace past ``FEED_LIVE_REPUBLISH_BUDGET_S`` (20 s + 0.5 s = 20.5 s),
+#: strictly below Celery's ``_LIVE_PREWARM_SOFT_LIMIT_S`` (24 s) so a stalled
+#: build, session close, or roundup wave cancels cleanly with 3.5 s of unwind
+#: headroom instead of tripping ``SoftTimeLimitExceeded`` (#14183).
+_LIVE_PREWARM_PASS_WALL_GRACE_S = 0.5
 
 
 def _redis_mget_safe(rc: Any, keys: list[str]) -> list[Any] | None:
@@ -62,6 +71,31 @@ def _redis_mget_safe(rc: Any, keys: list[str]) -> list[Any] | None:
     if not isinstance(vals, (list, tuple)) or len(vals) != len(keys):
         return None
     return list(vals)
+
+
+def _redis_exists_batch(rc: Any, keys: list[str]) -> dict[str, bool]:
+    """Batch-probe Redis key existence via one pipeline when supported (#14183)."""
+    if rc is None or not keys:
+        return {}
+    unique_keys = list(dict.fromkeys(keys))
+    if len(unique_keys) > 1 and callable(getattr(type(rc), "pipeline", None)):
+        try:
+            pipe = rc.pipeline(transaction=False)
+            if pipe is not None and callable(getattr(type(pipe), "exists", None)):
+                for key in unique_keys:
+                    pipe.exists(key)
+                vals = pipe.execute()
+                if isinstance(vals, (list, tuple)) and len(vals) == len(unique_keys):
+                    return {k: bool(v) for k, v in zip(unique_keys, vals)}
+        except Exception:
+            logger.debug("Redis EXISTS pipeline failed; falling back sequentially", exc_info=True)
+    out: dict[str, bool] = {}
+    for key in unique_keys:
+        try:
+            out[key] = bool(rc.exists(key))
+        except Exception:
+            logger.debug("shape-absence probe failed for %s", key, exc_info=True)
+    return out
 
 
 def _redis_setex_batch(rc: Any, entries: list[tuple[str, int, str]]) -> None:
@@ -1174,7 +1208,8 @@ def _absent_prewarm_labels(rc, *, exclude: set[str] | None = None) -> set[str]:
     except Exception:
         known_mach = {}
 
-    absent: set[str] = set()
+    probe_keys: list[str] = []
+    label_cache_keys: list[tuple[str, str, list[str]]] = []
     for label in candidates:
         cache_key = known.get(label)
         if not cache_key:
@@ -1183,24 +1218,34 @@ def _absent_prewarm_labels(rc, *, exclude: set[str] | None = None) -> set[str]:
             # `EXISTS ":stale"` — 0 for every shape — which marks the whole pool
             # absent off one bad hash write.
             continue
-        try:
-            if not rc.exists(f"{cache_key}:stale"):
-                absent.add(label)
-                continue
-        except Exception:
-            logger.debug("shape-absence probe failed for %s", label, exc_info=True)
-            continue
+        stale_key = f"{cache_key}:stale"
+        probe_keys.append(stale_key)
+        extra_stale_keys: list[str] = []
         # #12529: Discover web/app readers skip `feed_cache:*` and
         # read `feed:pagebase:*:stale` or `feed:machinery_pagebase:*:stale`.
         for extra_key in (known_pb.get(label), known_mach.get(label)):
             if not extra_key or extra_key == cache_key:
                 continue
-            try:
-                if not rc.exists(f"{extra_key}:stale"):
-                    absent.add(label)
-                    break
-            except Exception:
-                logger.debug("shape-absence probe failed for %s", label, exc_info=True)
+            extra_stale = f"{extra_key}:stale"
+            probe_keys.append(extra_stale)
+            extra_stale_keys.append(extra_stale)
+        label_cache_keys.append((label, stale_key, extra_stale_keys))
+
+    exists_map = _redis_exists_batch(rc, probe_keys)
+    absent: set[str] = set()
+    for label, stale_key, extra_stale_keys in label_cache_keys:
+        stale_hit = exists_map.get(stale_key)
+        if stale_hit is None:
+            continue
+        if not stale_hit:
+            absent.add(label)
+            continue
+        for extra_stale in extra_stale_keys:
+            extra_hit = exists_map.get(extra_stale)
+            if extra_hit is None:
+                break
+            if not extra_hit:
+                absent.add(label)
                 break
     return absent
 
@@ -1742,8 +1787,19 @@ async def _prewarm_feed_shape(
     label = shape["label"]
     started = _time.monotonic()
     request = _build_prewarm_request(FEED_PREWARM_SCOPE_KEY)
+    session_kwargs: dict[str, Any] = {}
     try:
-        async with get_task_session() as db:
+        import inspect as _inspect
+
+        sig = _inspect.signature(get_task_session)
+        if "statement_timeout_ms" in sig.parameters or any(
+            p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            session_kwargs["statement_timeout_ms"] = max(1000, int(deadline_s * 1000))
+    except (TypeError, ValueError):
+        pass
+    try:
+        async with get_task_session(**session_kwargs) as db:
             payload = await asyncio.wait_for(
                 get_feed(
                     response=Response(),
@@ -3204,6 +3260,7 @@ async def _prewarm_standing_roundups(
     *,
     slugs: list[str] | set[str] | tuple[str, ...] | None = None,
     rc: object | None = None,
+    use_wall_budget: bool | None = None,
 ) -> dict:
     """Warm cacheable standing round-ups into shared Redis (#12529).
 
@@ -3279,107 +3336,125 @@ async def _prewarm_standing_roundups(
     if not producers:
         return {"outcome": "empty", "warmed": 0, "slugs": retired_results}
 
+    effective_wall_budget = (
+        _PREWARM_STANDING_WALL_BUDGET_VAR.get()
+        if use_wall_budget is None
+        else bool(use_wall_budget)
+    )
     wall_started = _time.monotonic()
     db_sem = asyncio.Semaphore(3)
 
     async def _warm_one(prod) -> tuple[str, dict]:
         t0 = _time.monotonic()
+        effective_deadline_s = deadline_s
         try:
-            async with db_sem, get_task_session(
-                statement_timeout_ms=max(1000, int(deadline_s * 1000))
-            ) as db:
-                import inspect as _inspect
+            async with db_sem:
+                if effective_wall_budget:
+                    effective_deadline_s = deadline_s - (_time.monotonic() - wall_started)
+                    if effective_deadline_s < 0.75:
+                        return prod.slug, {
+                            "outcome": "skipped_no_time",
+                            "elapsed_ms": 0.0,
+                            "live": False,
+                            "redis_written": False,
+                            "redis_read_back": False,
+                            "redis_ttl_s": None,
+                        }
+                async with get_task_session(
+                    statement_timeout_ms=max(1000, int(effective_deadline_s * 1000))
+                ) as db:
+                    import inspect as _inspect
 
-                eval_meta: dict[str, Any] = {}
-                eval_kwargs: dict[str, Any] = {"force_refresh": True}
-                if (
-                    "outcome_meta"
-                    in _inspect.signature(evaluate_roundup_producer).parameters
-                ):
-                    eval_kwargs["outcome_meta"] = eval_meta
-                fi, cp = await asyncio.wait_for(
-                    evaluate_roundup_producer(prod, db, **eval_kwargs),
-                    timeout=deadline_s,
-                )
-                elapsed_ms = round((_time.monotonic() - t0) * 1000.0, 1)
-                ok = fi is not None and cp is not None
-                redis_written = False
-                redis_read_back = False
-                redis_ttl_s = None
-                outcome_label = "ok" if ok else "refused"
-                if ok and sync_rc is not None:
-                    redis_written = store_roundup_cache_sync(
-                        sync_rc,
-                        prod.slug,
-                        _time.time(),
-                        fi,
-                        cp,
-                        prewarm_fresh_ttl_s=ROUNDUP_STANDING_PREWARM_FRESH_TTL_S,
+                    eval_meta: dict[str, Any] = {}
+                    eval_kwargs: dict[str, Any] = {"force_refresh": True}
+                    if (
+                        "outcome_meta"
+                        in _inspect.signature(evaluate_roundup_producer).parameters
+                    ):
+                        eval_kwargs["outcome_meta"] = eval_meta
+                    fi, cp = await asyncio.wait_for(
+                        evaluate_roundup_producer(prod, db, **eval_kwargs),
+                        timeout=effective_deadline_s,
                     )
-                    if redis_written:
-                        redis_read_back, redis_ttl_s = verify_roundup_cache_sync(
-                            sync_rc, prod.slug
-                        )
-                        if hasattr(sync_rc, "hset"):
-                            try:
-                                sync_rc.hset(
-                                    STANDING_WARM_SLUGS_KEY, prod.slug, "1"
-                                )
-                                if hasattr(sync_rc, "expire"):
-                                    sync_rc.expire(
-                                        STANDING_WARM_SLUGS_KEY,
-                                        STANDING_WARM_SLUGS_TTL_S,
-                                    )
-                            except Exception:
-                                pass
-                elif not ok and cp is not None and eval_meta.get("settled_retired") is True:
-                    outcome_label = "settled_retired"
-                    if sync_rc is not None:
-                        redis_written = store_roundup_settled_retired_sync(
+                    elapsed_ms = round((_time.monotonic() - t0) * 1000.0, 1)
+                    ok = fi is not None and cp is not None
+                    redis_written = False
+                    redis_read_back = False
+                    redis_ttl_s = None
+                    outcome_label = "ok" if ok else "refused"
+                    if ok and sync_rc is not None:
+                        redis_written = store_roundup_cache_sync(
                             sync_rc,
                             prod.slug,
                             _time.time(),
+                            fi,
                             cp,
-                            reason=eval_meta.get("reason") or "all_members_settled",
-                            fixed_members=bool(eval_meta.get("fixed_members")),
-                            long_skip=bool(eval_meta.get("long_skip")),
+                            prewarm_fresh_ttl_s=ROUNDUP_STANDING_PREWARM_FRESH_TTL_S,
                         )
-                elif not ok and eval_meta.get("clean_empty") is True:
-                    outcome_label = "nothing_to_show"
-                    if sync_rc is not None:
-                        redis_written = store_roundup_nothing_to_show_sync(
-                            sync_rc,
-                            prod.slug,
-                            _time.time(),
-                            reason=eval_meta.get("reason"),
-                        )
-                        if redis_written and hasattr(sync_rc, "hset"):
-                            try:
-                                sync_rc.hset(
-                                    STANDING_WARM_SLUGS_KEY, prod.slug, "1"
-                                )
-                                if hasattr(sync_rc, "expire"):
-                                    sync_rc.expire(
-                                        STANDING_WARM_SLUGS_KEY,
-                                        STANDING_WARM_SLUGS_TTL_S,
+                        if redis_written:
+                            redis_read_back, redis_ttl_s = verify_roundup_cache_sync(
+                                sync_rc, prod.slug
+                            )
+                            if hasattr(sync_rc, "hset"):
+                                try:
+                                    sync_rc.hset(
+                                        STANDING_WARM_SLUGS_KEY, prod.slug, "1"
                                     )
-                            except Exception:
-                                pass
-                return prod.slug, {
-                    "outcome": outcome_label,
-                    "reason": eval_meta.get("reason"),
-                    "elapsed_ms": elapsed_ms,
-                    "live": bool(_roundup_payload_has_live_event(cp)) if ok else False,
-                    "redis_written": redis_written,
-                    "redis_read_back": redis_read_back,
-                    "redis_ttl_s": redis_ttl_s,
-                }
+                                    if hasattr(sync_rc, "expire"):
+                                        sync_rc.expire(
+                                            STANDING_WARM_SLUGS_KEY,
+                                            STANDING_WARM_SLUGS_TTL_S,
+                                        )
+                                except Exception:
+                                    pass
+                    elif not ok and cp is not None and eval_meta.get("settled_retired") is True:
+                        outcome_label = "settled_retired"
+                        if sync_rc is not None:
+                            redis_written = store_roundup_settled_retired_sync(
+                                sync_rc,
+                                prod.slug,
+                                _time.time(),
+                                cp,
+                                reason=eval_meta.get("reason") or "all_members_settled",
+                                fixed_members=bool(eval_meta.get("fixed_members")),
+                                long_skip=bool(eval_meta.get("long_skip")),
+                            )
+                    elif not ok and eval_meta.get("clean_empty") is True:
+                        outcome_label = "nothing_to_show"
+                        if sync_rc is not None:
+                            redis_written = store_roundup_nothing_to_show_sync(
+                                sync_rc,
+                                prod.slug,
+                                _time.time(),
+                                reason=eval_meta.get("reason"),
+                            )
+                            if redis_written and hasattr(sync_rc, "hset"):
+                                try:
+                                    sync_rc.hset(
+                                        STANDING_WARM_SLUGS_KEY, prod.slug, "1"
+                                    )
+                                    if hasattr(sync_rc, "expire"):
+                                        sync_rc.expire(
+                                            STANDING_WARM_SLUGS_KEY,
+                                            STANDING_WARM_SLUGS_TTL_S,
+                                        )
+                                except Exception:
+                                    pass
+                    return prod.slug, {
+                        "outcome": outcome_label,
+                        "reason": eval_meta.get("reason"),
+                        "elapsed_ms": elapsed_ms,
+                        "live": bool(_roundup_payload_has_live_event(cp)) if ok else False,
+                        "redis_written": redis_written,
+                        "redis_read_back": redis_read_back,
+                        "redis_ttl_s": redis_ttl_s,
+                    }
         except asyncio.TimeoutError:
             elapsed_ms = round((_time.monotonic() - t0) * 1000.0, 1)
             logger.warning(
                 "Standing roundup pre-warm timeout for %s after %.1fs",
                 prod.slug,
-                deadline_s,
+                effective_deadline_s,
             )
             return prod.slug, {
                 "outcome": "timeout",
@@ -3464,13 +3539,14 @@ async def _prewarm_live_standing_roundups(rc, *, deadline_s: float = 15.0) -> di
         )
     }
     live_slugs = sorted(s for s in live_decoded if s in registered_set)
-    absent_slugs: list[str] = []
-    for slug in sorted(s for s in warm_decoded if s in registered_set and s not in live_slugs):
-        try:
-            if not rc.exists(_redis_cache_key(slug)):
-                absent_slugs.append(slug)
-        except Exception:
-            continue
+    eligible_warm = sorted(
+        s for s in warm_decoded if s in registered_set and s not in live_slugs
+    )
+    warm_key_by_slug = {slug: _redis_cache_key(slug) for slug in eligible_warm}
+    exists_map = _redis_exists_batch(rc, list(warm_key_by_slug.values()))
+    absent_slugs = [
+        slug for slug in eligible_warm if exists_map.get(warm_key_by_slug[slug]) is False
+    ]
 
     if not live_slugs and not absent_slugs:
         return {"outcome": "idle", "warmed": 0, "live_slugs": [], "absent_slugs": []}
@@ -3478,19 +3554,23 @@ async def _prewarm_live_standing_roundups(rc, *, deadline_s: float = 15.0) -> di
     started = _time.monotonic()
     combined_slugs: dict[str, dict] = {}
     warmed = 0
-    if live_slugs and deadline_s >= 1.0:
-        res_live = await _prewarm_standing_roundups(
-            deadline_s=deadline_s, slugs=live_slugs, rc=rc
-        )
-        combined_slugs.update(res_live.get("slugs") or {})
-        warmed += int(res_live.get("warmed") or 0)
-    remaining_s = deadline_s - (_time.monotonic() - started)
-    if absent_slugs and remaining_s >= 1.5:
-        res_absent = await _prewarm_standing_roundups(
-            deadline_s=remaining_s, slugs=absent_slugs, rc=rc
-        )
-        combined_slugs.update(res_absent.get("slugs") or {})
-        warmed += int(res_absent.get("warmed") or 0)
+    wall_tok = _PREWARM_STANDING_WALL_BUDGET_VAR.set(True)
+    try:
+        if live_slugs and deadline_s >= 1.0:
+            res_live = await _prewarm_standing_roundups(
+                deadline_s=deadline_s, slugs=live_slugs, rc=rc
+            )
+            combined_slugs.update(res_live.get("slugs") or {})
+            warmed += int(res_live.get("warmed") or 0)
+        remaining_s = deadline_s - (_time.monotonic() - started)
+        if absent_slugs and remaining_s >= 1.5:
+            res_absent = await _prewarm_standing_roundups(
+                deadline_s=remaining_s, slugs=absent_slugs, rc=rc
+            )
+            combined_slugs.update(res_absent.get("slugs") or {})
+            warmed += int(res_absent.get("warmed") or 0)
+    finally:
+        _PREWARM_STANDING_WALL_BUDGET_VAR.reset(wall_tok)
 
     return {
         "outcome": "ok" if warmed else "empty",
@@ -3620,6 +3700,7 @@ async def _prewarm_live_feed_shapes():
     )
 
     rc = get_redis_client()
+    pass_started = _time.monotonic()
 
     for switch, name in (
         (FEED_PREWARM_ENABLED_KEY, "the warm rail"),
@@ -3690,7 +3771,6 @@ async def _prewarm_live_feed_shapes():
     # so a target holding less than `FEED_PREWARM_MIN_VIABLE_BUILD_S` of wall is
     # skipped and says so. That is the difference between spending the tail of a
     # budget and burning it.
-    pass_started = _time.monotonic()
     semaphore = asyncio.Semaphore(FEED_LIVE_REPUBLISH_CONCURRENCY)
     shapes: dict[str, dict] = {}
 
@@ -3760,14 +3840,19 @@ async def _prewarm_live_feed_shapes():
 
     async def _run_machinery_live() -> None:
         nonlocal machinery_live_result, standing_live_result
+        remaining_s = max(
+            0.0, float(FEED_LIVE_REPUBLISH_BUDGET_S) - (_time.monotonic() - pass_started)
+        )
+        if remaining_s < 1.0:
+            return
         skip_tok = _PREWARM_MACHINERY_SKIP_TRICKLE_VAR.set(discover_live)
         try:
             machinery_live_result, standing_live_result = await asyncio.gather(
                 _prewarm_live_machinery_roundups(
-                    rc, deadline_s=min(20.0, float(FEED_LIVE_REPUBLISH_BUDGET_S))
+                    rc, deadline_s=min(18.0, remaining_s)
                 ),
                 _prewarm_live_standing_roundups(
-                    rc, deadline_s=min(15.0, float(FEED_LIVE_REPUBLISH_BUDGET_S))
+                    rc, deadline_s=min(14.0, remaining_s)
                 ),
             )
         finally:
@@ -3776,11 +3861,37 @@ async def _prewarm_live_feed_shapes():
     mach_snap_cache: dict[Any, Any] = {}
     pending_token = _PREWARM_PENDING_MACH_BASES_VAR.set(pending_mach_bases)
     snap_token = _PREWARM_MACHINERY_SNAPSHOT_CACHE_VAR.set(mach_snap_cache)
+    pass_wall_cap_s = float(FEED_LIVE_REPUBLISH_BUDGET_S) + _LIVE_PREWARM_PASS_WALL_GRACE_S
+    outer_timeout_s = max(1.0, pass_wall_cap_s - (_time.monotonic() - pass_started))
+    pass_wall_capped = False
     try:
-        await asyncio.gather(
+        gather_fut = asyncio.gather(
             *(_republish(label, shape) for label, shape in targets),
             _run_machinery_live(),
         )
+        try:
+            await asyncio.wait_for(gather_fut, timeout=outer_timeout_s)
+        except asyncio.TimeoutError:
+            pass_wall_capped = True
+            logger.warning(
+                "Feed live pre-warm hit outer wall cap after %.1fs (budget=%ss) — "
+                "returning partial report instead of SoftTimeLimitExceeded (#14183)",
+                _time.monotonic() - pass_started,
+                FEED_LIVE_REPUBLISH_BUDGET_S,
+            )
+            for target_label, _shape in targets:
+                if target_label not in shapes:
+                    shapes[target_label] = {
+                        "outcome": "timeout",
+                        "reason": "pass_wall_cap",
+                    }
+                for child_shape in derived_children_by_parent.get(target_label) or []:
+                    child_label = child_shape["label"]
+                    if child_label not in shapes:
+                        shapes[child_label] = {
+                            "outcome": "timeout",
+                            "reason": "pass_wall_cap",
+                        }
     finally:
         _PREWARM_PENDING_MACH_BASES_VAR.reset(pending_token)
 
@@ -3792,31 +3903,32 @@ async def _prewarm_live_feed_shapes():
     if _mach_warmed_n > 0:
         mach_snap_cache.clear()
     try:
-        for pending_label, pending_entry in pending_mach_bases.items():
-            if not isinstance(pending_entry, dict) or "mach_base" not in pending_entry:
-                continue
-            if not pending_entry.get("force_retry") and _mach_warmed_n <= 0:
-                continue
-            try:
-                retry_res = _publish_machinery_feed_from_prewarm_base(
-                    rc, mach_base=pending_entry["mach_base"], label=pending_label
-                )
-                if isinstance(retry_res, dict) and retry_res.get("outcome") == "ok":
-                    if retry_res.get("page_base_key"):
-                        _record_shape_key_in_hash(
-                            rc,
-                            FEED_PREWARM_MACHINERY_KEYS_KEY,
-                            pending_label,
-                            str(retry_res["page_base_key"]),
-                        )
-                    if retry_res.get("live"):
-                        _record_shape_liveness(rc, pending_label, True)
-            except Exception:
-                logger.debug(
-                    "Post-gather machinery splice retry failed for %s",
-                    pending_label,
-                    exc_info=True,
-                )
+        if not pass_wall_capped and (pass_wall_cap_s - (_time.monotonic() - pass_started)) >= 0.5:
+            for pending_label, pending_entry in pending_mach_bases.items():
+                if not isinstance(pending_entry, dict) or "mach_base" not in pending_entry:
+                    continue
+                if not pending_entry.get("force_retry") and _mach_warmed_n <= 0:
+                    continue
+                try:
+                    retry_res = _publish_machinery_feed_from_prewarm_base(
+                        rc, mach_base=pending_entry["mach_base"], label=pending_label
+                    )
+                    if isinstance(retry_res, dict) and retry_res.get("outcome") == "ok":
+                        if retry_res.get("page_base_key"):
+                            _record_shape_key_in_hash(
+                                rc,
+                                FEED_PREWARM_MACHINERY_KEYS_KEY,
+                                pending_label,
+                                str(retry_res["page_base_key"]),
+                            )
+                        if retry_res.get("live"):
+                            _record_shape_liveness(rc, pending_label, True)
+                except Exception:
+                    logger.debug(
+                        "Post-gather machinery splice retry failed for %s",
+                        pending_label,
+                        exc_info=True,
+                    )
     finally:
         _PREWARM_MACHINERY_SNAPSHOT_CACHE_VAR.reset(snap_token)
 
@@ -3853,6 +3965,8 @@ async def _prewarm_live_feed_shapes():
         report["machinery"] = machinery_live_result
     if standing_live_result.get("outcome") not in {"disabled", "idle"}:
         report["standing"] = standing_live_result
+    if pass_wall_capped:
+        report["pass_wall_capped"] = True
     try:
         rc.setex(
             FEED_LIVE_PREWARM_STATUS_KEY,

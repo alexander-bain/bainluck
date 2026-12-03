@@ -265,11 +265,15 @@ def test_pr_reference_reads_squash_and_merge_titles():
 def test_the_workflow_fires_only_on_a_red_push_to_master_and_posts_to_one_issue():
     wf = yaml.safe_load(WORKFLOW.read_text())
     on = wf[True] if True in wf else wf["on"]  # PyYAML reads `on:` as True
-    assert on["workflow_run"] == {
-        "workflows": ["CI"], "types": ["completed"], "branches": ["master"]
-    }
-    job = wf["jobs"]["alarm"]
-    cond = " ".join(job["if"].split())
+    assert "workflow_run" not in on
+    assert "workflow_dispatch" in on
+
+    helpers = yaml.safe_load((WORKFLOW.parent / "post-ci-helpers.yml").read_text())
+    helpers_on = helpers[True] if True in helpers else helpers["on"]
+    assert helpers_on["workflow_run"] == {"workflows": ["CI"], "types": ["completed"]}
+    post_ci_steps = helpers["jobs"]["post-ci"]["steps"]
+    alarm_step = next(s for s in post_ci_steps if "master_red_alarm.py" in str(s.get("run", "")))
+    cond = " ".join(alarm_step["if"].split())
     for clause in (
         "github.event.workflow_run.event == 'push'",
         "github.event.workflow_run.head_branch == 'master'",
@@ -279,14 +283,21 @@ def test_the_workflow_fires_only_on_a_red_push_to_master_and_posts_to_one_issue(
         assert clause in cond
     assert "cancelled" not in cond
     assert "NOW_LINES_ISSUE" not in (wf.get("env") or {})
-    checkout_step = next(s for s in job["steps"] if (s.get("uses") or "").startswith("actions/checkout@"))
+    checkout_step = next(s for s in wf["jobs"]["alarm"]["steps"] if (s.get("uses") or "").startswith("actions/checkout@"))
     sparse = checkout_step["with"]["sparse-checkout"]
     assert ".github/now-lines-issue.txt" in sparse
     assert "backend/scripts/master_red_alarm.py" in sparse
-    post_step = next(s for s in job["steps"] if s.get("name") == "Post the stuck line")
+    post_step = next(s for s in wf["jobs"]["alarm"]["steps"] if s.get("name") == "Post the stuck line")
     assert ".github/now-lines-issue.txt" in post_step["run"]
     assert "export NOW_LINES_ISSUE" in post_step["run"]
-    assert wf["permissions"] == {"actions": "write", "contents": "read", "issues": "write"}
+    assert helpers["permissions"] == {
+        "actions": "write",
+        "checks": "read",
+        "contents": "write",
+        "issues": "write",
+        "pull-requests": "read",
+        "statuses": "read",
+    }
     assert alarm.RED_CONCLUSIONS == ("failure", "timed_out")
 
 
@@ -439,3 +450,116 @@ def test_head_ci_alarm_workflow_reads_now_lines_issue_without_hardcoding():
     assert "--check-head-timeout" in wf_text
     wf = yaml.safe_load(wf_text)
     assert wf["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
+
+
+def test_commits_since_last_green_and_compose_list_covered_merges():
+    head = "d" * 40
+    last_green = "a" * 40
+    older_green = "0" * 40
+    runs = [
+        {"event": "push", "head_branch": "master", "conclusion": "success", "head_sha": older_green, "created_at": "2026-12-01T10:00:00Z"},
+        {"event": "push", "head_branch": "master", "conclusion": "failure", "head_sha": "b" * 40, "created_at": "2026-12-01T12:00:00Z"},
+        {"event": "push", "head_branch": "master", "conclusion": "success", "head_sha": last_green, "created_at": "2026-12-01T11:00:00Z"},
+        {"event": "pull_request", "head_branch": "master", "conclusion": "success", "head_sha": "e" * 40, "created_at": "2026-12-01T12:30:00Z"},
+    ]
+    seen_paths: list[str] = []
+
+    def fake_gh(path: str) -> str:
+        seen_paths.append(path)
+        return json.dumps({
+            "commits": [
+                {"sha": f"{i:02x}" * 20, "commit": {"message": f"fix item {i} (#14{i:02d})\n\nbody"}}
+                for i in range(1, 11)
+            ]
+        })
+
+    green_sha, commits = alarm.commits_since_last_green(repo="o/r", head_sha=head, ci_runs=runs, gh_fn=fake_gh)
+    assert green_sha == last_green
+    assert seen_paths == [f"repos/o/r/compare/{last_green}...{head}"]
+    assert len(commits) == 10
+    assert commits[0] == {"sha": "0101010101", "title": "fix item 1 (#1401)"}
+
+    msg = alarm.compose(
+        run_id=99,
+        attempt=1,
+        run_url="https://github.com/o/r/actions/runs/99",
+        sha=head,
+        title="fix item 10 (#1410)",
+        conclusion="failure",
+        tests=["tests/test_a.py::test_1"],
+        failed_jobs=["backend-tests (1)"],
+        last_green_sha=green_sha,
+        covered_merges=commits,
+    )
+    assert f"Merges covered since last green `{last_green[:10]}`:" in msg
+    assert "fix item 8 (#1408)" in msg
+    assert "fix item 9 (#1409)" not in msg
+    assert "(+2 more)" in msg
+
+    assert alarm.commits_since_last_green(repo="o/r", head_sha=head, ci_runs=[], gh_fn=fake_gh) == (None, [])
+
+    def failing_gh(_path: str) -> str:
+        raise RuntimeError("boom")
+
+    assert alarm.commits_since_last_green(repo="o/r", head_sha=head, ci_runs=runs, gh_fn=failing_gh) == (last_green, [])
+
+
+def test_post_ci_alarm_steps_cannot_be_blocked_by_other_helpers():
+    """Alarms in post-ci-helpers.yml must survive helper failures earlier in the job."""
+    helpers = yaml.safe_load((WORKFLOW.parent / "post-ci-helpers.yml").read_text())
+    steps = helpers["jobs"]["post-ci"]["steps"]
+
+    def _step_index(name: str) -> int:
+        return next(i for i, s in enumerate(steps) if s.get("name") == name)
+
+    def _non_checkout_before(idx: int) -> list[dict]:
+        return [
+            s for s in steps[:idx]
+            if not str(s.get("uses", "")).startswith("actions/checkout@")
+        ]
+
+    # 1. Master red alarm sits directly after checkout with no step ahead of it
+    # (or explicitly overrides failure gating).
+    red_idx = _step_index("Master red alarm (#241-A)")
+    assert _non_checkout_before(red_idx) == [] or any(
+        token in str(steps[red_idx].get("if", ""))
+        for token in ("!cancelled()", "always()")
+    )
+
+    # 2. Every alarm step either has no non-checkout predecessors or carries
+    # `!cancelled()` / `always()`, and any predecessor can continue-on-error if it fails.
+    for alarm_name in (
+        "Master red alarm (#241-A)",
+        "Check master head CI run age (#14175)",
+        "Deploy staleness inside 8 AM-10 PM Pacific?",
+        "Compare production with master (plan)",
+        "File, update or close the one Deploy stale issue",
+    ):
+        idx = _step_index(alarm_name)
+        cond = str(steps[idx].get("if", ""))
+        assert _non_checkout_before(idx) == [] or any(
+            token in cond for token in ("!cancelled()", "always()")
+        ), f"{alarm_name} must not skip if an earlier helper fails"
+
+    # 3. Non-alarm helpers (alert intake, shard timings refresh, factory publish)
+    # cannot fail the job and block alarms.
+    for helper_name in (
+        "GitHub Actions alert intake",
+        "Shard timings refresh due? (#3497)",
+        "Fetch shard logs for timing refresh",
+        "Record refreshed shard timings (#3497)",
+        "Upload refreshed shard timings artifact",
+        "Publish Factory public snapshot from master",
+    ):
+        idx = _step_index(helper_name)
+        assert steps[idx].get("continue-on-error") is True, (
+            f"{helper_name} must set continue-on-error: true"
+        )
+
+    # 4. A failed push to master uses its own run-scoped concurrency group so
+    # a newer master push never cancels a red commit's alarm before it starts.
+    conc_group = str(helpers.get("concurrency", {}).get("group", ""))
+    assert "github.event.workflow_run.head_branch == 'master'" in conc_group
+    assert "github.event.workflow_run.conclusion != 'success'" in conc_group
+    assert "format('red-{0}', github.event.workflow_run.id)" in conc_group
+    assert "&& 'master'" in conc_group

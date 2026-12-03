@@ -23,6 +23,12 @@ struct TotalPointsSpectrumView: View {
     var homeScore: Int?
     var awayScore: Int?
 
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
+
     /// The sport's own noun for what the total counts. Every string in this
     /// view said "points"; on a US Open match the same widget printed
     /// "Projected total points" over a 26.5 GAME line (ux/1034 B5's class).
@@ -310,6 +316,12 @@ struct TotalPointsSpectrumView: View {
                                     .frame(height: 8)
                                 RoundedRectangle(cornerRadius: 4)
                                     .fill(Color.blue)
+                                    .overlay {
+                                        if differentiateWithoutColor {
+                                            RoundedRectangle(cornerRadius: 4)
+                                                .stroke(Color.primary.opacity(0.45), lineWidth: 1)
+                                        }
+                                    }
                                     .frame(width: geo.size.width * min(1, centerProb), height: 8)
                             }
                         }
@@ -731,6 +743,31 @@ struct TotalPointsSpectrumView: View {
                             .frame(height: 5)
                         RoundedRectangle(cornerRadius: 3)
                             .fill(Color.secondary.opacity(0.5))
+                            .overlay {
+                                if differentiateWithoutColor, let result {
+                                    switch result {
+                                    case .over:
+                                        Color.clear
+                                    case .under:
+                                        DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                                    case .push:
+                                        DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .draw)
+                                    }
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                            .overlay {
+                                if differentiateWithoutColor {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .stroke(
+                                            Color.primary.opacity(0.45),
+                                            style: StrokeStyle(
+                                                lineWidth: 1,
+                                                dash: result == .under ? [4, 2] : []
+                                            )
+                                        )
+                                }
+                            }
                             .frame(width: geo.size.width * min(1, prob), height: 5)
                     }
                 }
@@ -747,6 +784,18 @@ struct TotalPointsSpectrumView: View {
                         .padding(.vertical, 3)
                         .background(Self.verdictColor(result).opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay {
+                            if differentiateWithoutColor {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(
+                                        Self.verdictColor(result).opacity(0.85),
+                                        style: StrokeStyle(
+                                            lineWidth: 1,
+                                            dash: result == .under ? [3, 2] : []
+                                        )
+                                    )
+                            }
+                        }
                         .frame(minWidth: 50)
                         .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
                 } else {
@@ -782,6 +831,18 @@ struct TotalPointsSpectrumView: View {
                         .frame(height: 7)
                     RoundedRectangle(cornerRadius: 4)
                         .fill(barColor)
+                        .overlay {
+                            if differentiateWithoutColor {
+                                DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay {
+                            if differentiateWithoutColor {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color.primary.opacity(0.55), lineWidth: 1)
+                            }
+                        }
                         .frame(width: geo.size.width * min(1, value / scaleMax), height: 7)
                 }
             }
@@ -813,10 +874,31 @@ struct TotalPointsSpectrumView: View {
                     // Ghost bar for projected total
                     RoundedRectangle(cornerRadius: 4)
                         .fill(color.opacity(0.25))
+                        .overlay {
+                            if differentiateWithoutColor {
+                                DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .draw)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay {
+                            if differentiateWithoutColor {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(
+                                        color.opacity(0.85),
+                                        style: StrokeStyle(lineWidth: 1, dash: [4, 2])
+                                    )
+                            }
+                        }
                         .frame(width: geo.size.width * min(1, paceTotal / scaleMax), height: 7)
                     // Solid bar for scored portion
                     RoundedRectangle(cornerRadius: 4)
                         .fill(color)
+                        .overlay {
+                            if differentiateWithoutColor {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color.primary.opacity(0.55), lineWidth: 1)
+                            }
+                        }
                         .frame(width: geo.size.width * min(1, Double(scored) / scaleMax), height: 7)
                 }
             }

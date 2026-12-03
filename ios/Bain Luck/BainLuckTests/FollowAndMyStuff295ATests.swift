@@ -848,7 +848,7 @@ final class FollowAndMyStuff295ATests: XCTestCase {
             }
             let landingOCR = recognizeText(in: landingImg)
             XCTAssertFalse(landingOCR.contains("…"), "Ellipsis found in My Stuff (\(scheme)): \(landingOCR)")
-            XCTAssertTrue(landingOCR.contains("Live now"), "Missing Live now in \(landingOCR)")
+            XCTAssertTrue(landingOCR.contains("Live Now"), "Missing Live Now in \(landingOCR)")
             XCTAssertTrue(landingOCR.contains("Next for you"), "Missing Next for you in \(landingOCR)")
             XCTAssertTrue(landingOCR.contains("Moved since your last visit"), "Missing Moved section in \(landingOCR)")
             XCTAssertTrue(landingOCR.contains("From Discover"), "Missing From Discover in \(landingOCR)")

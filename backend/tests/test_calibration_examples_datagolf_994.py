@@ -343,20 +343,35 @@ class TestRosterChunks:
 
 class TestControlsAreUnchanged:
     @pytest.mark.parametrize("source", ["kalshi", "polymarket"])
-    async def test_kalshi_and_polymarket_keep_the_unscoped_chain(self, clock, source):
+    async def test_kalshi_and_polymarket_use_bounded_candidate_chunks(self, clock, source):
         db = _FakeDB(clock)
         body = _body(await _call(db, source=source))
-        # No closure check, no budget armed: their path is not this change's.
-        assert db.armed == []
-        assert len(db.statements) == 1
-        assert cal._EXAMPLES_SCOPED_MARKET_INFO_EXTRA not in db.statements[0][0]
-        assert body["sampling"]["scope"] == "full_population"
+        # #11527: kalshi and polymarket now run inside the shared request budget
+        # using bounded standalone/group candidate chunks instead of the full table.
+        assert len(db.armed) >= 1
+        assert db.armed[0] == _wall_ms()
+        assert any("LIMIT :candidate_limit" in sql for sql, _ in db.statements)
+        assert body["sampling"]["scope"] == "candidate_chunks"
 
     @pytest.mark.parametrize("wt,expect", [(1, True), (0, False)])
-    async def test_kalshi_cohort_toggle_still_selects_price_moved(self, clock, wt, expect):
+    async def test_kalshi_cohort_toggle_still_selects_price_moved(
+        self, clock, monkeypatch, wt, expect
+    ):
         db = _FakeDB(clock)
+        orig_exec = db.execute
+
+        async def _with_seed(stmt, params=None):
+            sql = str(stmt)
+            if "LIMIT :candidate_limit" in sql:
+                db.statements.append((sql, params))
+                return _Result(rows=[_Row(market_id=1, group_id="kalshi:E1", event_id=None)])
+            return await orig_exec(stmt, params)
+
+        monkeypatch.setattr(db, "execute", _with_seed)
         await _call(db, source="kalshi", well_traded=wt)
-        assert ("AND d.price_moved = true" in db.statements[0][0]) is expect
+        chunk_sql = db.statements[-1][0]
+        assert "frozen_vm_roster AS" in chunk_sql
+        assert ("AND d.price_moved = true" in chunk_sql) is expect
 
     async def test_an_unknown_source_keeps_its_note(self, clock):
         db = _FakeDB(clock)

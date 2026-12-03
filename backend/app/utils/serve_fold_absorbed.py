@@ -53,6 +53,10 @@ from sqlalchemy.orm import contains_eager, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models.models import Event, Sport
+from app.utils.cricket_test_days import (
+    MULTIDAY_TEST_MAX_SPAN,
+    MULTIDAY_TEST_SPORT_KEYS,
+)
 from app.utils.event_completion import RETIRED_STATUSES
 from app.utils.event_twin_fold import (
     _REVERSED_SAME_DAY_ANCHORED_CLAIM_LEAGUES,
@@ -152,16 +156,24 @@ def _utc_day_bounds(commence: datetime) -> tuple[datetime, datetime]:
     return day_start, day_start + timedelta(days=1)
 
 
-def _commence_arms(commence: datetime) -> Any:
+def _commence_arms(commence: datetime, *, sport_key: str | None = None) -> Any:
     """Near-time commence windows for serve-time candidate selection."""
     lo_pad, hi_pad = PAD_BAND
     day_start, _day_end = _utc_day_bounds(commence)
-    return or_(
+    arms = [
         Event.commence_time.between(commence - NEAR, commence + NEAR),
         Event.commence_time.between(commence + lo_pad, commence + hi_pad),
         Event.commence_time.between(commence - hi_pad, commence - lo_pad),
         Event.commence_time == day_start,
-    )
+    ]
+    if sport_key in MULTIDAY_TEST_SPORT_KEYS:
+        arms.append(
+            Event.commence_time.between(
+                commence - MULTIDAY_TEST_MAX_SPAN,
+                commence + MULTIDAY_TEST_MAX_SPAN,
+            )
+        )
+    return or_(*arms)
 
 
 def _same_day_idless_claim_predicate(commence: datetime) -> Any:
@@ -335,7 +347,7 @@ async def serve_fold_absorbed_rows_with_completeness(
         db,
         event.id,
         sport_ids,
-        _commence_arms(commence),
+        _commence_arms(commence, sport_key=sport_key),
         extra_filters=retired_filters,
     )
     same_day_claims: list = []

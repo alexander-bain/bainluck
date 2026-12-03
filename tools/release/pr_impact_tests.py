@@ -1,0 +1,566 @@
+"""Select bounded PR impacted tests from git diff and static AST imports (#14355, 553: A).
+
+How "the area it touches" is computed
+-------------------------------------
+Given a base..head commit range (`git diff --name-only --no-renames`):
+1. If CI scope is `native` (`ios/` only), or pure `frontend/`
+   outside `.github/ci-cross-tier-paths.txt`, backend PR impact mode is `none`
+   (`native-backend-readers` handles `native`, `frontend-build` handles website).
+   `docs/**`, `alex-inbox/**`, and root `*.md` consult the path-literal graph and
+   return `none` only when no backend test references them; `.claude/` and
+   `.Codex/` fail closed to `pr_mode=full_pr`.
+2. Any migration (`alembic` / `migrations`) or `backend/app/models/*` edit sets
+   `run_db_groups=true` and `pr_mode=full_pr` (runs every `database-integration`
+   group and all backend shards before merge).
+3. Any change under `.github/`, `requirements*.txt`, `Procfile`, `runtime.txt`,
+   `app.json`, any `conftest.py`, `*/__init__.py` under `backend/`,
+   `backend/app/config/`, or global hubs (`main.py`, `database.py`, `celery_app.py`)
+   sets `pr_mode=full_pr` so unplaceable infrastructure changes run the full suite.
+4. For placed changes (`backend/tests/**/test_*.py`, `backend/app/**/*.py`,
+   `backend/scripts/**/*.py`, `backend/tests/**` helpers, cross-tier `frontend/`):
+   all `.py` files under `backend/app/`, `backend/scripts/`, `backend/tests/` are
+   parsed once with `ast.parse` to collect imports and dotted/path string literals.
+   Changed modules propagate 1 hop in `app/`/`scripts/` and transitively through
+   `tests/` helpers to find every test that uses them. If ANY changed backend/tool/
+   cross-tier file cannot be placed to at least one runnable non-PG test in the
+   graph, fail closed to `pr_mode=full_pr` so no unplaced file ever runs nothing.
+5. `pr_mode=subset` runs the explicitly impacted non-PG tests + `tests/test_startup.py`
+   (including impacted doc/rule guards so `CLAUDE.md`/`AGENTS.md` directly select
+   `tests/test_claude_md_size.py`, while real-Postgres-only tests remain owned by
+   `database-integration`).
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+from collections import deque
+import json
+import os
+import re
+import subprocess
+import warnings
+from pathlib import Path
+
+GLOBAL_HUBS = frozenset(
+    {
+        "backend/app/main.py",
+        "backend/app/database.py",
+        "backend/app/celery_app.py",
+    }
+)
+FORCED_FULL_SCRIPTS = frozenset(
+    {
+        "backend/scripts/ci_shard.py",
+        "backend/scripts/ci_shard_parallel.py",
+    }
+)
+MAX_APP_FANOUT = 35
+MAX_SUBSET_TESTS = 250
+
+PG_ONLY_EXACT = frozenset(
+    {
+        "tests/integration/test_bookmaker_count_real_postgres.py",
+        "tests/integration/test_create_wave_insert_bind_contract.py",
+        "tests/integration/test_kalshi_cliff_bind_contract.py",
+        "tests/integration/test_repair_3672_bind_contract.py",
+        "tests/integration/test_search_odds_enrichment_equivalence.py",
+        "tests/integration/test_search_recall_contract.py",
+        "tests/integration/test_signed_in_sports_metadata_reuse_10090.py",
+        "tests/integration/test_stale_futures_leg_retires_to_null_5869.py",
+        "tests/integration/test_the_timeline_route_loads_on_a_real_session_7284.py",
+        "tests/test_blend_preview_ledger_tsp1_10090.py",
+        "tests/test_calibration_examples_canonical_262.py",
+        "tests/test_calibration_horizon_honest_263.py",
+        "tests/test_dnpl_idle_retirement_cancellation_10090.py",
+        "tests/test_espn_announced_start_retires_placeholder_8841.py",
+        "tests/test_espn_start_placeholder_is_tbd_8981.py",
+        "tests/test_kalshi_price_pipeline_10693.py",
+        "tests/test_kalshi_price_statement_10689.py",
+        "tests/test_observed_span_steps_11929.py",
+        "tests/test_placeholder_equal_instant_statpal_mark_retired_8841.py",
+        "tests/test_pm_standalone_flush_off_game_path_10090.py",
+        "tests/test_poly_ws_binary_complement_9733.py",
+        "tests/test_poly_ws_book_snapshot_prices_9733.py",
+        "tests/test_polymarket_container_sibling_5821.py",
+        "tests/test_preview_reservation_policy_10090.py",
+        "tests/test_preview_reservations_redis_10090.py",
+        "tests/test_price_change_stamp.py",
+        "tests/test_repair_10520_keeper_current_anchor.py",
+        "tests/test_search_untraded_window_guard_12818.py",
+        "tests/test_start_placeholder_is_tbd_8841.py",
+        "tests/test_stream_history_keepalive_11929.py",
+        "tests/test_stream_history_points_11929.py",
+        "tests/test_stream_observed_spans_11929.py",
+        "tests/test_team_merge_keeps_distinct_names_12519.py",
+        "tests/test_time_horizon_bounded_chunks.py",
+        "tests/test_venue_history_backfill_11929.py",
+        "tests/test_ws_market_change_hooks_9484.py",
+        "tests/test_ws_polymarket_open_contract_prices_9484.py",
+    }
+)
+PG_ONLY_NAME_RE = re.compile(r"(?:^|_)pg(?:_|\.py$)|real_postgres|real_pg")
+
+
+def is_pg_only_test(backend_rel: str) -> bool:
+    if backend_rel in PG_ONLY_EXACT:
+        return True
+    return bool(PG_ONLY_NAME_RE.search(Path(backend_rel).name))
+
+
+def load_housekeeping_tests(root: Path) -> set[str]:
+    manifest = root / ".github" / "ci-fast-gate-housekeeping-tests.txt"
+    if not manifest.is_file():
+        return set()
+    entries: set[str] = set()
+    for raw in manifest.read_text(encoding="utf-8").splitlines():
+        entry = raw.split("#", 1)[0].strip()
+        if entry:
+            entries.add(entry)
+    return entries
+
+
+def module_name(repo_rel: str) -> str:
+    name = repo_rel.removeprefix("backend/").removesuffix(".py").replace("/", ".")
+    return name.removesuffix(".__init__")
+
+
+_PATH_LITERAL_EXTS = (
+    ".yml",
+    ".yaml",
+    ".sh",
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".md",
+    ".json",
+    ".txt",
+    ".toml",
+    ".sql",
+)
+
+
+def _extract_div_path_chain(node: ast.BinOp) -> str | None:
+    """Extract `"a/b/c"` or single-literal `"CLAUDE.md"` from `BASE / "a" / ...`."""
+    parts: list[str] = []
+    cur: ast.AST = node
+    while isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Div):
+        right = cur.right
+        if not (isinstance(right, ast.Constant) and isinstance(right.value, str)):
+            return None
+        seg = right.value.strip().strip("/")
+        if not seg or len(seg) > 120 or "\n" in seg:
+            return None
+        parts.append(seg)
+        cur = cur.left
+    if isinstance(cur, ast.Constant) and isinstance(cur.value, str):
+        head = cur.value.strip().strip("/")
+        if head and len(head) <= 120 and "\n" not in head:
+            parts.append(head)
+    if len(parts) < 2 and not (
+        len(parts) == 1 and ("/" in parts[0] or parts[0].endswith(_PATH_LITERAL_EXTS))
+    ):
+        return None
+    parts.reverse()
+    return "/".join(parts)
+
+
+def _extract_refs(tree: ast.AST, current_module: str) -> tuple[set[str], set[str]]:
+    """Return `(module_refs, literal_path_refs)` from an AST."""
+    mod_refs: set[str] = set()
+    path_refs: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                mod_refs.add(alias.name)
+                if "." in alias.name:
+                    mod_refs.add(alias.name.rsplit(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = current_module.split(".")
+                parent = parts[: -node.level] if node.level <= len(parts) else []
+                base = ".".join(parent + ([base] if base else []))
+            if base:
+                mod_refs.add(base)
+                for alias in node.names:
+                    mod_refs.add(f"{base}.{alias.name}")
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            joined = _extract_div_path_chain(node)
+            if joined:
+                path_refs.add(joined)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            raw = node.value.strip()
+            if not raw or len(raw) > 220 or "\n" in raw:
+                continue
+            norm = raw.replace("/", ".").removeprefix("backend.").removesuffix(".py")
+            if norm.startswith(("app.", "scripts.", "tests.")):
+                mod_refs.add(norm)
+                if norm.count(".") >= 2:
+                    mod_refs.add(norm.rsplit(".", 1)[0])
+            if "/" in raw or raw.endswith(_PATH_LITERAL_EXTS):
+                path_refs.add(raw)
+    return mod_refs, path_refs
+
+
+def _build_dependency_index(
+    root: Path,
+) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, str], bool]:
+    mod_deps: dict[str, set[str]] = {}
+    path_deps: dict[str, set[str]] = {}
+    mod_to_repo_path: dict[str, str] = {}
+    parse_error = False
+    for rel_dir in ("backend/app", "backend/scripts", "backend/tests"):
+        base_dir = root / rel_dir
+        if not base_dir.is_dir():
+            continue
+        for file_path in sorted(base_dir.rglob("*.py")):
+            if "__pycache__" in file_path.parts:
+                continue
+            repo_rel = file_path.relative_to(root).as_posix()
+            mod = module_name(repo_rel)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    tree = ast.parse(file_path.read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeError, OSError):
+                parse_error = True
+                continue
+            m_refs, p_refs = _extract_refs(tree, mod)
+            mod_deps[mod] = m_refs
+            path_deps[mod] = p_refs
+            mod_to_repo_path[mod] = repo_rel
+    return mod_deps, path_deps, mod_to_repo_path, parse_error
+
+
+def _is_test_module(repo_rel: str) -> bool:
+    name = Path(repo_rel).name
+    return repo_rel.startswith("backend/tests/") and name.startswith("test_") and name.endswith(".py")
+
+
+def _module_lookup_keys(target_mod: str) -> tuple[str, ...]:
+    keys = [target_mod]
+    for root_prefix in ("tests.", "scripts."):
+        if target_mod.startswith(root_prefix):
+            keys.append(target_mod.removeprefix(root_prefix))
+    return tuple(keys)
+
+
+def _index_ref_prefixes(rev: dict[str, set[str]], owner_mod: str, refs: set[str]) -> None:
+    """Index ``owner_mod`` by each ref and every dotted prefix matching ``r.startswith(cand + '.')``."""
+    for ref in refs:
+        rev.setdefault(ref, set()).add(owner_mod)
+        idx = ref.find(".")
+        while idx != -1:
+            rev.setdefault(ref[:idx], set()).add(owner_mod)
+            idx = ref.find(".", idx + 1)
+
+
+def _build_reverse_indices(
+    mod_deps: dict[str, set[str]],
+    mod_to_repo_path: dict[str, str],
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Build O(1) lookup tables `(rev_test_deps, rev_caller_deps)` equivalent to `_matches_changed_module`."""
+    rev_test_deps: dict[str, set[str]] = {}
+    rev_caller_deps: dict[str, set[str]] = {}
+    for mod, refs in mod_deps.items():
+        if mod.startswith("tests."):
+            _index_ref_prefixes(rev_test_deps, mod, refs)
+        else:
+            rel_path = mod_to_repo_path.get(mod, "")
+            if rel_path not in GLOBAL_HUBS and not rel_path.endswith("/__init__.py"):
+                _index_ref_prefixes(rev_caller_deps, mod, refs)
+    return rev_test_deps, rev_caller_deps
+
+
+def _matches_changed_module(refs: set[str], target_mod: str) -> bool:
+    for cand in _module_lookup_keys(target_mod):
+        if cand in refs:
+            return True
+        prefix = cand + "."
+        if any(r.startswith(prefix) for r in refs):
+            return True
+    return False
+
+
+def _is_doc_or_notes_path(repo_rel: str) -> bool:
+    if repo_rel.startswith(("docs/", "alex-inbox/")):
+        return True
+    return "/" not in repo_rel and repo_rel.endswith(".md")
+
+
+def _doc_ref_matches(repo_rel: str, ref: str) -> bool:
+    name = Path(repo_rel).name
+    if ref == repo_rel or ref.endswith("/" + repo_rel) or ("/" in repo_rel and repo_rel in ref):
+        return True
+    if ref == name or ref.endswith("/" + name):
+        return True
+    trimmed = ref.rstrip("/")
+    if trimmed.startswith(("docs/", "alex-inbox/")) and repo_rel.startswith(trimmed + "/"):
+        return True
+    return False
+
+
+def _propagate_test_closure(
+    seed_mods: set[str],
+    mod_deps: dict[str, set[str]],
+    rev_test_deps: dict[str, set[str]] | None = None,
+) -> set[str]:
+    if rev_test_deps is None:
+        rev_test_deps = {}
+        for mod, refs in mod_deps.items():
+            if mod.startswith("tests."):
+                _index_ref_prefixes(rev_test_deps, mod, refs)
+    affected = set(seed_mods)
+    queue: deque[str] = deque(seed_mods)
+    while queue:
+        cur = queue.popleft()
+        for key in _module_lookup_keys(cur):
+            for dep in rev_test_deps.get(key, ()):
+                if dep not in affected:
+                    affected.add(dep)
+                    queue.append(dep)
+    return affected
+
+
+def _is_migration_or_models(repo_rel: str) -> bool:
+    if repo_rel.startswith(("backend/alembic/", "alembic/")) or "/alembic/" in repo_rel:
+        return True
+    if repo_rel.endswith("alembic.ini") or "/migrations/" in repo_rel or repo_rel.startswith("migrations/"):
+        return True
+    if repo_rel.startswith("backend/app/models/"):
+        return True
+    return False
+
+
+def _forces_full_pr(repo_rel: str) -> bool:
+    name = Path(repo_rel).name
+    if repo_rel.startswith((".github/", ".claude/", ".Codex/")):
+        return True
+    if re.fullmatch(r"(?:.*/)?requirements[^/]*\.txt", repo_rel):
+        return True
+    if name in ("conftest.py", "Procfile", "runtime.txt", "app.json"):
+        return True
+    if repo_rel in GLOBAL_HUBS or repo_rel in FORCED_FULL_SCRIPTS or repo_rel.startswith("backend/app/config/"):
+        return True
+    if repo_rel.startswith("backend/") and repo_rel.endswith("/__init__.py"):
+        return True
+    return False
+
+
+def analyze_pr_impact(
+    root: Path,
+    changed: list[str],
+    *,
+    scope: str = "full",
+) -> dict[str, object]:
+    """Classify PR test impact: returns `{pr_mode, pr_tests, run_db_groups}`."""
+    clean_changed = [p.strip() for p in changed if p.strip()]
+    if not clean_changed:
+        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+    if scope == "native":
+        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+    if scope == "frontend" and all(p.startswith("frontend/") for p in clean_changed):
+        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+
+    run_db_groups = any(_is_migration_or_models(p) for p in clean_changed)
+    if run_db_groups or any(_forces_full_pr(p) for p in clean_changed):
+        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+
+    mod_deps, path_deps, mod_to_repo_path, parse_error = _build_dependency_index(root)
+    if parse_error:
+        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+
+    rev_test_deps, rev_caller_deps = _build_reverse_indices(mod_deps, mod_to_repo_path)
+    test_path_deps: list[tuple[str, set[str]]] = [
+        (mod_to_repo_path[mod].removeprefix("backend/"), p_refs)
+        for mod, p_refs in path_deps.items()
+        if _is_test_module(mod_to_repo_path.get(mod, ""))
+    ]
+
+    selected: set[str] = set()
+    for repo_rel in clean_changed:
+        # Ignore pure frontend/ios files beside placed backend/doc edits when frontend-build/native handles them.
+        if repo_rel.startswith("ios/"):
+            continue
+        if scope == "frontend" and repo_rel.startswith("frontend/"):
+            continue
+        if _is_doc_or_notes_path(repo_rel):
+            doc_seed_mods = {
+                mod
+                for mod, p_refs in path_deps.items()
+                if any(_doc_ref_matches(repo_rel, ref) for ref in p_refs)
+            }
+            if not doc_seed_mods:
+                continue
+            affected_doc = _propagate_test_closure(doc_seed_mods, mod_deps, rev_test_deps)
+            doc_tests = {
+                mod_to_repo_path[mod].removeprefix("backend/")
+                for mod in affected_doc
+                if _is_test_module(mod_to_repo_path.get(mod, ""))
+            }
+            if any(is_pg_only_test(t) for t in doc_tests):
+                run_db_groups = True
+            selected.update(t for t in doc_tests if not is_pg_only_test(t))
+            continue
+        if repo_rel.startswith("frontend/"):
+            # Cross-tier frontend file (scope != frontend): find backend tests referencing this path.
+            tokens = {repo_rel, Path(repo_rel).name}
+            matched_ct = {
+                rel_path
+                for rel_path, p_refs in test_path_deps
+                if any(any(tok == ref or ref.endswith("/" + tok) or tok in ref for tok in tokens) for ref in p_refs)
+            }
+            if not matched_ct:
+                return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+            selected.update(matched_ct)
+            continue
+
+        if _is_test_module(repo_rel):
+            if not (root / repo_rel).is_file():
+                # Deleted test file: run full PR gate rather than guessing impact.
+                return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+            backend_rel = repo_rel.removeprefix("backend/")
+            if is_pg_only_test(backend_rel):
+                run_db_groups = True
+            else:
+                selected.add(backend_rel)
+            continue
+
+        if not (
+            repo_rel.endswith(".py")
+            and repo_rel.startswith(("backend/app/", "backend/scripts/", "backend/tests/"))
+            and (root / repo_rel).is_file()
+        ):
+            # Any non-Python or unmapped backend/tool/script file falls back to full suite.
+            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+
+        target = module_name(repo_rel)
+        direct_callers: set[str] = set()
+        for key in _module_lookup_keys(target):
+            direct_callers.update(rev_caller_deps.get(key, ()))
+        if len(direct_callers) > MAX_APP_FANOUT:
+            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        affected_for_file = _propagate_test_closure(
+            {target, *direct_callers}, mod_deps, rev_test_deps
+        )
+
+        tokens = {repo_rel, target}
+        file_tests: set[str] = set()
+        for mod in affected_for_file:
+            rel_path = mod_to_repo_path.get(mod, "")
+            if _is_test_module(rel_path):
+                file_tests.add(rel_path.removeprefix("backend/"))
+        for rel_path, p_refs in test_path_deps:
+            if any(
+                any(tok == ref or ref.endswith("/" + tok) or tok in ref for tok in tokens)
+                for ref in p_refs
+            ):
+                file_tests.add(rel_path)
+
+        if not file_tests:
+            # Changed module has zero placed tests -> fail closed to full suite.
+            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+        if any(is_pg_only_test(t) for t in file_tests):
+            run_db_groups = True
+        non_pg_for_file = {t for t in file_tests if not is_pg_only_test(t)}
+        if not non_pg_for_file:
+            # If the changed file ITSELF is a PG-only test, database-integration runs it directly
+            # without forcing a full non-PG shard run. Any non-test backend module whose placed
+            # tests are exclusively PG-only still fails closed to full suite.
+            if _is_test_module(repo_rel) and is_pg_only_test(repo_rel.removeprefix("backend/")):
+                continue
+            return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": True}
+        selected.update(non_pg_for_file)
+
+    if (
+        not selected
+        and not run_db_groups
+        and all(
+            _is_doc_or_notes_path(p)
+            or p.startswith("ios/")
+            or (scope == "frontend" and p.startswith("frontend/"))
+            for p in clean_changed
+        )
+    ):
+        return {"pr_mode": "none", "pr_tests": [], "run_db_groups": False}
+
+    filtered = {
+        rel
+        for rel in selected
+        if not is_pg_only_test(rel)
+        and (root / "backend" / rel).is_file()
+    }
+    if (root / "backend" / "tests" / "test_startup.py").is_file():
+        filtered.add("tests/test_startup.py")
+
+    if len(filtered) > MAX_SUBSET_TESTS:
+        return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
+
+    return {
+        "pr_mode": "subset",
+        "pr_tests": sorted(filtered),
+        "run_db_groups": run_db_groups,
+    }
+
+
+def select_pr_impact_tests(
+    root: Path,
+    changed: list[str],
+    *,
+    scope: str = "full",
+) -> list[str]:
+    """Compatibility helper returning `pr_tests` list."""
+    return list(analyze_pr_impact(root, changed, scope=scope)["pr_tests"])  # type: ignore[arg-type]
+
+
+def git_changed_files(root: Path, base: str, head: str) -> list[str]:
+    if not base or set(base) == {"0"} or not head:
+        return []
+    proc = subprocess.run(
+        ["git", "-C", str(root), "diff", "--name-only", "--no-renames", base, head],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--head", required=True)
+    parser.add_argument("--scope", default="full")
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--json", action="store_true", dest="json_only")
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve()
+    changed = git_changed_files(root, args.base, args.head)
+    analysis = analyze_pr_impact(root, changed, scope=args.scope)
+
+    has_frontend = any(p.startswith("frontend/") for p in changed)
+    has_ios = any(p.startswith("ios/") for p in changed)
+
+    if args.json_only:
+        print(json.dumps({**analysis, "has_frontend": has_frontend, "has_ios": has_ios}))
+        return 0
+
+    payload = (
+        f"pr_mode={analysis['pr_mode']}\n"
+        f"pr_tests={json.dumps(analysis['pr_tests'])}\n"
+        f"run_db_groups={str(bool(analysis['run_db_groups'])).lower()}\n"
+        f"has_frontend={str(has_frontend).lower()}\n"
+        f"has_ios={str(has_ios).lower()}\n"
+    )
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(payload)
+    print(payload, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

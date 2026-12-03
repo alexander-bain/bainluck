@@ -1225,25 +1225,27 @@ actor APIClient {
     /// other request is byte-for-byte what it was.
     func fetchProbabilityTimeline(marketId: Int, top: Int = 50, hours: Int = 168,
                                   representation: FuturesRepresentation = .source,
-                                  fullRange: Bool = false) async throws -> ProbabilityTimelineResponse {
+                                  fullRange: Bool = false,
+                                  fresh: Bool = true) async throws -> ProbabilityTimelineResponse {
         return try await fetch("/api/futures/\(marketId)/probability-timeline", query: [
             "top": "\(top)",
             "hours": "\(hours)",
         ].merging(Self.representationQuery(representation)) { current, _ in current }
             .merging(EvolutionFullRange.query(fullRange: fullRange)) { current, _ in current },
-            requiresNetwork: true, revalidationQuery: ["fresh": "true"])
+            requiresNetwork: true, revalidationQuery: fresh ? ["fresh": "true"] : [:])
     }
 
     /// #10244 — a futures market's own `/history`: per outcome, the de-vigged
     /// consensus the source page draws. The verified title chart draws these lines
     /// instead of the timeline's, whose sportsbook line medians raw prices.
     func fetchFuturesHistory(marketId: Int, hours: Int, topN: Int = 50,
-                             fullRange: Bool = false) async throws -> FuturesHistoryResponse {
+                             fullRange: Bool = false,
+                             fresh: Bool = true) async throws -> FuturesHistoryResponse {
         return try await fetch("/api/futures/\(marketId)/history", query: [
             "hours": "\(hours)",
             "top_n": "\(topN)",
         ].merging(EvolutionFullRange.query(fullRange: fullRange)) { current, _ in current },
-            requiresNetwork: true, revalidationQuery: ["fresh": "true"])
+            requiresNetwork: true, revalidationQuery: fresh ? ["fresh": "true"] : [:])
     }
 
     /// The opt-in is a query parameter only when it is not the default.
@@ -1467,6 +1469,34 @@ actor APIClient {
             requiresNetwork: true
         )
         return response.items
+    }
+
+    /// #14353: Fetches the owner's today Keep/Kill verdicts for proposed machinery groupings.
+    /// Public, signed-out, and switched-off callers return `[:]` with zero network requests.
+    func fetchMachineryProposalFeedback(user: AuthUser?) async throws -> [String: MachineryProposalVerdict14353] {
+        guard GroupingMachineryGate12288.canAccessMachinery(user: user) else {
+            return [:]
+        }
+        let response: MachineryProposalFeedbackListResponse14353 = try await fetch(
+            "/api/admin/ranking-judgments/machinery-proposals",
+            requiresNetwork: true
+        )
+        return response.todayVerdicts
+    }
+
+    /// #14353: Records one owner Keep/Kill verdict for a proposed machinery grouping.
+    func submitMachineryProposalFeedback(
+        _ submission: MachineryProposalFeedbackSubmission14353,
+        user: AuthUser?
+    ) async throws -> MachineryProposalVerdict14353 {
+        guard GroupingMachineryGate12288.canAccessMachinery(user: user) else {
+            throw APIError.httpError(statusCode: 403, body: nil)
+        }
+        let saved: MachineryProposalFeedbackSaveResponse14353 = try await postEncodable(
+            "/api/admin/ranking-judgments/machinery-proposals",
+            body: submission
+        )
+        return saved.asVerdict
     }
 
     /// Theme cursors are positions within their exact published revision.

@@ -1603,7 +1603,7 @@ async def prediction_market_link_rate_cached(
     is 503, each with its own ``cache_state``/``reason``. Deliberately NO
     ``Depends(get_db)``, no ``?bust=`` and no inline fallback.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from fastapi.responses import JSONResponse
 
@@ -1790,7 +1790,7 @@ async def prediction_market_matured_linkage_cached(
     ``cache_state``/``reason``. Deliberately NO ``Depends(get_db)``, no
     ``?bust=`` and no inline fallback.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from fastapi.responses import JSONResponse
 
@@ -1833,7 +1833,7 @@ async def tier1_source_compliance(
     Only counts scheduled/live events happening today (-6h to +12h).
     Target: 100% compliance for each sport × source cell. No excuses.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from sqlalchemy import text as _text
     await db.execute(_text("SET LOCAL statement_timeout = '15s'"))
@@ -2335,7 +2335,7 @@ async def prediction_market_tier1_gaps(
     db: AsyncSession = Depends(get_db),
 ):
     """Diagnose every unlinked open Tier 1 game market with failure reasons."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from datetime import datetime, timezone, timedelta
     from sqlalchemy import func, or_, text as _text

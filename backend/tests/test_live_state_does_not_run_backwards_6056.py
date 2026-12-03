@@ -57,7 +57,11 @@ proves refusals would pass with the writers commented out entirely.
 
 from __future__ import annotations
 
+import ast
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+import pathlib
+import re
 
 import pytest
 from tests.test_priorless_stat_model_defers_to_market_8522 import (
@@ -73,6 +77,161 @@ from app.utils.game_state import (
     live_progress_position,
     live_write_would_revert,
 )
+
+
+_UPDATE_EVENTS_6056 = re.compile(r"\bupdate\s+events\b", re.I)
+
+
+def _orm_assigners_in_tree_6056(
+    tree: ast.Module, live_columns: set[str] | frozenset[str]
+) -> dict[str, set[str]]:
+    """{function name: {live-state columns it ORM-assigns}}."""
+    found: dict[str, set[str]] = {}
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            targets = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                targets = [node.target]
+            flat = []
+            for target in targets:
+                flat.extend(target.elts if isinstance(target, ast.Tuple) else [target])
+            for target in flat:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and target.attr in live_columns
+                    and isinstance(target.value, ast.Name)
+                ):
+                    found.setdefault(fn.name, set()).add(target.attr)
+    return found
+
+
+def _core_writes_events_6056(fn: ast.AST) -> bool:
+    for node in ast.walk(fn):
+        # `update(Event)`, `sql_update(Event)`, `_sql_update(Event)`, …
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            stem = node.func.id.lstrip("_")
+            for prefix in ("sql_", "sa_"):
+                if stem.startswith(prefix):
+                    stem = stem[len(prefix) :]
+            if stem in ("update", "insert"):
+                for arg in node.args:
+                    if isinstance(arg, ast.Name) and arg.id == "Event":
+                        return True
+                    if isinstance(arg, ast.Attribute) and arg.attr == "Event":
+                        return True
+        # `Event.__table__.update()`
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("update", "insert"):
+                owner = node.func.value
+                if (
+                    isinstance(owner, ast.Attribute)
+                    and owner.attr == "__table__"
+                    and isinstance(owner.value, ast.Name)
+                    and owner.value.id == "Event"
+                ):
+                    return True
+        # Raw SQL.
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _UPDATE_EVENTS_6056.search(" ".join(node.value.split())):
+                return True
+    return False
+
+
+def _core_live_columns_6056(
+    fn: ast.AST, live_columns: set[str] | frozenset[str]
+) -> set[str]:
+    """Every way a live-state column name can appear in a function body."""
+    out: set[str] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.keyword) and node.arg in live_columns:
+            out.add(node.arg)
+            continue
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            continue
+        if node.value in live_columns:
+            out.add(node.value)
+            continue
+        flat = " ".join(node.value.split())
+        if _UPDATE_EVENTS_6056.search(flat):
+            for column in live_columns:
+                if re.search(rf"\b{column}\s*=", flat, re.I):
+                    out.add(column)
+    return out
+
+
+def _core_writers_in_tree_6056(
+    tree: ast.Module, live_columns: set[str] | frozenset[str]
+) -> dict[str, tuple[str, ...]]:
+    found: dict[str, tuple[str, ...]] = {}
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not _core_writes_events_6056(fn):
+            continue
+        columns = _core_live_columns_6056(fn, live_columns)
+        if columns:
+            found[fn.name] = tuple(sorted(columns))
+    return found
+
+
+def _snapshot_appenders_in_tree_6056(tree: ast.Module) -> set[str]:
+    """{function name} for every function constructing a ScoreSnapshot."""
+    found: set[str] = set()
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = (
+                func.id
+                if isinstance(func, ast.Name)
+                else func.attr
+                if isinstance(func, ast.Attribute)
+                else None
+            )
+            if name == "ScoreSnapshot":
+                found.add(fn.name)
+    return found
+
+
+@lru_cache(maxsize=1)
+def _real_app_live_state_census_6056() -> tuple[
+    tuple[tuple[str, tuple[str, ...]], ...],
+    tuple[tuple[str, tuple[str, ...]], ...],
+    frozenset[str],
+]:
+    """Parse each module under ``backend/app/`` once without retaining ASTs."""
+    from app.utils.live_state_write import LIVE_STATE_COLUMNS
+
+    live_columns = frozenset(LIVE_STATE_COLUMNS)
+    app_root = pathlib.Path(__file__).resolve().parents[1] / "app"
+    assert app_root.is_dir(), app_root
+
+    orm_discovered: dict[str, tuple[str, ...]] = {}
+    core_discovered: dict[str, tuple[str, ...]] = {}
+    appender_discovered: set[str] = set()
+
+    for path in sorted(app_root.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        stem = path.stem
+        for name, columns in _orm_assigners_in_tree_6056(tree, live_columns).items():
+            orm_discovered[f"{stem}.{name}"] = tuple(sorted(columns))
+        for name, columns in _core_writers_in_tree_6056(tree, live_columns).items():
+            core_discovered[f"{stem}.{name}"] = columns
+        for name in _snapshot_appenders_in_tree_6056(tree):
+            appender_discovered.add(f"{stem}.{name}")
+
+    return (
+        tuple(orm_discovered.items()),
+        tuple(core_discovered.items()),
+        frozenset(appender_discovered),
+    )
 
 
 @compiles(JSONB, "sqlite")
@@ -4294,36 +4453,11 @@ def test_no_undeclared_writer_assigns_a_live_state_column_6056():
     possible reason and tempt whoever hit it to delete the safeguard.
     """
     import ast
-    import pathlib
 
     from app.utils.live_state_write import LIVE_STATE_COLUMNS
 
     def _assigners(source: str) -> dict[str, set[str]]:
-        """{function name: {live-state columns it ORM-assigns}}."""
-        found: dict[str, set[str]] = {}
-        tree = ast.parse(source)
-        for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(fn):
-                targets = []
-                if isinstance(node, ast.Assign):
-                    targets = node.targets
-                elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
-                    targets = [node.target]
-                flat = []
-                for target in targets:
-                    flat.extend(
-                        target.elts if isinstance(target, ast.Tuple) else [target]
-                    )
-                for target in flat:
-                    if (
-                        isinstance(target, ast.Attribute)
-                        and target.attr in LIVE_STATE_COLUMNS
-                        and isinstance(target.value, ast.Name)
-                    ):
-                        found.setdefault(fn.name, set()).add(target.attr)
-        return found
+        return _orm_assigners_in_tree_6056(ast.parse(source), LIVE_STATE_COLUMNS)
 
     # The detector fires on the offence, ignores a COMMENT quoting it (the
     # mistake that broke the regex draft of the guard above), ignores a READ,
@@ -4342,13 +4476,8 @@ def test_no_undeclared_writer_assigns_a_live_state_column_6056():
     )
     assert probe == {"f": {"period"}, "g": {"home_score", "away_score"}}, probe
 
-    app_root = pathlib.Path(__file__).resolve().parents[1] / "app"
-    assert app_root.is_dir(), app_root
-
-    discovered = {}
-    for path in sorted(app_root.rglob("*.py")):
-        for name, columns in _assigners(path.read_text()).items():
-            discovered[f"{path.stem}.{name}"] = sorted(columns)
+    orm_entries, _, _ = _real_app_live_state_census_6056()
+    discovered = {k: list(v) for k, v in orm_entries}
 
     undeclared = sorted(set(discovered) - set(_DECLARED_UNGUARDED_WRITERS))
     assert not undeclared, (
@@ -5249,92 +5378,16 @@ def test_no_undeclared_core_writer_touches_a_live_state_column_6056():
     score since it was written.
     """
     import ast
-    import pathlib
-    import re
 
     from app.utils.live_state_write import LIVE_STATE_COLUMNS
 
     live = set(LIVE_STATE_COLUMNS)
-    _UPDATE_EVENTS = re.compile(r"\bupdate\s+events\b", re.I)
-
-    def _core_writes_events(fn) -> bool:
-        for node in ast.walk(fn):
-            # `update(Event)`, `sql_update(Event)`, `_sql_update(Event)`, …
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                stem = node.func.id.lstrip("_")
-                for prefix in ("sql_", "sa_"):
-                    if stem.startswith(prefix):
-                        stem = stem[len(prefix) :]
-                if stem in ("update", "insert"):
-                    for arg in node.args:
-                        if isinstance(arg, ast.Name) and arg.id == "Event":
-                            return True
-                        if isinstance(arg, ast.Attribute) and arg.attr == "Event":
-                            return True
-            # `Event.__table__.update()`
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in ("update", "insert"):
-                    owner = node.func.value
-                    if (
-                        isinstance(owner, ast.Attribute)
-                        and owner.attr == "__table__"
-                        and isinstance(owner.value, ast.Name)
-                        and owner.value.id == "Event"
-                    ):
-                        return True
-            # Raw SQL.
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if _UPDATE_EVENTS.search(" ".join(node.value.split())):
-                    return True
-        return False
-
-    def _live_columns(fn) -> set:
-        """Every way a live-state column name can appear in a function body.
-
-        THREE spellings, because a census that knows two of them is a census
-        that reports a confident zero about the third:
-
-          1. a string key  — `update_values["home_score"] = x`, `{"period": p}`
-          2. a KEYWORD     — `.values(home_score=x)`, `set_={...}` unpacked
-          3. a raw SET     — `text("UPDATE events SET game_clock = NULL ...")`
-
-        (2) is the one worth spelling out. It is the SIMPLEST Core write there
-        is, and it is invisible to a scan that only reads string constants —
-        `home_score=x` is an `ast.keyword`, not an `ast.Constant`. There are no
-        instances of it in `app/` today, which is exactly the condition under
-        which a hole goes unnoticed until something lands in it.
-        """
-        out = set()
-        for node in ast.walk(fn):
-            # (2) a keyword argument named after the column.
-            if isinstance(node, ast.keyword) and node.arg in live:
-                out.add(node.arg)
-                continue
-            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
-                continue
-            # (1) a string key.
-            if node.value in live:
-                out.add(node.value)
-                continue
-            # (3) a raw SET clause.
-            flat = " ".join(node.value.split())
-            if _UPDATE_EVENTS.search(flat):
-                for column in live:
-                    if re.search(rf"\b{column}\s*=", flat, re.I):
-                        out.add(column)
-        return out
 
     def _census(source: str) -> dict:
-        found = {}
-        for fn in ast.walk(ast.parse(source)):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if not _core_writes_events(fn):
-                continue
-            columns = _live_columns(fn)
-            if columns:
-                found[fn.name] = sorted(columns)
-        return found
+        return {
+            name: list(cols)
+            for name, cols in _core_writers_in_tree_6056(ast.parse(source), live).items()
+        }
 
     # ── THE DETECTOR IS SELF-TESTED, not asserted on its own yield ──
     # A correctly converted tree yields FEWER of these every time this ship
@@ -5381,13 +5434,8 @@ def test_no_undeclared_core_writer_touches_a_live_state_column_6056():
         "h": ["period"],
     }, probe
 
-    app_root = pathlib.Path(__file__).resolve().parents[1] / "app"
-    assert app_root.is_dir(), app_root
-
-    discovered = {}
-    for path in sorted(app_root.rglob("*.py")):
-        for name, columns in _census(path.read_text()).items():
-            discovered[f"{path.stem}.{name}"] = columns
+    _, core_entries, _ = _real_app_live_state_census_6056()
+    discovered = {k: list(v) for k, v in core_entries}
 
     undeclared = sorted(set(discovered) - set(_DECLARED_CORE_WRITERS))
     assert not undeclared, (
@@ -5592,33 +5640,9 @@ def test_no_undeclared_appender_writes_a_score_snapshot_6056():
     would keep passing while meaning nothing.
     """
     import ast
-    import pathlib
 
     def _appenders(source: str) -> set[str]:
-        """{function name} for every function constructing a ScoreSnapshot."""
-        found: set[str] = set()
-        for fn in ast.walk(ast.parse(source)):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(fn):
-                if not isinstance(node, ast.Call):
-                    continue
-                func = node.func
-                # BOTH spellings: the bare name after a `from … import`, and
-                # the attribute form after a module import. `espn_helpers`
-                # imports the class inside the function body and the tasks
-                # import it at module scope, so a scan that knew only one of
-                # them would report a confident, wrong two.
-                name = (
-                    func.id
-                    if isinstance(func, ast.Name)
-                    else func.attr
-                    if isinstance(func, ast.Attribute)
-                    else None
-                )
-                if name == "ScoreSnapshot":
-                    found.add(fn.name)
-        return found
+        return _snapshot_appenders_in_tree_6056(ast.parse(source))
 
     # The detector fires on both call spellings, ignores a COMMENT quoting the
     # name, ignores a bare type ANNOTATION, and ignores a SELECT against the
@@ -5636,13 +5660,7 @@ def test_no_undeclared_appender_writes_a_score_snapshot_6056():
     )
     assert probe == {"f", "g"}, probe
 
-    app_root = pathlib.Path(__file__).resolve().parents[1] / "app"
-    assert app_root.is_dir(), app_root
-
-    discovered = set()
-    for path in sorted(app_root.rglob("*.py")):
-        for name in _appenders(path.read_text()):
-            discovered.add(f"{path.stem}.{name}")
+    _, _, discovered = _real_app_live_state_census_6056()
 
     undeclared = sorted(discovered - set(_DECLARED_SNAPSHOT_APPENDERS))
     assert not undeclared, (

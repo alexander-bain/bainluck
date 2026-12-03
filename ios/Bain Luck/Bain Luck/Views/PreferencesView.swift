@@ -96,13 +96,17 @@ struct PreferencesView: View {
     @ScaledMetric(relativeTo: .subheadline) private var interestNameSizeAX: CGFloat = 15
     @ScaledMetric(relativeTo: .caption2) private var capsuleFontSizeAX: CGFloat = 11
 
+    private let notificationStatusReader: @Sendable () async -> UNAuthorizationStatus
+
     init() {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
 
     #if DEBUG
     init(loadedPrefsForTest: PreferencesResponse) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
 
     init(gameAlertsEnabledForTest: Bool, notificationAuthStatusForTest: UNAuthorizationStatus) {
@@ -110,6 +114,12 @@ struct PreferencesView: View {
         _gameAlertsEnabled = State(initialValue: gameAlertsEnabledForTest)
         _notificationAuthStatus = State(initialValue: notificationAuthStatusForTest)
         _pinGameAlertsStateForTest = State(initialValue: true)
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
+    }
+
+    init(notificationStatusReaderForTest: @escaping @Sendable () async -> UNAuthorizationStatus) {
+        _viewModel = StateObject(wrappedValue: PreferencesViewModel())
+        self.notificationStatusReader = notificationStatusReaderForTest
     }
 
     #if os(iOS)
@@ -117,6 +127,7 @@ struct PreferencesView: View {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
         _appIconSwitcher = State(initialValue: appIconSwitcherForTest)
         _selectedAppIconChoice = State(initialValue: appIconSwitcherForTest.activeChoice)
+        self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
     #endif
     #endif
@@ -139,7 +150,8 @@ struct PreferencesView: View {
     @State private var telemetryPersistence = TelemetryConsent.shared.persistence
     @State private var groupingMachineryEnabled = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-    @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
+    @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
+    @State private var wasBackgroundedForNotificationRefresh = false
     #if DEBUG
     @State private var pinGameAlertsStateForTest = false
     #endif
@@ -172,11 +184,11 @@ struct PreferencesView: View {
             #if DEBUG
             if !pinGameAlertsStateForTest {
                 gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-                notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+                notificationAuthStatus = await notificationStatusReader()
             }
             #else
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-            notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+            notificationAuthStatus = await notificationStatusReader()
             #endif
             if authManager.isAuthenticated {
                 await viewModel.load()
@@ -187,12 +199,20 @@ struct PreferencesView: View {
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            #if DEBUG
-            guard !pinGameAlertsStateForTest else { return }
-            #endif
-            Task {
-                notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+            switch phase {
+            case .background:
+                wasBackgroundedForNotificationRefresh = true
+            case .active:
+                guard wasBackgroundedForNotificationRefresh else { return }
+                wasBackgroundedForNotificationRefresh = false
+                #if DEBUG
+                guard !pinGameAlertsStateForTest else { return }
+                #endif
+                Task {
+                    notificationAuthStatus = await notificationStatusReader()
+                }
+            default:
+                break
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gameAlertsPreferenceDidChange13083)) { _ in
@@ -1282,7 +1302,7 @@ struct PreferencesView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Show the 5 machinery-built groupings on Discover (private owner switch, default off)")
+                            Text("Show proposed machinery groupings on Discover (private owner switch, default off)")
                                 .font(.caption2)
                                 .foregroundStyle(Color.secondary.opacity(0.75))
                                 .fixedSize(horizontal: false, vertical: true)
