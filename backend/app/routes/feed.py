@@ -7623,7 +7623,7 @@ async def get_feed(
             feed_items = defer_odd_cards_from_first_seats(feed_items)
 
         if (
-            not sports_mode
+            mode != "sports"
             and not my_teams_only
             and not category
             and not sport
