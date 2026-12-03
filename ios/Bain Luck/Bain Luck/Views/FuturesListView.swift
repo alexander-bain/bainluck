@@ -4,7 +4,11 @@ import SwiftUI
 
 struct FuturesListView: View {
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
-    @StateObject private var viewModel = FuturesListViewModel()
+    @StateObject private var viewModel: FuturesListViewModel
+
+    init(viewModel: FuturesListViewModel = FuturesListViewModel()) {
+        _viewModel = StateObject(wrappedValue: viewModel)
+    }
 
     private var categoryOptions: [FuturesCategoryOption] {
         FuturesCategoryOption.makeOptions(from: viewModel.categoryFacets)
@@ -48,8 +52,7 @@ struct FuturesListView: View {
             viewModel.onSortChange()
         }
         .task {
-            await viewModel.load()
-            await viewModel.loadMovers()
+            await viewModel.loadInitial()
         }
         .onAppear {
             AnalyticsService.trackScreen(name: "futures_list", type: "futures_list")
