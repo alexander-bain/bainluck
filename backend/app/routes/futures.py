@@ -1295,16 +1295,30 @@ _MOVERS_PERIOD_SUFFIX_RE = re.compile(
     r"\s+(?:Winner|Result|Total|Handicap)\s*$",
     re.IGNORECASE,
 )
+_MOVERS_GAME_PREFIX_RE = re.compile(
+    r"(?:^[WM](?:15|25|35|40|50|60|75|80|100|125)\b"
+    r"|\((?:Singles|Doubles|Mixed(?:\s+Doubles)?|Qualifying|Qualification)\)$"
+    r"|\b(?:ITF|ATP|WTA|Challenger|Grand\s+Slam|Davis\s+Cup|"
+    r"Billie\s+Jean\s+King\s+Cup|Laver\s+Cup|United\s+Cup|Roland\s+Garros|"
+    r"Wimbledon|Australian\s+Open|French\s+Open|US\s+Open|"
+    r"Overwatch|Counter-Strike|CS2|CS:GO|CSGO|Dota(?:\s*2)?|"
+    r"League\s+of\s+Legends|LoL|Valorant|Rocket\s+League|Call\s+of\s+Duty|COD|"
+    r"Rainbow\s+Six|R6|Apex\s+Legends|Honor\s+of\s+Kings|Mobile\s+Legends|"
+    r"PUBG|StarCraft(?:\s*2)?|Hearthstone|Street\s+Fighter|Tekken|"
+    r"Super\s+Smash\s+Bros|EA\s+Sports\s+FC|FIFA|Esports)\b)",
+    re.IGNORECASE,
+)
 
 
 def _movers_is_prefixed_single_game_name(name: str) -> bool:
     """True when a market without recorded sport uses ``<place/game>: <A> vs <B>`` (#14183).
 
-    Catches unlinked single-game fixtures (e.g. ITF ``W15 Gurugram: Aishwarya Jadhav vs Sonal Patil`` and
-    esports ``Overwatch: A vs B (BO5)``) whose prefix is not on ``_CATEGORY_PREFIX_RE``,
-    while keeping non-game futures (elections, courts, crypto/tech questions) allowed.
+    Requires a positive single-game signal (best-of marker, ITF/tour/esports game prefix,
+    known category prefix, or numbered period suffix) so non-game colon-prefixed futures
+    such as ``Annual Return: DXY vs. Gold`` stay allowed on the movers strip.
     """
     from app.utils.prediction_market_matching import (
+        _CATEGORY_PREFIX_RE,
         _DERIVATIVE_SUFFIX_RE,
         _ESPORTS_BEST_OF_RE,
         _MATCHUP_NON_GAME_KEYWORDS,
@@ -1327,12 +1341,24 @@ def _movers_is_prefixed_single_game_name(name: str) -> bool:
         return False
 
     bo_match = _ESPORTS_BEST_OF_RE.search(rest)
+    period_stripped = False
     if bo_match is not None:
         rest = rest[: bo_match.start()].strip()
     else:
         rest = _strip_more_markets(rest)
         rest = _DERIVATIVE_SUFFIX_RE.sub("", rest).strip()
-        rest = _MOVERS_PERIOD_SUFFIX_RE.sub("", rest).strip()
+        without_period = _MOVERS_PERIOD_SUFFIX_RE.sub("", rest).strip()
+        period_stripped = without_period != rest
+        rest = without_period
+
+    has_game_sign = (
+        bo_match is not None
+        or period_stripped
+        or _MOVERS_GAME_PREFIX_RE.search(prefix) is not None
+        or _CATEGORY_PREFIX_RE.match(f"{prefix}:") is not None
+    )
+    if not has_game_sign:
+        return False
 
     if ":" in rest or not rest:
         return False

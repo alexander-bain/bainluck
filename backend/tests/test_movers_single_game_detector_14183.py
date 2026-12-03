@@ -113,6 +113,11 @@ def test_kalshi_game_ticker_without_recorded_sport_is_recognised():
         "Markets: Apple vs Nvidia",
         "2027 World Series: Dodgers vs Yankees",
         "Crypto: BTC vs ETH vs SOL",
+        "Annual Return: DXY vs. Gold",
+        "Largest company: Nvidia vs Apple",
+        "Best Picture: The Odyssey vs Sinners",
+        "Who wins more Grammys: Taylor Swift vs Beyonce",
+        "Streaming Wars: Netflix vs Disney",
     ],
 )
 def test_non_game_futures_with_vs_in_title_are_not_single_games(market_name: str):
@@ -180,10 +185,43 @@ def test_bidirectional_movers_payload_drops_three_tennis_and_esports_keeps_vs_ca
             (800000032, "No", 0.01, -0.20, 0.21),
         ],
     )
+    annual_return_market, annual_return = _make_market(
+        mid=80000004,
+        name="Annual Return: DXY vs. Gold",
+        created_at=old_created,
+        outcomes_specs=[
+            (800000041, "DXY", 0.99, 0.24, 0.75),
+            (800000042, "Gold", 0.01, -0.24, 0.25),
+        ],
+    )
+    largest_co_market, largest_co = _make_market(
+        mid=80000005,
+        name="Largest company: Nvidia vs Apple",
+        created_at=old_created,
+        outcomes_specs=[
+            (800000051, "Nvidia", 0.99, 0.22, 0.77),
+            (800000052, "Apple", 0.01, -0.22, 0.23),
+        ],
+    )
+    best_picture_market, best_picture = _make_market(
+        mid=80000006,
+        name="Best Picture: The Odyssey vs Sinners",
+        created_at=old_created,
+        outcomes_specs=[
+            (800000061, "The Odyssey", 0.99, 0.18, 0.81),
+            (800000062, "Sinners", 0.01, -0.18, 0.19),
+        ],
+    )
 
-    assert _movers_is_single_game(candidate_vs_market) is False
-    assert _movers_is_single_game(election_vs_market) is False
-    assert _movers_is_single_game(non_game_colon_vs_market) is False
+    for kept_market in (
+        candidate_vs_market,
+        election_vs_market,
+        non_game_colon_vs_market,
+        annual_return_market,
+        largest_co_market,
+        best_picture_market,
+    ):
+        assert _movers_is_single_game(kept_market) is False
 
     all_rows = (
         gurugram
@@ -193,11 +231,53 @@ def test_bidirectional_movers_payload_drops_three_tennis_and_esports_keeps_vs_ca
         + candidate_vs
         + election_vs
         + non_game_colon_vs
+        + annual_return
+        + largest_co
+        + best_picture
     )
     payload = _movers_payload(all_rows, 24)
     returned_mids = {row["market_id"] for row in payload["movers"]}
-    assert returned_mids == {80000001, 80000002, 80000003}
+    assert returned_mids == {
+        80000001,
+        80000002,
+        80000003,
+        80000004,
+        80000005,
+        80000006,
+    }
     assert returned_mids.isdisjoint({73787291, 73808557, 73799702, 73810010})
+
+
+def test_discover_benchmark_3424_non_game_titles_stay_off_single_game_detector():
+    """All 3,424 non-game market titles in the discover benchmark must stay non-single-game."""
+    import json
+    from pathlib import Path
+
+    benchmark_path = (
+        Path(__file__).resolve().parents[1]
+        / "data"
+        / "discover"
+        / "fun-scout-benchmark-2026-11-19.json"
+    )
+    data = json.loads(benchmark_path.read_text(encoding="utf-8"))
+    markets = data["markets"]
+    assert len(markets) == 3424
+    false_positives = []
+    for idx, entry in enumerate(markets):
+        title = entry.get("title") or entry.get("name") or ""
+        market = SimpleNamespace(
+            id=9000000 + idx,
+            name=title,
+            external_id=f"bench-{idx}",
+            event_id=None,
+            container_of_event_id=None,
+            sport_id=None,
+            llm_sport_category=None,
+            sport=None,
+        )
+        if _movers_is_single_game(market):
+            false_positives.append(title)
+    assert false_positives == []
 
 
 def test_upcoming_undecided_no_sport_single_game_preserves_decision_560_boundary():
