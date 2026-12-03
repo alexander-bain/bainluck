@@ -1791,6 +1791,13 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                         "Bulk cleanup: deleting %d orphan outcomes with NULL external_id",
                         len(orphan_ids),
                     )
+                    from app.services.futures_chart_cache import (
+                        mark_futures_chart_cache_dirty,
+                    )
+
+                    await mark_futures_chart_cache_dirty(
+                        session, orphan_ids, earliest_ts=None
+                    )
                     await session.execute(
                         sa_delete(FuturesOddsSnapshot).where(
                             FuturesOddsSnapshot.outcome_id.in_(orphan_ids)
@@ -6102,6 +6109,16 @@ async def _backfill_trade_history(limit: int = 100, deadline: float | None = Non
                             )
                             rc = getattr(res, "rowcount", None)
                             inserted_pregame += rc if isinstance(rc, int) and rc >= 0 else 1
+                        if inserted_pregame > 0:
+                            from app.services.futures_chart_cache import (
+                                mark_futures_chart_cache_dirty,
+                            )
+
+                            await mark_futures_chart_cache_dirty(
+                                session,
+                                [snap_oid for snap_oid, _, _ in pregame],
+                                earliest_ts=min(ts for _, _, ts in pregame),
+                            )
                         await session.commit()
                     stats["pregame_snaps"] += inserted_pregame
                     stats["snapshots_skipped_duplicate"] += max(
@@ -6430,6 +6447,25 @@ async def _backfill_candlestick_snapshots(limit: int = 5000, deadline: float | N
                             inserted = rc if isinstance(rc, int) and rc >= 0 else 1
                             stats["snaps"] += inserted
                             stats["snapshots_skipped_duplicate"] += max(0, 1 - inserted)
+                            if inserted > 0:
+                                from app.services.futures_chart_cache import (
+                                    mark_futures_chart_cache_dirty,
+                                )
+
+                                _oid_rows = (
+                                    await session.execute(
+                                        text(
+                                            "SELECT id FROM futures_outcomes WHERE external_id = :ticker"
+                                        ),
+                                        {"ticker": ticker},
+                                    )
+                                ).all()
+                                if _oid_rows:
+                                    await mark_futures_chart_cache_dirty(
+                                        session,
+                                        [int(r[0]) for r in _oid_rows if r and r[0] is not None],
+                                        earliest_ts=snap_t,
+                                    )
 
                     await session.commit()
 
@@ -7191,6 +7227,16 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                             )
                             series_snapshots += _n_snaps
                             total_snapshots += _n_snaps
+                            if new_snap_rows:
+                                from app.services.futures_chart_cache import (
+                                    mark_futures_chart_cache_dirty,
+                                )
+
+                                await mark_futures_chart_cache_dirty(
+                                    session,
+                                    [r["outcome_id"] for r in new_snap_rows],
+                                    earliest_ts=min(r["captured_at"] for r in new_snap_rows),
+                                )
 
                             # One unnest UPDATE for opening_probability (only rows
                             # still NULL) instead of a single-row UPDATE each.
@@ -7309,6 +7355,24 @@ async def _backfill_from_settled_events(limit: int = 5000, only_series: list[str
                                 stats["snapshots_skipped_duplicate"] += max(
                                     0, len(_pv_tickers) - pv_inserted
                                 )
+                                if pv_inserted > 0:
+                                    from app.services.futures_chart_cache import (
+                                        mark_futures_chart_cache_dirty,
+                                    )
+
+                                    pv_oid_rows = (
+                                        await session.execute(
+                                            text(
+                                                "SELECT id FROM futures_outcomes WHERE external_id = ANY(:tickers)"
+                                            ),
+                                            {"tickers": _pv_tickers},
+                                        )
+                                    ).all()
+                                    await mark_futures_chart_cache_dirty(
+                                        session,
+                                        [int(r[0]) for r in pv_oid_rows if r and r[0] is not None],
+                                        earliest_ts=min(_pv_ts),
+                                    )
                             else:
                                 stats["prev_price_snaps"] = stats.get(
                                     "prev_price_snaps", 0
@@ -8030,6 +8094,16 @@ async def _backfill_kalshi_price_history(
                                     "id": row.outcome_id,
                                 },
                             )
+                            if new_batch_values:
+                                from app.services.futures_chart_cache import (
+                                    mark_futures_chart_cache_dirty,
+                                )
+
+                                await mark_futures_chart_cache_dirty(
+                                    session,
+                                    [row.outcome_id],
+                                    earliest_ts=min(v["captured_at"] for v in new_batch_values),
+                                )
                             await session.commit()
                         except Exception as e:
                             await session.rollback()

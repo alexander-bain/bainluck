@@ -54,6 +54,7 @@ def _carries_a_quote(snapshot) -> bool:
 #: live minutes (459 of 2,124 in the NHL) and left 17 with no other current
 #: source; this rule, 246 (84 NHL) and none.
 LIVE_LINE_CURRENT_SECONDS = 180
+LIVE_BOOKMAKER_RECENCY = timedelta(minutes=10)
 
 
 def live_line_is_current(
@@ -130,7 +131,7 @@ def filter_stale_bookmaker_snapshots(
     # Layer 1 but contaminate the aggregate with stale odds.
     if event_status == "live" and len(live_snapshots) > 1:
         latest_time = max(_effective_time(s) for s in live_snapshots)
-        recency_cutoff = latest_time - timedelta(minutes=10)
+        recency_cutoff = latest_time - LIVE_BOOKMAKER_RECENCY
         recent_snapshots = [
             s for s in live_snapshots
             if _effective_time(s) >= recency_cutoff

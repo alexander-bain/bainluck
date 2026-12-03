@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1] / "app"
@@ -438,6 +439,7 @@ def _stamps_same_local(tree: ast.AST, owner: dict[int, str], fn: str, local: str
     return False
 
 
+@lru_cache(maxsize=1)
 def _scan_app():
     stamped, unstamped, unrecognised = [], [], []
     for path in sorted(APP_ROOT.rglob("*.py")):
@@ -446,7 +448,7 @@ def _scan_app():
         stamped += s
         unstamped += u
         unrecognised += x
-    return stamped, unstamped, unrecognised
+    return tuple(stamped), tuple(unstamped), tuple(unrecognised)
 
 
 def _ledger(sites) -> Counter:

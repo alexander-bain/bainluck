@@ -162,7 +162,7 @@ async def team_clusters_pending(
     counts/mappings), the auto-gate's skip ``reason``/``status``, and an advisory
     ``recommended`` verdict. ``?summary=true`` returns just ``{awaiting}`` for the
     cockpit tile."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     items = await _pending_clusters(db)
     if summary:

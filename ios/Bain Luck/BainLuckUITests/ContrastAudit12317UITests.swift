@@ -105,6 +105,18 @@ final class ContrastAudit12317UITests: XCTestCase {
                     && frameRect.width <= 24 {
                     return true
                 }
+                // Decorative pictorial Apple Color Emoji glyphs (`DiscoverBundleVisual12840.eyebrowEmoji`
+                // e.g. 🍀 on Discover set cards) ignore `.foregroundStyle` and carry `.accessibilityHidden(true)`,
+                // yet XCTest contrast audit still flags their bitmap pixels.
+                let trimmedLabel = (elem?.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isDecorativeColorEmojiOnly = !trimmedLabel.isEmpty
+                    && trimmedLabel.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation })
+                    && trimmedLabel.unicodeScalars.allSatisfy {
+                        $0.properties.isEmojiPresentation || $0.properties.isVariationSelector || $0.value == 0x200D
+                    }
+                if isDecorativeColorEmojiOnly {
+                    return true
+                }
                 return false
             }()
             let finding = ContrastFinding(
@@ -140,9 +152,11 @@ final class ContrastAudit12317UITests: XCTestCase {
         var allFindings: [ContrastFinding] = []
 
         // 1. Discover + 3. My Stuff
+        var myStuffAlreadyPopulated = false
         do {
             let app = UITestLaunch.launchApp()
             JourneyPrecondition.tabBar(of: app)
+            JourneyPrecondition.openTab("Discover", in: app)
             _ = try? JourneyPrecondition.firstCard(in: app)
             Thread.sleep(forTimeInterval: 1.5)
             capture(app, screen: "discover")
@@ -156,7 +170,11 @@ final class ContrastAudit12317UITests: XCTestCase {
             try auditScreen(app, screen: "discover", pass: "scrolled", into: &allFindings)
 
             JourneyPrecondition.openTab("My Stuff", in: app)
-            Thread.sleep(forTimeInterval: 1.2)
+            Thread.sleep(forTimeInterval: 2.0)
+            myStuffAlreadyPopulated =
+                app.otherElements["myStuff295A.section.nextForYou"].exists ||
+                app.otherElements["myStuff295A.section.rightNow"].exists ||
+                app.otherElements["myStuff295A.section.moved"].exists
             capture(app, screen: "my_stuff")
             try auditScreen(app, screen: "my_stuff", pass: "top", into: &allFindings)
             let msStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
@@ -165,6 +183,48 @@ final class ContrastAudit12317UITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.8)
             capture(app, screen: "my_stuff", suffix: "scrolled")
             try auditScreen(app, screen: "my_stuff", pass: "scrolled", into: &allFindings)
+            app.terminate()
+        }
+
+        // 3b. Populated My Stuff (#14182): follow Stanford teams when empty, verify openTab("Discover"),
+        // then audit populated My Stuff sections, pills, compact captions, and team colors.
+        if !myStuffAlreadyPopulated {
+            for slug in ["stanford-cardinal-w", "stanford-cardinal-ncaaf"] {
+                let followApp = UITestLaunch.launchApp(extra: ["-launch_route", "bainluck://teams/\(slug)"])
+                let followButton = followApp.buttons.matching(
+                    NSPredicate(format: "identifier BEGINSWITH 'followButton295A.' AND label BEGINSWITH 'Follow '")
+                ).firstMatch
+                if followButton.waitForExistence(timeout: UITestLaunch.contentTimeout) {
+                    followButton.tap()
+                    Thread.sleep(forTimeInterval: 0.6)
+                }
+                followApp.terminate()
+            }
+
+            let app = UITestLaunch.launchApp()
+            JourneyPrecondition.tabBar(of: app)
+            JourneyPrecondition.openTab("Discover", in: app)
+            XCTAssertTrue(
+                app.navigationBars["Discover"].waitForExistence(timeout: UITestLaunch.contentTimeout),
+                "openTab(\"Discover\") did not switch to Discover on a populated install"
+            )
+
+            JourneyPrecondition.openTab("My Stuff", in: app)
+            let nextForYou = app.otherElements["myStuff295A.section.nextForYou"]
+            let rightNow = app.otherElements["myStuff295A.section.rightNow"]
+            let moved = app.otherElements["myStuff295A.section.moved"]
+            _ = nextForYou.waitForExistence(timeout: UITestLaunch.contentTimeout)
+                || rightNow.waitForExistence(timeout: 3)
+                || moved.waitForExistence(timeout: 3)
+            Thread.sleep(forTimeInterval: 1.5)
+            capture(app, screen: "my_stuff_populated")
+            try auditScreen(app, screen: "my_stuff_populated", pass: "top", into: &allFindings)
+            let msStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            let msEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+            msStart.press(forDuration: 0.05, thenDragTo: msEnd)
+            Thread.sleep(forTimeInterval: 0.8)
+            capture(app, screen: "my_stuff_populated", suffix: "scrolled")
+            try auditScreen(app, screen: "my_stuff_populated", pass: "scrolled", into: &allFindings)
             app.terminate()
         }
 

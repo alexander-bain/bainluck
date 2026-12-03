@@ -92,6 +92,7 @@ Filed, not touched.
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1] / "app"
@@ -715,18 +716,21 @@ def _walk_app():
         yield rel, ast.parse(text_value)
 
 
-def _scan_writes():
-    out = []
+@lru_cache(maxsize=1)
+def _scan_app_writes_and_mints():
+    writes, mints = [], []
     for rel, tree in _walk_app():
-        out.extend(_sites_in_tree(rel, tree))
-    return out
+        writes.extend(_sites_in_tree(rel, tree))
+        mints.extend(_mints_in_tree(rel, tree))
+    return tuple(writes), tuple(mints)
+
+
+def _scan_writes():
+    return _scan_app_writes_and_mints()[0]
 
 
 def _scan_mints():
-    out = []
-    for rel, tree in _walk_app():
-        out.extend(_mints_in_tree(rel, tree))
-    return out
+    return _scan_app_writes_and_mints()[1]
 
 
 # ── the guards ────────────────────────────────────────────────────────────────

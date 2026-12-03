@@ -1176,7 +1176,7 @@ class TestFableReviewBlockers11937:
                 },
             ],
         )
-        # 3) Write must pass positive TTL and must NOT cache 0-count game.
+        # 3) Write must pass positive TTL for >0 books and short zero TTL for 0 books (#14259).
         assert store.get(started_key) == "5"
         assert any(
             k == started_key and ex == feed_mod.LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS
@@ -1185,7 +1185,36 @@ class TestFableReviewBlockers11937:
         zero_key = feed_mod._live_pregame_cache_key(
             zero_books_ev.id, zero_books_ev.commence_time
         )
-        assert zero_key not in store
+        assert store.get(zero_key) == "0"
+        assert any(
+            k == zero_key and ex == feed_mod.LIVE_SPORTS_PREGAME_ZERO_CACHE_TTL_SECONDS
+            for k, _v, ex in set_ttls
+        )
+
+        # 3b) Repeat call reuses both positive and 0-count cached entries without hitting DB.
+        queried_ids.clear()
+        await feed_mod._load_live_sports_size_scores(
+            db,
+            [
+                {
+                    "type": "event",
+                    "data": {
+                        "id": started_ev.id,
+                        "status": "live",
+                        "commence_time": started_ev.commence_time.isoformat(),
+                    },
+                },
+                {
+                    "type": "event",
+                    "data": {
+                        "id": zero_books_ev.id,
+                        "status": "live",
+                        "commence_time": zero_books_ev.commence_time.isoformat(),
+                    },
+                },
+            ],
+        )
+        assert queried_ids == []
 
         # 4) Moving start time later misses the old key and re-queries DB.
         started_ev.commence_time = now_utc - timedelta(minutes=15)
@@ -1210,3 +1239,125 @@ class TestFableReviewBlockers11937:
         )
         assert moved_key != started_key
         assert store.get(moved_key) == "5"
+
+    async def test_live_sports_size_lookup_caps_db_misses_per_request_and_drains_remaining(
+        self, monkeypatch
+    ):
+        """#14259: Busy slates cap uncached DB probes per request and do not cache deferred IDs."""
+        import app.routes.feed as feed_mod
+        from app.utils import request_cache as _rc
+        from app.utils import size_score as _ss
+
+        session, sports = _new_sqlite_session()
+        db = _AsyncShim(session)
+        now_utc = datetime(2025, 4, 10, 19, 0, tzinfo=timezone.utc)
+
+        class _FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now_utc if tz is not None else now_utc.replace(tzinfo=None)
+
+        monkeypatch.setattr(feed_mod, "datetime", _FixedDateTime)
+
+        start_time = now_utc - timedelta(minutes=30)
+        ev_no_pri_1 = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Team A",
+            away_team_name="Team B",
+            commence_time=start_time,
+            status="live",
+            win_probability_sources={},
+        )
+        ev_no_pri_2 = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Team C",
+            away_team_name="Team D",
+            commence_time=start_time,
+            status="live",
+            win_probability_sources={},
+        )
+        ev_pri_1 = Event(
+            sport_id=sports["nba"].id,
+            home_team_name="Boston Celtics",
+            away_team_name="Miami Heat",
+            commence_time=start_time,
+            status="live",
+            win_probability_sources={"betting": 0.6},
+        )
+        ev_pri_2 = Event(
+            sport_id=sports["ncaab"].id,
+            home_team_name="Duke Blue Devils",
+            away_team_name="UNC Tar Heels",
+            commence_time=start_time,
+            status="live",
+            espn_win_prob_home=0.55,
+            win_probability_sources={"espn": 0.55},
+        )
+        session.add_all([ev_no_pri_1, ev_no_pri_2, ev_pri_1, ev_pri_2])
+        session.flush()
+        for ev in (ev_no_pri_1, ev_no_pri_2, ev_pri_1, ev_pri_2):
+            session.add(
+                OddsSnapshot(
+                    event_id=ev.id,
+                    bookmaker="draftkings",
+                    captured_at=start_time - timedelta(minutes=10),
+                    home_win_probability=0.55,
+                    away_win_probability=0.45,
+                )
+            )
+        session.commit()
+
+        store: dict[str, str] = {}
+
+        class _FakePipeline:
+            def set(self, key, val, ex=None):
+                store[key] = val
+
+            async def execute(self):
+                return [True]
+
+        class _FakeRedis:
+            async def mget(self, keys):
+                return [store.get(k) for k in keys]
+
+            def pipeline(self, transaction=False):
+                return _FakePipeline()
+
+        async def _get_redis():
+            return _FakeRedis()
+
+        monkeypatch.setattr(_rc, "get_shared_async_redis", _get_redis)
+        monkeypatch.setattr(feed_mod, "LIVE_SPORTS_PREGAME_MAX_DB_MISSES_PER_REQUEST", 2)
+
+        queried_batches: list[list[int]] = []
+        orig_load = _ss.load_pregame_bookmaker_counts
+
+        async def _spy_load(spy_db, event_ids, **kwargs):
+            queried_batches.append(sorted(event_ids))
+            return await orig_load(spy_db, event_ids, **kwargs)
+
+        monkeypatch.setattr(_ss, "load_pregame_bookmaker_counts", _spy_load)
+
+        feed_items = [
+            {
+                "type": "event",
+                "data": {
+                    "id": ev.id,
+                    "status": "live",
+                    "commence_time": ev.commence_time.isoformat(),
+                },
+            }
+            for ev in (ev_no_pri_1, ev_no_pri_2, ev_pri_1, ev_pri_2)
+        ]
+
+        # Call 1: queries only 2 prioritized misses (betting + espn), scores all 4, caches only those 2.
+        scores1 = await feed_mod._load_live_sports_size_scores(db, feed_items)
+        assert set(scores1.keys()) == {ev_no_pri_1.id, ev_no_pri_2.id, ev_pri_1.id, ev_pri_2.id}
+        assert queried_batches == [sorted([ev_pri_1.id, ev_pri_2.id])]
+        assert len(store) == 2
+
+        # Call 2: drains the remaining 2 deferred events cleanly, now caching all 4.
+        scores2 = await feed_mod._load_live_sports_size_scores(db, feed_items)
+        assert set(scores2.keys()) == {ev_no_pri_1.id, ev_no_pri_2.id, ev_pri_1.id, ev_pri_2.id}
+        assert queried_batches[1] == sorted([ev_no_pri_1.id, ev_no_pri_2.id])
+        assert len(store) == 4

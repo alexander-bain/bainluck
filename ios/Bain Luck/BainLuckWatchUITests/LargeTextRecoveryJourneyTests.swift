@@ -88,7 +88,7 @@ final class LargeTextRecoveryJourneyTests: XCTestCase {
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         XCTAssertTrue(probability.waitForExistence(timeout: 15))
         XCTAssertTrue(probability.label.contains("San Francisco Giants"))
-        XCTAssertTrue(probability.label.contains("64%"))
+        XCTAssertTrue(probability.label.contains("64 percent"))
         app.terminate()
         app.launchEnvironment["BAINLUCK_WATCH_UI_RESET"] = "0"
         app.launchEnvironment["BAINLUCK_WATCH_UI_OFFLINE"] = "1"
@@ -98,7 +98,7 @@ final class LargeTextRecoveryJourneyTests: XCTestCase {
         capture(app, "Largest text saved offline qualifier")
         try reveal(probability, in: app)
         XCTAssertTrue(probability.label.contains("San Francisco Giants"))
-        XCTAssertTrue(probability.label.contains("64%"))
+        XCTAssertTrue(probability.label.contains("64 percent"))
         capture(app, "Largest text saved complete named probability")
         return app
     }

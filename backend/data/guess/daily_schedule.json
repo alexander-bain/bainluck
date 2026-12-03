@@ -268,8 +268,8 @@
             "prompt": "Rory McIlroy wins the 2027 Masters",
             "short": "McIlroy wins the Masters",
             "context": "The Masters is played at Augusta National in April. McIlroy won it in 2025.",
-            "roastHigh": "{n} said {g}%. {n} {has} already sized Rory for another green jacket. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} Rory skips Augusta this time. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} already sized Rory for another green jacket.",
+            "roastLow": "{n} said {g}%. {n} think{s} Rory skips Augusta this time.",
             "source": {
               "market_id": 61056094,
               "outcome_name": "Rory McIlroy"
@@ -287,8 +287,8 @@
             "prompt": "Mariah Carey has a Billboard number-one song this year",
             "short": "Mariah Carey gets a number one",
             "context": "“All I Want for Christmas Is You” first reached number one in 2019, 25 years after it came out.",
-            "roastHigh": "{n} said {g}%. Even Mariah thinks that is a lot. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} never been inside a store in December. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. Even Mariah thinks that is a lot.",
+            "roastLow": "{n} said {g}%. {n} {has} never been inside a store in December.",
             "source": {
               "market_id": 114303,
               "outcome_name": "Mariah Carey"
@@ -306,8 +306,8 @@
             "prompt": "Marathon Fusion’s recipe for making gold is confirmed by the end of June",
             "short": "A recipe for gold is confirmed",
             "context": "Marathon Fusion says a fusion reactor could turn mercury into gold. Nobody has done it yet.",
-            "roastHigh": "{n} said {g}%. {n} {is} already shopping for a gold bike. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} gold only comes from pirates. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} already shopping for a gold bike.",
+            "roastLow": "{n} said {g}%. {n} think{s} gold only comes from pirates.",
             "source": {
               "market_id": 67074171,
               "outcome_name": "Yes"
@@ -325,8 +325,8 @@
             "prompt": "Tom Brady goes to Super Bowl LXI",
             "short": "Brady at the Super Bowl",
             "context": "Brady played in ten Super Bowls and won seven. This one is in Los Angeles in February.",
-            "roastHigh": "{n} said {g}%. {n} {has} him suited up and throwing. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} Tom Brady has other plans that Sunday. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} him suited up and throwing.",
+            "roastLow": "{n} said {g}%. {n} think{s} Tom Brady has other plans that Sunday.",
             "source": {
               "market_id": 69907680,
               "outcome_name": "Yes"
@@ -344,8 +344,8 @@
             "prompt": "The New York Giants make the playoffs",
             "short": "Giants make the playoffs",
             "context": "Fourteen of the NFL’s 32 teams make the playoffs. The regular season ends in early January.",
-            "roastHigh": "{n} said {g}%. {n} {has} already planned the parade. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} watched the Giants before. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} already planned the parade.",
+            "roastLow": "{n} said {g}%. {n} {has} watched the Giants before.",
             "source": {
               "market_id": 16630466,
               "outcome_name": "Yes"
@@ -422,8 +422,8 @@
             "prompt": "A person lands on the moon in 2026",
             "short": "A moon landing this year",
             "context": "The last people on the moon left in December 1972.",
-            "roastHigh": "{n} said {g}%. {n} {has} a rocket nobody told NASA about. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} right that the calendar is short. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a rocket nobody told NASA about.",
+            "roastLow": "{n} said {g}%. {n} {is} right that the calendar is short.",
             "source": {
               "market_id": 114306,
               "outcome_name": "Yes"
@@ -699,8 +699,8 @@
             "prompt": "Tom Brady appears in a commercial during the next Super Bowl",
             "short": "Brady in a Super Bowl ad",
             "context": "Brady was in a Super Bowl commercial last February, with Ben Affleck. The next game is in February.",
-            "roastHigh": "{n} said {g}%. {n} think{s} Brady never says no to a camera. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} not watched many commercials lately. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} think{s} Brady never says no to a camera.",
+            "roastLow": "{n} said {g}%. {n} {has} not watched many commercials lately.",
             "source": {
               "market_id": 70244993,
               "outcome_name": "Yes"
@@ -718,8 +718,8 @@
             "prompt": "Ella Langley’s Dandelion wins the Grammy for best contemporary country album",
             "short": "Dandelion wins a Grammy",
             "context": "The Grammys now give two country album awards. This one is for the modern sound.",
-            "roastHigh": "{n} said {g}%. {n} {has} it on repeat. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} not turned on a country station this year. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} it on repeat.",
+            "roastLow": "{n} said {g}%. {n} {has} not turned on a country station this year.",
             "source": {
               "market_id": 62368119,
               "outcome_name": "Dandelion"
@@ -737,8 +737,8 @@
             "prompt": "Javokhir Sindarov wins the World Chess Championship",
             "short": "Sindarov wins the chess crown",
             "context": "Sindarov, from Uzbekistan, is the challenger. Gukesh, from India, holds the title.",
-            "roastHigh": "{n} said {g}%. {n} {has} already crowned a new champion. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} the champion keeps his crown easily. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} already crowned a new champion.",
+            "roastLow": "{n} said {g}%. {n} think{s} the champion keeps his crown easily.",
             "source": {
               "market_id": 20569231,
               "outcome_name": "Javokhir Sindarov"
@@ -756,8 +756,8 @@
             "prompt": "Erling Haaland is the most-searched athlete of 2026",
             "short": "Haaland tops athlete searches",
             "context": "Google publishes its Year in Search each December. 2026 was a World Cup year.",
-            "roastHigh": "{n} said {g}%. {n} {has} a Haaland poster. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} never typed “Haaland” and assume{s} nobody has. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a Haaland poster.",
+            "roastLow": "{n} said {g}%. {n} {has} never typed “Haaland” and assume{s} nobody has.",
             "source": {
               "market_id": 56775631,
               "outcome_name": "Erling Haaland"
@@ -775,8 +775,8 @@
             "prompt": "Lionel Messi retires before July 2027",
             "short": "Messi retires",
             "context": "Messi turns 40 in June 2027.",
-            "roastHigh": "{n} said {g}%. {n} {is} ready to say goodbye. Messi is not. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} he plays until he is 50. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} ready to say goodbye. Messi is not.",
+            "roastLow": "{n} said {g}%. {n} think{s} he plays until he is 50.",
             "source": {
               "market_id": 61384561,
               "outcome_name": "Yes"
@@ -836,8 +836,8 @@
             "prompt": "The US confirms that aliens exist before 2027",
             "short": "The US confirms aliens",
             "context": "The year has about a month left.",
-            "roastHigh": "{n} said {g}%. {n} {has} seen something in the backyard. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} right that nobody is landing this month. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} seen something in the backyard.",
+            "roastLow": "{n} said {g}%. {n} {is} right that nobody is landing this month.",
             "source": {
               "market_id": 13792362,
               "outcome_name": "Yes"
@@ -1113,8 +1113,8 @@
             "prompt": "The Boston Celtics win the Eastern Conference this season",
             "short": "Celtics win the East",
             "context": "Fifteen teams play in the East. The winner plays for the NBA title in June.",
-            "roastHigh": "{n} said {g}%. {n} {has} already hung the banner. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Nobody tell Boston. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} already hung the banner.",
+            "roastLow": "{n} said {g}%. Nobody tell Boston.",
             "source": {
               "market_id": 70732776,
               "outcome_name": "Boston Celtics"
@@ -1132,8 +1132,8 @@
             "prompt": "NewJeans releases a new song before the year ends",
             "short": "A new NewJeans song",
             "context": "NewJeans has not put out a new song since 2024.",
-            "roastHigh": "{n} said {g}%. {n} {has} the dance ready just in case. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} stopped checking for new music. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} the dance ready just in case.",
+            "roastLow": "{n} said {g}%. {n} {has} stopped checking for new music.",
             "source": {
               "market_id": 55674271,
               "outcome_name": "Yes"
@@ -1151,8 +1151,8 @@
             "prompt": "Roblox averages more than 135 million players a day in 2026",
             "short": "Roblox tops 135 million a day",
             "context": "Roblox reports its daily player count four times a year.",
-            "roastHigh": "{n} said {g}%. {n} {is} counting every account in the house. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} never tried to get a kid off Roblox. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} counting every account in the house.",
+            "roastLow": "{n} said {g}%. {n} {has} never tried to get a kid off Roblox.",
             "source": {
               "market_id": 57774266,
               "outcome_name": "Above 135 million"
@@ -1170,8 +1170,8 @@
             "prompt": "Victor Wembanyama is MVP of the NBA Finals",
             "short": "Wembanyama is Finals MVP",
             "context": "Wembanyama plays for the San Antonio Spurs. He is 7 feet 4 inches tall.",
-            "roastHigh": "{n} said {g}%. {n} think{s} being 7 foot 4 settles it. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} would say it to his face. His kneecap, anyway. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} think{s} being 7 foot 4 settles it.",
+            "roastLow": "{n} said {g}%. {n} would say it to his face. His kneecap, anyway.",
             "source": {
               "market_id": 60629712,
               "outcome_name": "Victor Wembanyama"
@@ -1189,8 +1189,8 @@
             "prompt": "Andrew Garfield wins the Oscar for best supporting actor",
             "short": "Garfield wins an Oscar",
             "context": "Garfield has been nominated for two Oscars and has not won. The ceremony is in March.",
-            "roastHigh": "{n} said {g}%. {n} {has} already written his speech for him. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} still mad about a Spider-Man movie. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} already written his speech for him.",
+            "roastLow": "{n} said {g}%. {n} {is} still mad about a Spider-Man movie.",
             "source": {
               "market_id": 58495125,
               "outcome_name": "Andrew Garfield"
@@ -1329,8 +1329,8 @@
             "prompt": "Jake Paul announces a run for public office in 2026",
             "short": "Jake Paul runs for office",
             "context": "The year has about a month left.",
-            "roastHigh": "{n} said {g}%. {n} {has} a campaign sign in the yard already. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} right that a month is not long. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a campaign sign in the yard already.",
+            "roastLow": "{n} said {g}%. {n} {is} right that a month is not long.",
             "source": {
               "market_id": 4033116,
               "outcome_name": "Yes"
@@ -1348,8 +1348,8 @@
             "prompt": "The Golden State Warriors reach the Western Conference finals",
             "short": "Warriors in the West finals",
             "context": "Two teams reach the West finals, one step from the NBA Finals.",
-            "roastHigh": "{n} said {g}%. {n} {is} living in 2017. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Steph Curry would like a word. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} living in 2017.",
+            "roastLow": "{n} said {g}%. Steph Curry would like a word.",
             "source": {
               "market_id": 61380730,
               "outcome_name": "Yes"
@@ -1625,8 +1625,8 @@
             "prompt": "The New York Yankees win the 2027 World Series",
             "short": "Yankees win the World Series",
             "context": "The Yankees have won more World Series than any other team.",
-            "roastHigh": "{n} said {g}%. {n} {has} pinstripe pajamas. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} must be from Boston. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} pinstripe pajamas.",
+            "roastLow": "{n} said {g}%. {n} must be from Boston.",
             "source": {
               "market_id": 68198529,
               "outcome_name": "New York Yankees"
@@ -1644,8 +1644,8 @@
             "prompt": "Megan Thee Stallion releases a new album before the year ends",
             "short": "A new Megan Thee Stallion album",
             "context": "Her last album came out in 2024. The year has about a month left.",
-            "roastHigh": "{n} said {g}%. {n} {has} already cleared the playlist for it. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} December is for Christmas music only. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} already cleared the playlist for it.",
+            "roastLow": "{n} said {g}%. {n} think{s} December is for Christmas music only.",
             "source": {
               "market_id": 109218,
               "outcome_name": "Megan Thee Stallion"
@@ -1663,8 +1663,8 @@
             "prompt": "Armenia finishes in the top five at Eurovision 2027",
             "short": "Armenia in Eurovision’s top five",
             "context": "Eurovision is Europe’s giant song contest, held each May. Dozens of countries enter.",
-            "roastHigh": "{n} said {g}%. {n} {has} heard a song nobody has written yet. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Armenia will remember this. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} heard a song nobody has written yet.",
+            "roastLow": "{n} said {g}%. Armenia will remember this.",
             "source": {
               "market_id": 71200991,
               "outcome_name": "Yes"
@@ -1682,8 +1682,8 @@
             "prompt": "England wins the 2030 World Cup",
             "short": "England wins the 2030 World Cup",
             "context": "The 2030 World Cup is played mostly in Spain, Portugal and Morocco.",
-            "roastHigh": "{n} said {g}%. {n} {is} already humming Three Lions. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Every England fan secretly agrees. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} already humming Three Lions.",
+            "roastLow": "{n} said {g}%. Every England fan secretly agrees.",
             "source": {
               "market_id": 56775477,
               "outcome_name": "England"
@@ -1701,8 +1701,8 @@
             "prompt": "Timothée Chalamet is a guest on The Tonight Show before the year ends",
             "short": "Chalamet on The Tonight Show",
             "context": "Chalamet stars in Dune: Part Three, which opens in December.",
-            "roastHigh": "{n} said {g}%. {n} booked him personally. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} movie stars hide when a movie comes out. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} booked him personally.",
+            "roastLow": "{n} said {g}%. {n} think{s} movie stars hide when a movie comes out.",
             "source": {
               "market_id": 109197,
               "outcome_name": "Timothée Chalamet"
@@ -1858,8 +1858,8 @@
             "prompt": "People spend more than 125 billion hours on Roblox in 2026",
             "short": "125 billion hours on Roblox",
             "context": "Roblox adds up every hour that every player spends in its games.",
-            "roastHigh": "{n} said {g}%. {n} {has} a kid who plays most of them. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {has} not met many ten-year-olds. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a kid who plays most of them.",
+            "roastLow": "{n} said {g}%. {n} {has} not met many ten-year-olds.",
             "source": {
               "market_id": 57774265,
               "outcome_name": "Above 125 billion"
@@ -1877,8 +1877,8 @@
             "prompt": "The Pittsburgh Penguins win a playoff round this season",
             "short": "Penguins win a round",
             "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
-            "roastHigh": "{n} said {g}%. {n} {has} a Crosby jersey on right now. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Cold, even for hockey. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a Crosby jersey on right now.",
+            "roastLow": "{n} said {g}%. Cold, even for hockey.",
             "source": {
               "market_id": 61380688,
               "outcome_name": "Yes"
@@ -2154,8 +2154,8 @@
             "prompt": "The Buffalo Bills win the Super Bowl",
             "short": "Bills win the Super Bowl",
             "context": "The Bills have played in four Super Bowls and lost all four.",
-            "roastHigh": "{n} said {g}%. {n} already jumped through a folding table. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Buffalo has heard that before. Four times. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} already jumped through a folding table.",
+            "roastLow": "{n} said {g}%. Buffalo has heard that before. Four times.",
             "source": {
               "market_id": 40533,
               "outcome_name": "Buffalo"
@@ -2173,8 +2173,8 @@
             "prompt": "Madonna wins the Grammy for best dance pop recording",
             "short": "Madonna wins a Grammy",
             "context": "Madonna has seven Grammys. The awards are handed out in February.",
-            "roastHigh": "{n} said {g}%. {n} {has} been dancing since 1984. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} just asked who Madonna is. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} been dancing since 1984.",
+            "roastLow": "{n} said {g}%. {n} just asked who Madonna is.",
             "source": {
               "market_id": 70208657,
               "outcome_name": "Danceteria - Madonna"
@@ -2192,8 +2192,8 @@
             "prompt": "The New York Times says “Wordle” on its next call with investors",
             "short": "The Times says “Wordle”",
             "context": "The Times bought Wordle in 2022. Companies hold these calls four times a year.",
-            "roastHigh": "{n} said {g}%. {n} think{s} everyone starts the day with ADIEU. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} lost a streak once and never forgave it. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} think{s} everyone starts the day with ADIEU.",
+            "roastLow": "{n} said {g}%. {n} lost a streak once and never forgave it.",
             "source": {
               "market_id": 70160193,
               "outcome_name": "Wordle"
@@ -2211,8 +2211,8 @@
             "prompt": "Cameron Boozer is the NBA’s Rookie of the Year",
             "short": "Boozer is Rookie of the Year",
             "context": "Boozer played at Duke. His father, Carlos, was an NBA All-Star.",
-            "roastHigh": "{n} said {g}%. {n} {has} a Duke hoodie somewhere. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} rookies should wait their turn. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a Duke hoodie somewhere.",
+            "roastLow": "{n} said {g}%. {n} think{s} rookies should wait their turn.",
             "source": {
               "market_id": 70732765,
               "outcome_name": "Cameron Boozer"
@@ -2230,8 +2230,8 @@
             "prompt": "The FTC sues YouTube over suspended accounts before 2027",
             "short": "The FTC sues YouTube",
             "context": "The FTC is the US agency that polices how companies treat their customers.",
-            "roastHigh": "{n} said {g}%. {n} {has} a banned account and a grudge. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} nobody would dare touch YouTube. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a banned account and a grudge.",
+            "roastLow": "{n} said {g}%. {n} think{s} nobody would dare touch YouTube.",
             "source": {
               "market_id": 60473245,
               "outcome_name": "Yes"
@@ -2387,8 +2387,8 @@
             "prompt": "A gallon of gas in New Jersey costs more than $3.70 at the end of the year",
             "short": "New Jersey gas above $3.70",
             "context": "The year has about a month left.",
-            "roastHigh": "{n} said {g}%. {n} {has} not filled a tank lately. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} gas only ever goes down. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} not filled a tank lately.",
+            "roastLow": "{n} said {g}%. {n} think{s} gas only ever goes down.",
             "source": {
               "market_id": 65536426,
               "outcome_name": "Above 3.7000"
@@ -2406,8 +2406,8 @@
             "prompt": "The men’s marathon world record is broken in 2026",
             "short": "A new men’s marathon record",
             "context": "The record is 2 hours and 35 seconds, set by Kelvin Kiptum in Chicago in 2023.",
-            "roastHigh": "{n} said {g}%. {n} {has} not looked at a calendar. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} right that the year is nearly out. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} not looked at a calendar.",
+            "roastLow": "{n} said {g}%. {n} {is} right that the year is nearly out.",
             "source": {
               "market_id": 52755899,
               "outcome_name": "Men's Marathon"
@@ -2425,8 +2425,8 @@
             "prompt": "Bad Bunny is TIME’s Person of the Year",
             "short": "Bad Bunny is Person of the Year",
             "context": "TIME names its Person of the Year each December.",
-            "roastHigh": "{n} said {g}%. {n} {has} had one album on repeat all year. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} skipped the halftime show. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} had one album on repeat all year.",
+            "roastLow": "{n} said {g}%. {n} skipped the halftime show.",
             "source": {
               "market_id": 27467312,
               "outcome_name": "Yes"
@@ -2721,8 +2721,8 @@
             "prompt": "Shai Gilgeous-Alexander is MVP of the Western Conference finals",
             "short": "Shai is West finals MVP",
             "context": "Gilgeous-Alexander plays for Oklahoma City. He was the NBA’s MVP in 2025.",
-            "roastHigh": "{n} said {g}%. {n} already engraved the trophy. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Oklahoma City would like a word. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} already engraved the trophy.",
+            "roastLow": "{n} said {g}%. Oklahoma City would like a word.",
             "source": {
               "market_id": 60629713,
               "outcome_name": "Shai Gilgeous-Alexander"
@@ -2740,8 +2740,8 @@
             "prompt": "Olivia Rodrigo wins the Grammy for best pop vocal album",
             "short": "Olivia Rodrigo wins best pop album",
             "context": "Her album is called you seem pretty sad for a girl so in love. The Grammys are in February.",
-            "roastHigh": "{n} said {g}%. {n} know{s} every word and it shows. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} about to get a song written about them. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} know{s} every word and it shows.",
+            "roastLow": "{n} said {g}%. {n} {is} about to get a song written about them.",
             "source": {
               "market_id": 71652300,
               "outcome_name": "you seem pretty sad for a girl so in love"
@@ -2759,8 +2759,8 @@
             "prompt": "Astronaut Jeremy Hansen is TIME’s Person of the Year",
             "short": "An astronaut is Person of the Year",
             "context": "Hansen flew around the moon on Artemis II in April, the first Canadian to go that far.",
-            "roastHigh": "{n} said {g}%. {n} {is} voting with a maple leaf in each hand. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} hard to impress. He flew around the moon. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} voting with a maple leaf in each hand.",
+            "roastLow": "{n} said {g}%. {n} {is} hard to impress. He flew around the moon.",
             "source": {
               "market_id": 27467307,
               "outcome_name": "Yes"
@@ -2778,8 +2778,8 @@
             "prompt": "Spider-Man: Brand New Day gets an Oscar nomination for visual effects",
             "short": "Spider-Man gets an effects nomination",
             "context": "Five films are nominated for visual effects. Nominations come out in January.",
-            "roastHigh": "{n} said {g}%. {n} think{s} the Oscars love a superhero. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} he swings on real webs. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} think{s} the Oscars love a superhero.",
+            "roastLow": "{n} said {g}%. {n} think{s} he swings on real webs.",
             "source": {
               "market_id": 65966218,
               "outcome_name": "Yes"
@@ -2797,8 +2797,8 @@
             "prompt": "Avengers: Doomsday gets an audience score of 85 or higher on Rotten Tomatoes",
             "short": "Doomsday scores 85 with audiences",
             "context": "The audience score is the share of moviegoers who liked it. Doomsday opens in December.",
-            "roastHigh": "{n} said {g}%. {n} {has} seen the trailer forty times. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} more of a DC fan. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} seen the trailer forty times.",
+            "roastLow": "{n} said {g}%. {n} {is} more of a DC fan.",
             "source": {
               "market_id": 71550081,
               "outcome_name": "85+"
@@ -2954,8 +2954,8 @@
             "prompt": "Pope Leo XIV is TIME’s Person of the Year",
             "short": "The pope is Person of the Year",
             "context": "TIME names its Person of the Year each December. Leo is the first pope from the United States.",
-            "roastHigh": "{n} said {g}%. {n} {has} a direct line to the Vatican. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} can explain that one to the pope. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a direct line to the Vatican.",
+            "roastLow": "{n} said {g}%. {n} can explain that one to the pope.",
             "source": {
               "market_id": 27467327,
               "outcome_name": "Yes"
@@ -2973,8 +2973,8 @@
             "prompt": "The Calgary Flames win a playoff round this season",
             "short": "Flames win a round",
             "context": "Sixteen NHL teams make the playoffs. Eight of them win a round.",
-            "roastHigh": "{n} said {g}%. {n} {has} a cowboy hat on for the occasion. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Calgary noticed. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a cowboy hat on for the occasion.",
+            "roastLow": "{n} said {g}%. Calgary noticed.",
             "source": {
               "market_id": 61380692,
               "outcome_name": "Yes"
@@ -3250,8 +3250,8 @@
             "prompt": "Rory McIlroy wins the 2027 Open Championship",
             "short": "McIlroy wins the Open",
             "context": "The 2027 Open is at St Andrews, the home of golf. McIlroy won the Open in 2014.",
-            "roastHigh": "{n} said {g}%. {n} {has} never seen the wind at St Andrews. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Rory heard that from across the ocean. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} never seen the wind at St Andrews.",
+            "roastLow": "{n} said {g}%. Rory heard that from across the ocean.",
             "source": {
               "market_id": 6,
               "outcome_name": "Rory McIlroy"
@@ -3269,8 +3269,8 @@
             "prompt": "Cardi B wins the Grammy for best rap album",
             "short": "Cardi B wins best rap album",
             "context": "Her album is called AM I THE DRAMA? She won this award in 2019.",
-            "roastHigh": "{n} said {g}%. {n} {is} the drama. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} {is} not the drama. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} the drama.",
+            "roastLow": "{n} said {g}%. {n} {is} not the drama.",
             "source": {
               "market_id": 58492244,
               "outcome_name": "AM I THE DRAMA? - Cardi B"
@@ -3288,8 +3288,8 @@
             "prompt": "The European Union fines TikTok over its For You feed before July 2027",
             "short": "The EU fines TikTok",
             "context": "Regulators in Europe are looking at whether the endless feed is too hard to put down.",
-            "roastHigh": "{n} said {g}%. {n} just looked up from the feed to say so. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} nothing can stop the scroll. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} just looked up from the feed to say so.",
+            "roastLow": "{n} said {g}%. {n} think{s} nothing can stop the scroll.",
             "source": {
               "market_id": 70150874,
               "outcome_name": "Yes"
@@ -3307,8 +3307,8 @@
             "prompt": "Max Holloway is Conor McGregor’s next opponent",
             "short": "McGregor fights Holloway next",
             "context": "McGregor beat Holloway in Boston in 2013, when both were just starting out in the UFC.",
-            "roastHigh": "{n} said {g}%. {n} already paid for the pay-per-view. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} think{s} McGregor’s next fight is with a microphone. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} already paid for the pay-per-view.",
+            "roastLow": "{n} said {g}%. {n} think{s} McGregor’s next fight is with a microphone.",
             "source": {
               "market_id": 67792260,
               "outcome_name": "Max Holloway"
@@ -3326,8 +3326,8 @@
             "prompt": "Taylor Swift’s albums spend at least six weeks at number one in 2026",
             "short": "Six weeks at number one for Taylor",
             "context": "The Billboard 200 ranks the country’s most popular albums every week.",
-            "roastHigh": "{n} said {g}%. {n} {has} a friendship bracelet for every week. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} should not say that near a Swiftie. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} a friendship bracelet for every week.",
+            "roastLow": "{n} said {g}%. {n} should not say that near a Swiftie.",
             "source": {
               "market_id": 61484886,
               "outcome_name": "At least 6 weeks"
@@ -3466,8 +3466,8 @@
             "prompt": "The world has 17, 18 or 19 big earthquakes in 2026",
             "short": "17 to 19 big earthquakes",
             "context": "Big means magnitude 7 or more. A typical year has about 15.",
-            "roastHigh": "{n} said {g}%. {n} {has} been shaking the table. The world says {w}%.",
-            "roastLow": "{n} said {g}%. {n} counted them personally. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {has} been shaking the table.",
+            "roastLow": "{n} said {g}%. {n} counted them personally.",
             "source": {
               "market_id": 114134,
               "outcome_name": "17–19"
@@ -3485,8 +3485,8 @@
             "prompt": "The Houston Astros reach the 2027 World Series",
             "short": "Astros reach the World Series",
             "context": "Twelve teams make the playoffs. Two of them reach the World Series.",
-            "roastHigh": "{n} said {g}%. {n} {is} banging on a trash can about it. The world says {w}%.",
-            "roastLow": "{n} said {g}%. Houston, {n} {has} a problem. The world says {w}%.",
+            "roastHigh": "{n} said {g}%. {n} {is} banging on a trash can about it.",
+            "roastLow": "{n} said {g}%. Houston, {n} {has} a problem.",
             "source": {
               "market_id": 68954942,
               "outcome_name": "Yes"

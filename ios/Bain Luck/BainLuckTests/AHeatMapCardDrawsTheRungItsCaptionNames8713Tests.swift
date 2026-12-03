@@ -22,19 +22,29 @@ final class AHeatMapCardDrawsTheRungItsCaptionNames8713Tests: XCTestCase {
         """
     }
 
-    /// The served `threshold_points`, verbatim (#8647's fixture).
+    private var futureYear: Int {
+        Calendar(identifier: .gregorian).component(.year, from: Date()) + 2
+    }
+
+    private var nextYear: Int {
+        futureYear + 1
+    }
+
+    /// The served `threshold_points` (#8647's fixture), shifted to `futureYear` so calendar progression never ages it out.
     private var anthropicIpo: [String] {
-        [
-            point("date_bucket", "Before Oct 1, 2026", 20261001, 0.01),
-            point("date_bucket", "Before Oct 10, 2026", 20261010, 0.01),
-            point("date_bucket", "Before Oct 17, 2026", 20261017, 0.01),
-            point("date_bucket", "Before Oct 24, 2026", 20261024, 0.015),
-            point("date_bucket", "Before Nov 1, 2026", 20261101, 0.055),
-            point("date_bucket", "Before Dec 1, 2026", 20261201, 0.565),
-            point("date_bucket", "Before Jan 1, 2027", 20270101, 0.725),
-            point("date_bucket", "Before Feb 1, 2027", 20270201, 0.845),
-            point("date_bucket", "Before Mar 1, 2027", 20270301, 0.88),
-            point("date_bucket", "Before Apr 1, 2027", 20270401, 0.895),
+        let base = Double(futureYear * 10_000)
+        let nextBase = Double(nextYear * 10_000)
+        return [
+            point("date_bucket", "Before Oct 1, \(futureYear)", base + 1001, 0.01),
+            point("date_bucket", "Before Oct 10, \(futureYear)", base + 1010, 0.01),
+            point("date_bucket", "Before Oct 17, \(futureYear)", base + 1017, 0.01),
+            point("date_bucket", "Before Oct 24, \(futureYear)", base + 1024, 0.015),
+            point("date_bucket", "Before Nov 1, \(futureYear)", base + 1101, 0.055),
+            point("date_bucket", "Before Dec 1, \(futureYear)", base + 1201, 0.565),
+            point("date_bucket", "Before Jan 1, \(nextYear)", nextBase + 101, 0.725),
+            point("date_bucket", "Before Feb 1, \(nextYear)", nextBase + 201, 0.845),
+            point("date_bucket", "Before Mar 1, \(nextYear)", nextBase + 301, 0.88),
+            point("date_bucket", "Before Apr 1, \(nextYear)", nextBase + 401, 0.895),
         ]
     }
 
@@ -75,8 +85,8 @@ final class AHeatMapCardDrawsTheRungItsCaptionNames8713Tests: XCTestCase {
         XCTAssertEqual(data.discoverCard?.thresholdPoints?.count, 10, "the fixture decodes whole")
         XCTAssertEqual(
             drawn(data),
-            ["Before Oct 24, 2026", "Before Nov 1, 2026", "Before Dec 1, 2026",
-             "Before Jan 1, 2027", "Before Feb 1, 2027"],
+            ["Before Oct 24, \(futureYear)", "Before Nov 1, \(futureYear)", "Before Dec 1, \(futureYear)",
+             "Before Jan 1, \(nextYear)", "Before Feb 1, \(nextYear)"],
             "the card drew the five near-zero rungs before the one its caption names"
         )
     }
@@ -87,7 +97,7 @@ final class AHeatMapCardDrawsTheRungItsCaptionNames8713Tests: XCTestCase {
         for count in 6...anthropicIpo.count {
             let labels = drawn(try card(Array(anthropicIpo.prefix(count))))
             XCTAssertEqual(labels.count, 5, "with the first \(count) rungs")
-            XCTAssertTrue(labels.contains("Before Dec 1, 2026"), "with the first \(count) rungs: \(labels)")
+            XCTAssertTrue(labels.contains("Before Dec 1, \(futureYear)"), "with the first \(count) rungs: \(labels)")
         }
     }
 
@@ -119,7 +129,7 @@ final class AHeatMapCardDrawsTheRungItsCaptionNames8713Tests: XCTestCase {
     func testALadderThatFitsDrawsEveryRung() throws {
         let data = try card(Array(anthropicIpo.suffix(5)))
         XCTAssertEqual(drawn(data).count, 5)
-        XCTAssertEqual(drawn(data).first, "Before Dec 1, 2026")
+        XCTAssertEqual(drawn(data).first, "Before Dec 1, \(futureYear)")
     }
 
     /// "All below 50%" names no rung, so there is nothing to centre on: the first

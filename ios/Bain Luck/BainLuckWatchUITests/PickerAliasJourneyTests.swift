@@ -162,7 +162,7 @@ final class PickerAliasJourneyTests: XCTestCase {
     private func assertReading(in app: XCUIApplication) throws -> [String] {
         let elements = readingElements(in: app)
         let expected = ["Los Angeles Dodgers, score 2", "San Francisco Giants, score 3",
-            "San Francisco Giants win probability, 64%", "Score observed 1 hour ago",
+            "San Francisco Giants win probability, 64 percent", "Score observed 1 hour ago",
             "Probability observed 3 hours ago"]
         for ((element, _), label) in zip(elements, expected) {
             XCTAssertTrue(element.waitForExistence(timeout: 15))

@@ -752,6 +752,9 @@ async def _apply_leg(session, p: dict, digest: str) -> Optional[str]:
         await session.execute(text(_WITHDRAW_OPENING), {"oid": oid})
     if wc:
         await session.execute(text(_WITHDRAW_CP), {"oid": oid})
+    from app.services.futures_chart_cache import mark_futures_chart_cache_dirty
+
+    await mark_futures_chart_cache_dirty(session, [oid], earliest_ts=None)
     await session.commit()
     return None
 
@@ -891,7 +894,20 @@ async def restore(session, apply: bool = False) -> dict[str, Any]:
                 "restored_openings": 0, "restored_cp": 0}
     rows = openings = cps = 0
     if have_rows:
+        restored_oids = [
+            int(r[0])
+            for r in (
+                await session.execute(
+                    text(f"SELECT DISTINCT outcome_id FROM {BAK_ROWS}")
+                )
+            ).all()
+            if r and r[0] is not None
+        ]
         rows = (await session.execute(text(_ROWS_RESTORE))).rowcount or 0
+        if rows > 0 and restored_oids:
+            from app.services.futures_chart_cache import mark_futures_chart_cache_dirty
+
+            await mark_futures_chart_cache_dirty(session, restored_oids, earliest_ts=None)
     if have_fields:
         openings = (await session.execute(text(_OPENING_RESTORE))).rowcount or 0
         cps = (await session.execute(text(_CP_RESTORE))).rowcount or 0

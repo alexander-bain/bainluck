@@ -314,7 +314,16 @@ export default function PreferencesPage() {
             </button>
           </div>
         </section>
-      ) : !authLoading && (
+      ) : authLoading ? (
+        <section
+          aria-hidden="true"
+          data-testid="preferences-auth-skeleton"
+          className="bg-surface-card rounded-xl border border-surface-border p-6 text-center animate-pulse"
+        >
+          <p className="text-sm text-transparent select-none mb-1">&nbsp;</p>
+          <p className="text-xs text-transparent select-none">&nbsp;</p>
+        </section>
+      ) : (
         <section className="bg-surface-card rounded-xl border border-surface-border p-6 text-center">
           <p className="text-sm text-text-secondary mb-1">
             Sign in to sync across devices

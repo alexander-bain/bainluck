@@ -85,6 +85,7 @@ from app.utils.sport_keys import (
 )
 from app.utils.futures_price_screen import (
     free_per_leg_withheld_outcome_ids,
+    withheld_team_market_price_ids,
     withheld_price_outcome_ids_for_markets as _CANONICAL_WITHHELD_PRICE_FN,
 )
 from app.utils.futures_unsupported_price import market_is_proved_exclusive_field
@@ -2164,6 +2165,25 @@ async def _restore_local_timeout_pg(db: AsyncSession, prev_timeout: str | None) 
     )
 
 
+async def _rollback_savepoint(savepoint: Any, *, context: str) -> None:
+    """Roll back a savepoint, retrying once if cancellation interrupts cleanup."""
+    try:
+        await savepoint.rollback()
+    except Exception as rb_exc:
+        if is_statement_timeout(rb_exc):
+            try:
+                await savepoint.rollback()
+                return
+            except Exception:
+                logger.warning(
+                    "team futures: %s rollback failed on retry",
+                    context,
+                    exc_info=True,
+                )
+        else:
+            logger.warning("team futures: %s rollback failed", context, exc_info=True)
+
+
 @asynccontextmanager
 async def _pg_capped_tx(db: AsyncSession, is_pg: bool, timeout_ms: int):
     """Run PG capped queries inside an outer SAVEPOINT and restore caller timeout on exit."""
@@ -2176,10 +2196,7 @@ async def _pg_capped_tx(db: AsyncSession, is_pg: bool, timeout_ms: int):
         await _set_local_timeout_pg(db, timeout_ms)
         yield
     except BaseException:
-        try:
-            await savepoint.rollback()
-        except Exception:
-            logger.warning("team futures: outer savepoint rollback failed", exc_info=True)
+        await _rollback_savepoint(savepoint, context="outer savepoint")
         raise
     else:
         await savepoint.commit()
@@ -3583,6 +3600,7 @@ async def _query_team_futures(
                         if _scoped_by_mid:
                             _screen_call_kw["only_outcome_ids_by_market"] = _scoped_by_mid
                             _screen_call_kw["partial_market_ids_out"] = _partially_screened_mids
+                            _screen_call_kw["team_recommendation_refusals"] = _stopped_by_mid
                     _price_withheld = await futures_route.withheld_price_outcome_ids_for_markets(
                         db, _surviving_markets, **_screen_call_kw
                     )
@@ -3593,6 +3611,9 @@ async def _query_team_futures(
                             )
                         else:
                             withheld_by_market.setdefault(_pmid, set())
+                    for _market in _surviving_markets:
+                        _ids = withheld_by_market.setdefault(_market.id, set())
+                        _ids |= withheld_team_market_price_ids(_market, _ids)
 
                 if _use_screen_cache:
                     _surviving_ids = {_m.id for _m in _surviving_markets}
@@ -4110,6 +4131,31 @@ def _cache_set(store: dict[tuple, tuple[float, dict]], key: tuple, now: float, d
     store[key] = (now, data)
 
 
+async def _fetch_favorite_team_ids(db: AsyncSession, user_id: int) -> list[int]:
+    """Read followed team IDs inside a savepoint on PG so a timeout never aborts the caller tx."""
+    stmt = (
+        select(UserFavorite.team_id)
+        .where(
+            and_(
+                UserFavorite.user_id == user_id,
+                UserFavorite.relation_type != "rival",
+            )
+        )
+        .distinct()
+    )
+    if _is_postgresql_session(db):
+        savepoint = await db.begin_nested()
+        try:
+            fav_result = await db.execute(stmt)
+        except BaseException:
+            await _rollback_savepoint(savepoint, context="favorites savepoint")
+            raise
+        await savepoint.commit()
+    else:
+        fav_result = await db.execute(stmt)
+    return [row[0] for row in fav_result.all()]
+
+
 @router.get("/team-futures")
 async def get_team_futures(
     limit: int = 20,
@@ -4136,19 +4182,9 @@ async def get_team_futures(
         _fav_t0 = _route_t0
         try:
             route_meta["active_stage"] = "favorites"
-            fav_result = await db.execute(
-                select(UserFavorite.team_id)
-                .where(
-                    and_(
-                        UserFavorite.user_id == user.id,
-                        UserFavorite.relation_type != "rival",
-                    )
-                )
-                .distinct()
-            )
+            team_ids = await _fetch_favorite_team_ids(db, user.id)
             route_meta["favorites"] = round((time.perf_counter() - _fav_t0) * 1000)
             route_meta["active_stage"] = "none"
-            team_ids = [row[0] for row in fav_result.all()]
 
             if not team_ids:
                 return {"items": [], "team_ids": [], "total_count": 0}

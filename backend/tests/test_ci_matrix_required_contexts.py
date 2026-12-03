@@ -60,18 +60,19 @@ NOT_SUPERSEDED_ANY = (
 )
 NOT_SUPERSEDED_SEARCH_RECALL = (
     "!(github.event_name == 'push' && github.ref == 'refs/heads/master' "
-    "&& (needs.change-scope.outputs.superseded == 'true' || needs.backend-tests.result == 'skipped'))"
+    "&& (needs.change-scope.outputs.superseded == 'true' || needs.backend-tests.result == 'skipped' || needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled'))"
 )
-# 75-A: only explicitly labelled never-merge study inputs skip this runner.
+# 75-A + 553: A: only explicitly labelled eval inputs or bounded/non-DB PRs skip this runner.
 SEARCH_RECALL = (
     "${{ !cancelled() && "
     "!contains(github.event.pull_request.labels.*.name, 'eval-candidate') && "
-    f"{SCOPE_RUNS} && {LIVE} && {NOT_DRAFT} && "
+    f"{SCOPE_RUNS} && {LIVE} && "
+    "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && "
     "!(github.event_name == 'push' && github.ref == 'refs/heads/master' && "
-    "(needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled')) && "
-    f"{NOT_SUPERSEDED_SEARCH_RECALL} }}}}"
+    "(needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled' || needs.backend-tests.result == 'skipped' || needs.change-scope.outputs.superseded == 'true')) }}"
 )
-RUNS = f"{SCOPE_RUNS} && {REUSE} && {LIVE}"
+FULL_PR_OR_PUSH = "(github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')"
+RUNS = f"{SCOPE_RUNS} && {REUSE} && {LIVE} && {FULL_PR_OR_PUSH}"
 REUSED = "needs.change-scope.outputs.reuse == 'true'"
 COMPOSE_RECORD = (
     RUNS
@@ -79,7 +80,10 @@ COMPOSE_RECORD = (
 )
 GUARD = "Require this run's change-scope attempt"
 LIVE_ONLY = "needs.change-scope.outputs.live == 'true'"
-MARKER = "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true'"
+MARKER = (
+    "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' "
+    "|| (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')"
+)
 NATIVE = "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'"
 NATIVE_STEP = "Native candidate — the full shard is replaced by native-backend-readers"
 JOB_IF = f"${{{{ !cancelled() && needs.fast-gate.result == 'success' && {NOT_DRAFT} && {NOT_SUPERSEDED_FAST_GATE} }}}}"
@@ -89,25 +93,38 @@ def _jobs() -> dict:
     return yaml.safe_load(CI.read_text())["jobs"]
 
 
-def _evaluate(cond: str | None, scope, reuse="", live=False) -> bool:
-    """The two conditions this job uses, evaluated for a change-scope output.
+def _evaluate(
+    cond: str | None,
+    scope,
+    reuse="",
+    live=False,
+    *,
+    event_name: str = "push",
+    pr_mode: str = "full_pr",
+) -> bool:
+    """The conditions this job uses, evaluated for a change-scope output.
 
     An unset output reads as '' in GitHub expressions. Anything else is refused
     rather than guessed, so a new condition shape fails here instead of passing.
     """
     value = "" if scope is None else scope
+    full_or_push = event_name != "pull_request" or pr_mode == "full_pr"
     if cond is None:
         return True
     if cond.strip() == LIVE_ONLY:
         return live
     if cond.strip() == RUNS:
-        return value not in ("frontend", "native") and reuse != "true" and not live
+        return value not in ("frontend", "native") and reuse != "true" and not live and full_or_push
     if cond.strip() == REUSED:
         return reuse == "true"
     if cond.strip() == COMPOSE_RECORD:
-        return False  # These shape cases model a lane PR, not a compose push.
+        return False  # These shape cases model a lane PR or regular push, not a compose push.
     if cond.strip() == MARKER:
-        return value == "frontend" or live
+        return (
+            value == "frontend"
+            or live
+            or (event_name == "pull_request" and value != "native" and pr_mode != "full_pr")
+        )
     if cond.strip() == NATIVE:
         return value == "native" and not live
     raise AssertionError(f"unrecognised backend-tests step condition: {cond!r}")
@@ -135,20 +152,20 @@ def test_no_required_matrix_job_is_skipped_at_job_level_by_change_scope():
 def _validate_backend_partition(jobs):
     job = jobs["backend-tests"]
     shards = job["strategy"]["matrix"]["shard"]
-    assert shards == list(range(1, 17)), "sixteen unique nonempty backend contexts"
+    assert shards == list(range(1, 9)), "eight unique nonempty backend contexts (required by master)"
     assert set(range(1, 9)) <= set(shards), "required contexts must remain"
     assert job["strategy"]["fail-fast"] is False
     assert "continue-on-error" not in job
     assert all("continue-on-error" not in step for step in job["steps"])
     verifier = jobs["shard-completeness"]["steps"][-1]["run"]
-    assert verifier == "python scripts/ci_shard.py --verify --of 16"
+    assert verifier == "python scripts/ci_shard.py --verify --of 8"
     command = next(
         s["run"] for s in job["steps"] if s.get("name", "").startswith("Run tests")
     )
     assert "--of ${{ strategy.job-total }}" in command
-    assert "python -m pytest $FILES" in command
+    assert "ci_shard_parallel.py" in command
     assert "backend-tests" in jobs["deploy-after-full"]["needs"]
-    assert "backend-tests" not in jobs["deploy"]["needs"]
+    assert "deploy" not in jobs
 
 
 def test_backend_tests_keeps_required_contexts_and_checks_the_actual_partition():
@@ -215,12 +232,20 @@ def test_a_frontend_scope_runs_only_the_marker_and_anything_else_runs_everything
     ]
     real = [s.get("name") or s.get("uses") for s in steps if s.get("if") == RUNS]
     if scope == "frontend":
-        assert len(ran) == 1 and ran[0].startswith("Frontend-only or live-path candidate"), ran
+        assert len(ran) == 1 and ran[0].startswith("Frontend-only, live-path, or bounded PR candidate"), ran
     elif scope == "native":
         assert ran == [NATIVE_STEP], ran
     else:
         assert ran == real, (scope, ran)
         assert any("Run tests" in r for r in ran)
+    # 553: A: bounded PRs also run only the marker step so all 8 required contexts emit cleanly.
+    if scope != "native":
+        pr_bounded = [
+            s.get("name") or s.get("uses")
+            for s in steps
+            if _evaluate(s.get("if"), scope, event_name="pull_request", pr_mode="subset")
+        ]
+        assert len(pr_bounded) == 1 and pr_bounded[0].startswith("Frontend-only, live-path, or bounded PR candidate")
 
 
 def test_deploy_still_waits_on_the_sibling_gates_that_skip_on_frontend():
@@ -240,7 +265,11 @@ def test_deploy_still_waits_on_the_sibling_gates_that_skip_on_frontend():
         expected = (
             SEARCH_RECALL
             if name == "search-recall"
-            else f"{SCOPE_RUNS} && {LIVE} && {NOT_DRAFT} && {NOT_SUPERSEDED_CHANGE_SCOPE}"
+            else (
+                f"{SCOPE_RUNS} && {LIVE} && "
+                "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.pr_mode != 'full_pr'))"
+                f" && {NOT_SUPERSEDED_CHANGE_SCOPE}"
+            )
         )
         assert job.get("if") == expected, (name, job.get("if"))
 
@@ -263,7 +292,9 @@ def test_reuse_never_removes_matrix_contexts_and_missing_decision_runs_tests(reu
         )
         assert bool(any(s.get("if") == REUSED for s in ran)) == (reuse == "true")
     assert jobs["frontend-build"]["if"] == (
-        f"{LIVE} && needs.change-scope.outputs.scope != 'native' && {NOT_DRAFT} && {NOT_SUPERSEDED_ANY}"
+        f"{LIVE} && needs.change-scope.outputs.scope != 'native' && "
+        "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && "
+        f"{NOT_SUPERSEDED_ANY}"
     )
     assert jobs["frontend-build"]["needs"] == ["change-scope", "fast-gate"]
     assert len(jobs["database-integration"]["strategy"]["matrix"]["group"]) == 7  # + shared-middle-2 (332: A)

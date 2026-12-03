@@ -159,11 +159,17 @@ final class SearchCollectionConsumerTests: XCTestCase {
     func testSearchViewUsesInPlaceNavigationAndCollectionAwareEmptyState() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Bain Luck/Views/SearchView.swift"), encoding: .utf8)
+        let helperStart = try XCTUnwrap(source.range(of: "private func searchNavRow<"))
+        let helperEnd = try XCTUnwrap(source.range(of: "private func searchResults(", range: helperStart.upperBound..<source.endIndex))
+        let helperSection = String(source[helperStart.lowerBound..<helperEnd.lowerBound])
+        XCTAssertTrue(helperSection.contains("path.append(route)"))
+
         let start = try XCTUnwrap(source.range(of: "let collectionEntries = SearchCollectionRows.entries(in: results)"))
         let end = try XCTUnwrap(source.range(of: "// Did you mean", range: start.upperBound..<source.endIndex))
         let section = String(source[start.lowerBound..<end.lowerBound])
         XCTAssertTrue(section.contains("if !collectionEntries.isEmpty"))
-        XCTAssertTrue(section.contains("NavigationLink(value: entry.route)"))
+        XCTAssertTrue(section.contains("searchNavRow("))
+        XCTAssertTrue(section.contains("route: entry.route"))
         XCTAssertFalse(section.contains("viewModel.query ="))
         XCTAssertFalse(section.contains("fetchContainerDiscovery"))
         XCTAssertTrue(source.contains("hasHubs: !hubs.isEmpty || !collectionEntries.isEmpty"))

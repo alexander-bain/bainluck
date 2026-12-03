@@ -97,7 +97,7 @@ final class LiveSelectedGameJourneyTests: XCTestCase {
     private func reading(in app: XCUIApplication, home: String, state: String) throws -> String {
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         if probability.exists {
-            XCTAssertTrue(probability.label.contains(home) && probability.label.contains("%"), "UNPAID: probability must name its side")
+            XCTAssertTrue(probability.label.contains(home) && probability.label.contains("percent"), "UNPAID: probability must name its side")
             XCTAssertFalse(state.contains("Final") || state.contains("Closed"), "UNPAID: settled state displayed a forecast")
             try reveal(probability, in: app)
             return probability.label

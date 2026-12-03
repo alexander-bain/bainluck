@@ -102,6 +102,9 @@ final class DifferentiateWithoutColor12317Tests: XCTestCase {
         "Bain Luck/Components/RaceChartView.swift",
         "Bain Luck/Components/EvolutionChartView.swift",
         "Bain Luck/Components/MarketMapView.swift",
+        "Bain Luck/Components/DiscoverRoundupCardView.swift",
+        "Bain Luck/Components/TotalPointsSpectrumView.swift",
+        "Bain Luck/Components/StatusBadge.swift",
     ]
 
     nonisolated static func findGuardMissingCues(in source: String) -> Bool {
@@ -632,6 +635,264 @@ final class DifferentiateWithoutColor12317Tests: XCTestCase {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try XCTUnwrap(combinedOff.pngData()).write(to: dir.appendingPathComponent("dwc-off.png"), options: .atomic)
             try XCTUnwrap(combinedOn.pngData()).write(to: dir.appendingPathComponent("dwc-on.png"), options: .atomic)
+        }
+    }
+
+    func testRemainingSurfacesPreserveOffPixelsAndAddNonColorCuesWhenOn() throws {
+        let now = ISO8601DateFormatter().date(from: "2026-11-21T02:00:00Z")!
+
+        let statusBadgeView = HStack(spacing: 8) {
+            StatusBadge(status: "live", gameClock: "5:42", period: "5:42 - 1st Quarter")
+            StatusBadge(status: "completed", commenceTime: "2026-11-20T00:00:00Z")
+        }
+        .padding(12)
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+
+        let roundupModel = DiscoverRoundupCardModel(
+            kicker: "AWARDS & RACE",
+            title: "Academy Awards Best Picture",
+            subtitle: "Top contenders with nominated and win probabilities",
+            tag: "Ceremony",
+            footer: "See all 8 contenders",
+            countLine: nil,
+            longHeadline: false,
+            presentation: .rows,
+            rows: [
+                DiscoverRoundupRowModel(
+                    id: "row-1",
+                    targetId: 101,
+                    kind: .market,
+                    cadence: .futures,
+                    label: "The Odyssey",
+                    opponentLabel: nil,
+                    dateLabel: nil,
+                    detailCallout: "Top billing",
+                    rawProbability: 0.44,
+                    marker: nil,
+                    digits: "44",
+                    fill: 0.44,
+                    secondary: DiscoverRoundupSecondaryBarModel(
+                        marker: nil,
+                        digits: "78",
+                        fill: 0.78,
+                        primaryLabel: "Wins",
+                        secondaryLabel: "Nominated"
+                    ),
+                    observedAt: nil,
+                    showsRowAgeMark: false,
+                    sourceMark: nil
+                ),
+            ],
+            cadence: .futures,
+            cardMarkObservedAt: nil
+        )
+        let roundupView = DiscoverRoundupCardView(model: roundupModel, collectionRef: nil, now: now)
+
+        let gameMarketsJSON = """
+        {
+          "event_id": 1231799,
+          "home_team": "Boston Celtics",
+          "away_team": "New York Knicks",
+          "status": "live",
+          "home_score": 68,
+          "away_score": 62,
+          "spreads": [
+            {
+              "market_name": "BOS -2.5",
+              "outcome_name": "Boston Celtics -2.5",
+              "probability": 0.62,
+              "source": "kalshi",
+              "threshold": -2.5,
+              "over_probability": null,
+              "market_type": "spread",
+              "movement": 0.04,
+              "period": null,
+              "is_winner": null,
+              "resolution_source": null
+            },
+            {
+              "market_name": "BOS -6.5",
+              "outcome_name": "Boston Celtics -6.5",
+              "probability": 0.48,
+              "source": "kalshi",
+              "threshold": -6.5,
+              "over_probability": null,
+              "market_type": "spread",
+              "movement": -0.02,
+              "period": null,
+              "is_winner": null,
+              "resolution_source": null
+            }
+          ],
+          "totals": [
+            {
+              "market_name": "Total Over 210.5",
+              "outcome_name": "Over 210.5",
+              "probability": 0.72,
+              "source": "kalshi",
+              "threshold": 210.5,
+              "over_probability": 0.72,
+              "market_type": "game_total",
+              "movement": 0.03,
+              "period": null,
+              "is_winner": null,
+              "resolution_source": null
+            },
+            {
+              "market_name": "Total Over 220.5",
+              "outcome_name": "Over 220.5",
+              "probability": 0.46,
+              "source": "kalshi",
+              "threshold": 220.5,
+              "over_probability": 0.46,
+              "market_type": "game_total",
+              "movement": -0.04,
+              "period": null,
+              "is_winner": null,
+              "resolution_source": null
+            },
+            {
+              "market_name": "Total Over 230.5",
+              "outcome_name": "Over 230.5",
+              "probability": 0.22,
+              "source": "kalshi",
+              "threshold": 230.5,
+              "over_probability": 0.22,
+              "market_type": "game_total",
+              "movement": -0.05,
+              "period": null,
+              "is_winner": null,
+              "resolution_source": null
+            }
+          ],
+          "pace": {
+            "total_scored": 130,
+            "projected_total": 224.0,
+            "fraction_elapsed": 0.58,
+            "time_remaining_display": "Q3 5:42"
+          }
+        }
+        """
+        let gameMarkets = try decodeJSON(GameMarketsResponse.self, gameMarketsJSON)
+
+        let admittedLiveForecast = MarketMapRail.LiveMarginForecast(
+            LiveProjectedFinalAdmission2920.Printed(
+                label: "BOS 114 - NYK 107",
+                home: 114,
+                away: 107,
+                admitted: LiveProjectedFinalAdmission2920.AdmittedPair(
+                    home: 114.0,
+                    away: 107.0,
+                    provenance: LiveProjectedFinalAdmission2920.Provenance(
+                        bookmakerCount: 3,
+                        scheduledStart: now.addingTimeInterval(-3_600),
+                        earliestConfirmedAt: now.addingTimeInterval(-60),
+                        latestCapturedAt: now.addingTimeInterval(-30),
+                        unit: .points,
+                        period: .fullGame
+                    )
+                )
+            )
+        )
+
+        let marketMapView = MarketMapView(
+            gameMarkets: gameMarkets,
+            eventStatus: "live",
+            commenceTime: now.addingTimeInterval(-3_600),
+            homeTeam: "Boston Celtics",
+            awayTeam: "New York Knicks",
+            homeAbbr: "BOS",
+            awayAbbr: "NYK",
+            homeColor: Color(hex: "#007A33"),
+            awayColor: Color(hex: "#F58426"),
+            sportKey: "basketball_nba",
+            homeSpread: -4.5,
+            liveForecast: admittedLiveForecast,
+            overUnder: 219.5,
+            openingOverUnder: 216.5,
+            homeScore: 68,
+            awayScore: 62,
+            absenceStatedAbove: false
+        )
+
+        let settledMarketMapView = MarketMapView(
+            gameMarkets: gameMarkets,
+            eventStatus: "completed",
+            commenceTime: now.addingTimeInterval(-10_800),
+            homeTeam: "Boston Celtics",
+            awayTeam: "New York Knicks",
+            homeAbbr: "BOS",
+            awayAbbr: "NYK",
+            homeColor: Color(hex: "#007A33"),
+            awayColor: Color(hex: "#F58426"),
+            sportKey: "basketball_nba",
+            homeSpread: -4.5,
+            liveForecast: nil,
+            overUnder: 219.5,
+            openingOverUnder: 216.5,
+            homeScore: 112,
+            awayScore: 109,
+            absenceStatedAbove: false
+        )
+
+        let spectrumView = TotalPointsSpectrumView(
+            gameMarkets: gameMarkets,
+            eventStatus: "live",
+            commenceTime: now.addingTimeInterval(-3_600),
+            homeTeam: "Boston Celtics",
+            awayTeam: "New York Knicks",
+            homeColor: Color(hex: "#007A33"),
+            awayColor: Color(hex: "#F58426"),
+            sportKey: "basketball_nba",
+            overUnder: 219.5,
+            openingOverUnder: 216.5,
+            homeScore: 68,
+            awayScore: 62
+        )
+
+        func verifyRemaining<V: View>(_ name: String, _ view: V) throws {
+            let baseline = try renderHosted(view, override: nil)
+            let off = try renderHosted(view, override: false)
+            let on = try renderHosted(view, override: true)
+
+            XCTAssertEqual(
+                differingPixels(baseline, off), 0,
+                "\(name): Differentiate Without Color OFF must be pixel-identical to baseline"
+            )
+            XCTAssertGreaterThan(
+                differingPixels(off, on), 0,
+                "\(name): Differentiate Without Color ON must visibly add non-color cues"
+            )
+        }
+
+        let prevRM = ReduceMotionSupport.testingOverride
+        ReduceMotionSupport.testingOverride = true
+        defer { ReduceMotionSupport.testingOverride = prevRM }
+
+        try verifyRemaining("StatusBadge", statusBadgeView)
+        try verifyRemaining("DiscoverRoundupCardView", roundupView)
+        try verifyRemaining("MarketMapView (live)", marketMapView)
+        try verifyRemaining("MarketMapView (settled)", settledMarketMapView)
+        try verifyRemaining("TotalPointsSpectrumView", spectrumView)
+
+        let remainingStack = VStack(alignment: .leading, spacing: 14) {
+            statusBadgeView
+            roundupView
+            marketMapView
+            settledMarketMapView
+            spectrumView
+        }
+        let remOff = try renderHosted(remainingStack, override: false)
+        let remOn = try renderHosted(remainingStack, override: true)
+        XCTAssertGreaterThan(differingPixels(remOff, remOn), 0)
+
+        if let rawDir = ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_12317_DIR"]
+            ?? ProcessInfo.processInfo.environment["EXPORT_12317_DIR"],
+           !rawDir.isEmpty {
+            let dir = URL(fileURLWithPath: rawDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try XCTUnwrap(remOff.pngData()).write(to: dir.appendingPathComponent("dwc-remaining-off.png"), options: .atomic)
+            try XCTUnwrap(remOn.pngData()).write(to: dir.appendingPathComponent("dwc-remaining-on.png"), options: .atomic)
         }
     }
 }

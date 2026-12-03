@@ -23,7 +23,7 @@ final class RectangularWidgetHostJourneyTests: XCTestCase {
         first.tap()
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         XCTAssertTrue(probability.waitForExistence(timeout: 20))
-        XCTAssertTrue(probability.label.contains("San Francisco Giants") && probability.label.contains("64%"))
+        XCTAssertTrue(probability.label.contains("San Francisco Giants") && probability.label.contains("64 percent"))
         try reveal(probability, in: app)
         capture(app, "Actual publisher selected named Giants 64 percent")
         print("WATCH_RECTANGULAR_PUBLISHER_SELECTED=1")
@@ -102,7 +102,7 @@ final class RectangularWidgetHostJourneyTests: XCTestCase {
         let reading = matchups.firstMatch
         XCTAssertTrue(reading.waitForExistence(timeout: 20), "Actual installed extension must render the published reading")
         let spoken = reading.label
-        let named = "Los Angeles Dodgers at San Francisco Giants. Los Angeles Dodgers 2, San Francisco Giants 3. San Francisco Giants 64% to win now. "
+        let named = "Los Angeles Dodgers at San Francisco Giants. Los Angeles Dodgers 2, San Francisco Giants 3. San Francisco Giants 64 percent to win now. "
         XCTAssertTrue(spoken.hasPrefix(named), spoken)
         XCTAssertTrue(spoken.hasSuffix(" Open your game in Bain Luck."), spoken)
         XCTAssertFalse(spoken.localizedCaseInsensitiveContains("stale"), spoken)
@@ -118,7 +118,7 @@ final class RectangularWidgetHostJourneyTests: XCTestCase {
         center.tap()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 45))
         XCTAssertTrue(probability.waitForExistence(timeout: 20))
-        XCTAssertTrue(probability.label.contains("San Francisco Giants") && probability.label.contains("64%"))
+        XCTAssertTrue(probability.label.contains("San Francisco Giants") && probability.label.contains("64 percent"))
         let route = app.staticTexts["watch.launch-receipt"]
         let delivered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Launcher opens: 1"), object: route)
         XCTAssertEqual(XCTWaiter.wait(for: [delivered], timeout: 45), .completed)

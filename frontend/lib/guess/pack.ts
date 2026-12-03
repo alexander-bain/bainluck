@@ -321,7 +321,7 @@ export const GUESS_PACK: GamePack = {
       "context": "There are four majors a year: the Masters, the PGA Championship, the U.S. Open and the Open.",
       "answer": 60,
       "roastHigh": "{n} said {g}%. {n} {has} already had the trophy engraved.",
-      "roastLow": "{n} said {g}%. {n} think{s} four tries is not enough for him. The world says {w}%.",
+      "roastLow": "{n} said {g}%. {n} think{s} four tries is not enough for him.",
       "id": "t11"
     },
     {
@@ -338,7 +338,7 @@ export const GUESS_PACK: GamePack = {
       "short": "Swift tops Spotify in the US",
       "context": "Spotify counts every play in the United States from January on and names the winner in December.",
       "answer": 4,
-      "roastHigh": "{n} said {g}%. {n} {has} one playlist and it is all Taylor. The world says {w}%.",
+      "roastHigh": "{n} said {g}%. {n} {has} one playlist and it is all Taylor.",
       "id": "t12"
     },
     {
@@ -373,7 +373,7 @@ export const GUESS_PACK: GamePack = {
       "short": "Toy Story 5 gets an Oscar nomination",
       "context": "Toy Story 3 and Toy Story 4 both won this award. Nominations come out in January.",
       "answer": 85,
-      "roastLow": "{n} said {g}%. {n} {has} never cried at a Toy Story film. The world says {w}%.",
+      "roastLow": "{n} said {g}%. {n} {has} never cried at a Toy Story film.",
       "id": "t14"
     },
     {
@@ -390,7 +390,7 @@ export const GUESS_PACK: GamePack = {
       "short": "The Rock runs for president",
       "context": "Dwayne Johnson wrestled as The Rock before he made films. He has said more than once that he has thought about it.",
       "answer": 10,
-      "roastHigh": "{n} said {g}%. {n} can smell what The Rock is cooking. The world says {w}%.",
+      "roastHigh": "{n} said {g}%. {n} can smell what The Rock is cooking.",
       "id": "t15"
     }
   ]

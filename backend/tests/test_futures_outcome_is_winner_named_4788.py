@@ -69,6 +69,7 @@ rule, #4788 piece 4 with #1638/#4783). It stops the flow; it does not drain it.
 """
 
 import ast
+from functools import lru_cache
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -306,6 +307,7 @@ def _collect_sites_in_tree(path, tree):
     return core_sites, orm_sites, unrecognised
 
 
+@lru_cache(maxsize=1)
 def _collect_sites():
     """Every place in `app/` that creates a `futures_outcomes` row.
 
@@ -322,7 +324,7 @@ def _collect_sites():
         orm_sites.extend(orm)
         unrecognised.extend(unknown)
 
-    return core_sites, orm_sites, unrecognised
+    return tuple(core_sites), tuple(orm_sites), tuple(unrecognised)
 
 
 def test_every_futures_outcome_write_names_is_winner():

@@ -270,6 +270,13 @@ async def _team_page(markets):
 
 @pytest.mark.asyncio
 class TestTheHawksTeamPage:
+    @pytest.fixture(autouse=True)
+    def _isolate_venue_settled_marker(self):
+        # The recommendation filter also hides this specimen by quote age.
+        # Isolate the venue marker so its removal is still visible in this guard.
+        with patch("app.routes.user.withheld_team_market_price_ids", return_value=set()):
+            yield
+
     async def test_last_seasons_award_leaves_season_futures(self):
         served, db = await _team_page([_mip(metadata=_marker(VENUE_OVER))])
         assert 412 not in served, served

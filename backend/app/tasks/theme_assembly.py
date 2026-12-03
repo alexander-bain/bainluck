@@ -143,7 +143,7 @@ SNAPSHOT_KEY = "theme_snapshot:{container_id}:{revision}"
 #: hourly pass per theme: 720 pages of ~5 KB each at 548 members.
 SNAPSHOT_TTL_S = 30 * 86400
 GATHER_PAGE = 500
-PASS_BUDGET_S = 200  # under the wrapper's 240 s soft limit
+PASS_BUDGET_S = 180  # shared across all containers under the 240 s soft limit (#14183)
 
 #: #9936 A: how many revisions below the locked one a rebuild walks the
 #: correction ledger. A longer run of corrections proves nothing: False.
@@ -880,9 +880,15 @@ class _Gathered:
     row_absent: set[int] = dataclasses.field(default_factory=set)
 
 
-async def _gather_and_decide(session, defn: ThemeDefinition, container_id: int,
-                             now: datetime) -> _Gathered:
-    deadline = _monotonic() + PASS_BUDGET_S
+async def _gather_and_decide(
+    session,
+    defn: ThemeDefinition,
+    container_id: int,
+    now: datetime,
+    *,
+    deadline: Optional[float] = None,
+) -> _Gathered:
+    deadline = _monotonic() + PASS_BUDGET_S if deadline is None else deadline
     decisions: dict[int, Decision] = {}
     rows: dict[int, MemberRow] = {}
     errors: list[str] = []
@@ -968,12 +974,27 @@ def _roll_up(containers: list[dict]) -> tuple[str, Optional[str]]:
     return "partial", "some_container_incomplete"
 
 
-async def _settle_revision(session, container: dict, revision: int, members: Mapping[int, str],
-                           *, membership_changed: bool, inventory_complete: bool,
-                           redis_client) -> tuple[ThemeSnapshot, str, bool]:
+async def _settle_revision(
+    session,
+    container: dict,
+    revision: int,
+    members: Mapping[int, str],
+    *,
+    membership_changed: bool,
+    inventory_complete: bool,
+    redis_client,
+    preloaded_rows: Optional[Mapping[int, MemberRow]] = None,
+) -> tuple[ThemeSnapshot, str, bool]:
     """Semantics 7, under the caller's lock: build, compare, at most one bump,
     serialize. Returns (the snapshot to publish, revision_reason, bumped)."""
-    rows = await _load_markets(session, list(members))
+    rows: dict[int, MemberRow] = {}
+    if preloaded_rows:
+        for mid in members:
+            if mid in preloaded_rows:
+                rows[mid] = preloaded_rows[mid]
+    missing_ids = [mid for mid in members if mid not in rows]
+    if missing_ids:
+        rows.update(await _load_markets(session, missing_ids))
     candidate = build_snapshot(
         container, revision, members, rows, inventory_complete=inventory_complete
     )
@@ -989,7 +1010,14 @@ async def _settle_revision(session, container: dict, revision: int, members: Map
     return snapshot, reason, bump
 
 
-async def _assemble_one(session, defn: ThemeDefinition, *, apply: bool, now: datetime) -> dict:
+async def _assemble_one(
+    session,
+    defn: ThemeDefinition,
+    *,
+    apply: bool,
+    now: datetime,
+    deadline: Optional[float] = None,
+) -> dict:
     slug = defn.slug()
     container = await _ensure_container(session, defn, apply=apply)
     if container is None and apply:
@@ -997,7 +1025,7 @@ async def _assemble_one(session, defn: ThemeDefinition, *, apply: bool, now: dat
                 "reason": "container_row_absent"}
     container_id = container["id"] if container else 0
 
-    gathered = await _gather_and_decide(session, defn, container_id, now)
+    gathered = await _gather_and_decide(session, defn, container_id, now, deadline=deadline)
     report: dict[str, Any] = {
         "slug": slug,
         "container_id": container["id"] if container else None,
@@ -1055,6 +1083,7 @@ async def _assemble_one(session, defn: ThemeDefinition, *, apply: bool, now: dat
         membership_changed=plan.membership_changed,
         inventory_complete=gathered.complete,
         redis_client=redis_client,
+        preloaded_rows=gathered.rows,
     )
     await _write_decisions(session, container_id, plan, snapshot.revision)
     await session.commit()
@@ -1100,16 +1129,37 @@ async def _run_assemble_theme_collections(
     if not definitions:
         return _skipped("no_such_theme", only=only)
 
+    from celery.exceptions import SoftTimeLimitExceeded
+
     from app.tasks.base import get_task_session
 
+    deadline = _monotonic() + PASS_BUDGET_S
     containers: list[dict] = []
     async with get_task_session() as session:
         refused = await _schema_gate(session)
         if refused is not None:
             return _skipped(refused)
-        for defn in definitions:
+        for idx, defn in enumerate(definitions):
+            if idx > 0 and _monotonic() >= deadline - 15:
+                containers.append({
+                    "slug": defn.slug(),
+                    "terminal": "partial",
+                    "reason": "budget_exhausted",
+                })
+                continue
             try:
-                containers.append(await _assemble_one(session, defn, apply=apply, now=now))
+                containers.append(
+                    await _assemble_one(session, defn, apply=apply, now=now, deadline=deadline)
+                )
+            except SoftTimeLimitExceeded:
+                await session.rollback()
+                logger.warning("theme assembly hit soft time limit on %s", defn.slug())
+                containers.append({
+                    "slug": defn.slug(),
+                    "terminal": "partial",
+                    "reason": "soft_time_limit",
+                })
+                break
             except Exception as exc:  # noqa: BLE001 — gotcha #42, per container
                 await session.rollback()
                 logger.exception("theme assembly failed for %s", defn.slug())

@@ -1,6 +1,8 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import FactoryFloor from "@/app/factory/FactoryFloor";
+import LiveToday from "@/app/factory/LiveToday";
+import { defaultNames } from "@/app/factory/builderNames";
 import nov30 from "../../../scripts/factory/tests/fixtures/nov30-live-today.json";
 import type { Change, FactoryData } from "@/app/factory/types";
 
@@ -16,6 +18,20 @@ const change: Change = {
   side_track: false, unsure: false, reasons: [], timing: "reported",
   live_today: { text: "The chart is easier to read." },
 };
+
+test("keeps the 140-character limit and links the number at the end", () => {
+  const sentence = "You can now read the chart at a glance.";
+  const tooLong = "A very long sentence ".repeat(8).trim();
+  const html = renderToStaticMarkup(
+    <LiveToday shipped={[
+      { ...change, live_today: { text: sentence } },
+      { ...change, number: 14002, live_today: { text: tooLong } },
+    ]} names={defaultNames} />,
+  );
+  expect(html).toContain(`${sentence} <a href="https://github.com/alexander-bain/bainluck/pull/14001">#14001</a>`);
+  expect(html).not.toContain(tooLong);
+  expect(html).not.toContain("/pull/14002");
+});
 
 test("Live today uses the newest confirmed receipt for each change during the Pacific day", () => {
   const data: FactoryData = {

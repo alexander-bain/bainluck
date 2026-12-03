@@ -14,6 +14,7 @@ from app.utils.event_props_matrix import (
     STAT_TABLE,
     _team_forms,
     blend_mean,
+    recent_live_prop_readings,
     type_prop_row,
 )
 from app.utils.latest_observation import blended_observed_at
@@ -231,7 +232,11 @@ def _first_reading(legs: list[dict], field: str) -> tuple[dict, float] | None:
 
 
 def blend_nba_prop_rows(
-    rows: list[dict], *, markets: Mapping[int, Any], sport_key: str | None
+    rows: list[dict],
+    *,
+    markets: Mapping[int, Any],
+    sport_key: str | None,
+    is_live: bool = False,
 ) -> list[dict]:
     """Fold two standard NBA books on the existing full-game count predicate.
 
@@ -267,7 +272,15 @@ def blend_nba_prop_rows(
         if not proved and source_mark["state"] != "blend":
             continue
 
+        current = pair
+        if is_live and not proved:
+            current = recent_live_prop_readings(*pair)
+            if len(current) == 1:
+                source_mark = fold_prop_source_marks(leg.get("source_mark") for leg in current)
+
         row = dict(kalshi_row)
+        if len(current) == 1:
+            row.update(source=current[0]["source"], _market_id=current[0]["_market_id"])
         books = (
             [kalshi_row],
             [poly_row, *(leg for leg in poly if leg is not poly_row)],
@@ -297,20 +310,20 @@ def blend_nba_prop_rows(
             if pregame
             else no_source_mark("no_probability")
         )
-        row["all_sources"] = ["kalshi", "polymarket"]
-        row["source_count"] = 2
+        row["all_sources"] = [leg["source"] for leg in current]
+        row["source_count"] = len(current)
         row["_market_ids"] = sorted({leg["_market_id"] for leg in pair})
         row["contributor_outcome_ids"] = sorted(
             {
                 outcome_id
-                for leg in pair
+                for leg in current
                 for outcome_id in leg.get("contributor_outcome_ids", [])
             }
         )
         row["observed_at_by_source"] = {
-            leg["source"]: leg["observed_at"] for leg in pair if leg.get("observed_at")
+            leg["source"]: leg["observed_at"] for leg in current if leg.get("observed_at")
         }
-        row["observed_at"] = blended_observed_at(leg.get("observed_at") for leg in pair)
+        row["observed_at"] = blended_observed_at(leg.get("observed_at") for leg in current)
 
         if proved:
             graded, hit = proved[0]
@@ -329,12 +342,12 @@ def blend_nba_prop_rows(
             )
         else:
             row["over_probability"] = blend_mean(
-                leg["over_probability"] for leg in pair
+                leg["over_probability"] for leg in current
             )
             row["source_mark"] = source_mark
             row["movement"] = (
                 round(row["over_probability"] - row["opening_over_probability"], 4)
-                if len(opening) == len(pair)
+                if len(opening) == len(pair) == len(current)
                 else None
             )
 

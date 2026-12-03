@@ -571,7 +571,10 @@ def test_each_market_and_tour_dates_its_own_legs(monkeypatch) -> None:
     top5 = {
         "tour": "pga",
         "market_type": "top_5",
-        "legs": [(JORDAN, 0.30, [(18, 0.30, "datagolf_model")])],
+        "legs": [
+            (JORDAN, 0.30, [(18, 0.30, "datagolf_model")]),
+            (1002, 0.20, [(18, 0.20, "datagolf_model")]),
+        ],
     }
     euro = {
         "tour": "euro",
@@ -581,19 +584,20 @@ def test_each_market_and_tour_dates_its_own_legs(monkeypatch) -> None:
     market_ids, outcome_ids = asyncio.run(
         _reset_and_seed(_winner_field([(19, 0.02, "datagolf_model")], extra_markets=(top5, euro)))
     )
+    placement_prices = {JORDAN: 0.45, 1002: 0.20}
     _write(monkeypatch, "live", _priced(0.15))
-    _write(monkeypatch, "live", {JORDAN: 0.45}, field="top_5")
+    _write(monkeypatch, "live", placement_prices, field="top_5")
     _write(monkeypatch, "live", {JORDAN: 0.55}, tour="euro")
     _write(monkeypatch, "live", _priced(0.15))
-    _write(monkeypatch, "live", {JORDAN: 0.45}, field="top_5")
+    _write(monkeypatch, "live", placement_prices, field="top_5")
     _write(monkeypatch, "live", {JORDAN: 0.55}, tour="euro")
     _sweep(monkeypatch)
 
     win = _served(monkeypatch, market_ids[("pga", "win")])[outcome_ids[("pga", "win", JORDAN)]]
     t5 = _served(monkeypatch, market_ids[("pga", "top_5")])[outcome_ids[("pga", "top_5", JORDAN)]]
     eu = _served(monkeypatch, market_ids[("euro", "win")])[outcome_ids[("euro", "win", JORDAN)]]
-    # The later placement-only poll omits the winner peers, so this current
-    # field is incomplete and stays raw; this arm checks market/tour isolation.
+    # The placement-only poll keeps one winner peer present. The other
+    # winner prices go blank, so the incomplete field serves raw movement.
     assert win is not None and abs(win - 0.13) < 1e-6, win
     assert t5 is not None and abs(t5 - 0.15) < 1e-6, t5
     assert eu is not None and abs(eu - (-0.05)) < 1e-6, eu
