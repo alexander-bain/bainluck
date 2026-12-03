@@ -5,5 +5,12 @@
     "added": "2026-12-03",
     "expires": "2026-12-10",
     "reason": "Failed on master 35399d77 (run 47199513855), passed on automatic rerun, untouched by batch (Ruling 241: A)"
+  },
+  {
+    "nodeid": "tests/test_futures_history_single_outcome_14002.py::test_cost_guard_long_window_thins_in_sql_and_aligns_large_markets_fast",
+    "issue": 14002,
+    "added": "2026-12-03",
+    "expires": "2026-12-10",
+    "reason": "Failed on #14484 backend-tests (3) (run 47204639664, 1.905s vs 1.5s), passed on rerun, untouched by PR (Ruling 241: A)"
   }
 ]
