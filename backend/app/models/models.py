@@ -19,6 +19,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    LargeBinary,
     Numeric,
     SmallInteger,
     String,
@@ -4039,4 +4040,62 @@ class CuFactLabel(Base):
             "rater",
             "role",
         ),
+    )
+
+
+class FuturesChartCache(Base):
+    """Cached raw snapshot prefixes for futures charts (#14002, Ruling 517: A).
+
+    Clean-up / LRU eviction deletes cached prefix rows from this table ONLY
+    and never modifies or deletes readings in ``futures_odds_snapshots``.
+    """
+
+    __tablename__ = "futures_chart_cache"
+
+    market_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("futures_markets.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    scope_key: Mapped[str] = mapped_column(String(48), primary_key=True)
+    schema_version: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    market_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    window_cutoff: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    fill_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending"
+    )
+    fill_cursor_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    fill_fail_streak: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0
+    )
+    last_fill_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    watermark_captured_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    tail_from: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rows_zlib: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, default=b"")
+    carry_state_zlib: Mapped[Optional[bytes]] = mapped_column(
+        LargeBinary, nullable=True
+    )
+    built_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_read_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=func.now()
+    )
+    dirty: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    row_version: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    fold_sig_text: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+
+    __table_args__ = (
+        Index("ix_futures_chart_cache_last_read", "last_read_at"),
     )

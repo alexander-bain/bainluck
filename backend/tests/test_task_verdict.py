@@ -585,6 +585,9 @@ class TestEnforcementScope:
             "update_max_movement",
             # #13081: Live Activity push-to-start dispatch sweep.
             "deliver_activitykit_starts",
+            # #14002 Order #3 (517: A): stored-chart maintenance & scope fill.
+            "maintain_futures_chart_cache",
+            "fill_futures_chart_cache_scope",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

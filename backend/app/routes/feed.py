@@ -4147,6 +4147,15 @@ LIVE_SPORTS_SIZE_LOOKUP_TIMEOUT_MS = 250
 #: count (`captured_at <= commence_time`) is immutable, so repeat Sports builds
 #: read it in one Redis MGET instead of re-querying `odds_snapshots` (#14094).
 LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS = 43200
+#: Short cache TTL when a started live game resolved to 0 pregame sportsbooks,
+#: preventing repeated cold DB scans on every Sports feed build while still
+#: allowing late-backfill recovery (#14259).
+LIVE_SPORTS_PREGAME_ZERO_CACHE_TTL_SECONDS = 300
+#: Hard per-request cap on cold DB pregame-bookmaker misses inside
+#: ``_load_live_sports_size_scores`` so a busy 400+ live-game slate drains via
+#: <=50-event DB batches under the 250ms statement timeout instead of timing
+#: out and scoring 0 live games (#14259).
+LIVE_SPORTS_PREGAME_MAX_DB_MISSES_PER_REQUEST = 50
 _LIVE_SPORTS_PREGAME_CACHE_PREFIX = "sports_live_pregame_books:v2:"
 _LIVE_SPORTS_PREGAME_REDIS_DEADLINE_MS = 50
 
@@ -4192,8 +4201,8 @@ async def _read_cached_live_pregame_counts(
 ) -> dict[int, int]:
     """Best-effort fail-open batch read of cached started-game pregame counts.
 
-    Only positive counts (> 0) are accepted so negative/corrupt entries and zeros
-    are never trusted from cache.
+    Accepts non-negative integer counts (>= 0) so both positive pregame counts
+    and short-TTL zero counts reuse cache while negative/corrupt entries are ignored.
     """
     keyed_ids: list[tuple[int, str]] = []
     for eid, ts in commence_ts_by_id.items():
@@ -4227,7 +4236,7 @@ async def _read_cached_live_pregame_counts(
             parsed = int(text_val)
         except (TypeError, ValueError, UnicodeDecodeError):
             continue
-        if parsed > 0:
+        if parsed >= 0:
             cached[eid] = parsed
     return cached
 
@@ -4235,14 +4244,20 @@ async def _read_cached_live_pregame_counts(
 async def _write_cached_live_pregame_counts(
     entries: dict[int, tuple[int, int]],
 ) -> None:
-    """Best-effort fail-open write of positive started-game pregame counts."""
-    writable: list[tuple[str, str]] = []
+    """Best-effort fail-open write of non-negative started-game pregame counts."""
+    writable: list[tuple[str, str, int]] = []
     for eid, (ts, cnt) in entries.items():
-        if int(cnt) <= 0:
+        count_int = int(cnt)
+        if count_int < 0:
             continue
         key = _live_pregame_cache_key(eid, ts)
         if key is not None:
-            writable.append((key, str(int(cnt))))
+            ttl = (
+                LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS
+                if count_int > 0
+                else LIVE_SPORTS_PREGAME_ZERO_CACHE_TTL_SECONDS
+            )
+            writable.append((key, str(count_int), ttl))
     if not writable:
         return
     from app.utils import request_cache as _rc
@@ -4257,20 +4272,20 @@ async def _write_cached_live_pregame_counts(
     async def _store() -> None:
         if callable(getattr(redis, "pipeline", None)):
             pipe = redis.pipeline(transaction=False)
-            for key, val in writable:
+            for key, val, ttl in writable:
                 pipe.set(
                     key,
                     val,
-                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                    ex=ttl,
                 )
             await pipe.execute()
             return
         if callable(getattr(redis, "set", None)):
-            for key, val in writable:
+            for key, val, ttl in writable:
                 await redis.set(
                     key,
                     val,
-                    ex=LIVE_SPORTS_PREGAME_CACHE_TTL_SECONDS,
+                    ex=ttl,
                 )
 
     await _rc.bounded_redis_call(
@@ -4342,6 +4357,9 @@ async def _load_live_sports_size_scores(
     scores: dict[int, float] = {}
     new_pregame_to_cache: dict[int, tuple[int, int]] = {}
     lookup_succeeded = False
+    stage = "events_fetch"
+    cache_hits = 0
+    cache_misses = 0
 
     try:
         if hasattr(db, "begin_nested"):
@@ -4408,33 +4426,64 @@ async def _load_live_sports_size_scores(
             eid: cnt
             for eid, cnt in raw_cached_pregame.items()
             if (
-                cnt > 0
+                cnt >= 0
                 and eid in started_db_ts
                 and started_feed_commence_ts.get(eid) == started_db_ts[eid]
             )
         }
         cache_hits = len(usable_cached)
-        cache_misses = len(events) - cache_hits
+        uncached_events = [ev for ev in events if ev.id not in usable_cached]
+        cache_misses = len(uncached_events)
+        deferred_ids: set[int] = set()
+        if len(uncached_events) > LIVE_SPORTS_PREGAME_MAX_DB_MISSES_PER_REQUEST:
+            prioritized_uncached = sorted(
+                uncached_events,
+                key=lambda ev: (
+                    0
+                    if (
+                        isinstance(ev.win_probability_sources, dict)
+                        and "betting" in ev.win_probability_sources
+                    )
+                    or ev.espn_win_prob_home is not None
+                    else 1
+                ),
+            )
+            deferred_ids = {
+                ev.id
+                for ev in prioritized_uncached[LIVE_SPORTS_PREGAME_MAX_DB_MISSES_PER_REQUEST:]
+            }
+        lookup_pregame_counts = dict(usable_cached)
+        for eid in deferred_ids:
+            lookup_pregame_counts[eid] = 0
         resolved_pregame: dict[int, int] = {}
 
+        stage = "size_scores"
         scores = await _size_score_mod.compute_game_size_scores(
             db,
             events,
             sport_keys_by_id=sport_keys_by_id,
-            pregame_counts=usable_cached or None,
+            pregame_counts=lookup_pregame_counts or None,
             out_pregame_counts=resolved_pregame,
         )
         new_pregame_to_cache = {
             eid: (started_db_ts[eid], int(cnt))
             for eid, cnt in resolved_pregame.items()
-            if eid in started_db_ts and eid not in usable_cached and int(cnt) > 0
+            if (
+                eid in started_db_ts
+                and eid not in usable_cached
+                and eid not in deferred_ids
+                and int(cnt) >= 0
+            )
         }
         lookup_succeeded = True
     except Exception as exc:
         elapsed_ms = (time.monotonic() - started) * 1000.0
         logger.warning(
-            "sports_live_size_lookup path=fallback live_count=%d elapsed_ms=%.1f error=%s",
+            "sports_live_size_lookup path=fallback stage=%s live_count=%d cache_hits=%d cache_misses=%d elapsed_ms=%.1f error=%s",
+            stage,
             len(live_ids),
+            cache_hits,
+            cache_misses,
             elapsed_ms,
             str(exc)[:200],
         )

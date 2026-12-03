@@ -1,4 +1,9 @@
 import XCTest
+#if DEBUG && canImport(UIKit)
+import SwiftUI
+import UIKit
+import Vision
+#endif
 @testable import Bain_Luck
 
 @MainActor
@@ -7,14 +12,17 @@ final class FuturesStreamingTests: XCTestCase {
                         xClock: String? = "2030-01-01T00:00:00Z",
                         yClock: String? = "2030-01-01T00:00:00Z",
                         status: String = "open", source: String = "kalshi",
-                        winner: Bool? = nil, mutuallyExclusive: Bool = false) throws -> FuturesMarketDetail {
+                        winner: Bool? = nil, mutuallyExclusive: Bool = false,
+                        thirdChoice: Bool = false, loneQuote: Int? = nil) throws -> FuturesMarketDetail {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
         func string(_ value: String?) -> String { value.map { "\"\($0)\"" } ?? "null" }
+        let third = thirdChoice ? #",{"id":3,"name":"Z","probability":null}"# : ""
         return try d.decode(FuturesMarketDetail.self, from: Data("""
         {"id":7,"name":"Held prop","status":"\(status)","source":"\(source)","mutually_exclusive":\(mutuallyExclusive),
+         "lone_quote_withheld_outcome_id":\(loneQuote.map(String.init) ?? "null"),
          "outcomes":[{"id":1,"name":"X","probability":\(x.map(String.init(describing:)) ?? "null"),"last_updated":\(string(xClock)),"is_winner":\(winner.map(String.init) ?? "null")},
-                     {"id":2,"name":"Y","probability":\(y.map(String.init(describing:)) ?? "null"),"last_updated":\(string(yClock))}]}
+                     {"id":2,"name":"Y","probability":\(y.map(String.init(describing:)) ?? "null"),"last_updated":\(string(yClock))}\(third)]}
         """.utf8))
     }
 
@@ -44,6 +52,125 @@ final class FuturesStreamingTests: XCTestCase {
             return result
         }
     }
+
+    #if DEBUG && canImport(UIKit)
+    func testResolvedFuturesPageDoesNotShowTheLoneQuoteNotice() async throws {
+        let image = try await renderNextTeamPage(resolved: true, appearance: .light)
+        let hero = try recognizeFuturesHero(in: image)
+
+        XCTAssertTrue(hero.localizedCaseInsensitiveContains("Paul George Next Team"), hero)
+        XCTAssertTrue(hero.localizedCaseInsensitiveContains("Final"), hero)
+        XCTAssertFalse(hero.localizedCaseInsensitiveContains("No recent probability"), hero)
+    }
+
+    func testLoneQuotePageShowsItsNoticeInLightAndDark() async throws {
+        for (name, appearance) in [("light", ColorScheme.light), ("dark", .dark)] {
+            let image = try await renderNextTeamPage(resolved: false, appearance: appearance)
+            let hero = try recognizeFuturesHero(in: image)
+
+            XCTAssertTrue(hero.localizedCaseInsensitiveContains("Paul George Next Team"), hero)
+            XCTAssertTrue(hero.localizedCaseInsensitiveContains("No recent probability"), hero)
+
+            let capture = XCTAttachment(image: image)
+            capture.name = "14391-390-\(name)"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+    }
+
+    private func renderNextTeamPage(resolved: Bool, appearance: ColorScheme) async throws -> UIImage {
+        let names = [
+            "Boston", "Los Angeles Clippers", "Los Angeles Lakers", "Memphis", "Atlanta",
+            "Brooklyn", "Charlotte", "Chicago", "Cleveland", "Dallas", "Denver", "Detroit",
+            "Golden State", "Houston", "Indiana", "Miami", "Milwaukee", "Minnesota",
+            "Retires / No Team", "New Orleans", "New York", "Oklahoma City", "Orlando",
+            "Philadelphia", "Phoenix", "Portland", "Sacramento", "San Antonio", "Toronto",
+            "Utah", "Washington",
+        ]
+        let rows: [[String: Any]] = names.enumerated().map { index, name in
+            [
+                "id": index + 1,
+                "name": name,
+                "rank": index + 1,
+                "probability": NSNull(),
+                "is_winner": resolved && index == 0,
+            ]
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let payload: [String: Any] = [
+            "id": 67792478,
+            "name": "Paul George Next Team",
+            "status": resolved ? "resolved" : "open",
+            "source": "kalshi",
+            "market_type": "field",
+            "llm_sport_category": "basketball",
+            "outcome_count": names.count,
+            "lone_quote_withheld_outcome_id": 1,
+            "outcomes": rows,
+        ]
+        let market = try decoder.decode(FuturesMarketDetail.self, from: JSONSerialization.data(withJSONObject: payload))
+        let emptyHistory = try decoder.decode(ProbabilityTimelineResponse.self, from: Data("""
+        {"market_id":67792478,"market_name":"Paul George Next Team","hours":168,
+         "top":0,"bucket_seconds":3600,"timeline":[],"outcomes":[]}
+        """.utf8))
+        let viewModel = FuturesDetailViewModel(
+            marketId: market.id,
+            client: Client(market),
+            makeStreamHandle: { _ in Handle() }
+        )
+        await viewModel.load()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "FuturesStreamingTests.14391"))
+        let pins = PinManager(
+            defaults: defaults,
+            serverLoad: { PinsResponse(events: [], futures: []) },
+            serverSync: { _, _, _ in }
+        )
+        let page = NavigationStack {
+            FuturesDetailView(
+                marketId: market.id,
+                viewModelForTest: viewModel,
+                preloadedTimelineForTest: emptyHistory
+            )
+        }
+        .environmentObject(AuthManager(restoreOnInit: false))
+        .environmentObject(NavigationCoordinator())
+        .environmentObject(pins)
+        .environment(\.followManager295A, FollowManager295A(defaults: defaults, initialSubjects: []))
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.colorScheme, appearance)
+
+        let size = CGSize(width: 390, height: 844)
+        let host = hostForMeasurement(page.frame(width: size.width, height: size.height))
+        host.overrideUserInterfaceStyle = appearance == .dark ? .dark : .light
+        host.traitOverrides.horizontalSizeClass = .compact
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            viewModel.setVisible(false)
+        }
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(75))
+        host.view.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            _ = host.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+        }
+    }
+
+    private func recognizeFuturesHero(in image: UIImage) throws -> String {
+        let frame = try XCTUnwrap(image.cgImage)
+        let heroBounds = CGRect(x: 0, y: 0, width: CGFloat(frame.width), height: 350 * image.scale)
+        let hero = try XCTUnwrap(frame.cropping(to: heroBounds))
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: hero).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }
+    #endif
 
     private func settle(_ condition: () -> Bool) async {
         for _ in 0..<300 where !condition() { await Task.yield() }
@@ -116,6 +243,20 @@ final class FuturesStreamingTests: XCTestCase {
         let fresh = FuturesPriceReconciliation.adopting(try detail(0.4),
             over: cached, withdrawals: &fences)
         XCTAssertEqual(fresh.outcomes[0].probability, 0.4)
+    }
+
+    func testLoneQuoteCanReturnAtTheSameTimeWhenASecondChoiceIsPriced() throws {
+        var fences: [Int: FuturesPriceReconciliation.Withdrawal] = [:]
+        let hidden = FuturesPriceReconciliation.adopting(
+            try detail(nil, nil, thirdChoice: true, loneQuote: 1),
+            over: nil, withdrawals: &fences)
+        let replay = FuturesPriceReconciliation.adopting(
+            try detail(0.31, nil, thirdChoice: true), over: hidden, withdrawals: &fences)
+        XCTAssertNil(replay.outcomes[0].probability)
+        let recovered = FuturesPriceReconciliation.adopting(
+            try detail(0.31, 0.22, yClock: "2030-01-01T00:00:01Z", thirdChoice: true),
+            over: replay, withdrawals: &fences)
+        XCTAssertEqual(recovered.outcomes.map(\.probability), [0.31, 0.22, nil])
     }
 
     func testStrictlyOlderWithdrawalCannotHideNewerQuote() throws {

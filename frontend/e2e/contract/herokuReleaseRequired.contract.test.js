@@ -146,10 +146,11 @@ describe("#4456 — a frontend-only merge does not cycle the Heroku dynos", () =
     );
   });
 
-  test("docs, tools, ios and handoff-only changes skip the release", () => {
+  test("docs, tools, ios, tests and handoff-only changes skip the release", () => {
     assert.strictEqual(verdictFor(["docs/whatever.md"]), "false");
     assert.strictEqual(verdictFor(["tools/look.sh"]), "false");
     assert.strictEqual(verdictFor(["ios/Bain Luck/Thing.swift"]), "false");
+    assert.strictEqual(verdictFor(["backend/tests/test_example.py"]), "false");
     assert.strictEqual(verdictFor([".claude/handoff/NOTE.md"]), "false");
     assert.strictEqual(verdictFor(["README.md"]), "false");
   });

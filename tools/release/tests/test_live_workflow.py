@@ -12,12 +12,12 @@ class WorkflowTests(unittest.TestCase):
     def test_fast_gate_must_finish_before_any_required_backend_context(self):
         jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
         self.assertIn('fast-gate', jobs, 'bounded fast gate is missing')
-        # #412: D runs housekeeping guard tests in fast-gate (needs >2m on cold pip cache).
-        self.assertEqual(jobs['fast-gate']['timeout-minutes'], 5)
+        # #412: D runs housekeeping guard tests in fast-gate; 553: A runs PR impact subset there (<=10m).
+        self.assertEqual(jobs['fast-gate']['timeout-minutes'], 10)
         self.assertEqual(jobs['e2e-contract']['timeout-minutes'], 5)
         self.assertIn('fast-gate', jobs['backend-tests']['needs'])
-        self.assertEqual(jobs['backend-tests']['strategy']['matrix']['shard'], list(range(1, 17)))
-        self.assertIn('fast-gate', jobs['deploy']['needs'])
+        self.assertEqual(jobs['backend-tests']['strategy']['matrix']['shard'], list(range(1, 9)))
+        self.assertIn('fast-gate', jobs['deploy-after-full']['needs'])
         gate = str(jobs['fast-gate'])
         self.assertIn('3.11', gate)
         self.assertIn('compileall', gate)
@@ -25,11 +25,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_normal_ci_is_retained_and_live_deploy_cannot_ignore_failed_fast_gate(self):
         jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
-        for name in ('deploy', 'deploy-after-full'):
-            self.assertIn('fast-gate', jobs[name]['needs'])
-            self.assertIn("needs.fast-gate.result == 'success'", jobs[name]['if'])
-            self.assertIn("github.event_name == 'push'", jobs[name]['if'])
-            self.assertIn("github.ref == 'refs/heads/master'", jobs[name]['if'])
+        self.assertNotIn('deploy', jobs)
+        self.assertIn('fast-gate', jobs['deploy-after-full']['needs'])
+        self.assertIn("needs.fast-gate.result == 'success'", jobs['deploy-after-full']['if'])
+        self.assertIn("github.event_name == 'push'", jobs['deploy-after-full']['if'])
+        self.assertIn("github.ref == 'refs/heads/master'", jobs['deploy-after-full']['if'])
         for job in ['shard-completeness', 'database-integration', 'frontend-build']:
             self.assertIn("needs.change-scope.outputs.live != 'true'", jobs[job]['if'])
 
@@ -37,7 +37,7 @@ class WorkflowTests(unittest.TestCase):
         path = ROOT / '.github/workflows/live-path-watchdog.yml'
         self.assertTrue(path.exists(), 'post-deploy full-suite watchdog missing')
         jobs = yaml.safe_load(path.read_text())['jobs']
-        self.assertEqual(jobs['backend-tests']['strategy']['matrix']['shard'], list(range(1, 17)))
+        self.assertEqual(jobs['backend-tests']['strategy']['matrix']['shard'], list(range(1, 9)))
         self.assertGreater(len(jobs['database-integration']['steps']), 200)
         self.assertNotIn('deploy', jobs)
         self.assertEqual(jobs['e2e-contract']['timeout-minutes'], 5)
@@ -74,10 +74,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_heroku_push_refuses_a_durable_failed_source(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
-        for job_name in ('deploy', 'deploy-after-full'):
-            job = workflow['jobs'][job_name]
-            self.assertEqual(job['steps'][-1]['run'].strip(), 'bash .github/scripts/heroku-deploy.sh')
-            self.assertEqual(job['env']['GH_TOKEN'], '${{ github.token }}')
+        self.assertNotIn('deploy', workflow['jobs'])
+        job = workflow['jobs']['deploy-after-full']
+        self.assertEqual(job['steps'][-1]['run'].strip(), 'bash .github/scripts/heroku-deploy.sh')
+        self.assertEqual(job['env']['GH_TOKEN'], '${{ github.token }}')
         run = (ROOT / '.github/scripts/heroku-deploy.sh').read_text()
         self.assertIn("python3 - <<'SOURCE_VETO'", run, 'Heroku release ignores failed-source receipts')
         code = run.split("python3 - <<'SOURCE_VETO'\n", 1)[1].split('\nSOURCE_VETO', 1)[0]
