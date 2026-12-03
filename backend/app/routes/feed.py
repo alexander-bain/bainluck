@@ -3798,9 +3798,24 @@ def _canonical_dedupe_keys(futures_items: list[dict]) -> list[str | None]:
 
 def _dedupe_futures_by_canonical(futures_items: list[dict]) -> list[dict]:
     """Deduplicate futures by canonical key using the feed's existing rules."""
+    from app.utils.registered_futures_pairs import get_registered_futures_pair
+
+    data_by_id = {
+        data.get("id"): data for item in futures_items if (data := item.get("data"))
+    }
     seen_canonical: dict[str, dict] = {}
     deduped: list[dict] = []
     for fitem, key in zip(futures_items, _canonical_dedupe_keys(futures_items)):
+        data = fitem.get("data") or {}
+        pair = get_registered_futures_pair(data.get("id"))
+        if pair is not None and data.get("id") == pair.alias.market_id:
+            canonical = data_by_id.get(pair.canonical.market_id)
+            if (
+                canonical is not None
+                and canonical.get("source") == pair.canonical.source
+                and data.get("source") == pair.alias.source
+            ):
+                continue
         if key is None or not _canonical_key_identifies_one_question(key):
             deduped.append(fitem)
             continue
@@ -4745,12 +4760,17 @@ async def get_feed(
     )
 
     async def _finish_feed_payload(payload: dict) -> dict:
-        if (mode or "").lower() != "sports" or not payload.get("items"):
+        if not payload.get("items"):
             return payload
-        from app.routes.title_feed_projection import project_super_bowl_card
+        from app.routes.title_feed_projection import (
+            project_registered_futures_cards,
+            project_super_bowl_card,
+        )
 
-        wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-        items = await project_super_bowl_card(payload["items"], db, wait_seconds=wait_seconds)
+        items = await project_registered_futures_cards(payload["items"])
+        if (mode or "").lower() == "sports":
+            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
         return {**payload, "items": items} if items is not payload["items"] else payload
 
     # --- LAT-P271 (#2143): the warm rail refreshes its inputs, it does not

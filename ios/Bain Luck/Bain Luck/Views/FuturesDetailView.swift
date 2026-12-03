@@ -111,7 +111,8 @@ func futuresDetailShareMessage(_ market: FuturesMarketDetail?) -> String {
 // MARK: - View
 
 struct FuturesDetailView: View {
-    private let marketId: Int
+    private let requestedMarketId: Int
+    private var marketId: Int { viewModel.market?.id ?? requestedMarketId }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
@@ -143,7 +144,7 @@ struct FuturesDetailView: View {
     }
 
     init(marketId: Int) {
-        self.marketId = marketId
+        self.requestedMarketId = marketId
         _viewModel = StateObject(wrappedValue: FuturesDetailViewModel(marketId: marketId))
     }
 
@@ -154,7 +155,7 @@ struct FuturesDetailView: View {
         preloadedTimelineForTest: ProbabilityTimelineResponse? = nil,
         preloadedPairedImagesForTest: [String: PairedPlatformImage] = [:]
     ) {
-        self.marketId = marketId
+        self.requestedMarketId = marketId
         _viewModel = StateObject(wrappedValue: viewModelForTest)
         self.preloadedTimelineForTest = preloadedTimelineForTest
         self.preloadedPairedImagesForTest = preloadedPairedImagesForTest

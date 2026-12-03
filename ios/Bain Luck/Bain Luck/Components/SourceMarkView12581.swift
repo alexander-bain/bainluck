@@ -372,6 +372,9 @@ struct SourceMarkSheet: View {
                             Text(method).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                    if let note = Self.subtitleLine(mark.settlementNote) {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if isDevOverlayActive {
                         let devLines = DevSourcesOverlay11920.sheetSummaryLines(for: mark)
                         if !devLines.isEmpty {

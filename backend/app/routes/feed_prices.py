@@ -160,6 +160,7 @@ async def _market_cards(db, ids, now):
         _score_futures,
         withheld_price_outcome_ids_for_markets,
     )
+    from app.utils.registered_futures_pairs import get_registered_futures_pair
 
     rows = (await db.execute(
         select(FuturesMarket).options(*_futures_feed_load_options())
@@ -172,6 +173,10 @@ async def _market_cards(db, ids, now):
     # with its assigned result, even when the ordinary scorer omits that market.
     terminal_items = []
     for market in rows:
+        pair = get_registered_futures_pair(market.id)
+        if pair is not None and pair.identity_for(market.id).matches(market):
+            # A registered race can remain open on the other venue.
+            continue
         item = settled_feed_price_card(market, {
             str(outcome.id): _outcome_clock(outcome) for outcome in market.outcomes
         })
@@ -213,7 +218,10 @@ async def _market_cards(db, ids, now):
         dispositions[f"futures-{market.id}"] = (
             "withheld" if data.get("field_price_coverage_incomplete") else "updated"
         )
-    from app.routes.title_feed_projection import project_super_bowl_card
+    from app.routes.title_feed_projection import (
+        project_registered_futures_cards,
+        project_super_bowl_card,
+    )
     from app.utils.futures_verified_title import SUPER_BOWL_2027_BOARD_ID
 
     # A cached projection has the clocks of the earlier reading. It can fill
@@ -221,7 +229,13 @@ async def _market_cards(db, ids, now):
     projected = await project_super_bowl_card(items, db, allow_shared=False)
     if len(projected) < len(items):
         dispositions[f"futures-{SUPER_BOWL_2027_BOARD_ID}"] = "unresolved"
-    return terminal_items + projected, dispositions
+    registered = await project_registered_futures_cards(projected, deduplicate=False)
+    returned_ids = {item["data"]["id"] for item in registered}
+    for item in projected:
+        market_id = item["data"]["id"]
+        if market_id not in returned_ids:
+            dispositions[f"futures-{market_id}"] = "unresolved"
+    return terminal_items + registered, dispositions
 
 
 @router.get("/outcome-prices")

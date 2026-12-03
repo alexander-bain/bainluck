@@ -27,7 +27,9 @@ final class VerifiedTitleReconciliation9387Tests: XCTestCase {
     @MainActor
     private final class Provider: FuturesDetailProviding {
         var response: FuturesMarketDetail
+        var responseByID: [Int: FuturesMarketDetail] = [:]
         var asked: [FuturesRepresentation] = []
+        var askedIDs: [Int] = []
         var beforeResponse: (() async -> Void)?
         init(_ response: FuturesMarketDetail) { self.response = response }
         func fetchFuturesDetail(id: Int) async throws -> FuturesMarketDetail {
@@ -35,7 +37,8 @@ final class VerifiedTitleReconciliation9387Tests: XCTestCase {
         }
         func fetchFuturesDetail(id: Int, representation: FuturesRepresentation) async throws -> FuturesMarketDetail {
             asked.append(representation)
-            let result = response
+            askedIDs.append(id)
+            let result = responseByID[id] ?? response
             if let beforeResponse { await beforeResponse() }
             return result
         }
@@ -63,6 +66,12 @@ final class VerifiedTitleReconciliation9387Tests: XCTestCase {
 
     // MARK: - What the page asks for
 
+    func testMyStuffAsksForTheRegisteredTitleAtBothRaceAddresses() {
+        XCTAssertEqual(FuturesRepresentation.forFollowedMarket(108_326), .verifiedTitle)
+        XCTAssertEqual(FuturesRepresentation.forFollowedMarket(112_897), .verifiedTitle)
+        XCTAssertEqual(FuturesRepresentation.forFollowedMarket(86_832), .source)
+    }
+
     func testTheDetailPageAsksForVerifiedAndAnExplicitSourcePageDoesNot() async throws {
         let provider = Provider(try detail(F.detailVerified))
         let vm = FuturesDetailViewModel(marketId: 86832, client: provider)
@@ -82,6 +91,28 @@ final class VerifiedTitleReconciliation9387Tests: XCTestCase {
         await vm.load()
         XCTAssertEqual(provider.count, 1)
         XCTAssertEqual(vm.market?.effectiveRepresentation, .source)
+    }
+
+    func testTheRegisteredAliasOpensAndRefreshesTheCanonicalDetail() async throws {
+        let oldID = 108_326
+        let canonicalID = 112_897
+        let alias = try detail(try VerifiedTitleConsumer9387Tests.edited(F.detailVerified) {
+            $0["id"] = oldID
+            $0["canonical_market_id"] = canonicalID
+        })
+        let canonical = try detail(try VerifiedTitleConsumer9387Tests.edited(F.detailVerified) {
+            $0["id"] = canonicalID
+            $0["canonical_market_id"] = canonicalID
+        })
+        let provider = Provider(alias)
+        provider.responseByID = [oldID: alias, canonicalID: canonical]
+        let vm = FuturesDetailViewModel(marketId: oldID, client: provider)
+
+        await vm.load()
+        XCTAssertEqual(vm.market?.id, canonicalID)
+        XCTAssertEqual(vm.marketId, canonicalID)
+        await vm.refresh()
+        XCTAssertEqual(provider.askedIDs, [oldID, canonicalID, canonicalID])
     }
 
     // MARK: - Newer answers, refresh and stale generations

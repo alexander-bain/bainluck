@@ -17903,6 +17903,7 @@ async def typeahead_search(
     ta_futures_ranked = await _route_super_bowl_search(
         db, ta_futures_ranked, q, _ta_deadline
     )
+    ta_futures_ranked = _dedup_verified_title_markets(ta_futures_ranked, {})
     for market in ta_futures_ranked:
         if len(futures_pool) >= 5:
             break
@@ -46252,12 +46253,22 @@ def _verified_title_pool_available(engine) -> bool:
         return False
 
 
+def _is_verified_search_market(market) -> bool:
+    from app.routes.futures import _verified_title_facts
+    from app.utils.futures_verified_title import question_for
+    from app.utils.registered_futures_pairs import get_registered_futures_pair
+
+    pair = get_registered_futures_pair(market.id)
+    if pair is not None:
+        return pair.identity_for(market.id).matches(market)
+    return question_for(_verified_title_facts(market)) is not None
+
+
 def _prime_search_verified_title(db, markets, deadline: float | None) -> dict:
     """Start at most one already-required composition; never wait or use ``db``."""
     from sqlalchemy.ext.asyncio import AsyncEngine
 
-    from app.routes.futures import _held_verified_title, _verified_title_facts
-    from app.utils.futures_verified_title import question_for
+    from app.routes.futures import _held_verified_title
 
     engine = getattr(db, "bind", None)
     if not isinstance(db, AsyncSession) or not isinstance(engine, AsyncEngine):
@@ -46265,7 +46276,7 @@ def _prime_search_verified_title(db, markets, deadline: float | None) -> dict:
     if deadline is not None and deadline - _SEARCH_VERIFIED_TITLE_MIN_REMAINING_S <= time.monotonic():
         return {}
     for market in markets:
-        if (question_for(_verified_title_facts(market)) is None
+        if (not _is_verified_search_market(market)
                 or _held_verified_title(market.id) is not None):
             continue
         task = _VERIFIED_TITLE_BACKGROUND.get(market.id)
@@ -46287,8 +46298,7 @@ async def _search_verified_titles(
     said Bills 14% while the page said 13%. This calls the SAME resolver the page
     calls, `routes/futures.py::_resolve_verified_title`, so the two cannot drift.
 
-    Only markets `question_for` recognises (the NFL title question today) cost
-    anything; every other card is untouched and issues no read.
+    Only recognised title markets and explicitly registered pairs cost anything.
 
     ON ITS OWN SESSION, never ``db``: the resolver swallows its own failures, and
     a failed statement inside the request's transaction would abort it — and
@@ -46317,15 +46327,15 @@ async def _search_verified_titles(
     """
     from sqlalchemy.ext.asyncio import AsyncEngine
 
-    from app.routes.futures import _held_verified_title, _verified_title_facts
-    from app.utils.futures_verified_title import Composition, question_for
+    from app.routes.futures import _held_verified_title
+    from app.utils.futures_verified_title import Composition
 
     engine = getattr(db, "bind", None)
     if not isinstance(db, AsyncSession) or not isinstance(engine, AsyncEngine):
         return {}
     wanted = []
     for m in markets:
-        if all(m is not w for w in wanted) and question_for(_verified_title_facts(m)) is not None:
+        if all(m is not w for w in wanted) and _is_verified_search_market(m):
             wanted.append(m)
     if not wanted:
         return {}
@@ -46473,11 +46483,21 @@ async def _route_super_bowl_search(
 
 def _dedup_verified_title_markets(markets, verified_by_id: dict) -> list:
     """One card for an identity the resolver has proved, preserving rank order."""
+    from app.utils.registered_futures_pairs import get_registered_futures_pair
+
+    markets = list(markets)
+    by_id = {market.id: market for market in markets}
     seen = set()
     kept = []
     for market in markets:
         verdict = verified_by_id.get(market.id)
         canonical = getattr(verdict, "canonical_market_id", None)
+        pair = get_registered_futures_pair(market.id)
+        if pair is not None and pair.identity_for(market.id).matches(market):
+            canonical_market = by_id.get(pair.canonical.market_id)
+            if canonical_market is not None and pair.canonical.matches(canonical_market):
+                canonical = pair.canonical.market_id
+                market = canonical_market
         key = ("title", canonical) if canonical is not None else ("market", market.id)
         if key not in seen:
             kept.append(market)

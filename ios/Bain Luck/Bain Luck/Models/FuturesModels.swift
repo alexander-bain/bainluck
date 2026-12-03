@@ -302,6 +302,7 @@ nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     // `VerifiedTitlePresentation`, never directly.
     /// The EFFECTIVE representation of this response: `source` or `verified_title`.
     @TolerantNumeric var representation: String? = nil
+    @TolerantNumeric var canonicalMarketId: Int? = nil
     @TolerantNumeric var questionIdentity: FuturesQuestionIdentity? = nil
     /// Union of the venues actually used by the outcomes (`odds_api`, `kalshi`,
     /// `polymarket`). Metadata only — the hero names its OWN outcome's sources.

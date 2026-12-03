@@ -1,4 +1,4 @@
-"""Use the verified title board for the Sports preview and its quote refresh."""
+"""Serve previews from the same resolved title board as their detail pages."""
 
 from __future__ import annotations
 
@@ -21,10 +21,17 @@ from app.utils.futures_verified_title import (
     SUPER_BOWL_2027_BOARD_ID,
     parse_aware,
 )
+from app.utils.registered_futures_pairs import (
+    REGISTERED_FUTURES_PAIRS,
+    get_registered_futures_pair,
+)
 
 logger = logging.getLogger(__name__)
-_SHARED_KEY = f"sports:verified-title:v1:{SUPER_BOWL_2027_BOARD_ID}"
 _CACHE_OP_MS = 50
+
+
+def _shared_key(market_id: int) -> str:
+    return f"sports:verified-title:v1:{market_id}"
 
 
 def _has_price(row: dict) -> bool:
@@ -34,8 +41,15 @@ def _has_price(row: dict) -> bool:
 
 def _title_projection(verdict: Composition) -> dict | None:
     """Build the same three rows for a local verdict and its shared copy."""
+    display = verdict.display_overlay or {}
+    if verdict.registered_outcomes is not None:
+        display = {
+            row["id"]: {**display.get(row["id"], {}), "name": row["name"]}
+            for row in verdict.registered_outcomes
+            if not row.get("is_out")
+        }
     rows = []
-    for outcome_id, fields in (verdict.display_overlay or {}).items():
+    for outcome_id, fields in display.items():
         overlay = verdict.overlay.get(outcome_id)
         if overlay is None or not fields.get("name") or not _has_price(fields):
             continue
@@ -53,15 +67,27 @@ def _title_projection(verdict: Composition) -> dict | None:
     rows.sort(key=lambda row: row["probability"], reverse=True)
     top = rows[:3]
     clocks = [parse_aware(verdict.overlay[row["id"]].observed_at) for row in top]
-    return {
+    projection = {
         "top_outcomes": top,
         "sources": verdict.contributing_sources,
         "full_field_rendered": all(row.get("rendered_percent") is not None for row in rows),
         "price_observed_at": min(clocks).isoformat() if all(clocks) else None,
     }
+    if verdict.registered_outcomes is not None:
+        projection.update(
+            name=verdict.canonical_market_name,
+            status=verdict.canonical_card_fields["status"],
+            resolution_date=verdict.canonical_card_fields.get("resolution_date"),
+            outcome_count=verdict.canonical_card_fields["outcome_count"],
+            outcome_prices_are_independent=False,
+            display_scale=None,  # A raw venue frame cannot refresh a combined quote.
+        )
+    return projection
 
 
-async def remember_super_bowl_projection(verdict: Composition, ttl: float) -> None:
+async def remember_title_projection(
+    market_id: int, verdict: Composition, ttl: float, *, redis=None
+) -> None:
     if not math.isfinite(ttl) or ttl <= 0:
         return
 
@@ -70,21 +96,28 @@ async def remember_super_bowl_projection(verdict: Composition, ttl: float) -> No
         if projection is None:
             return None
         body = json.dumps({"saved_at": time.time(), "projection": projection})
-        client = await request_cache.get_shared_async_redis()
+        key = _shared_key(market_id)
+        expires = math.ceil(ttl)
         # One agreed reading for the hold window, even when several cold
         # workers finish resolving at once.
-        return await client.set(_SHARED_KEY, body, ex=math.ceil(ttl), nx=True)
+        if redis is not None:
+            return await asyncio.to_thread(redis.set, key, body, ex=expires, nx=True)
+        client = await request_cache.get_shared_async_redis()
+        return await client.set(key, body, ex=expires, nx=True)
 
     await request_cache.bounded_redis_call(store, deadline_ms=_CACHE_OP_MS)
 
 
-async def _shared_title_projection(ttl: float) -> dict | None:
+async def _shared_title_projection(market_id: int, ttl: float, *, redis=None) -> dict | None:
     if not math.isfinite(ttl) or ttl <= 0:
         return None
 
     async def read():
+        key = _shared_key(market_id)
+        if redis is not None:
+            return await asyncio.to_thread(redis.get, key)
         client = await request_cache.get_shared_async_redis()
-        return await client.get(_SHARED_KEY)
+        return await client.get(key)
 
     result = await request_cache.bounded_redis_call(read, deadline_ms=_CACHE_OP_MS)
     if not result.is_ok or not isinstance(result.value, (str, bytes)):
@@ -104,8 +137,102 @@ async def _shared_title_projection(ttl: float) -> dict | None:
         ):
             return projection
     except (KeyError, TypeError, ValueError):
-        logger.debug("Malformed shared Sports title projection", exc_info=True)
+        logger.debug("Malformed shared title projection", exc_info=True)
     return None
+
+
+def _with_title_projection(item: dict, projection: dict, *, keep_revisions: bool = True) -> dict:
+    data = item["data"]
+    revision_by_id = data.get("outcome_revision_at") or {}
+    top_outcomes = [dict(row) for row in projection["top_outcomes"]]
+    for rank, row in enumerate(top_outcomes, 1):
+        row["rank"] = rank
+        if keep_revisions and (stamp := revision_by_id.get(str(row["id"]))):
+            row["price_revision_at"] = row["price_observed_at"] = stamp
+    projected = {
+        **data,
+        **projection,
+        "top_outcomes": top_outcomes,
+        "source_count": len(projection["sources"]),
+        "representation": "verified_title",
+        "card_sum_reason": None,
+        "hook_description": None,
+    }
+    if not keep_revisions:
+        # A resolved board's quotes never acquire the requesting row's newer clocks.
+        for key in (
+            "outcome_revision_at", "outcome_observed_at", "outcome_clock_kind",
+            "resolved", "winner", "winner_opening_probability",
+        ):
+            projected.pop(key, None)
+    return {
+        **item,
+        "data": projected,
+        "headline": None,
+        "reason": None,
+        "context_summary": None,
+    }
+
+
+async def project_registered_futures_cards(
+    items: list[dict], *, deduplicate: bool = True,
+) -> list[dict]:
+    """Use the held board without resolving titles inside a feed request."""
+    from app.routes.futures import _held_verified_title, _verified_title_cache_seconds
+
+    seen: set[int] = set()
+    updated = []
+    for item in items:
+        if item.get("type") != "futures":
+            updated.append(item)
+            continue
+        data = item.get("data") or {}
+        market_id = data.get("id")
+        pair = get_registered_futures_pair(market_id)
+        if pair is None or data.get("source") != pair.identity_for(market_id).source:
+            updated.append(item)
+            continue
+
+        canonical_id = pair.canonical.market_id
+        if deduplicate and canonical_id in seen:
+            continue
+        seen.add(canonical_id)
+        verdict = _held_verified_title(canonical_id)
+        projection = _title_projection(verdict) if isinstance(verdict, Composition) else None
+        if verdict is None:
+            projection = await _shared_title_projection(canonical_id, _verified_title_cache_seconds())
+        if projection is not None:
+            updated.append(_with_title_projection(item, projection, keep_revisions=False))
+        else:
+            # A venue's card quote could disagree with the title detail.
+            logger.info("registered futures projection withheld market_id=%s", canonical_id)
+    return updated if seen else items
+
+
+async def warm_registered_futures_projections(redis, deadline_s: float) -> None:
+    """Keep registered boards available even when a race is past page one."""
+    from app.routes.events import _verified_title_row
+    from app.routes.futures import _compose_verified_title, _verified_title_cache_seconds
+    from app.tasks.base import get_task_session
+
+    ttl = _verified_title_cache_seconds()
+    if not math.isfinite(ttl) or ttl <= 0:
+        return
+    try:
+        async with asyncio.timeout(deadline_s):
+            for pair in REGISTERED_FUTURES_PAIRS:
+                market_id = pair.canonical.market_id
+                if await _shared_title_projection(market_id, ttl, redis=redis) is not None:
+                    continue
+                async with get_task_session(statement_timeout_ms=int(deadline_s * 1000)) as db:
+                    market = await _verified_title_row(db, market_id)
+                    if market is None:
+                        continue
+                    verdict = await _compose_verified_title(db, market)
+                    if isinstance(verdict, Composition):
+                        await remember_title_projection(market_id, verdict, ttl, redis=redis)
+    except Exception:
+        logger.warning("Registered futures projection warm failed", exc_info=True)
 
 
 async def project_super_bowl_card(
@@ -147,7 +274,9 @@ async def project_super_bowl_card(
     verdict = _held_verified_title(SUPER_BOWL_2027_BOARD_ID)
     projection = _title_projection(verdict) if isinstance(verdict, Composition) else None
     if verdict is None and allow_shared:
-        projection = await _shared_title_projection(_verified_title_cache_seconds())
+        projection = await _shared_title_projection(
+            SUPER_BOWL_2027_BOARD_ID, _verified_title_cache_seconds()
+        )
     engine = getattr(db, "bind", None)
     if (
         verdict is None
@@ -183,26 +312,5 @@ async def project_super_bowl_card(
         logger.info("sports title projection withheld market_id=%s", SUPER_BOWL_2027_BOARD_ID)
         return items[:index] + items[index + 1 :]
 
-    revision_by_id = data.get("outcome_revision_at") or {}
-    top_outcomes = [dict(row) for row in projection["top_outcomes"]]
-    for rank, row in enumerate(top_outcomes, 1):
-        row["rank"] = rank
-        if stamp := revision_by_id.get(str(row["id"])):
-            row["price_revision_at"] = row["price_observed_at"] = stamp
-    projected = {
-        **data,
-        **projection,
-        "top_outcomes": top_outcomes,
-        "source_count": len(projection["sources"]),
-        "representation": "verified_title",
-        "card_sum_reason": None,
-        "hook_description": None,
-    }
-    updated = {
-        **item,
-        "data": projected,
-        "headline": None,
-        "reason": None,
-        "context_summary": None,
-    }
+    updated = _with_title_projection(item, projection)
     return [*items[:index], updated, *items[index + 1 :]]

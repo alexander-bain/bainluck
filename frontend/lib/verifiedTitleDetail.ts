@@ -20,6 +20,7 @@
  *      is that outcome's row in this detail, by id (#10243).
  */
 import type {
+  FuturesHistoryBasis,
   FuturesMarketDetailResponse,
   FuturesOutcome,
   FuturesRepresentation,
@@ -103,16 +104,17 @@ export function heroValueIsSourceOwn(
 /**
  * "Sportsbooks history" — whose history the chart draws on a verified page.
  *
- * The chart is `/history` for this market, which is this market's own source
- * by construction, so the label is that source's. `null` in source mode (the
- * card is unchanged there) and for a source outside the vocabulary, which is
- * never given an invented name.
+ * Registered pairs name the basis of the served history. Other verified title
+ * charts with no explicit basis use the detail market's source.
  */
 export function verifiedHistoryLabel(
   detail: FuturesMarketDetailResponse | null | undefined,
+  basis?: FuturesHistoryBasis,
 ): string | null {
-  const source = detail?.source;
-  if (!isVerifiedTitle(detail) || !isContributor(source)) return null;
+  if (!isVerifiedTitle(detail)) return null;
+  if (basis?.kind === "combined") return "History from both sources";
+  const source = basis?.source ?? detail?.source;
+  if (!isContributor(source)) return null;
   return `${CONTRIBUTOR_LABEL[source]} history`;
 }
 
