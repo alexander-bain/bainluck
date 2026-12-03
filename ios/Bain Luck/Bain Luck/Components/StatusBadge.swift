@@ -60,6 +60,11 @@ struct StatusBadge: View {
     /// initialiser `private` too, and all five call sites use it.
     @ObservedObject var clock = MinuteClock.shared
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     /// Formatted live text: "Q1 5:11", "Bottom 7th", or "LIVE".
     ///
@@ -101,10 +106,16 @@ struct StatusBadge: View {
     var body: some View {
         if status == "live" || silentWithinLive {
             HStack(spacing: 4) {
-                Circle()
-                    .fill(.red)
-                    .frame(width: 6, height: 6)
-                    .modifier(PulseAnimation())
+                if differentiateWithoutColor {
+                    StatusBadgeGlyph12312(systemName: "dot.radiowaves.left.and.right")
+                        .foregroundStyle(.red)
+                        .accessibilityHidden(true)
+                } else {
+                    Circle()
+                        .fill(.red)
+                        .frame(width: 6, height: 6)
+                        .modifier(PulseAnimation())
+                }
                 Text(liveText)
                     .font(.caption2)
                     .fontWeight(.bold)
@@ -114,6 +125,11 @@ struct StatusBadge: View {
             .padding(.vertical, 2)
             .background(.red.opacity(0.1))
             .clipShape(Capsule())
+            .overlay {
+                if differentiateWithoutColor {
+                    Capsule().stroke(.red.opacity(0.65), lineWidth: 1)
+                }
+            }
         } else if EventState.isFinished(status) {
             if gameCardPlain182 {
                 Text(gameCardLeadingDot ? "\u{00B7} Final" : "Final")

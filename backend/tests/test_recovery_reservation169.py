@@ -16,7 +16,10 @@ APP = pathlib.Path(fq.__file__).resolve().parents[1]
 def _calls(name):
     found = []
     for path in APP.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(), str(path))):
+        text = path.read_text()
+        if name not in text:
+            continue
+        for node in ast.walk(ast.parse(text, str(path))):
             if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) == name:
                 found.append((path.relative_to(APP).as_posix(), node))
     return found

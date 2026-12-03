@@ -261,6 +261,7 @@ class TestTheLadderArm:
             for i in range(1, 14)
         ]
         legs.append(_leg(14, "hero, real quote", *_REAL_QUOTE, RETRACTION_SOURCE))
+        legs.append(_leg(15, "another real quote", 0.04, 0.03, 0.05, RETRACTION_SOURCE))
         market = _market(legs)
 
         class _Result:
@@ -285,9 +286,10 @@ class TestTheLadderArm:
         detail = await fr.get_futures_market(2951399, _DB())
 
         assert detail["prices_withheld"] == 13
-        assert len(detail["outcomes"]) == 14, "rows stay; prices are withheld"
+        assert len(detail["outcomes"]) == 15, "all rows stay on the board"
         by_name = {o["name"]: o for o in detail["outcomes"]}
         assert by_name["hero, real quote"]["probability"] == pytest.approx(0.93)
+        assert by_name["another real quote"]["probability"] == pytest.approx(0.04)
         assert all(
             by_name[f"retracted empty-book #{i}"]["probability"] is None
             for i in range(1, 14)

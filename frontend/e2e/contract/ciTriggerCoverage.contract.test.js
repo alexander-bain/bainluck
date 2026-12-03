@@ -174,11 +174,11 @@ describe("CI trap #2: every pull request gets a CI run, whatever its base", () =
     );
   });
 
-  it("deploy and deploy-after-full are gated on a push to master, so an any-base PR cannot release", () => {
+  it("deploy-after-full is gated on a push to master, so an any-base PR cannot release", () => {
     // This is the assertion that makes dropping the pull_request filter safe.
-    // If either release job's guard ever weakens to something a pull_request event can
+    // If the release job's guard ever weakens to something a pull_request event can
     // satisfy, a PR from a fork or a stacked branch could push to Heroku.
-    for (const jobName of ["deploy", "deploy-after-full"]) {
+    for (const jobName of ["deploy-after-full"]) {
       const deploy = deployJob(readWorkflow(), jobName);
       assert.match(
         deploy,
@@ -250,8 +250,8 @@ function deployJob(text = readWorkflow(), jobName = "deploy") {
  * the failure the group exists to prevent and is not what this change loosens.
  */
 describe("THRU-F: the deploy queue delays releases, it never kills one", () => {
-  it("both release jobs serialize on a constant `heroku-deploy` concurrency group", () => {
-    for (const jobName of ["deploy", "deploy-after-full"]) {
+  it("deploy-after-full serializes on a constant `heroku-deploy` concurrency group", () => {
+    for (const jobName of ["deploy-after-full"]) {
       const deploy = deployJob(readWorkflow(), jobName);
       assert.match(deploy, /^\s+concurrency:$/m, `${jobName} missing concurrency`);
       const group = deploy.split("\n").find((l) => /^\s+group:/.test(l));
@@ -261,8 +261,8 @@ describe("THRU-F: the deploy queue delays releases, it never kills one", () => {
     }
   });
 
-  it("neither release job is ever cancelled in progress, because in progress means mid-release", () => {
-    for (const jobName of ["deploy", "deploy-after-full"]) {
+  it("deploy-after-full is never cancelled in progress, because in progress means mid-release", () => {
+    for (const jobName of ["deploy-after-full"]) {
       const deploy = deployJob(readWorkflow(), jobName);
       const flag = deploy.split("\n").find((l) => /^\s+cancel-in-progress:/.test(l));
       if (flag === undefined) continue;
@@ -287,7 +287,7 @@ describe("THRU-F: the deploy queue delays releases, it never kills one", () => {
  */
 const PR_WORKFLOWS = [
   { name: "ci.yml", file: CI_YML },
-  { name: "codeql.yml", file: CODEQL_YML },
+  // #14355 (553: A): codeql.yml now runs on master pushes + weekly schedule instead of PRs.
   // #4032 — taking the invitation above: the third instance is one line here,
   // not one rediscovery. This one carries a `paths:` filter, which is a
   // different thing and is deliberate — it scopes WHICH pull requests the LOOK
@@ -323,9 +323,9 @@ describe("CI trap #2, generalized: no PR-reporting workflow filters by base bran
 
 
 describe("compose push evidence cannot release", () => {
-  it("both release jobs and release-required remain restricted to master", () => {
+  it("deploy-after-full and release-required remain restricted to master", () => {
     const workflow = codeOf(readWorkflow());
-    for (const job of ["release-required", "deploy", "deploy-after-full"]) {
+    for (const job of ["release-required", "deploy-after-full"]) {
       const start = workflow.indexOf(`  ${job}:`);
       assert.ok(start >= 0, `missing ${job}`);
       const body = workflow.slice(start).split(/\n  [a-z][\w-]*:/)[0];

@@ -13,6 +13,15 @@ private enum MarkerType: String {
         case .proj: return Color(hex: "#0f172a")
         }
     }
+
+    var symbolName: String {
+        switch self {
+        case .actual: return "diamond.fill"
+        case .final_: return "square.fill"
+        case .pre: return "circle.dashed"
+        case .proj: return "circle.inset.filled"
+        }
+    }
 }
 
 private struct MapMarker: Identifiable {
@@ -1406,7 +1415,13 @@ struct MarketMapView: View {
             // Summary tiles
             if !markers.isEmpty {
                 MarketMapSummaryTiles(tiles: markers.map {
-                    .init(id: $0.id, label: $0.label, value: $0.displayValue, accent: $0.type.dotColor)
+                    .init(
+                        id: $0.id,
+                        label: $0.label,
+                        value: $0.displayValue,
+                        accent: $0.type.dotColor,
+                        symbolName: differentiateWithoutColor ? $0.type.symbolName : nil
+                    )
                 })
             }
 
@@ -1577,21 +1592,75 @@ struct MarketMapView: View {
                         markerWidth: Double(dotSize + Self.markerStrokeWidth),
                         railWidth: Double(geo.size.width)
                     ))
-                    Circle()
-                        .fill(isProj ? Color.cardBackground : m.type.dotColor)
-                        .frame(width: dotSize, height: dotSize)
-                        .overlay(
-                            Circle().stroke(
-                                isProj ? Color.primary : .white,
-                                lineWidth: Self.markerStrokeWidth
-                            )
-                        )
+                    markerDotView(for: m, dotSize: dotSize)
                         .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
                         .position(x: clampedX, y: 15)
                 }
             }
         }
         .frame(height: 36)
+    }
+
+    @ViewBuilder
+    private func markerDotView(for marker: MapMarker, dotSize: CGFloat) -> some View {
+        let isProj = marker.type == .proj
+        if !differentiateWithoutColor {
+            Circle()
+                .fill(isProj ? Color.cardBackground : marker.type.dotColor)
+                .frame(width: dotSize, height: dotSize)
+                .overlay(
+                    Circle().stroke(
+                        isProj ? Color.primary : .white,
+                        lineWidth: Self.markerStrokeWidth
+                    )
+                )
+        } else {
+            switch marker.type {
+            case .proj:
+                ZStack {
+                    Circle()
+                        .fill(Color.cardBackground)
+                        .frame(width: dotSize, height: dotSize)
+                        .overlay(
+                            Circle().stroke(Color.primary, lineWidth: Self.markerStrokeWidth)
+                        )
+                    Circle()
+                        .fill(Color.primary)
+                        .frame(width: 5, height: 5)
+                }
+            case .actual:
+                let diamondSize = dotSize * 0.82
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(marker.type.dotColor)
+                    .frame(width: diamondSize, height: diamondSize)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .stroke(.white, lineWidth: Self.markerStrokeWidth)
+                    )
+                    .rotationEffect(.degrees(45))
+                    .frame(width: dotSize, height: dotSize)
+            case .final_:
+                let squareSize = dotSize * 0.88
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(marker.type.dotColor)
+                    .frame(width: squareSize, height: squareSize)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .stroke(.white, lineWidth: Self.markerStrokeWidth)
+                    )
+                    .frame(width: dotSize, height: dotSize)
+            case .pre:
+                Circle()
+                    .fill(marker.type.dotColor)
+                    .frame(width: dotSize, height: dotSize)
+                    .overlay(
+                        Circle().stroke(
+                            Color.primary,
+                            style: StrokeStyle(lineWidth: Self.markerStrokeWidth, dash: [3, 2])
+                        )
+                    )
+            }
+        }
     }
 
     // MARK: - Probability Ladder
@@ -1699,6 +1768,30 @@ struct MarketMapView: View {
                     if let price = entry.prob {
                         Capsule()
                             .fill(entry.color.opacity(0.55))
+                            .overlay {
+                                if differentiateWithoutColor, let result = entry.result {
+                                    switch result {
+                                    case .over:
+                                        Color.clear
+                                    case .under:
+                                        DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .away)
+                                    case .push:
+                                        DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: .draw)
+                                    }
+                                }
+                            }
+                            .clipShape(Capsule())
+                            .overlay {
+                                if differentiateWithoutColor {
+                                    Capsule().stroke(
+                                        Color.primary.opacity(0.45),
+                                        style: StrokeStyle(
+                                            lineWidth: 1,
+                                            dash: entry.result == .under ? [4, 2] : []
+                                        )
+                                    )
+                                }
+                            }
                             .frame(width: max(2, geo.size.width * min(price, 1.0)))
                     }
                 }
@@ -1718,6 +1811,20 @@ struct MarketMapView: View {
                 .foregroundStyle(Self.ladderResultColor(result))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, differentiateWithoutColor ? 5 : 0)
+                .padding(.vertical, differentiateWithoutColor ? 1 : 0)
+                .overlay {
+                    if differentiateWithoutColor {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .stroke(
+                                Self.ladderResultColor(result).opacity(0.85),
+                                style: StrokeStyle(
+                                    lineWidth: 1,
+                                    dash: result == .under ? [3, 2] : []
+                                )
+                            )
+                    }
+                }
                 .frame(minWidth: ladderValueColumnWidth, alignment: .trailing)
                 .accessibilityLabel(MarketMapRail.totalLadderResultAccessibilityLabel(result))
         } else {
@@ -1986,6 +2093,7 @@ struct MarketMapSummaryTiles: View {
         let label: String
         let value: String
         let accent: Color
+        var symbolName: String? = nil
     }
 
     let tiles: [Tile]
@@ -2005,11 +2113,19 @@ struct MarketMapSummaryTiles: View {
     /// chosen when it really fits and can never take width out of a word.
     private func tile(_ tile: Tile, wraps: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(tile.label)
-                .font(.caption2.weight(.heavy))
-                .foregroundStyle(.secondary)
-                .tracking(0.5)
-                .fixedSize(horizontal: !wraps, vertical: true)
+            HStack(spacing: 4) {
+                if let symbolName = tile.symbolName {
+                    Image(systemName: symbolName)
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Color.primary)
+                        .accessibilityHidden(true)
+                }
+                Text(tile.label)
+                    .font(.caption2.weight(.heavy))
+                    .foregroundStyle(.secondary)
+                    .tracking(0.5)
+                    .fixedSize(horizontal: !wraps, vertical: true)
+            }
             Text(tile.value)
                 .font(.subheadline.weight(.black))
                 .fixedSize(horizontal: !wraps, vertical: true)

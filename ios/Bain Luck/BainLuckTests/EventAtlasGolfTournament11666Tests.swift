@@ -13,6 +13,7 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
         name: String,
         probability: Double?,
         openingProbability: Double? = nil,
+        pregameProbability: Double? = nil,
         isWinner: Bool? = nil,
         resolutionSource: String? = nil,
         observedAt: String? = nil
@@ -23,6 +24,7 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
         ]
         if let probability { dict["probability"] = probability }
         if let openingProbability { dict["opening_probability"] = openingProbability }
+        if let pregameProbability { dict["pregame_probability"] = pregameProbability }
         if let isWinner { dict["is_winner"] = isWinner }
         if let resolutionSource { dict["resolution_source"] = resolutionSource }
         if let observedAt { dict["observed_at"] = observedAt }
@@ -46,6 +48,7 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
             var d: [String: Any] = ["id": o.id, "name": o.name]
             if let p = o.probability { d["probability"] = p }
             if let op = o.openingProbability { d["opening_probability"] = op }
+            if let pp = o.pregameProbability { d["pregame_probability"] = pp }
             if let w = o.isWinner { d["is_winner"] = w }
             if let rs = o.resolutionSource { d["resolution_source"] = rs }
             if let obs = o.observedAt { d["observed_at"] = obs }
@@ -89,6 +92,7 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
                     "name": "Scottie Scheffler",
                     "probability": 0.24,
                     "opening_probability": 0.18,
+                    "pregame_probability": 0.18,
                     "movement_24h": 0.035,
                     "rank": 1,
                 ],
@@ -96,6 +100,7 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
                     "name": "Rory McIlroy",
                     "probability": 0.14,
                     "opening_probability": 0.11,
+                    "pregame_probability": 0.11,
                     "movement_24h": 0.022,
                     "rank": 2,
                 ],
@@ -103,6 +108,7 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
                     "name": "Ludvig Åberg",
                     "probability": 0.09,
                     "opening_probability": 0.10,
+                    "pregame_probability": 0.10,
                     "movement_24h": -0.015,
                     "rank": 3,
                 ],
@@ -110,6 +116,7 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
                     "name": "Collin Morikawa",
                     "probability": 0.07,
                     "opening_probability": 0.06,
+                    "pregame_probability": 0.06,
                     "movement_24h": 0.008,
                     "rank": 4,
                 ],
@@ -164,27 +171,27 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
         let winMarket = try makeMarket(
             id: 9001,
             name: "The Masters Winner",
-            outcomes: [try makeOutcome(id: 1, name: "Scottie Scheffler", probability: 0.24, openingProbability: 0.18, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 1, name: "Scottie Scheffler", probability: 0.24, openingProbability: 0.18, pregameProbability: 0.18, observedAt: freshISO)]
         )
         let top5Market = try makeMarket(
             id: 9002,
             name: "The Masters Top 5",
-            outcomes: [try makeOutcome(id: 2, name: "Scottie Scheffler", probability: 0.52, openingProbability: 0.44, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 2, name: "Scottie Scheffler", probability: 0.52, openingProbability: 0.44, pregameProbability: 0.44, observedAt: freshISO)]
         )
         let top10Market = try makeMarket(
             id: 9003,
             name: "The Masters Top 10",
-            outcomes: [try makeOutcome(id: 3, name: "Scottie Scheffler", probability: 0.68, openingProbability: 0.61, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 3, name: "Scottie Scheffler", probability: 0.68, openingProbability: 0.61, pregameProbability: 0.61, observedAt: freshISO)]
         )
         let top20Market = try makeMarket(
             id: 9004,
             name: "The Masters Top 20",
-            outcomes: [try makeOutcome(id: 4, name: "Scottie Scheffler", probability: 0.81, openingProbability: 0.76, observedAt: staleISO)]
+            outcomes: [try makeOutcome(id: 4, name: "Scottie Scheffler", probability: 0.81, openingProbability: 0.76, pregameProbability: 0.76, observedAt: staleISO)]
         )
         let makeCutMarket = try makeMarket(
             id: 9005,
             name: "The Masters Make Cut",
-            outcomes: [try makeOutcome(id: 5, name: "Scottie Scheffler", probability: 0.92, openingProbability: 0.89, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 5, name: "Scottie Scheffler", probability: 0.92, openingProbability: 0.89, pregameProbability: 0.89, observedAt: freshISO)]
         )
 
         let withMakeCut = EventAtlasGolfTournament11666.TournamentAtlasData(
@@ -405,31 +412,31 @@ final class EventAtlasGolfTournament11666Tests: XCTestCase {
             id: 9001,
             name: "The Masters Winner",
             outcomes: [
-                try makeOutcome(id: 1, name: "Scottie Scheffler", probability: 0.24, openingProbability: 0.18, observedAt: freshISO),
-                try makeOutcome(id: 2, name: "Rory McIlroy", probability: 0.14, openingProbability: 0.11, observedAt: freshISO),
-                try makeOutcome(id: 3, name: "Ludvig Åberg", probability: 0.09, openingProbability: 0.10, observedAt: freshISO),
-                try makeOutcome(id: 4, name: "Collin Morikawa", probability: 0.07, openingProbability: 0.06, observedAt: freshISO),
+                try makeOutcome(id: 1, name: "Scottie Scheffler", probability: 0.24, openingProbability: 0.18, pregameProbability: 0.18, observedAt: freshISO),
+                try makeOutcome(id: 2, name: "Rory McIlroy", probability: 0.14, openingProbability: 0.11, pregameProbability: 0.11, observedAt: freshISO),
+                try makeOutcome(id: 3, name: "Ludvig Åberg", probability: 0.09, openingProbability: 0.10, pregameProbability: 0.10, observedAt: freshISO),
+                try makeOutcome(id: 4, name: "Collin Morikawa", probability: 0.07, openingProbability: 0.06, pregameProbability: 0.06, observedAt: freshISO),
             ]
         )
         let top5Market = try makeMarket(
             id: 9002,
             name: "The Masters Top 5",
-            outcomes: [try makeOutcome(id: 11, name: "Scottie Scheffler", probability: 0.52, openingProbability: 0.44, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 11, name: "Scottie Scheffler", probability: 0.52, openingProbability: 0.44, pregameProbability: 0.44, observedAt: freshISO)]
         )
         let top10Market = try makeMarket(
             id: 9003,
             name: "The Masters Top 10",
-            outcomes: [try makeOutcome(id: 21, name: "Scottie Scheffler", probability: 0.68, openingProbability: 0.61, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 21, name: "Scottie Scheffler", probability: 0.68, openingProbability: 0.61, pregameProbability: 0.61, observedAt: freshISO)]
         )
         let top20Market = try makeMarket(
             id: 9004,
             name: "The Masters Top 20",
-            outcomes: [try makeOutcome(id: 31, name: "Scottie Scheffler", probability: 0.81, openingProbability: 0.76, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 31, name: "Scottie Scheffler", probability: 0.81, openingProbability: 0.76, pregameProbability: 0.76, observedAt: freshISO)]
         )
         let makeCutMarket = try makeMarket(
             id: 9005,
             name: "The Masters Make Cut",
-            outcomes: [try makeOutcome(id: 41, name: "Scottie Scheffler", probability: 0.92, openingProbability: 0.89, observedAt: freshISO)]
+            outcomes: [try makeOutcome(id: 41, name: "Scottie Scheffler", probability: 0.92, openingProbability: 0.89, pregameProbability: 0.89, observedAt: freshISO)]
         )
 
         let timelineDict: [String: Any] = [

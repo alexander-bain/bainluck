@@ -704,6 +704,10 @@ ENFORCED_TASKS = frozenset({
     # (`events_scanned < events_matched`, `terminal: "partial"`) is loud via both
     # the `_UNIT_PAIRS` check and explicit `terminal` rather than reading GREEN.
     "deliver_activitykit_starts",
+    # #14002 Order #3 (517: A): enrolled from birth with explicit terminals
+    # (`complete`/`partial`/`failed`) and slice/byte counters.
+    "maintain_futures_chart_cache",
+    "fill_futures_chart_cache_scope",
     # #12031: 90-day search_query_logs aggregation & purge (gated until owner line).
     "enforce_search_log_retention",
 })
@@ -726,6 +730,17 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
     is non-authoritative ``unknown`` — the pre-300H recording, unchanged.
     """
     verdict = classify_summary(result)
+    if task_name == "deliver_activitykit_starts" and verdict.verdict == COMPLETE:
+        rejected_count = _as_int(result.get("rejected")) if isinstance(result, dict) else None
+        if rejected_count is not None and rejected_count > 0:
+            accepted_count = _as_int(result.get("accepted")) or 0
+            if accepted_count == 0:
+                return TaskVerdict(
+                    FAILED, f"rejected={rejected_count}", authoritative=True
+                )
+            return TaskVerdict(
+                PARTIAL, f"complete_with:rejected={rejected_count}", authoritative=True
+            )
     if task_name in ENFORCED_TASKS:
         return verdict
     return TaskVerdict(

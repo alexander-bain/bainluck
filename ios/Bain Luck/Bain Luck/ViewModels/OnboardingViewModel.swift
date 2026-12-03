@@ -292,6 +292,7 @@ final class OnboardingViewModel: ObservableObject {
 
         do {
             let response = try await APIClient.shared.submitOnboarding(submission)
+            SportsInterestsCache14338.shared.saveTileAffinities(sportAffinities)
             submitting = false
             logger.info("Onboarding submitted: \(response.status)")
             let teamsCount = submission.followTeams.count + submission.localTeams.count + submission.almaMaterTeams.count

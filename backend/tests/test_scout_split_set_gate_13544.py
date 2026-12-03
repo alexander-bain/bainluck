@@ -98,14 +98,11 @@ def _row(
 
 
 DECK1_EXPECTED_FLAGGED: dict[str, tuple[str, str, int]] = {
-    "blind-01": ("template_suffix_split", "cast", 2),
+    # #14083 step 2: blind-01/21/23/28/31 (Keep) now pass whole; blind-03 (Race Back to the Moon)
+    # stays trimmed via title_subject_split:moon because it matches blind-33's Moon+Mars mismatch.
     "blind-03": ("title_subject_split", "moon", 3),
     "blind-05": ("title_subject_split", "grammy", 3),
     "blind-16": ("platform_brand_split", "rotten tomatoes", 2),
-    "blind-21": ("platform_brand_split", "spotify", 2),
-    "blind-23": ("series_prefix_split", "taylor swift", 2),
-    "blind-28": ("title_subject_split", "data", 2),
-    "blind-31": ("question_stem_split", "which movie has", 2),
     "blind-39": ("show_season_split", "the voice", 2),
 }
 
