@@ -1234,7 +1234,7 @@ async def prediction_market_matured_linkage(
 ):
     """Matured-linkage — the headline linkage metric where below-100 MEANS a real
     defect (Queue #220/221 Item 2). Served warm from Redis; ?bust=1 recomputes."""
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    _check_admin_secret(secret, request=request)
 
     import json as _json
 
@@ -1279,7 +1279,7 @@ async def prediction_market_link_rate(
       snapshot (marked ``stale``) rather than propagating the error. With no
       cache at all we degrade to a clearly-marked empty payload.
     """
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    _check_admin_secret(secret, request=request)
 
     import asyncio
     import json as _json

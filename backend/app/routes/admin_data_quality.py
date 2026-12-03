@@ -1507,7 +1507,7 @@ async def run_audit_all_grids(
     load. The ``precompute_admin_audit_all`` beat keeps a Redis snapshot warm;
     a cold cache or ``?bust=1`` falls back to computing inline and rewarms it.
     """
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    _check_admin_secret(secret, request=request)
 
     import json as _json
 

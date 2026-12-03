@@ -38,7 +38,6 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/analytics/pages"),
         ("GET", "/api/admin/analytics/realtime"),
         ("GET", "/api/admin/analytics/retention"),
-        ("GET", "/api/admin/audit/all"),
         ("GET", "/api/admin/board-sentinel/last"),
         ("GET", "/api/admin/calibration-sentinel/last"),
         ("GET", "/api/admin/cohort-market-type"),
@@ -48,14 +47,13 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/grid-sentinel/last"),
         ("GET", "/api/admin/horizon-sentinel/last"),
         ("GET", "/api/admin/ops-snapshot"),
-        ("GET", "/api/admin/prediction-markets/link-rate"),
         ("GET", "/api/admin/prediction-markets/link-rate/cached"),
-        ("GET", "/api/admin/prediction-markets/matured-linkage"),
         ("GET", "/api/admin/prediction-markets/matured-linkage/cached"),
         ("GET", "/api/admin/prediction-markets/tier1-compliance"),
         ("GET", "/api/admin/prediction-markets/tier1-gaps"),
         ("GET", "/api/admin/ranking-judgments/coverage"),
         ("GET", "/api/admin/ranking-judgments/summary"),
+        ("GET", "/api/admin/ranking/grades"),
         ("GET", "/api/admin/ranking/grading-sheet"),
         ("GET", "/api/admin/ranking/grouping-deck"),
         ("GET", "/api/admin/ranking/grouping-kind-proposals"),
@@ -72,6 +70,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/taxonomy/dashboard"),
         ("GET", "/api/admin/team-clusters/pending"),
         ("GET", "/api/containers/preview/machinery"),
+        ("GET", "/api/telemetry/anonymous-counts/summary"),
     }
 )
 
@@ -98,12 +97,14 @@ MUTATING_ROUTES: tuple[tuple[str, str, dict | None], ...] = (
 )
 
 
-#: Non-opted-in admin GET routes (secrets/config/PII/single-reader rows) that must stay off.
+#: Non-opted-in admin GET routes (secrets/config/PII/recompute-on-cold) that must stay off.
 OFF_BY_DEFAULT_GET_ROUTES: tuple[str, ...] = (
     "/api/admin/whoami",
     "/api/admin/discover-config",
     "/api/admin/feed-config",
-    "/api/admin/ranking/grades",
+    "/api/admin/audit/all",
+    "/api/admin/prediction-markets/link-rate",
+    "/api/admin/prediction-markets/matured-linkage",
     "/api/admin/ranking/label/batches",
     "/api/admin/ranking/label/batch/news_top",
     "/api/admin/ranking/label/summary?batch_id=news_top",
@@ -160,6 +161,9 @@ class _FakeResult:
     def scalars(self):
         rows = self._rows
         return SimpleNamespace(all=lambda: list(rows))
+
+    def mappings(self):
+        return iter(self._rows)
 
 
 class _FakeAsyncDB:
@@ -289,10 +293,12 @@ def test_readonly_key_rejected_on_mutating_routes_http(method, path, payload):
     "path",
     [
         "/api/admin/ranking/slates",
+        "/api/admin/ranking/grades",
         "/api/admin/ranking/grouping-deck",
         "/api/admin/ranking-judgments/summary",
         "/api/admin/team-clusters/pending",
         "/api/containers/preview/machinery",
+        "/api/telemetry/anonymous-counts/summary",
     ],
 )
 def test_readonly_key_succeeds_end_to_end_on_pinned_http_reads(path):
@@ -356,10 +362,25 @@ async def test_admin_token_and_account_levels_unchanged(monkeypatch, method, pat
         with pytest.raises(HTTPException) as exc:
             admin_utils._check_admin_secret(request=req_reader, allow_readonly=allow_ro)
         assert exc.value.status_code == 403
-    else:
-        # Mixed/preview routes call _check_admin_auth directly instead of _stamp_account_admin
+    elif path == "/api/containers/preview/machinery":
+        # Mixed/preview route calls _check_admin_auth directly instead of _stamp_account_admin
         assert await admin_utils._check_admin_auth(None, req_admin, admin_db, allow_readonly=allow_ro) is True
         assert await admin_utils._check_admin_auth(None, req_reader, reader_db, allow_readonly=allow_ro) is False
+
+
+def test_readonly_key_writes_readonly_audit_line(monkeypatch):
+    """Fable review item 2: accepting ADMIN_READONLY_TOKEN must call audit_admin_call(kind='readonly')."""
+    audit_calls: list[tuple[object, str]] = []
+    real_audit = admin_utils.audit_admin_call
+
+    def _spy_audit(req, *, kind: str, sql: str | None = None):
+        audit_calls.append((req, kind))
+        return real_audit(req, kind=kind, sql=sql)
+
+    monkeypatch.setattr(admin_utils, "audit_admin_call", _spy_audit)
+    req = _request(READONLY_KEY, method="GET", path="/api/admin/dashboard")
+    assert admin_utils._check_admin_secret(request=req, allow_readonly=True) is True
+    assert audit_calls == [(req, "readonly")]
 
 
 def test_planted_fault_removing_method_check_is_caught():

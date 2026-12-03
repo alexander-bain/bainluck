@@ -577,7 +577,7 @@ async def get_grades(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     now = datetime.now(timezone.utc)
     # #11937 (171-A): side-by-side picks are not card grades; "30 grades" must
     # keep meaning 30 cards, so they never come back here (they have /pair-picks).
