@@ -42,6 +42,12 @@
       "path": "/api/admin/calibration-sentinel/last",
       "templates": [],
       "description": "Read-only last calibration_sentinel run summary including terminal status (#12492, 247: A)."
+    },
+    {
+      "name": "machinery_proposals",
+      "path": "/api/admin/ranking-judgments/machinery-proposals",
+      "templates": [],
+      "description": "Read-only list of owner Keep/Kill verdicts and daily keep rates for proposed groupings (575: A, #14353)."
     }
   ]
 }

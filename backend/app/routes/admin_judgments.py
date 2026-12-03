@@ -2507,8 +2507,8 @@ async def get_machinery_proposal_feedback(
     secret: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """List owner Keep/Kill verdicts and daily keep rates for proposed groupings (#14353)."""
-    if not await _check_admin_auth(secret, request, db):
+    """List owner Keep/Kill verdicts and daily keep rates for proposed groupings (#14353, 575: A)."""
+    if not await _check_admin_auth(secret, request, db, allow_readonly=True):
         raise HTTPException(status_code=403, detail="Admin access required")
 
     rows = (
