@@ -197,9 +197,14 @@ import {
  * score cell would raise its min-content to the full score and put the 129px
  * column straight back, with the classes here still reading as if they capped
  * it. `tournamentAxisAndResults.test.tsx` guards the pair.
+ *
+ * #11487: column gutters move into Col 1 and Col 2 right padding (`pr-3 lg:pr-4`)
+ * and `items-stretch` + cell `self-stretch` replace `items-center` + `gap-x-*` so
+ * row dividers (`border-t`), hover/tap highlights, and the score cell's top
+ * border span edge-to-edge without gaps. Col 3 keeps `pr-3.5` only (62px budget).
  */
 const RESULT_GRID =
-  "grid grid-cols-[minmax(0,1fr)_max-content_fit-content(76px)] sm:grid-cols-[minmax(0,1fr)_max-content_max-content] items-center gap-x-3 lg:gap-x-4";
+  "grid grid-cols-[minmax(0,1fr)_max-content_fit-content(76px)] sm:grid-cols-[minmax(0,1fr)_max-content_max-content] items-stretch";
 
 function ResultRow({
   result,
@@ -246,7 +251,7 @@ function ResultRow({
         return (
           <React.Fragment key={player.entity_key}>
             <span
-              className={`flex min-w-0 items-baseline pl-3.5 ${edge}${cellHover}`}
+              className={`flex min-w-0 items-baseline self-stretch pl-3.5 pr-3 lg:pr-4 ${edge}${cellHover}`}
               data-testid="result-player"
               data-entity={player.entity_key}
               data-outcome={player.is_winner ? "won" : "lost"}
@@ -312,7 +317,7 @@ function ResultRow({
                 fact and an empty span carrying the name of a number would
                 make every row look like it had one. */}
             <span
-              className={`text-right text-[12px] tabular-nums text-text-secondary ${edge}${cellHover}`}
+              className={`flex items-center justify-end self-stretch pr-3 lg:pr-4 text-right text-[12px] tabular-nums text-text-secondary ${edge}${cellHover}`}
               data-testid={prior ? "result-prematch" : undefined}
               /* CERT-812 required this at the ROW, not just in the footer. The
                  rung is a queryable fact per number now, so a guard can assert
@@ -390,7 +395,7 @@ function ResultRow({
                 marked rather than passed off as a finished one. */}
             {index === 0 && (
               <span
-                className={`row-span-2 py-2.5 pr-3.5 text-right tabular-nums ${
+                className={`row-span-2 flex items-center justify-end self-stretch py-2.5 pr-3.5 text-right tabular-nums ${
                   line.kind === "score" || line.kind === "retired"
                     ? "text-[13px] font-semibold text-text-secondary"
                     : "text-[11px] font-medium text-text-muted"

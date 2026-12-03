@@ -1146,7 +1146,7 @@ final class EventPublicationCaller4974Tests: XCTestCase {
         XCTAssertTrue(page.contains("returnpublicationSharedChartDomain(legacyDomain,journey:journey,key:key)"))
         XCTAssertTrue(page.contains("letcurrent=chartPublicationJourney(journey,key:key)"),
                       "the window widens only for the journey the chart is handed")
-        XCTAssertTrue(page.contains("publicationJourney:Self.chartPublicationJourney(vm.publicationJourney,key:publicationTaskKey))"))
+        XCTAssertTrue(page.contains("publicationJourney:Self.chartPublicationJourney(vm.publicationJourney,key:publicationTaskKey),"))
 
         let chart = try code("Bain Luck/Components/OddsChartView.swift")
         XCTAssertTrue(chart.contains("ifletforced=forcedDomain{returnforced}"))

@@ -39,7 +39,7 @@ import asyncio
 import hashlib
 import logging
 import time as _time
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import text
 
@@ -2213,9 +2213,11 @@ async def _execute_canonical_query(
     deadline: float,
     max_timeout_s: float,
     stage: str,
+    monotonic: Callable[[], float] | None = None,
 ):
     """Execute one canonical SQL query bounded by `deadline` and Postgres timeout."""
-    remaining = deadline - _time.monotonic()
+    clock = _time.monotonic if monotonic is None else monotonic
+    remaining = deadline - clock()
     if remaining <= 0:
         raise CanonicalDeadlineError(
             f"canonical {stage} skipped: wall budget exhausted"
@@ -2248,6 +2250,7 @@ async def _evaluate_canonical_published_futures(
     *,
     deadline_seconds: float | None = None,
     use_snapshot_category_totals: bool = False,
+    monotonic: Callable[[], float] | None = None,
 ) -> dict[str, Any] | None:
     """Evaluate canonical published `/calibration` counts for flagged futures cohorts."""
     from app.tasks.precompute_calibration import (
@@ -2288,10 +2291,11 @@ async def _evaluate_canonical_published_futures(
     ):
         return fold_canonical_published_rows([])
 
+    clock = _time.monotonic if monotonic is None else monotonic
     effective_budget = (
         CANONICAL_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
     )
-    canonical_deadline = _time.monotonic() + effective_budget
+    canonical_deadline = clock() + effective_budget
 
     source_only_pool = all_source_cohorts | needed_source_subcohorts
     filter_sources = bool(source_only_pool) and not needed_cats and not needed_series
@@ -2309,6 +2313,7 @@ async def _evaluate_canonical_published_futures(
         deadline=canonical_deadline,
         max_timeout_s=CANONICAL_ROSTER_TIMEOUT_SECONDS,
         stage="roster",
+        monotonic=monotonic,
     )
     all_roster = [dict(r) for r in roster_res.mappings()]
     if not all_roster:
@@ -2421,6 +2426,7 @@ async def _evaluate_canonical_published_futures(
                     deadline=canonical_deadline,
                     max_timeout_s=CANONICAL_CHUNK_TIMEOUT_SECONDS,
                     stage=f"chunk {chunk_idx}/{total_chunks}",
+                    monotonic=monotonic,
                 )
             except CanonicalDeadlineError:
                 if evaluated_chunks == 0:
@@ -2504,6 +2510,7 @@ async def _run_calibration_sentinel(
     deadline_seconds: float = 600.0,
     publish_bar: int | None = None,
     canonical_deadline_seconds: float | None = None,
+    monotonic: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """Mine cohorts, build evidence packs, and (in a live run) file deduped issues.
 
@@ -2516,7 +2523,8 @@ async def _run_calibration_sentinel(
     effective_publish_bar = (
         publish_bar if publish_bar is not None else _resolve_publish_bar()
     )
-    start = _time.monotonic()
+    clock = _time.monotonic if monotonic is None else monotonic
+    start = clock()
     now_ts = _time.time()
 
     stats: dict[str, Any] = {
@@ -2617,6 +2625,8 @@ async def _run_calibration_sentinel(
                     canon_kwargs["deadline_seconds"] = canonical_deadline_seconds
                 if snap_folded is not None:
                     canon_kwargs["use_snapshot_category_totals"] = True
+                if monotonic is not None:
+                    canon_kwargs["monotonic"] = monotonic
                 canon = await _evaluate_canonical_published_futures(
                     session, db_cohorts, **canon_kwargs
                 )
@@ -2683,7 +2693,7 @@ async def _run_calibration_sentinel(
         # and are never skipped.
         evidence_stopped_at: int | None = None
         for i, c in enumerate(flagged):
-            if evidence_stopped_at is None and _time.monotonic() - start > deadline_seconds:
+            if evidence_stopped_at is None and clock() - start > deadline_seconds:
                 evidence_stopped_at = i
                 stats["errors"].append({
                     "deadline": (
@@ -2955,7 +2965,7 @@ async def _run_calibration_sentinel(
     if capture_stats.get("snapshot"):
         _write_capture_baseline(capture_stats["snapshot"])
 
-    stats["duration_seconds"] = round(_time.monotonic() - start, 1)
+    stats["duration_seconds"] = round(clock() - start, 1)
     if canonical_failed or mining_failed:
         stats["terminal"] = "failed"
     elif canonical_partial:

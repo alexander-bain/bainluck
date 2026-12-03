@@ -222,7 +222,8 @@ struct FuturesDetailView: View {
                                 representation: viewModel.representation,
                                 pairedMetricSet: viewModel.pairedMetricSet,
                                 preloadedPairedImages: pairedPreloadedImages,
-                                preloadedTimeline: chartPreloadedTimeline
+                                preloadedTimeline: chartPreloadedTimeline,
+                                lockedOutcomeOrder: viewModel.lockedOutcomeOrder
                             )
                             .padding(.bottom, Self.bottomClearance(horizontalSizeClass: horizontalSizeClass))
                         } else {
