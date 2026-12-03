@@ -83,13 +83,14 @@ async def test_venue_market_requires_an_anchored_college_fixture(
 
 @pytest.mark.asyncio
 async def test_college_slug_does_not_create_a_catchall_event():
+    slug = "-".join(("cbb", "eou", "gonz", "2026-10-08"))
     market = SimpleNamespace(
         name="Eastern Oregon Mountaineers vs. Gonzaga Bulldogs",
         source="polymarket",
         external_id="1414445",
         llm_sport_category="basketball",
         market_metadata={
-            POLYMARKET_EVENT_SLUG_KEY: "cbb-eou-gonz-2026-10-08",
+            POLYMARKET_EVENT_SLUG_KEY: slug,
         },
     )
     matchup = MatchupInfo(
