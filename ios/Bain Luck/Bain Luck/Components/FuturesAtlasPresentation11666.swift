@@ -976,6 +976,31 @@ enum FuturesAtlasPresentation11666 {
         return "All \(listedCount) \(noun) ›"
     }
 
+    nonisolated private static let sportsChampionshipCategories192A: Set<String> = [
+        "basketball", "football", "baseball", "hockey", "soccer",
+        "golf", "mma", "boxing", "tennis", "cricket", "motorsports", "motorsport",
+        "americanfootball", "icehockey", "olympics", "rugby", "rugbyleague",
+        "rugbyunion", "aussierules", "afl", "lacrosse", "esports", "wrestling",
+        "cycling", "rodeo", "pickleball", "sports",
+        "ufc", "bellator", "pfl", "f1", "formula1", "motogp", "nascar", "indycar",
+    ]
+
+    /// #14488 item 3: `"Title Odds History"` is strictly for sports championship markets,
+    /// never non-sports `"winner"` or `"title"` markets (e.g. politics elections or entertainment).
+    nonisolated static func isSportsChampionshipCategory192A(_ market: FuturesMarketDetail) -> Bool {
+        let candidates = [market.llmSportCategory, market.category, market.sport]
+        for raw in candidates {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !trimmed.isEmpty else { continue }
+            let root = trimmed.split(separator: "_").first.map(String.init) ?? trimmed
+            if sportsChampionshipCategories192A.contains(trimmed)
+                || sportsChampionshipCategories192A.contains(root) {
+                return true
+            }
+        }
+        return false
+    }
+
     nonisolated static func chartCardTitle192A(
         market: FuturesMarketDetail,
         shape: MarketShape
@@ -985,7 +1010,10 @@ enum FuturesAtlasPresentation11666 {
             if lower.contains("touchdown") { return "Touchdown Chance" }
             return "Prop History"
         }
+        let playerAwardWords = ["mvp", "heisman", "rookie", "coach", "cy young", "hart", "vezina", "ballon", "player"]
         if shape == .mutuallyExclusiveField
+            && isSportsChampionshipCategory192A(market)
+            && !playerAwardWords.contains(where: { lower.contains($0) })
             && (lower.contains("champion") || lower.contains("winner") || lower.contains("title")) {
             return "Title Odds History"
         }
@@ -2135,6 +2163,15 @@ struct FuturesAtlasDetailsSheetView11666: View {
                             .font(.subheadline)
                             .foregroundStyle(DS.textSecondary)
                     }
+
+                    Text(SourceAttributionCopy14490.sentence)
+                        .font(.footnote)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .accessibilityIdentifier("market-details-explanation-14490")
 
                     if let opening = details.openingChanceValue {
                         detailRow(

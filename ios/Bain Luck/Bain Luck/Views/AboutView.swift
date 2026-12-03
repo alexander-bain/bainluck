@@ -1,6 +1,15 @@
 import SwiftUI
 
-/// Verbatim approved About copy (`#12672`, Decision 189; Atlas `#12744` `AboutPage189.tsx` reference).
+/// Single canonical home for the owner's source-attribution copy (`#14490`, `579`).
+/// Shared across First Run (in place of lines 2 and 3), the top of the sheet behind a number,
+/// and About (in place of the former "One number." and "Not betting." paragraphs).
+nonisolated enum SourceAttributionCopy14490 {
+    static let sentence = "This is NOT a gambling product. We show you one clean number, thoughtfully blended from algorithms, prediction markets, and sportsbooks. Nothing to bet, nothing to buy."
+    static let sourcesListLowercase = "algorithms, prediction markets, and sportsbooks"
+    static let sourcesDiagramLine = "Algorithms + Prediction markets + Sportsbooks"
+}
+
+/// Verbatim approved About copy (`#12672`, Decision 189; updated for `#14490` / `579`).
 nonisolated enum AboutCopy12672 {
     static let eyebrow = "About Bain Luck"
     static let heroTitle = "The real score for everything."
@@ -8,15 +17,12 @@ nonisolated enum AboutCopy12672 {
     static let heroLead = "A scoreboard tells you who's ahead. It doesn't tell you who's going to win. Bain Luck does: for tonight's game, next year's election, the Oscars, the weather, the Fed."
 
     static let oneNumberTitle = "One number."
-    static let oneNumberBody = "Every day, thousands of people commit to what they expect will happen. We read the prediction markets and the sportsbooks and blend them into a single chance for each outcome."
+    static let oneNumberBody = SourceAttributionCopy14490.sentence
 
     static let howToReadTitle = "How to read it."
     static let howToReadBody = "64% means it happens about two times in three. It's the world's best guess, not a promise. Watch it move; the movement is the story."
     static let examplePercent = "64%"
     static let exampleCaption = "Example: about 2 times in 3"
-
-    static let notBettingTitle = "Not betting."
-    static let notBettingBody = "No odds to decode, no bets to place, nothing to buy."
 
     static let keepScoreTitle = "We keep score on ourselves."
     static let keepScoreBody = "Every finished game and settled market is checked against what we showed."
@@ -36,8 +42,6 @@ nonisolated enum AboutCopy12672 {
         howToReadBody,
         examplePercent,
         exampleCaption,
-        notBettingTitle,
-        notBettingBody,
         keepScoreTitle,
         keepScoreBody,
         keepScoreLink,
@@ -88,12 +92,9 @@ struct AboutView: View {
 
                     if usesTwoColumnGrid {
                         VStack(spacing: 16) {
+                            oneNumberCard
                             HStack(alignment: .top, spacing: 16) {
-                                oneNumberCard
                                 howToReadCard
-                            }
-                            HStack(alignment: .top, spacing: 16) {
-                                notBettingCard
                                 keepScoreCard
                             }
                         }
@@ -101,7 +102,6 @@ struct AboutView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             oneNumberCard
                             howToReadCard
-                            notBettingCard
                             keepScoreCard
                         }
                     }
@@ -254,6 +254,9 @@ struct AboutView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
+                        Text("Algorithms")
+                        Text("+")
+                            .foregroundStyle(DS.textMuted)
                         Text("Prediction markets")
                         Text("+")
                             .foregroundStyle(DS.textMuted)
@@ -270,7 +273,7 @@ struct AboutView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Prediction markets + Sportsbooks")
+                    Text(SourceAttributionCopy14490.sourcesDiagramLine)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
@@ -366,36 +369,6 @@ struct AboutView: View {
                     .strokeBorder(DS.border, lineWidth: 1)
             )
             .accessibilityHidden(true)
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(DS.border, lineWidth: 1)
-        )
-    }
-
-    private var notBettingCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "bookmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DS.greenReadable)
-                    .accessibilityHidden(true)
-
-                Text(AboutCopy12672.notBettingTitle)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(DS.textPrimary)
-            }
-
-            Text(AboutCopy12672.notBettingBody)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

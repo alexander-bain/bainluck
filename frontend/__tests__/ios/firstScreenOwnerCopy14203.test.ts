@@ -62,7 +62,7 @@ describe("#14203: first screen owner copy verbatim across all sizes", () => {
     );
   });
 
-  it("renders only 'Start anywhere' plus those three lines in headerBlock across every Dynamic Type size", () => {
+  it("renders 'Start anywhere', line 1, and SourceAttributionCopy14490.sentence in headerBlock across every Dynamic Type size (579)", () => {
     expect(viewSrc).not.toContain("butlerQuote");
     expect(viewSrc).not.toContain("Joseph Butler");
     expect(viewSrc).not.toContain("1736");
@@ -74,34 +74,27 @@ describe("#14203: first screen owner copy verbatim across all sizes", () => {
     );
 
     const textMatches = headerBlock.match(/\bText\(/g) ?? [];
-    expect(textMatches).toHaveLength(4);
+    expect(textMatches).toHaveLength(3);
 
     const idxStartAnywhere = headerBlock.indexOf('Text("Start anywhere")');
     const idx1 = headerBlock.indexOf(
       "Text(FirstRunChecklistContent364A.firstScreenOwnerLine1)"
     );
-    const idx2 = headerBlock.indexOf(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)"
-    );
-    const idx3 = headerBlock.indexOf(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)"
+    const idxSentence = headerBlock.indexOf(
+      "Text(SourceAttributionCopy14490.sentence)"
     );
 
     expect(idxStartAnywhere).toBeGreaterThan(-1);
     expect(idx1).toBeGreaterThan(idxStartAnywhere);
-    expect(idx2).toBeGreaterThan(idx1);
-    expect(idx3).toBeGreaterThan(idx2);
+    expect(idxSentence).toBeGreaterThan(idx1);
 
-    // Hierarchy: Line 1 largest (.callout), then Line 2 (.subheadline), Line 3 (.footnote).
+    // Hierarchy: Line 1 (.callout) > Explanation (.footnote).
     // Done-when #3: none lighter than DS.textSecondaryReadable; Line 1 primary.
     expect(headerBlock).toContain(
       "Text(FirstRunChecklistContent364A.firstScreenOwnerLine1)\n                .font(.callout.weight(.semibold))\n                .foregroundStyle(DS.textPrimary)"
     );
     expect(headerBlock).toContain(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine2)\n                .font(.subheadline.weight(.semibold))\n                .foregroundStyle(DS.textPrimary)"
-    );
-    expect(headerBlock).toContain(
-      "Text(FirstRunChecklistContent364A.firstScreenOwnerLine3)\n                .font(.footnote)\n                .foregroundStyle(DS.textSecondaryReadable)"
+      "Text(SourceAttributionCopy14490.sentence)\n                .font(.footnote)\n                .foregroundStyle(DS.textSecondaryReadable)"
     );
 
     // Done-when #4: no hidden accessibility threshold, no single-line clamp, no shrink factor.

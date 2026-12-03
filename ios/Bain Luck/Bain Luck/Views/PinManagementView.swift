@@ -86,7 +86,9 @@ struct PinManagementView: View {
                             gameAlertsEnabled = enabled
                             if enabled {
                                 Task {
-                                    notificationAuthStatus = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+                                    let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+                                    notificationAuthStatus = status
+                                    gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
                                 }
                             } else {
                                 GameAlertsPreference13083.shared.setEnabled(false)
@@ -106,7 +108,7 @@ struct PinManagementView: View {
                     .tint(Color.accentColor)
                     .accessibilityIdentifier("pinManagement.gameAlertsToggle")
 
-                    if gameAlertsEnabled && notificationAuthStatus == .denied {
+                    if notificationAuthStatus == .denied {
                         Button {
                             GameAlertsPreference13083.openAppNotificationSettings()
                         } label: {

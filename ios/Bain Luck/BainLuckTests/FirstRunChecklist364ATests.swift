@@ -566,8 +566,9 @@ final class FirstRunChecklist364ATests: XCTestCase {
         XCTAssertFalse(viewSrc.contains("butlerQuote"))
         XCTAssertFalse(viewSrc.contains("dynamicTypeSize < .accessibility4"))
         XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine1"))
-        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine2"))
-        XCTAssertTrue(viewSrc.contains("firstScreenOwnerLine3"))
+        XCTAssertFalse(viewSrc.contains("firstScreenOwnerLine2"))
+        XCTAssertFalse(viewSrc.contains("firstScreenOwnerLine3"))
+        XCTAssertTrue(viewSrc.contains("SourceAttributionCopy14490.sentence"))
 
         // Fix c: zero lab words
         XCTAssertFalse(viewSrc.contains("Live served"))
@@ -583,7 +584,7 @@ final class FirstRunChecklist364ATests: XCTestCase {
         // Fix f: small copy fixes + Fable #13593 review guards
         XCTAssertTrue(viewSrc.contains("or just type what you like"))
         XCTAssertFalse(viewSrc.contains("or a plain note"))
-        XCTAssertTrue(viewSrc.contains("Pick a few to shape your Discover."))
+        XCTAssertTrue(viewSrc.contains("Follow a few to shape your Discover."))
         XCTAssertFalse(viewSrc.contains("Tap the ones you"))
         XCTAssertTrue(viewSrc.contains("We\\u{2019}ll ask before any alert"))
         XCTAssertFalse(viewSrc.contains("prompt appears only after you tap Turn on"))
@@ -1021,8 +1022,8 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 XCTAssertFalse(ocr01Text.contains("Butler"))
                 XCTAssertFalse(ocr01Text.contains("1736"))
                 XCTAssertTrue(ocr01Text.contains("What the world thinks will happen, as one clear percentage."))
-                XCTAssertTrue(ocr01Text.contains("Probability, NOT betting."))
-                XCTAssertTrue(ocr01Text.contains("prediction markets."))
+                XCTAssertTrue(ocr01Text.contains("This is NOT a gambling product."))
+                XCTAssertTrue(ocr01Text.contains("Nothing to bet, nothing to buy."))
 
                 guard !exportDir.isEmpty else { continue }
 
@@ -1172,7 +1173,8 @@ final class FirstRunChecklist364ATests: XCTestCase {
                 let joined06 = ocr06.joined(separator: " ")
                 XCTAssertFalse(joined06.contains("Sample preview"))
                 XCTAssertFalse(joined06.contains("or a plain note"))
-                XCTAssertFalse(joined06.contains("Confirm your picks"), "Point 1: sentence box stays off until Alex rules")
+                XCTAssertFalse(joined06.contains("Confirm your follows"), "Point 1: sentence box stays off until Alex rules")
+                XCTAssertFalse(joined06.lowercased().contains("pick"), "First run must never print pick/picked: \(joined06)")
                 XCTAssertTrue(joined06.contains("everything you follow lives in My Stuff"))
                 XCTAssertTrue(joined06.contains("Patriots"), "Point 3: Patriots must appear near the top on Boston lookup: \(joined06)")
                 XCTAssertTrue(joined06.contains("Revolution"), "Point 3: Revolution must appear near the top on Boston lookup: \(joined06)")
@@ -2217,6 +2219,115 @@ final class FirstRunChecklist364ATests: XCTestCase {
             XCTAssertTrue(ocrTapped.contains("Dallas Stars"), "Tapped suggestion must show Stars: \(ocrTapped)")
             XCTAssertFalse(ocrTapped.contains("Nothing found"))
             XCTAssertFalse(ocrTapped.contains("Still looking"))
+        }
+    }
+
+    // MARK: - #14488 Items 1 & 2 (No pick copy + alerts refused stays open)
+
+    func testFirstRunPrintsNoPickOrPickedCopyAndRendersFollowLanguage14488() async throws {
+        let viewSrc = try source("Bain Luck/Views/FirstRunChecklistView364A.swift")
+        let rootSrc = try source("Bain Luck/Views/FirstRunChecklistRootView364A.swift")
+        let modelsSrc = try source("Bain Luck/Utilities/FirstRunChecklistModels364A.swift")
+
+        let forbiddenLiterals = [
+            "\"Tap to pick\"", "\"Picked\"", "picked)\"",
+            "\"Confirm your picks\"", "\"Pick a few to shape your Discover.\"",
+            "\"Pick topics to browse\"",
+        ]
+        for (name, src) in [
+            ("FirstRunChecklistView364A", viewSrc),
+            ("FirstRunChecklistRootView364A", rootSrc),
+            ("FirstRunChecklistModels364A", modelsSrc),
+        ] {
+            for literal in forbiddenLiterals {
+                XCTAssertFalse(src.contains(literal), "\(name) still contains forbidden user-facing literal \(literal)")
+            }
+        }
+        XCTAssertTrue(viewSrc.contains("\"Tap to follow\""))
+        XCTAssertTrue(viewSrc.contains("\"Following\""))
+        XCTAssertTrue(viewSrc.contains("followed)"))
+
+        // Render Explore Sets at 390pt Light & Dark with 1 selected set + 1 unselected set.
+        let sampleSets = [
+            FirstRunSetChoice364A(
+                slug: "us-elections",
+                bundleTitle: "US Presidential Election",
+                category: "politics",
+                imageUrl: nil,
+                machineryCard: MachineryCardContract(
+                    slug: "us-elections",
+                    formId: .duelBar,
+                    kicker: "Politics",
+                    title: "US Presidential Election",
+                    subtitle: "2028 race"
+                ),
+                pairedMetricSet: nil,
+                leadPercent: 52
+            ),
+            FirstRunSetChoice364A(
+                slug: "nba-title",
+                bundleTitle: "NBA Champion",
+                category: "basketball",
+                imageUrl: nil,
+                machineryCard: MachineryCardContract(
+                    slug: "nba-title",
+                    formId: .duelBar,
+                    kicker: "NBA",
+                    title: "NBA Champion",
+                    subtitle: "League favorite"
+                ),
+                pairedMetricSet: nil,
+                leadPercent: 28
+            ),
+        ]
+        let outDir = "/tmp/render_14488"
+        try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocr = try await renderAndOCR(
+                view: FirstRunExploreSetsStepView364A(
+                    sets: sampleSets,
+                    selectedSlugs: .constant(["us-elections"])
+                ),
+                filename: "14488-sets-follow-\(tag)-390.png",
+                exportDir: outDir,
+                preloaded: [:],
+                width: 390,
+                height: 760,
+                colorScheme: scheme
+            ).joined(separator: " ")
+
+            let lower = ocr.lowercased()
+            XCTAssertFalse(lower.contains("pick"), "Explore sets rendered 'pick' at \(tag): \(ocr)")
+            XCTAssertTrue(ocr.contains("Following"), "Selected set missing 'Following' at \(tag): \(ocr)")
+            XCTAssertTrue(ocr.contains("Tap to follow"), "Unselected set missing 'Tap to follow' at \(tag): \(ocr)")
+            XCTAssertTrue(ocr.contains("Done (1 followed)"), "Button missing 'Done (1 followed)' at \(tag): \(ocr)")
+        }
+    }
+
+    func testFirstRunAlertsStepRefusedShowsPlainNoticeAndNeverSaysOn14488() async throws {
+        let outDir = "/tmp/render_14488"
+        try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+
+        for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            let ocrDenied = try await renderAndOCR(
+                view: FirstRunAlertsStepView364A(
+                    previewUpcomingGame: nil,
+                    alertsAlreadyOn: false,
+                    alertsDenied: true
+                ),
+                filename: "14488-alerts-refused-\(tag)-390.png",
+                exportDir: outDir,
+                preloaded: [:],
+                width: 390,
+                height: 760,
+                colorScheme: scheme
+            ).joined(separator: " ")
+
+            XCTAssertFalse(ocrDenied.contains("Heads-up is on"), "Refused state must never say Heads-up is on: \(ocrDenied)")
+            XCTAssertTrue(ocrDenied.contains("Alerts stay off"), "Refused state missing plain notice: \(ocrDenied)")
+            XCTAssertTrue(ocrDenied.contains("Open iPhone Settings"), "Refused state missing Open iPhone Settings action: \(ocrDenied)")
+            XCTAssertTrue(ocrDenied.contains("Not now"), "Refused state missing Not now dismissal: \(ocrDenied)")
         }
     }
     #endif

@@ -1201,12 +1201,13 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
 
     func testFirstScreenOwnerThreeLinesVerbatimAcrossSizes14203() throws {
         let line1 = "What the world thinks will happen, as one clear percentage."
-        let line2 = "Probability, NOT betting."
-        let line3 = "It's just fun to see blended probabilities from public algorithms, sportsbooks, and prediction markets."
+        let shortExplanation = SourceAttributionCopy14490.sentence
 
         XCTAssertEqual(FirstRunChecklistContent364A.firstScreenOwnerLine1, line1)
-        XCTAssertEqual(FirstRunChecklistContent364A.firstScreenOwnerLine2, line2)
-        XCTAssertEqual(FirstRunChecklistContent364A.firstScreenOwnerLine3, line3)
+        XCTAssertEqual(
+            shortExplanation,
+            "This is NOT a gambling product. We show you one clean number, thoughtfully blended from algorithms, prediction markets, and sportsbooks. Nothing to bet, nothing to buy."
+        )
 
         // Typography hierarchy across Dynamic Type sizes: Line 1 (.callout) > Line 3 (.footnote).
         for category: UIContentSizeCategory in [
@@ -1285,6 +1286,7 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
         let sizes: [(dt: DynamicTypeSize, tag: String, height: CGFloat)] = [
             (.large, "large", 760),
             (.xxxLarge, "xxxl", 1040),
+            (.accessibility3, "ax3", 1800),
             (.accessibility5, "ax5", 2680),
         ]
         let forbidden = ["\u{2026}", "...", "1736", "Joseph Butler", "very guide of life"]
@@ -1326,25 +1328,22 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
 
                 let rHeader = exactJoined.range(of: "Start anywhere")
                 let r1 = exactJoined.range(of: line1)
-                let r2 = exactJoined.range(of: line2)
-                let r3 = exactJoined.range(of: line3)
+                let rShort = exactJoined.range(of: shortExplanation)
 
                 XCTAssertNotNil(rHeader, "\(s.tag) \(schemeTag): missing 'Start anywhere' in OCR: \(exactJoined)")
                 XCTAssertNotNil(r1, "\(s.tag) \(schemeTag): missing verbatim line 1 in OCR: \(exactJoined)")
-                XCTAssertNotNil(r2, "\(s.tag) \(schemeTag): missing verbatim line 2 ('NOT' in caps) in OCR: \(exactJoined)")
-                XCTAssertNotNil(r3, "\(s.tag) \(schemeTag): missing verbatim line 3 in OCR: \(exactJoined)")
+                XCTAssertNotNil(rShort, "\(s.tag) \(schemeTag): missing 577: A explanation in OCR: \(exactJoined)")
 
-                if let rH = rHeader, let r1, let r2, let r3 {
+                if let rH = rHeader, let r1, let rShort {
                     XCTAssertLessThanOrEqual(rH.upperBound, r1.lowerBound, "\(s.tag) \(schemeTag): line 1 must follow 'Start anywhere'")
-                    XCTAssertLessThanOrEqual(r1.upperBound, r2.lowerBound, "\(s.tag) \(schemeTag): line 2 must follow line 1")
-                    XCTAssertLessThanOrEqual(r2.upperBound, r3.lowerBound, "\(s.tag) \(schemeTag): line 3 must follow line 2")
+                    XCTAssertLessThanOrEqual(r1.upperBound, rShort.lowerBound, "\(s.tag) \(schemeTag): 577: A explanation must follow line 1")
                 }
 
                 if let h1 = lineHeightPt(ocr, containing: "thinks"),
                    let h3 = lineHeightPt(ocr, containing: "sportsbooks") {
-                    XCTAssertGreaterThanOrEqual(h1, h3, "\(s.tag) \(schemeTag): Line 1 (\(h1) pt) must not render smaller than Line 3 (\(h3) pt)")
+                    XCTAssertGreaterThanOrEqual(h1, h3, "\(s.tag) \(schemeTag): Line 1 (\(h1) pt) must not render smaller than explanation (\(h3) pt)")
                 } else {
-                    XCTFail("\(s.tag) \(schemeTag): could not measure line 1 & line 3 OCR heights in: \(exactJoined)")
+                    XCTFail("\(s.tag) \(schemeTag): could not measure line 1 & explanation OCR heights in: \(exactJoined)")
                 }
             }
         }
