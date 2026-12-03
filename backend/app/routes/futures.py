@@ -1274,6 +1274,96 @@ def _movers_has_sport(market) -> bool:
     return bool(getattr(market, "sport", None))
 
 
+_MOVERS_PREFIXED_VS_RE = re.compile(
+    r"^(?P<a_side>[\w][\w\s.'\-()/&]{0,59}?)\s+(?:vs\.?|v\.)\s+"
+    r"(?P<b_side>[\w][\w\s.'\-()/&]{0,59}?)$",
+    re.IGNORECASE,
+)
+_MOVERS_NON_SPORT_PREFIX_RE = re.compile(
+    r"(?:^\d{4}\b|\b(?:"
+    r"election|presidential|senate|house|governor|primary|nominee|nomination|"
+    r"politics|political|supreme\s+court|scotus|court|lawsuit|case|trial|"
+    r"tariff|economy|economics|fed|crypto|bitcoin|stock|stocks|market|markets|"
+    r"box\s+office|oscar|oscars|grammy|emmy|ai|tech|geopolitics|weather|"
+    r"climate|polls|poll|approval|debate"
+    r")\b)",
+    re.IGNORECASE,
+)
+_MOVERS_EMBEDDED_VS_RE = re.compile(r"\b(?:vs\.?|v\.)\s", re.IGNORECASE)
+_MOVERS_PERIOD_SUFFIX_RE = re.compile(
+    r"\s*[-–—]\s*(?:Set|Map|Period|Quarter|Inning|Half)\s+\d+"
+    r"\s+(?:Winner|Result|Total|Handicap)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _movers_is_prefixed_single_game_name(name: str) -> bool:
+    """True when a market without recorded sport uses ``<place/game>: <A> vs <B>`` (#14183).
+
+    Catches unlinked single-game fixtures (e.g. ITF ``W15 Gurugram: Aishwarya Jadhav vs Sonal Patil`` and
+    esports ``Overwatch: A vs B (BO5)``) whose prefix is not on ``_CATEGORY_PREFIX_RE``,
+    while keeping non-game futures (elections, courts, crypto/tech questions) allowed.
+    """
+    from app.utils.prediction_market_matching import (
+        _DERIVATIVE_SUFFIX_RE,
+        _ESPORTS_BEST_OF_RE,
+        _MATCHUP_NON_GAME_KEYWORDS,
+        _has_futures_matchup_keyword,
+        _is_season_aggregate_name,
+        _looks_like_team_name,
+        _strip_more_markets,
+    )
+
+    cleaned = name.strip()
+    if not cleaned or "?" in cleaned or ":" not in cleaned:
+        return False
+
+    prefix, _, rest = cleaned.partition(":")
+    prefix = prefix.strip()
+    rest = rest.strip()
+    if not prefix or len(prefix) > 40 or not rest:
+        return False
+    if _MOVERS_EMBEDDED_VS_RE.search(prefix) or _MOVERS_NON_SPORT_PREFIX_RE.search(prefix):
+        return False
+
+    bo_match = _ESPORTS_BEST_OF_RE.search(rest)
+    if bo_match is not None:
+        rest = rest[: bo_match.start()].strip()
+    else:
+        rest = _strip_more_markets(rest)
+        rest = _DERIVATIVE_SUFFIX_RE.sub("", rest).strip()
+        rest = _MOVERS_PERIOD_SUFFIX_RE.sub("", rest).strip()
+
+    if ":" in rest or not rest:
+        return False
+
+    matchup = _MOVERS_PREFIXED_VS_RE.match(rest)
+    if matchup is None:
+        return False
+
+    side_a = matchup.group("a_side").strip()
+    side_b = matchup.group("b_side").strip()
+    if _MOVERS_EMBEDDED_VS_RE.search(side_a) or _MOVERS_EMBEDDED_VS_RE.search(side_b):
+        return False
+    if len(side_a.split()) > 6 or len(side_b.split()) > 6:
+        return False
+
+    if _is_season_aggregate_name(cleaned) or _has_futures_matchup_keyword(prefix):
+        return False
+    if bo_match is not None:
+        # Real esports rosters (e.g. "ZETA DIVISION") can include "division" inside a "(BOn)" match.
+        side_keywords = tuple(kw for kw in _MATCHUP_NON_GAME_KEYWORDS if kw != "division")
+        if any(
+            kw in side.lower()
+            for side in (side_a, side_b)
+            for kw in side_keywords
+        ):
+            return False
+    elif _has_futures_matchup_keyword(side_a, side_b):
+        return False
+    return _looks_like_team_name(side_a) and _looks_like_team_name(side_b)
+
+
 def _movers_is_single_game(market) -> bool:
     """True when ``market`` belongs to one game (#14183 Amended Call 102)."""
     if market is None:
@@ -1282,14 +1372,20 @@ def _movers_is_single_game(market) -> bool:
         return True
     if getattr(market, "container_of_event_id", None) is not None:
         return True
-    if not _movers_has_sport(market):
-        return False
+    from app.utils.prediction_market_matching import (
+        extract_matchup,
+        is_kalshi_game_level_ticker,
+    )
+
+    external_id = getattr(market, "external_id", None)
+    if external_id and is_kalshi_game_level_ticker(external_id):
+        return True
     name = getattr(market, "name", None)
     if not isinstance(name, str) or not name.strip():
         return False
-    from app.utils.prediction_market_matching import extract_matchup
-
-    return extract_matchup(name, getattr(market, "external_id", None)) is not None
+    if _movers_has_sport(market) and extract_matchup(name, external_id) is not None:
+        return True
+    return _movers_is_prefixed_single_game_name(name)
 
 
 def _movers_game_time_passed(market, *, now_utc: datetime) -> bool:
