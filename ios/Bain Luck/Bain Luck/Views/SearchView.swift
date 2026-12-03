@@ -765,11 +765,15 @@ struct SearchView: View {
         "LIV", "LPGA", "FIFA"
     ]
 
-    /// Preserves league & macro acronyms (`NBA`, `NFL`, `US`, `AI`, etc.) when formatting
-    /// trending search queries so `"nba"` -> `"NBA"` and `"nba finals"` -> `"NBA Finals"`.
+    /// Preserves canonical entity casing sent by the server (e.g. `"Los Angeles FC"`,
+    /// `"LAFC"`, `"St. Louis City SC"`, `"McLaren"`) while still formatting legacy
+    /// all-lowercase fallback strings with league & macro acronyms (`NBA`, `NFL`, etc.).
     nonisolated static func formatTrendingQueryLabel(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return raw }
+        if trimmed != trimmed.lowercased() {
+            return trimmed
+        }
         return trimmed
             .split(whereSeparator: \.isWhitespace)
             .map { token -> String in
