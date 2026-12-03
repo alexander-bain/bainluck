@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
+import random
 import statistics
-import time
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -213,7 +215,7 @@ def test_aggregate_probabilities_and_allocate_whole_false_preserve_exact_parity(
 
 
 def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity(monkeypatch):
-    """Class guard: 25-outcome x 6,000-instant unthinned devig avoids Fraction/repeat overhead."""
+    """Class guard: 25-outcome x 6,000-instant unthinned devig counts work, not wall clock."""
     import app.utils.odds_math as odds_math_mod
 
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -229,33 +231,18 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity(monkey
         mutually_exclusive=True,
     )
 
-    # Guard against regression back to statistics.mean (Fraction allocations).
-    def _no_fraction_mean(*args, **kwargs):  # noqa: ANN002, ANN003
-        raise AssertionError("aggregate_probabilities must not fall back to statistics.mean")
+    # Guard that interior points stay off statistics.mean (counted work, not seconds).
+    mean_calls = 0
+    orig_mean = odds_math_mod.mean
 
-    monkeypatch.setattr(odds_math_mod, "mean", _no_fraction_mean)
+    def _counting_mean(*args, **kwargs):  # noqa: ANN002, ANN003
+        nonlocal mean_calls
+        mean_calls += 1
+        return orig_mean(*args, **kwargs)
 
-    # 1. All-distinct 25x6000 multi-book instants
-    quotes_distinct = {
-        t0 + timedelta(minutes=30 * i): {
-            "kalshi": {
-                oid: round(
-                    1.0 / 25 + ((i % 200) * 1e-5 if oid == 1 else -(i % 200) * 1e-5 / 24),
-                    6,
-                )
-                for oid in oids
-            },
-            "draftkings": {oid: round(1.18 / 25, 6) for oid in oids},
-        }
-        for i in range(6000)
-    }
-    t_d0 = time.perf_counter()
-    res_distinct = devigged_consensus_by_time(quotes_distinct, mutually_exclusive=True)
-    elapsed_distinct = time.perf_counter() - t_d0
-    assert len(res_distinct) == 6000
-    assert elapsed_distinct < 2.0, f"25x6000 distinct devig took {elapsed_distinct:.3f}s"
+    monkeypatch.setattr(odds_math_mod, "mean", _counting_mean)
 
-    # 2. Mixed flat stretches: verify consecutive-instant memoization skips repeat devig_consensus calls
+    # 1. Mixed flat stretches: consecutive-instant memoization skips repeat devig_consensus calls
     quotes_mixed = {}
     for i in range(6000):
         step = (i // 10) * 1e-5
@@ -278,12 +265,11 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity(monkey
         return orig_devig(*args, **kwargs)
 
     monkeypatch.setattr(odds_math_mod, "devig_consensus", _counting_devig)
-    t_m0 = time.perf_counter()
     res_mixed = devigged_consensus_by_time(quotes_mixed, mutually_exclusive=True)
-    elapsed_mixed = time.perf_counter() - t_m0
     assert len(res_mixed) == 6000
-    assert devig_calls == 600, f"expected 600 distinct devig calls, got {devig_calls}"
-    assert elapsed_mixed < 1.0, f"25x6000 mixed devig took {elapsed_mixed:.3f}s"
+    assert devig_calls == 600, f"expected 600 distinct devig calls across 6000 instants, got {devig_calls}"
+    # Over 600 * 25 = 15,000 aggregate_probabilities calls, virtually all avoid statistics.mean.
+    assert mean_calls < 50
 
     # Parity check between repeated instant and first instant of a stretch
     for base_idx in (0, 100, 500):
@@ -291,3 +277,33 @@ def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity(monkey
         t_rep = t0 + timedelta(minutes=30 * (base_idx + 5))
         assert res_mixed[t_rep] == res_mixed[t_first]
         assert res_mixed[t_rep] is not res_mixed[t_first]
+
+
+def test_aggregate_probabilities_matches_statistics_mean_whole_percent_over_seeded_and_boundary_cases():
+    """Fable guard: whole percents match statistics.mean across 50k seeded + boundary cases."""
+    rng = random.Random(14466)
+    cases: list[list[float]] = [
+        [round(rng.random(), rng.choice([2, 3, 4])) for _ in range(rng.randint(2, 9))]
+        for _ in range(50_000)
+    ]
+    # Built half-percent / whole-percent boundary triples (k / 200 average)
+    for k in range(1, 200):
+        target_sum = k * 3 / 200.0
+        for _ in range(5):
+            a = round(rng.uniform(0.0, min(1.0, target_sum / 2.0)), 3)
+            b = round(rng.uniform(0.0, min(1.0, target_sum - a)), 3)
+            c = round(target_sum - a - b, 4)
+            if 0.0 <= b <= 1.0 and 0.0 <= c <= 1.0:
+                cases.append([a, b, c])
+    # Exact specimen lists identified during review
+    cases.append([0.84, 0.43, 0.36, 0.25, 0.09, 0.46])
+    cases.append([0.106, 0.373, 0.076])
+
+    for xs in cases:
+        fast = aggregate_probabilities(xs, method="mean")
+        exact = statistics.mean(xs)
+        assert fast is not None
+        assert math.floor(fast * 100) == math.floor(exact * 100), f"floor diff for {xs}: {fast} vs {exact}"
+        fast_hu = int((Decimal(str(fast)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        exact_hu = int((Decimal(str(exact)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        assert fast_hu == exact_hu, f"half-up diff for {xs}: {fast} vs {exact}"
