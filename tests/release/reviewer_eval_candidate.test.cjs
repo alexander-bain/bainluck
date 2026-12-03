@@ -93,6 +93,49 @@ function workflowScript(name) {
     .map(line => line.slice(12)).join('\n');
 }
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
+
+test('the review job requires a new bot verdict on the reviewed head', async () => {
+  const step = new AsyncFunction('github', 'context', 'core', 'process',
+    workflowScript('Require a submitted reviewer verdict'));
+  const startedAt = '2000-01-01T00:00:00Z';
+  const result = {
+    user: {login: 'claude[bot]'},
+    commit_id: head,
+    state: 'APPROVED',
+    submitted_at: '2000-01-01T00:00:01Z',
+  };
+  async function failuresFor(reviews, since = startedAt) {
+    const failures = [];
+    const listReviews = () => {};
+    const github = {
+      rest: {pulls: {listReviews}},
+      paginate: async (method, args) => {
+        assert.equal(method, listReviews);
+        assert.deepEqual(args, {...repo, pull_number: 12066, per_page: 100});
+        return reviews;
+      },
+    };
+    await step(github, {repo}, {setFailed: message => failures.push(message)}, {
+      env: {REVIEW_PR: '12066', REVIEW_HEAD: head, REVIEW_STARTED_AT: since},
+    });
+    return failures;
+  }
+
+  assert.deepEqual(await failuresFor([result]), []);
+  assert.deepEqual(await failuresFor([{...result, state: 'CHANGES_REQUESTED'}]), []);
+  for (const [description, reviews] of [
+    ['no review', []],
+    ['another head', [{...result, commit_id: 'b'.repeat(40)}]],
+    ['an earlier review', [{...result, submitted_at: startedAt}]],
+    ['human approval', [{...result, user: {login: repo.owner}}]],
+    ['a comment', [{...result, state: 'COMMENTED'}]],
+    ['a dismissed review', [{...result, state: 'DISMISSED'}]],
+  ]) {
+    assert.match((await failuresFor(reviews)).join('\n'), /No Claude verdict/, description);
+  }
+  assert.match((await failuresFor([result], '')).join('\n'), /No Claude verdict/);
+});
+
 async function runStep(name, candidate, c, ciState = 'success', reviews = [], options = {}) {
   const output = {}, calls = [], failures = [], notices = [];
   const core = {setOutput: (k, v) => output[k] = v, setFailed: text => failures.push(text),
