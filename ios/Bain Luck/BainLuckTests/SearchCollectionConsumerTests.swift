@@ -6,6 +6,8 @@ import XCTest
 /// Representative producer cards from the banked #9653 fixtures, placed into
 /// a search envelope. These are contract specimens, not published/live data.
 private enum SearchCollectionFixture {
+    static let now = ISO8601DateFormatter().date(from: "2026-09-30T12:00:00Z")!
+
     static func cards(_ name: String) throws -> [[String: Any]] {
         let data = try ContainerHubFixture.responseData(name)
         return (try JSONSerialization.jsonObject(with: data) as! [String: Any])["collections"] as! [[String: Any]]
@@ -41,7 +43,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
     func testValidNFLAndMLBProducerCardsKeepIdentityEditionCountsAndCanonicalRoutes() throws {
         let cards = try SearchCollectionFixture.cards("search_by_games") + SearchCollectionFixture.cards("browse_mlb")
         let response = try SearchCollectionFixture.decode(cards: cards)
-        let entries = SearchCollectionRows.entries(in: response)
+        let entries = SearchCollectionRows.entries(in: response, asOf: SearchCollectionFixture.now)
         XCTAssertEqual(entries.map(\.id), ["nfl-2026-week-5", "mlb-2026-postseason"])
         XCTAssertEqual(entries.map { $0.collection.name }, ["NFL 2026 · Week 5", "MLB 2026 · Postseason"])
         XCTAssertEqual(entries.map(\.subtitle), ["4 games · 1 market", "9 games · 6 markets"])
@@ -55,7 +57,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
 
     func testSportsEditionLabelsNeverPrintSwiftOptionalOrZeroFallbacks() throws {
         let cards = try SearchCollectionFixture.cards("search_by_games") + SearchCollectionFixture.cards("browse_mlb")
-        let entries = SearchCollectionRows.entries(in: try SearchCollectionFixture.decode(cards: cards))
+        let entries = SearchCollectionRows.entries(in: try SearchCollectionFixture.decode(cards: cards), asOf: SearchCollectionFixture.now)
         XCTAssertEqual(entries.count, 2)
         for entry in entries {
             let label = try XCTUnwrap(SearchCollectionRows.editionLabel(for: entry))
@@ -76,7 +78,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
                 else { edition.removeValue(forKey: field) }
                 bad["edition"] = edition
                 let response = try SearchCollectionFixture.decode(cards: [bad, healthy])
-                XCTAssertEqual(SearchCollectionRows.entries(in: response).map(\.id), ["mlb-2026-postseason"])
+                XCTAssertEqual(SearchCollectionRows.entries(in: response, asOf: SearchCollectionFixture.now).map(\.id), ["mlb-2026-postseason"])
                 let raw = try XCTUnwrap(response.collectionDiscovery?.collections.first)
                 XCTAssertNil(SearchCollectionRows.editionLabel(for: ContainerDiscoveryEntry(collection: raw)))
             }
@@ -96,7 +98,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
             XCTAssertEqual(updated.eventConcepts?.map(\.key), old.eventConcepts?.map(\.key))
             XCTAssertEqual(updated.pagination?.totalResults, old.pagination?.totalResults)
         }
-        XCTAssertEqual(SearchCollectionRows.entries(in: try SearchCollectionFixture.decodeObject(object)).map(\.id), ["mlb-2026-postseason"])
+        XCTAssertEqual(SearchCollectionRows.entries(in: try SearchCollectionFixture.decodeObject(object), asOf: SearchCollectionFixture.now).map(\.id), ["mlb-2026-postseason"])
     }
 
     func testWithdrawnUnpublishedUnknownAndUnsupportedCollectionRowsFailClosed() throws {
@@ -105,11 +107,11 @@ final class SearchCollectionConsumerTests: XCTestCase {
             var card = source
             card["state"] = state
             let response = try SearchCollectionFixture.decode(cards: [card])
-            XCTAssertTrue(SearchCollectionRows.entries(in: response).isEmpty, state)
+            XCTAssertTrue(SearchCollectionRows.entries(in: response, asOf: SearchCollectionFixture.now).isEmpty, state)
         }
         var unknown = source
         unknown["type"] = "future_kind"
-        XCTAssertTrue(SearchCollectionRows.entries(in: try SearchCollectionFixture.decode(cards: [unknown])).isEmpty)
+        XCTAssertTrue(SearchCollectionRows.entries(in: try SearchCollectionFixture.decode(cards: [unknown]), asOf: SearchCollectionFixture.now).isEmpty)
     }
 
     func testMismatchedEditionSlugDestinationAndMissingRevisionAreRefused() throws {
@@ -128,7 +130,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
             var card = source
             mutation(&card)
             let response = try SearchCollectionFixture.decode(cards: [card])
-            XCTAssertTrue(SearchCollectionRows.entries(in: response).isEmpty)
+            XCTAssertTrue(SearchCollectionRows.entries(in: response, asOf: SearchCollectionFixture.now).isEmpty)
         }
     }
 
@@ -137,7 +139,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
         let mlb = try SearchCollectionFixture.cards("browse_mlb")
         let cards = [["type": "collection", "id": "bad"]] + mlb + nfl + mlb
         let response = try SearchCollectionFixture.decode(cards: cards)
-        XCTAssertEqual(SearchCollectionRows.entries(in: response).map(\.id), ["mlb-2026-postseason", "nfl-2026-week-5"])
+        XCTAssertEqual(SearchCollectionRows.entries(in: response, asOf: SearchCollectionFixture.now).map(\.id), ["mlb-2026-postseason", "nfl-2026-week-5"])
     }
 
     func testCollectionsOnlyAnswerCountsAsContentAndInvalidRowsDoNot() throws {
@@ -146,7 +148,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
         for (response, expected) in [(valid, SearchAnswerState.present), (empty, .empty)] {
             let state = SearchAnswerState.resolve(hasEvents: false, hasFutures: false, hasFamilies: false,
                 hasConcepts: false, hasTeams: false,
-                hasHubs: !SearchCollectionRows.entries(in: response).isEmpty, degraded: nil)
+                hasHubs: !SearchCollectionRows.entries(in: response, asOf: SearchCollectionFixture.now).isEmpty, degraded: nil)
             XCTAssertEqual(state, expected)
         }
     }
@@ -197,7 +199,7 @@ final class SearchCollectionViewModelTests: XCTestCase {
         vm.selectedSport = "baseball_mlb"
         await vm.search()
         let answer = try XCTUnwrap(vm.results)
-        let entry = try XCTUnwrap(SearchCollectionRows.entries(in: answer).first)
+        let entry = try XCTUnwrap(SearchCollectionRows.entries(in: answer, asOf: SearchCollectionFixture.now).first)
         var path = NavigationPath()
         path.append(entry.route)
         vm.cancelInFlightWork() // Existing Search onDisappear behavior.
@@ -206,7 +208,7 @@ final class SearchCollectionViewModelTests: XCTestCase {
         XCTAssertEqual(vm.query, "Yankees")
         XCTAssertEqual(vm.selectedSport, "baseball_mlb")
         XCTAssertEqual(vm.results?.query, "Yankees")
-        XCTAssertEqual(SearchCollectionRows.entries(in: try XCTUnwrap(vm.results)).map(\.id), [entry.id])
+        XCTAssertEqual(SearchCollectionRows.entries(in: try XCTUnwrap(vm.results), asOf: SearchCollectionFixture.now).map(\.id), [entry.id])
         let calls = await transport.calls
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(calls.first?.0, "Yankees")
@@ -219,7 +221,7 @@ final class SearchCollectionViewModelTests: XCTestCase {
         let vm = SearchViewModel(searchFetch: { _, _ in response })
         vm.query = "NFL"
         await vm.search()
-        XCTAssertFalse(SearchCollectionRows.entries(in: try XCTUnwrap(vm.results)).isEmpty)
+        XCTAssertFalse(SearchCollectionRows.entries(in: try XCTUnwrap(vm.results), asOf: SearchCollectionFixture.now).isEmpty)
         vm.clear()
         XCTAssertEqual(vm.query, "")
         XCTAssertNil(vm.results)

@@ -38,6 +38,12 @@
       "description": "Read-only aggregate summary of recorded labels across batches (#11996, 247: A)."
     },
     {
+      "name": "calibration_sentinel_last",
+      "path": "/api/admin/calibration-sentinel/last",
+      "templates": [],
+      "description": "Read-only last calibration_sentinel run summary including terminal status (#12492, 247: A)."
+    },
+    {
       "name": "celery_task_metrics",
       "path": null,
       "templates": [

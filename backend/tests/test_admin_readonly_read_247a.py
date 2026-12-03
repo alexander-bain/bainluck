@@ -55,6 +55,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "anonymous_counts_summary",
         "ranking_label_batches",
         "ranking_label_summary",
+        "calibration_sentinel_last",
         "celery_task_metrics",
     ]
     assert paths == [
@@ -63,10 +64,11 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/telemetry/anonymous-counts/summary",
         "/api/admin/ranking/label/batches",
         "/api/admin/ranking/label/summary",
+        "/api/admin/calibration-sentinel/last",
         None,
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
-    assert entries[5]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
+    assert entries[6]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
