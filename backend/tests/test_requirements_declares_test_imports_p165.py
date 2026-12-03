@@ -46,10 +46,10 @@ is why the new root is scanned non-recursively (see ``BACKEND_TOPLEVEL_ROOT``).
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import importlib.metadata as importlib_metadata
 import re
 import sys
-from functools import lru_cache
 from pathlib import Path
 
 import pytest

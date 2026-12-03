@@ -32,10 +32,10 @@ TWO HALVES, AND THE SECOND IS THE ONE THAT WAS MISSING
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import subprocess
 import sys
 import textwrap
-from functools import lru_cache
 from pathlib import Path
 
 import pytest
