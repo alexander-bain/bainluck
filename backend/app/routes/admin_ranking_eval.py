@@ -162,7 +162,7 @@ async def list_ranking_slates(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     rows = (
         await db.execute(
             select(
@@ -202,7 +202,7 @@ async def get_ranking_slate(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     return slate_row_dict(await _slate_row(db, ref, surface))
 
 
@@ -215,7 +215,7 @@ async def get_grading_sheet(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     return grading_sheet(slate_row_dict(await _slate_row(db, slate, surface)), top=top)
 
 
@@ -1363,7 +1363,7 @@ async def get_grouping_deck(
     slate_id: str = Query(DEFAULT_GROUPING_SLATE_ID, max_length=64),
     secret: str = Query(None),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     return load_grouping_grade_deck(slate_id=slate_id)
 
 
@@ -1435,7 +1435,7 @@ async def get_grouping_kind_proposals(
     """Return Alex-only proposed new grouping kinds with five example cards each (#9937)."""
     from app.utils.grouping_kind_proposer import load_committed_kind_proposals
 
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     try:
         data = load_committed_kind_proposals()
     except FileNotFoundError as exc:
@@ -3018,7 +3018,7 @@ async def get_scout_morning_deck(
     """Return the blind equal-mix morning scout deck (sealed key kept in Redis only, #13102)."""
     from app.utils.scout_morning_deck import DATE_PARAM_RE, build_scout_morning_deck
 
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     if date is not None and not DATE_PARAM_RE.match(date.strip()):
         raise HTTPException(status_code=422, detail="date must match YYYY-MM-DD")
     clean_date = date.strip() if date is not None else None
@@ -3035,7 +3035,7 @@ async def get_ranking_size_report(
     """Return top/bottom game and team ``how_big_is_this`` size scores (#11937)."""
     from app.utils.size_score import build_size_report
 
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
     return await build_size_report(db, limit=limit)
 
 

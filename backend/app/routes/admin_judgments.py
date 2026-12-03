@@ -807,7 +807,9 @@ def _merged_value(
     return default
 
 
-async def _authorize_admin(secret_value: str | None, request, db) -> bool:
+async def _authorize_admin(
+    secret_value: str | None, request, db, *, allow_readonly: bool = False
+) -> bool:
     """Admin auth for the judgment write endpoints.
 
     Accepts EITHER the ADMIN_TOKEN via the Authorization: Bearer header OR an
@@ -818,11 +820,15 @@ async def _authorize_admin(secret_value: str | None, request, db) -> bool:
     to the identity-aware check.
     """
     try:
-        if _check_admin_secret(secret_value, request=request):
+        if _check_admin_secret(
+            secret_value, request=request, allow_readonly=allow_readonly
+        ):
             return True
     except Exception:
         pass
-    return await _check_admin_auth(secret_value, request, db)
+    return await _check_admin_auth(
+        secret_value, request, db, allow_readonly=allow_readonly
+    )
 
 
 def _normalize_reason_tags(value: list[str] | str | None) -> list[str]:
@@ -1650,7 +1656,7 @@ async def labeling_coverage(
     reviewer (hashed), plus queue health showing unreviewed candidates
     per stratum.
     """
-    if not await _authorize_admin(secret, request, db):
+    if not await _authorize_admin(secret, request, db, allow_readonly=True):
         raise HTTPException(status_code=403, detail="Admin access required")
 
     now = datetime.now(timezone.utc)
@@ -1876,7 +1882,7 @@ async def labeling_coverage(
 
 @router.get("/summary")
 async def judgment_summary(request: Request, db: AsyncSession = Depends(get_db), secret: str = Query(None)):
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     label_q = select(
         RankingJudgment.label,

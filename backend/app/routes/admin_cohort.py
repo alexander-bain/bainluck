@@ -40,7 +40,7 @@ def _load_debug():
 async def cohort_market_type(
     request: Request,
 ):
-    _check_admin_secret(request=request)
+    _check_admin_secret(request=request, allow_readonly=True)
     cached = _load_cached()
     if cached:
         return cached
