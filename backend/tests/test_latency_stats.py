@@ -981,8 +981,11 @@ def _direct_call_sites():
 
     sites = []
     for path in sorted(Path(__file__).parent.rglob("test_*.py")):
+        text = path.read_text()
+        if "get_latency_stats" not in text:
+            continue
         try:
-            tree = ast.parse(path.read_text(), filename=str(path))
+            tree = ast.parse(text, filename=str(path))
         except SyntaxError:  # pragma: no cover - a broken file is another test's failure
             continue
         for node in ast.walk(tree):

@@ -123,7 +123,7 @@ async def source_health(
     db: AsyncSession = Depends(get_db),
 ):
     """Live health status for every external data source."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from app.tasks.redis_state import get_task_metrics, get_redis_client
 
@@ -437,7 +437,7 @@ async def futures_price_freshness(
     stale numbers as if they were live. Zero is the only passing value; a floor
     that tolerates "a few dark markets" is how this went unnoticed for a month.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from app.tasks.futures_price_refresh import HIGH_VALUE_VOLUME_FLOOR
 

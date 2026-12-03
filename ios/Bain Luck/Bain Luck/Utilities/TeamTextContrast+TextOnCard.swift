@@ -50,16 +50,22 @@ extension TeamTextContrast {
         _ primaryHex: String?,
         secondaryHex: String? = nil,
         fallback: String,
-        surfaceLuminance: Double = darkSurfaceLuminance
+        surfaceLuminance: Double = darkSurfaceLuminance,
+        minimumRatio: Double = Self.minimumRatio
     ) -> String {
         if let resolved = usableOnDarkSurface(
             primaryHex: primaryHex,
             secondaryHex: secondaryHex,
-            surfaceLuminance: surfaceLuminance
+            surfaceLuminance: surfaceLuminance,
+            minimumRatio: minimumRatio
         ) {
             return resolved
         }
-        return lightenedForDarkSurface(fallback, surfaceLuminance: surfaceLuminance) ?? fallback
+        return lightenedForDarkSurface(
+            fallback,
+            surfaceLuminance: surfaceLuminance,
+            minimumRatio: minimumRatio
+        ) ?? fallback
     }
 
     /// Colour-scheme-aware single-team text hex (`.light` uses `textHexOnCard`,
@@ -68,10 +74,18 @@ extension TeamTextContrast {
         _ primaryHex: String?,
         secondaryHex: String? = nil,
         fallback: String,
-        colorScheme: ColorScheme
+        colorScheme: ColorScheme,
+        darkSurfaceLuminance: Double = Self.darkSurfaceLuminance,
+        darkMinimumRatio: Double = Self.minimumRatio
     ) -> String {
         colorScheme == .dark
-            ? textHexOnDarkSurface(primaryHex, secondaryHex: secondaryHex, fallback: fallback)
+            ? textHexOnDarkSurface(
+                primaryHex,
+                secondaryHex: secondaryHex,
+                fallback: fallback,
+                surfaceLuminance: darkSurfaceLuminance,
+                minimumRatio: darkMinimumRatio
+            )
             : textHexOnCard(primaryHex, fallback: fallback)
     }
 
@@ -79,8 +93,19 @@ extension TeamTextContrast {
         _ primaryHex: String?,
         secondaryHex: String? = nil,
         fallback: String,
-        colorScheme: ColorScheme
+        colorScheme: ColorScheme,
+        darkSurfaceLuminance: Double = Self.darkSurfaceLuminance,
+        darkMinimumRatio: Double = Self.minimumRatio
     ) -> Color {
-        Color(hex: textHexOnSurface(primaryHex, secondaryHex: secondaryHex, fallback: fallback, colorScheme: colorScheme))
+        Color(
+            hex: textHexOnSurface(
+                primaryHex,
+                secondaryHex: secondaryHex,
+                fallback: fallback,
+                colorScheme: colorScheme,
+                darkSurfaceLuminance: darkSurfaceLuminance,
+                darkMinimumRatio: darkMinimumRatio
+            )
+        )
     }
 }

@@ -106,6 +106,9 @@ export function leagueGameToEvent(game: LeagueGameBrief): Event {
   if (game.opening_odds) {
     event.opening_odds = game.opening_odds as Event["opening_odds"];
   }
+  if (game.prematch_odds) {
+    event.prematch_odds = game.prematch_odds;
+  }
   if (game.home_team_data) event.home_team_data = game.home_team_data;
   if (game.away_team_data) event.away_team_data = game.away_team_data;
   if (game.espn) event.espn = game.espn as Event["espn"];

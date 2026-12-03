@@ -225,6 +225,14 @@ struct EventSportHeadlineCard12472: View {
         return resolvedHeadlineSourceMark != nil
     }
 
+    /// #14341 — live streaming games clear `sourceMark` between REST responses
+    /// whenever an SSE frame or provisional preview arrives. Reserve the 28×24pt
+    /// trailing slot and a 24pt `topBar` floor so neither `ekgButton` (`dx = 30pt`)
+    /// nor the hero/chart rows below (`dy = 3.7–3.8pt`) jump when `sourceMark` clears.
+    private var reservesLiveSourceMarkSlot14341: Bool {
+        model.kind.phase == .during && priceStreamingEligible
+    }
+
     private static func livePregameMetaText(
         model: EventSportHeadlines12472.Model,
         now: Date
@@ -315,15 +323,17 @@ struct EventSportHeadlineCard12472: View {
         let layout = stacksRowsVertically
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        let mountsTrailing = hasTrailingControls || reservesLiveSourceMarkSlot14341
         return layout {
             leadingMeta
-            if hasTrailingControls {
+            if mountsTrailing {
                 if !stacksRowsVertically {
                     Spacer(minLength: 6)
                 }
                 trailingControls
             }
         }
+        .frame(minHeight: (!stacksRowsVertically && model.kind.phase == .during) ? 24 : nil)
     }
 
     @ViewBuilder
@@ -409,6 +419,10 @@ struct EventSportHeadlineCard12472: View {
             if let markButton = resolvedHeadlineSourceMark {
                 markButton
                     .padding(.vertical, -10)
+            } else if reservesLiveSourceMarkSlot14341 {
+                Color.clear
+                    .frame(width: 28, height: 24)
+                    .accessibilityHidden(true)
             }
         }
         .popover(isPresented: $showProbabilityDetails, arrowEdge: .top) {

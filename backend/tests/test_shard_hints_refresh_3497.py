@@ -359,13 +359,19 @@ def test_the_refresh_is_not_on_a_cron(workflow):
     logs, and `workflow_run` hands it the run id. A schedule would have to go
     hunting for a run and choose one.
     """
+    helpers = yaml.safe_load((WORKFLOW.parent / "post-ci-helpers.yml").read_text())
+    helpers_on = helpers.get("on", helpers.get(True))
     triggers = workflow["_on"]
-    assert "schedule" not in triggers, (
+    assert "schedule" not in triggers and "schedule" not in helpers_on, (
         "a cron cannot serve this job: the repo's scheduler runs a measured 239-minute "
         "median behind its slot, and the trigger is also the data source"
     )
-    assert "workflow_run" in triggers
-    assert triggers["workflow_run"]["workflows"] == ["CI"]
+    assert "workflow_run" in helpers_on
+    assert helpers_on["workflow_run"]["workflows"] == ["CI"]
+    assert any(
+        "ci_shard_hints_fetch.py" in str(s.get("run", ""))
+        for s in helpers["jobs"]["post-ci"]["steps"]
+    )
 
 
 def test_only_a_green_master_push_is_a_valid_source(workflow):
@@ -375,13 +381,19 @@ def test_only_a_green_master_push_is_a_valid_source(workflow):
     against master. The gate has to name all three of conclusion, event and
     branch; any one of them missing admits a source that does not match.
     """
-    guard = workflow["jobs"]["refresh"]["if"]
+    helpers = yaml.safe_load((WORKFLOW.parent / "post-ci-helpers.yml").read_text())
+    refresh_step = next(
+        s
+        for s in helpers["jobs"]["post-ci"]["steps"]
+        if "ci_shard_hints_fetch.py" in str(s.get("run", ""))
+    )
+    guard = str(refresh_step.get("if", ""))
     for needed in (
         "workflow_run.conclusion == 'success'",
         "workflow_run.event == 'push'",
         "workflow_run.head_branch == 'master'",
     ):
-        assert needed in guard, f"the job guard must require {needed}"
+        assert needed in guard, f"the refresh gate must require {needed}"
 
 
 def test_the_cheap_gate_runs_before_anything_expensive(workflow):
@@ -477,7 +489,7 @@ def test_every_ci_partition_applies_the_newest_timings_first():
                        and st.get("with", {}).get("name") == "ci-shard-timings-run")
             assert steps[get]["with"]["path"] == "${{ runner.temp }}/shard-timings"
             adopt = next(i for i, r in enumerate(runs) if "ci_shard_hints_fetch.py adopt" in r)
-            uses = next(i for i, r in enumerate(runs) if "ci_shard.py --shard" in r or "ci_shard.py --verify" in r)
+            uses = next(i for i, r in enumerate(runs) if "ci_shard_parallel.py" in r or "ci_shard.py --verify" in r)
             assert get < adopt < uses, f"{name}:{job_name} must take the run's timings before partitioning"
             assert steps[get].get("if") == steps[adopt].get("if") == steps[uses].get("if"), \
                 f"{name}:{job_name}: same condition as the step it feeds"

@@ -78,8 +78,12 @@ warmer's head is untouched and stays a separate, later call.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import time
+import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -287,3 +291,185 @@ def collapse_typing_fragments(
         if not typed_through:
             kept.append((query, score))
     return kept
+
+
+_EDGE_NOISE_CHARS = " \t\r\n`'\"“”‘’?!,;.~^*#@/\\|()[]{}"
+_WHITESPACE_RE = re.compile(r"\s+")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+@dataclass(frozen=True)
+class ResolvedTrendingEntity:
+    """Canonical entity that a raw trending search query resolved to (#14324)."""
+
+    entity_key: str
+    display_name: str
+    kind: str
+
+
+def sanitize_trending_candidate(raw: str) -> str:
+    """Strip outer whitespace and stray typing/punctuation marks like trailing backticks."""
+    cleaned = (raw or "").strip(_EDGE_NOISE_CHARS)
+    return _WHITESPACE_RE.sub(" ", cleaned).strip(_EDGE_NOISE_CHARS)
+
+
+def normalize_trending_lookup_key(text: str) -> str:
+    """Fold diacritics, lowercase, and normalize punctuation runs to single spaces."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    ascii_text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    lowered = ascii_text.lower()
+    return _WHITESPACE_RE.sub(" ", _NON_ALNUM_RE.sub(" ", lowered)).strip()
+
+
+def merge_resolved_trending(
+    rows: list[tuple[str, float]],
+    resolved_by_query: dict[str, ResolvedTrendingEntity | None],
+    *,
+    limit: int = 5,
+) -> list[tuple[str, int]]:
+    """Aggregate trending counts onto unique canonical entities and drop unresolved queries."""
+    totals: dict[str, int] = {}
+    displays: dict[str, str] = {}
+    first_seen: dict[str, int] = {}
+    dedupe_by_kind_name: dict[tuple[str, str], str] = {}
+
+    for idx, (query, score) in enumerate(rows):
+        entity = resolved_by_query.get(query)
+        if entity is None:
+            continue
+        display = sanitize_trending_candidate(entity.display_name)
+        if not display:
+            continue
+        dedupe_sig = (entity.kind, normalize_trending_lookup_key(display))
+        canonical_key = dedupe_by_kind_name.setdefault(dedupe_sig, entity.entity_key)
+        totals[canonical_key] = totals.get(canonical_key, 0) + int(score)
+        if canonical_key not in displays:
+            displays[canonical_key] = display
+            first_seen[canonical_key] = idx
+
+    ranked = sorted(
+        totals,
+        key=lambda key: (-totals[key], first_seen[key]),
+    )
+    return [(displays[key], totals[key]) for key in ranked[:limit]]
+
+
+#: Ten-minute fresh cache for resolved trending entities (#14324).
+TRENDING_RESOLVED_CACHE_KEY = "search:trending:resolved:v1"
+TRENDING_RESOLVED_CACHE_TTL_SECONDS = 600
+
+#: Last non-empty good trending list, served when refresh fails or lock is busy.
+TRENDING_RESOLVED_LAST_GOOD_KEY = "search:trending:resolved:last_good:v1"
+TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS = 7 * 86400
+
+#: Short single-flight mutex so at most one worker resolves per 10-minute window.
+TRENDING_RESOLVED_LOCK_KEY = "search:trending:resolved:lock:v1"
+TRENDING_RESOLVED_LOCK_TTL_SECONDS = 15
+
+
+def _decode_trending_payload(raw: Any) -> list[dict[str, Any]] | None:
+    if not raw:
+        return None
+    try:
+        text = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+        data = json.loads(text)
+    except Exception:
+        return None
+    if not isinstance(data, list):
+        return None
+    items: list[dict[str, Any]] = []
+    for row in data:
+        if (
+            isinstance(row, dict)
+            and isinstance(row.get("query"), str)
+            and isinstance(row.get("count"), int)
+        ):
+            items.append({"query": row["query"], "count": row["count"]})
+    return items
+
+
+def read_cached_trending(redis_client: Any) -> list[dict[str, Any]] | None:
+    """Return cached resolved trending items if present and valid JSON."""
+    if redis_client is None:
+        return None
+    try:
+        return _decode_trending_payload(redis_client.get(TRENDING_RESOLVED_CACHE_KEY))
+    except Exception:
+        return None
+
+
+def read_last_good_trending(redis_client: Any) -> list[dict[str, Any]] | None:
+    """Return the last-good resolved trending list from Redis if present."""
+    if redis_client is None:
+        return None
+    try:
+        return _decode_trending_payload(redis_client.get(TRENDING_RESOLVED_LAST_GOOD_KEY))
+    except Exception:
+        return None
+
+
+def write_cached_trending(redis_client: Any, items: list[dict[str, Any]]) -> None:
+    """Store resolved trending items for 10 minutes and persist non-empty last-good."""
+    if redis_client is None:
+        return
+    try:
+        payload = json.dumps(items)
+        if hasattr(redis_client, "setex"):
+            redis_client.setex(
+                TRENDING_RESOLVED_CACHE_KEY,
+                TRENDING_RESOLVED_CACHE_TTL_SECONDS,
+                payload,
+            )
+            if items:
+                redis_client.setex(
+                    TRENDING_RESOLVED_LAST_GOOD_KEY,
+                    TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS,
+                    payload,
+                )
+        elif hasattr(redis_client, "set"):
+            redis_client.set(
+                TRENDING_RESOLVED_CACHE_KEY,
+                payload,
+                ex=TRENDING_RESOLVED_CACHE_TTL_SECONDS,
+            )
+            if items:
+                redis_client.set(
+                    TRENDING_RESOLVED_LAST_GOOD_KEY,
+                    payload,
+                    ex=TRENDING_RESOLVED_LAST_GOOD_TTL_SECONDS,
+                )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "search_trending: failed to write resolved trending cache",
+            exc_info=True,
+        )
+
+
+def try_acquire_trending_refresh_lock(redis_client: Any) -> bool:
+    """Best-effort single-flight lock; falls back to True for minimal test doubles."""
+    if redis_client is None or not hasattr(redis_client, "set"):
+        return True
+    try:
+        acquired = redis_client.set(
+            TRENDING_RESOLVED_LOCK_KEY,
+            "1",
+            nx=True,
+            ex=TRENDING_RESOLVED_LOCK_TTL_SECONDS,
+        )
+        return bool(acquired)
+    except Exception:
+        return True
+
+
+def release_trending_refresh_lock(redis_client: Any) -> None:
+    if redis_client is None or not hasattr(redis_client, "delete"):
+        return
+    try:
+        redis_client.delete(TRENDING_RESOLVED_LOCK_KEY)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "search_trending: failed to release trending refresh lock",
+            exc_info=True,
+        )

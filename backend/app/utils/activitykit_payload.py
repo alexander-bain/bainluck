@@ -291,6 +291,7 @@ class ActivityKitPush:
 
     body: bytes
     priority: str = "5"
+    title_not_fitted: bool = False
 
     def __post_init__(self) -> None:
         _priority(self.priority)

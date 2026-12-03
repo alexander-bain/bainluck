@@ -444,6 +444,93 @@ class Composition:
     peer_verdicts: dict[int, Composition] = field(default_factory=dict, repr=False)
 
 
+# #12110: this pair has different settlement rules while the election is open.
+# The published terminal grades are the evidence that the same candidate won.
+_KANSAS_SENATE_BOARDS = {
+    109085: ("kalshi", "SENATEKS-26", {1595211: "Roger Marshall", 1595212: "Adam Hamilton"}),
+    113093: (
+        "polymarket",
+        "57648",
+        {1627293: "Roger Marshall (R)", 1627294: "Adam Hamilton (D)", 69760745: "Other"},
+    ),
+}
+KANSAS_SENATE_MARKET_IDS = frozenset(_KANSAS_SENATE_BOARDS)
+
+
+def _kansas_senate_results(facts: MarketFacts, rows: list[dict]) -> dict[str, dict]:
+    identity = _KANSAS_SENATE_BOARDS.get(facts.market_id)
+    if identity is None:
+        return {}
+    source, provider_id, names = identity
+    if (
+        facts.source != source
+        or facts.external_id != provider_id
+        or facts.status != "resolved"
+        or facts.mutually_exclusive is not True
+        or {row["id"] for row in rows} != names.keys()
+        or len(rows) != len(names)
+    ):
+        return {}
+    if source == "polymarket":
+        slug = facts.metadata.get("polymarket_event_slug")
+        event = facts.metadata.get("polymarket_event_id")
+        if slug not in (None, "kansas-senate-election-winner") or (
+            event is not None and str(event) != provider_id
+        ):
+            return {}
+    else:
+        ticker = facts.metadata.get("kalshi_event_ticker")
+        if ticker is not None and ticker != provider_id:
+            return {}
+
+    results = {}
+    for row in rows:
+        name = row["name"]
+        winner = row.get("is_winner")
+        if (
+            name != names[row["id"]]
+            or row.get("resolution_source") != "api_settlement"
+            or not isinstance(winner, bool)
+            or row.get("probability") != int(winner)
+        ):
+            return {}
+        results[name.removesuffix(" (D)").removesuffix(" (R)")] = row
+    return results
+
+
+def compose_kansas_senate_settlement(
+    requested: MarketFacts, peer: MarketFacts, rows: list[dict], peer_rows: list[dict]
+) -> Composition | Refusal:
+    """Put the two official grades on the same result, keeping each page's field."""
+    if requested.market_id == peer.market_id:
+        return Refusal("settled_pair_not_proved")
+    own = _kansas_senate_results(requested, rows)
+    other = _kansas_senate_results(peer, peer_rows)
+    winners = {name for name, row in own.items() if row["is_winner"]}
+    peer_winners = {name for name, row in other.items() if row["is_winner"]}
+    if len(winners) != 1 or winners != peer_winners:
+        return Refusal("settled_pair_not_proved")
+    sources = ["kalshi", "polymarket"]
+    return Composition(
+        question_identity={
+            "competition": "Kansas U.S. Senate",
+            "edition": "2026",
+            "question": "election_winner",
+        },
+        overlay={
+            row["id"]: OutcomeOverlay(
+                probability=row["probability"],
+                contributing_sources=sources if name in other else [requested.source],
+                observed_at=None,
+                aggregation_rule="agreed_settlement" if name in other else "source_own",
+                changed=False,
+            )
+            for name, row in own.items()
+        },
+        contributing_sources=sources,
+    )
+
+
 def apply_title_display(rows: list[dict], composition: Composition) -> bool | None:
     """Apply the shared display field, or None for older caller-built verdicts.
 

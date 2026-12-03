@@ -41,10 +41,16 @@ final class GameAlertsPreference13083 {
 
     private let defaults: UserDefaults
     private let center: NotificationCenter
+    private let checklistStore: FirstRunChecklistStore364A?
 
-    init(defaults: UserDefaults = .standard, center: NotificationCenter = .default) {
+    init(
+        defaults: UserDefaults = .standard,
+        center: NotificationCenter = .default,
+        checklistStore: FirstRunChecklistStore364A? = nil
+    ) {
         self.defaults = defaults
         self.center = center
+        self.checklistStore = checklistStore
     }
 
     /// True when the reader has opted this phone into pinned-game alerts (262: A).
@@ -77,6 +83,8 @@ final class GameAlertsPreference13083 {
         defaults.set(enabled, forKey: Self.enabledKey)
         if enabled {
             defaults.set(true, forKey: Self.pinPromptHandledKey)
+            let target = checklistStore ?? (defaults === UserDefaults.standard ? FirstRunChecklistStore364A.shared : nil)
+            target?.syncAlertsState(isEnabled: true)
         }
         if changed {
             center.post(name: .gameAlertsPreferenceDidChange13083, object: self)
