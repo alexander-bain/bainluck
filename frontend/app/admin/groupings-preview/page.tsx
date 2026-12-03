@@ -16,10 +16,12 @@ import { MachineryDiscoverCard } from "@/components/collections/MachinerySection
 import {
   MachineryProposalFeedbackBar,
   ProposedGroupingBadge,
+} from "@/components/discover/MachineryProposalControls";
+import {
   extractProposedGroupingsFromFeed,
   type ExtractedProposedGrouping,
   type MachineryProposalVerdict,
-} from "@/components/discover/MachineryProposalControls";
+} from "@/lib/machineryProposals";
 import {
   PreviewGroupingColumn,
   type MachineryPreviewEntry,

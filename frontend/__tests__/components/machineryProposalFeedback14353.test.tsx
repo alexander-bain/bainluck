@@ -3,11 +3,11 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RoundupCard } from "@/components/discover/roundup/RoundupCard";
+import { MachineryProposalFeedbackBar } from "@/components/discover/MachineryProposalControls";
 import {
-  MachineryProposalFeedbackBar,
   extractProposedGroupingsFromFeed,
   isProposedMachineryGrouping,
-} from "@/components/discover/MachineryProposalControls";
+} from "@/lib/machineryProposals";
 import type { FeedItem, FeedRoundupContract, FeedThemeCollectionRef } from "@/lib/types";
 
 type DomNode = {

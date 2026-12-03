@@ -15,11 +15,13 @@ import { BundleActionBar } from "../BundleActionBar";
 import {
   MachineryProposalFeedbackBar,
   ProposedGroupingBadge,
-  extractMemberMeta,
-  isProposedMachineryGrouping,
   type MachineryProposalSubmitHandler,
   type ProposalLabel,
 } from "../MachineryProposalControls";
+import {
+  extractMemberMeta,
+  isProposedMachineryGrouping,
+} from "@/lib/machineryProposals";
 import { admitCollectionRef, rememberThemeCollectionReturn } from "../shared";
 import { RoundupHeader } from "./RoundupHeader";
 import { RoundupRow } from "./RoundupRow";

@@ -23,6 +23,7 @@ _BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+from app.utils.agent_origin import tagged  # noqa: E402
 from app.utils.machinery_proposal_feedback import (  # noqa: E402
     compute_keep_rate_by_day,
     format_keep_rate_table,
@@ -35,7 +36,7 @@ def _fetch_remote(base_url: str) -> dict[str, Any]:
     token = (os.getenv("ADMIN_TOKEN") or "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(endpoint, headers=headers, method="GET")
+    req = urllib.request.Request(endpoint, headers=tagged(endpoint, headers), method="GET")
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
