@@ -36,6 +36,7 @@ from app.models.models import (
     RetiredTeamRedirect,
     GuessDailyEdition,
     GuessGroupEntry,
+    FuturesChartCache,
 )
 
 from app.models.activitykit import ActivityKitRegistration
@@ -84,4 +85,5 @@ __all__ = [
     "MatchingOverride",
     "GolfLeaderboardSnapshot",
     "DiscoverPairwiseLabel",
+    "FuturesChartCache",
 ]

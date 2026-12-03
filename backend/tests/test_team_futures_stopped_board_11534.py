@@ -161,7 +161,10 @@ async def test_without_the_board_rules_the_specimen_would_print():
     async def _nothing(_db, _market):
         return set()
 
-    with patch.object(prop_families_route, "_board_staleness_withheld", _nothing):
+    with (
+        patch.object(prop_families_route, "_board_staleness_withheld", _nothing),
+        patch("app.routes.user.withheld_team_market_price_ids", return_value=set()),
+    ):
         data, _db = await _run([_sb_mvp(FEB), _dpoy()])
     assert _served(data)[479] == 0.265
 

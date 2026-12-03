@@ -145,6 +145,7 @@ import os
 import time
 import zlib
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Awaitable, Callable, Iterable, Iterator, Optional
@@ -192,6 +193,39 @@ MAX_ENTRIES_BY_NAMESPACE: dict[str, int] = {
     "sports_futures_scored": 6,
     "review_decisions": 4,
 }
+
+#: Namespaces whose L1 dict entries hold large nested graphs that would pin
+#: tens of MB per worker; L1 stores zlib-compressed codec bytes instead of raw
+#: Python object trees (``sports_metadata`` stays plain because integration
+#: tests inspect ``_store["sports_metadata"]`` directly).
+_COMPRESSED_L1_NAMESPACES: frozenset[str] = frozenset(
+    {"market_load", "events_scored", "sports_futures_scored"}
+)
+_PREENCODED_PUBLISH_PAYLOAD_VAR: ContextVar[Optional[str]] = ContextVar(
+    "pic_preencoded_publish_payload", default=None
+)
+_CROSS_WORKER_PAYLOAD_VAR: ContextVar[Optional[list[Optional[str]]]] = ContextVar(
+    "pic_cross_worker_payload", default=None
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _CompressedL1Entry:
+    """Compact compressed L1 carrier replacing large deep-copied Python graphs."""
+
+    data: bytes
+
+
+def _compress_l1_payload_str(payload_str: str) -> _CompressedL1Entry:
+    return _CompressedL1Entry(
+        zlib.compress(payload_str.encode("utf-8", "replace"), WIRE_COMPRESS_LEVEL)
+    )
+
+
+def _materialize_l1_value(value: Any) -> Any:
+    if isinstance(value, _CompressedL1Entry):
+        return decode_shared_payload(zlib.decompress(value.data).decode("utf-8"))
+    return copy.deepcopy(value)
 
 #: Default staleness bound. The concept build embeds `now`-derived text and pin
 #: state, so the TTL is what bounds how wrong that can be. 60s is far below the
@@ -1459,7 +1493,11 @@ def peek_shared_build(namespace: str) -> Any:
     if not entries:
         return None
     newest = max(entries.values(), key=lambda kv: kv[0])
-    return newest[1]
+    return (
+        _materialize_l1_value(newest[1])
+        if isinstance(newest[1], _CompressedL1Entry)
+        else newest[1]
+    )
 
 
 def shared_build_stats() -> dict[str, Any]:
@@ -2498,7 +2536,8 @@ async def _read_cross_worker_inner(
         return False, None, 0.0
 
     try:
-        value = decode_shared_payload(envelope["payload"])
+        raw_payload = envelope["payload"]
+        value = decode_shared_payload(raw_payload)
     except Exception:
         logger.warning(
             "shared build: undecodable payload for namespace=%s — building", namespace
@@ -2506,6 +2545,9 @@ async def _read_cross_worker_inner(
         _bump_failure(namespace, FAIL_UNDECODABLE_PAYLOAD)
         return False, None, 0.0
 
+    sink = _CROSS_WORKER_PAYLOAD_VAR.get()
+    if sink is not None and isinstance(raw_payload, str):
+        sink.append(raw_payload)
     _bump(namespace, "cross_worker_hits")
     return True, value, age_s
 
@@ -2522,18 +2564,22 @@ async def _publish_cross_worker(
         return
     from app.utils import request_cache as _rc
 
-    try:
-        payload = encode_shared_payload(value)
-    except Exception as exc:
-        # Fail-closed on sharing. A payload we cannot represent losslessly is
-        # never published half-right — the next worker rebuilds instead.
-        logger.warning(
-            "shared build: namespace=%s not publishable (%s) — local tier only",
-            namespace,
-            exc,
-        )
-        _bump(namespace, "cross_worker_publish_refused")
-        return
+    preencoded = _PREENCODED_PUBLISH_PAYLOAD_VAR.get()
+    if isinstance(preencoded, str):
+        payload = preencoded
+    else:
+        try:
+            payload = encode_shared_payload(value)
+        except Exception as exc:
+            # Fail-closed on sharing. A payload we cannot represent losslessly is
+            # never published half-right — the next worker rebuilds instead.
+            logger.warning(
+                "shared build: namespace=%s not publishable (%s) — local tier only",
+                namespace,
+                exc,
+            )
+            _bump(namespace, "cross_worker_publish_refused")
+            return
 
     envelope = json.dumps(
         {
@@ -2657,7 +2703,7 @@ async def get_or_build(
         # is byte-for-byte the path LAT-P084 shipped.
         _note_reuse(namespace, reuse_sink, SHARED_TIER_LOCAL)
         _note_age(namespace, age_s)
-        return copy.deepcopy(value)
+        return _materialize_l1_value(value)
 
     lock = _lock_for(namespace, key)
     acquired = False
@@ -2676,6 +2722,7 @@ async def get_or_build(
         _stats["builds"] += 1
         return await builder()
 
+    preencoded_for_publish: Optional[str] = None
     try:
         # Re-read under the lock: the caller we queued behind may have just
         # stored it, which is the whole point of coalescing.
@@ -2688,14 +2735,19 @@ async def get_or_build(
         if ok:
             _note_reuse(namespace, reuse_sink, SHARED_TIER_LOCAL)
             _note_age(namespace, age_s)
-            return copy.deepcopy(value)
+            return _materialize_l1_value(value)
 
         # LAT-P103: L1 missed, so the alternative is a 683-1249ms rebuild.
         # THAT is what the bounded Redis hop is being weighed against — not
         # against a hit. A cold worker (fresh dyno, restarted worker, or simply
         # one of the other `WEB_CONCURRENCY` processes) reaches the artifact
         # here instead of rebuilding it.
-        ok, value, age_s = await _read_cross_worker(namespace, key, _ttl, _read_bound)
+        cw_payloads: list[Optional[str]] = []
+        cw_token = _CROSS_WORKER_PAYLOAD_VAR.set(cw_payloads)
+        try:
+            ok, value, age_s = await _read_cross_worker(namespace, key, _ttl, _read_bound)
+        finally:
+            _CROSS_WORKER_PAYLOAD_VAR.reset(cw_token)
         if ok:
             # Promote into L1 so this worker's NEXT request skips the hop too.
             #
@@ -2709,8 +2761,22 @@ async def get_or_build(
             # monotonic. Subtracting one from the other is sound because only the
             # difference is ever read (`_read_fresh` compares `now - stored_at`),
             # and durations are the same quantity on both clocks.
+            stored_entry: Any
+            if namespace in _COMPRESSED_L1_NAMESPACES:
+                cw_raw = cw_payloads[0] if cw_payloads else None
+                if isinstance(cw_raw, str):
+                    stored_entry = _compress_l1_payload_str(cw_raw)
+                else:
+                    try:
+                        stored_entry = _compress_l1_payload_str(
+                            encode_shared_payload(value)
+                        )
+                    except Exception:
+                        stored_entry = copy.deepcopy(value)
+            else:
+                stored_entry = copy.deepcopy(value)
             entries = _store.setdefault(namespace, {})
-            entries[key] = (_clock() - age_s, copy.deepcopy(value))
+            entries[key] = (_clock() - age_s, stored_entry)
             _evict_if_needed(entries, namespace)
             _note_reuse(namespace, reuse_sink, SHARED_TIER_CROSS_WORKER)
             _note_age(namespace, age_s)
@@ -2732,17 +2798,23 @@ async def get_or_build(
             _stats["refused"] += 1
             return built
 
+        built_entry: Any
+        if namespace in _COMPRESSED_L1_NAMESPACES:
+            try:
+                preencoded_for_publish = encode_shared_payload(built)
+                built_entry = _compress_l1_payload_str(preencoded_for_publish)
+            except Exception:
+                preencoded_for_publish = None
+                built_entry = copy.deepcopy(built)
+        else:
+            built_entry = copy.deepcopy(built)
         entries = _store.setdefault(namespace, {})
-        entries[key] = (_clock(), copy.deepcopy(built))
+        entries[key] = (_clock(), built_entry)
         _evict_if_needed(entries, namespace)
         # Age zero — this request BUILT it. Recorded rather than skipped so an
         # empty age sink means "no shared artifact was consumed at all" and not
         # "the instrument was silent" (LAT-P230).
         _note_age(namespace, 0.0)
-        # Snapshot for the publisher too: the caller mutates its cards in place
-        # (`_rank_score`, bundling, pin flags), and the publish runs after this
-        # function has handed `built` back.
-        snapshot = copy.deepcopy(built)
     finally:
         if acquired:
             lock.release()
@@ -2751,12 +2823,15 @@ async def get_or_build(
     # inside the `try`. Publishing HERE, outside the lock, is what keeps a slow
     # or stalled Redis write from holding a coalescing waiter: the value is
     # already in L1 and already owed to its builder.
+    pub_token = _PREENCODED_PUBLISH_PAYLOAD_VAR.set(preencoded_for_publish)
     try:
-        await _publish_cross_worker(namespace, key, snapshot, _ttl)
+        await _publish_cross_worker(namespace, key, built, _ttl)
     except asyncio.CancelledError:
         raise
     except Exception:  # pragma: no cover - publish is best-effort by contract
         logger.debug("shared build publish failed", exc_info=True)
+    finally:
+        _PREENCODED_PUBLISH_PAYLOAD_VAR.reset(pub_token)
     return built
 
 

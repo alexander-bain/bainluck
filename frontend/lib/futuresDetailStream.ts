@@ -18,7 +18,9 @@ export function futuresDetailSettled(market: FuturesMarketDetailResponse): boole
 }
 
 const withdrawalsOf = (market: FuturesMarketDetailResponse) =>
-  new Map(market.outcomes.filter(row => row.probability === null).map(row => [row.id, instant(row.last_updated)]));
+  new Map(market.outcomes
+    .filter(row => row.probability === null && row.id !== market.lone_quote_withheld_outcome_id)
+    .map(row => [row.id, instant(row.last_updated)]));
 
 /** Private absence watermarks never become a fabricated wire observation clock. */
 export function createFuturesDetailReconciler(initial: FuturesMarketDetailResponse) {
@@ -46,6 +48,15 @@ export function createFuturesDetailReconciler(initial: FuturesMarketDetailRespon
         return held;
       }
       const before = new Map(held.outcomes.map(row => [row.id, row]));
+      const previousLoneQuote = held.lone_quote_withheld_outcome_id;
+      const incomingLoneQuote = incoming.lone_quote_withheld_outcome_id;
+      const quotePolicyChanged = previousLoneQuote !== incomingLoneQuote;
+      let supportedAgain = false;
+      if (previousLoneQuote != null && incomingLoneQuote == null && !futuresDetailSettled(incoming)) {
+        const pricedCount = incoming.outcomes.filter(row => row.probability !== null).length;
+        if (incoming.outcomes.length >= 3 && pricedCount === 1) return held;
+        supportedAgain = pricedCount > 0;
+      }
       // Mutually exclusive fields are normalized against the WHOLE raw vector:
       // a sibling's new quote or withdrawal can change this row's displayed %
       // without changing this row's observation clock. Never mix two divisors.
@@ -61,9 +72,10 @@ export function createFuturesDetailReconciler(initial: FuturesMarketDetailRespon
       const outcomes = incoming.outcomes.map(row => {
         const prior = before.get(row.id);
         const after = instant(row.last_updated);
+        const loneQuote = row.id === incomingLoneQuote;
         const retain = () => { preserved = true; return prior!; };
         if (!prior) {
-          if (row.probability === null) nextWithdrawals.set(row.id, after);
+          if (row.probability === null && !loneQuote) nextWithdrawals.set(row.id, after);
           return row;
         }
         if ((prior.is_winner === true && row.is_winner !== true) || (prior.is_winner != null && row.is_winner == null)) return retain();
@@ -76,7 +88,8 @@ export function createFuturesDetailReconciler(initial: FuturesMarketDetailRespon
           const clocks = [oldClock, nextWithdrawals.get(row.id), after].filter((n): n is number => typeof n === 'number');
           const watermark = Math.max(oldClock ?? -Infinity, nextWithdrawals.get(row.id) ?? -Infinity);
           if (after !== null && after < watermark) return retain();
-          nextWithdrawals.set(row.id, clocks.length ? Math.max(...clocks) : null);
+          // A board-wide refusal leaves this quote's own observation intact.
+          if (!loneQuote) nextWithdrawals.set(row.id, clocks.length ? Math.max(...clocks) : null);
           return row;
         }
         if (nextWithdrawals.has(row.id)) {
@@ -84,10 +97,12 @@ export function createFuturesDetailReconciler(initial: FuturesMarketDetailRespon
           if (after === null || (watermark != null && after <= watermark)) return retain();
           nextWithdrawals.delete(row.id);
         }
-        if (oldClock !== null && (after === null || after < oldClock || (after === oldClock && row.probability !== prior.probability && !normalizedChange))) return retain();
+        const restoredQuote = supportedAgain && row.id === previousLoneQuote;
+        if (oldClock !== null && (after === null || after < oldClock ||
+          (after === oldClock && row.probability !== prior.probability && !normalizedChange && !restoredQuote))) return retain();
         return row;
       });
-      if (preserved && incoming.mutually_exclusive) return held;
+      if (preserved && (incoming.mutually_exclusive || quotePolicyChanged)) return held;
       // A stale retained price cannot acquire the incoming body's new provider.
       if (preserved && (incoming.source !== held.source || incoming.external_id !== held.external_id || incoming.group_id !== held.group_id ||
         JSON.stringify(incoming.bookmakers) !== JSON.stringify(held.bookmakers))) return held;

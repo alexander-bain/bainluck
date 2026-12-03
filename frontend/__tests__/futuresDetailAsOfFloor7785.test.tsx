@@ -346,3 +346,48 @@ describe("the ladder's as-of", () => {
     expect(html).not.toContain(AS_OF);
   });
 });
+
+describe("the own page's lone-quote rule", () => {
+  it("says No recent probability when a 31-choice board's only quote was withheld", () => {
+    const html = render(board({
+      name: "Paul George Next Team",
+      outcome_count: 31,
+      lone_quote_withheld_outcome_id: 1,
+      outcomes: Array.from({ length: 31 }, (_, i) =>
+        outcome(i + 1, i === 0 ? "Boston" : `Club ${i + 1}`, null, i + 1, APRIL),
+      ),
+    }), "67792478");
+    expect(html).toContain('data-testid="futures-lone-quote-withheld">No recent probability');
+    expect(html).not.toContain('data-testid="hero-percent"');
+  });
+
+  it("shows the result on a resolved board carrying a lone-quote marker", () => {
+    const html = render(board({
+      name: "Paul George Next Team",
+      status: "resolved",
+      outcome_count: 31,
+      lone_quote_withheld_outcome_id: 1,
+      outcomes: [
+        { ...outcome(1, "Boston", 1, 1, APRIL), is_winner: true, resolution_source: "api_settlement" },
+        ...Array.from({ length: 30 }, (_, i) =>
+          outcome(i + 2, `Club ${i + 2}`, null, i + 2, APRIL),
+        ),
+      ],
+    }), "67792478");
+    expect(html).toContain("Boston");
+    expect(html).not.toContain('data-testid="futures-lone-quote-withheld"');
+  });
+
+  it("keeps the chance and its As of date on an old two-choice market", () => {
+    const html = render(board({
+      outcome_count: 2,
+      outcomes: [
+        outcome(1, "Boston", 0.92, 1, APRIL),
+        outcome(2, "Philadelphia", null, 2, APRIL),
+      ],
+    }), "12046267");
+    expect(tableAsOf(html)).toBe("as of Apr 30");
+    expect(html).toContain('data-testid="hero-percent"');
+    expect(html).not.toContain('data-testid="futures-lone-quote-withheld"');
+  });
+});

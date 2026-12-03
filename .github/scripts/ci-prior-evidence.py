@@ -407,20 +407,24 @@ def expected_steps(kind, value, count, block):
         "needs.change-scope.outputs.reuse == 'true'",
         "needs.change-scope.outputs.scope == 'frontend'",
         "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true'",
+        "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')",
         "needs.change-scope.outputs.live == 'true'",
         "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+        "github.event_name == 'pull_request'",
+        "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'",
         "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'",
     }
     # #10708: a push run is never native, so `scope != 'native'` beside
     # `scope != 'frontend'` executes exactly where the frontend clause alone did.
     native_clause = f"{scope} && needs.change-scope.outputs.scope != 'native'"
+    pr_full_clause = " && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')"
     required = []
     for definition in re.split(r"^      - ", block, flags=re.M)[1:]:
         match = re.match(r"name: (.+)\n", definition)
         condition = re.search(r"^        if: (.+)$", definition, re.M)
         expression = condition.group(1) if condition else None
         if expression:
-            expression = expression.replace(native_clause, scope)
+            expression = expression.replace(native_clause, scope).replace(pr_full_clause, "")
         if kind == "database-integration":
             continuation = re.fullmatch(r"\$\{\{ !cancelled\(\) && \((.+)\) \}\}", expression or "")
             if continuation:
@@ -471,7 +475,7 @@ def validate_jobs(jobs, expected):
     require(
         set(actual)
         == set(expected)
-        | {"release-required", "deploy", "deploy-after-full", "flaky-canary", "post-deploy-smoke"},
+        | {"release-required", "deploy-after-full", "flaky-canary", "post-deploy-smoke"},
         "incomplete or unexpected job membership",
     )
     for name, (kind, value, count, block) in expected.items():

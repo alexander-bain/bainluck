@@ -1,0 +1,482 @@
+"""Regression tests for #11527: bounded /api/calibration/examples + async Redis cache."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.dialects import postgresql
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.routes import calibration as cal
+
+
+class _QueryCanceledError(Exception):
+    sqlstate = "57014"
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        self.t += seconds
+
+
+class _Result:
+    def __init__(self, *, scalar=None, rows=()):
+        self._scalar = scalar
+        self._rows = list(rows)
+
+    def scalar(self):
+        return self._scalar
+
+    def all(self):
+        return list(self._rows)
+
+
+class _OwnedCM:
+    def __init__(self, session) -> None:
+        self.session = session
+
+    async def __aenter__(self):
+        self.session.opened = getattr(self.session, "opened", 0) + 1
+        return self.session
+
+    async def __aexit__(self, *exc):
+        self.session.closed = getattr(self.session, "closed", 0) + 1
+        return False
+
+
+class _UntouchableRequestDB:
+    def __init__(self, owned) -> None:
+        self.owned = owned
+
+    async def execute(self, stmt, params=None):
+        raise AssertionError(f"request session touched unexpectedly: {stmt}")
+
+
+class _FakeCandidateDB:
+    def __init__(
+        self,
+        clock: _Clock,
+        *,
+        settled_seeds=(),
+        fallback_seeds=(),
+        roster=(),
+        chunk_rows=(),
+        durations=(),
+        shares_identity: bool = False,
+    ) -> None:
+        self.clock = clock
+        self.settled_seeds = list(settled_seeds)
+        self.fallback_seeds = list(fallback_seeds)
+        self.roster = list(roster)
+        self.chunk_rows = list(chunk_rows)
+        self.durations = list(durations)
+        self.shares_identity = shares_identity
+        self.timeout_ms: int | None = None
+        self.armed: list[int] = []
+        self.statements: list[tuple[str, dict | None]] = []
+        self.opened = 0
+        self.closed = 0
+
+    async def execute(self, stmt, params=None):
+        sql = str(stmt)
+        if sql.strip().startswith("SET LOCAL statement_timeout"):
+            self.timeout_ms = int(sql.split("=")[1])
+            self.armed.append(self.timeout_ms)
+            return _Result()
+        self.statements.append((sql, params))
+        duration = self.durations.pop(0) if self.durations else 0.0
+        if self.timeout_ms is not None and duration * 1000 > self.timeout_ms:
+            self.clock.advance(self.timeout_ms / 1000)
+            raise _QueryCanceledError("canceling statement due to statement timeout")
+        self.clock.advance(duration)
+        if "shares_identity" in sql:
+            return _Result(scalar=self.shares_identity)
+        if "LIMIT :candidate_limit" in sql:
+            if "fm.settled_at IS NOT NULL" in sql:
+                return _Result(rows=self.settled_seeds)
+            return _Result(rows=self.fallback_seeds)
+        if "SELECT market_id, vm_id, is_grouped" in sql:
+            return _Result(rows=self.roster)
+        chunk_ids = set((params or {}).get("vm_roster_market_ids") or ())
+        return _Result(rows=[r for r in self.chunk_rows if r.market_id in chunk_ids])
+
+
+class _HangingOwnedDB:
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.cancelled = asyncio.Event()
+        self.opened = 0
+        self.closed = 0
+
+    async def execute(self, stmt, params=None):
+        sql = str(stmt)
+        if sql.strip().startswith("SET LOCAL"):
+            return _Result()
+        self.entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+
+
+@pytest.fixture(autouse=True)
+def _clean_examples_cache():
+    cal._examples_cache.clear()
+    yield
+    cal._examples_cache.clear()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = _Clock()
+    monkeypatch.setattr(cal, "_examples_clock", c)
+    return c
+
+
+def _sample_row(mid: int, oid: int, *, price: float = 0.74, won: bool = True):
+    return SimpleNamespace(
+        market_id=mid,
+        outcome_id=oid,
+        market_name=f"Market {mid}",
+        outcome_name=f"Outcome {oid}",
+        price=price,
+        is_winner=won,
+        settle_date=None,
+    )
+
+
+def _body(res):
+    if hasattr(res, "body"):
+        return json.loads(res.body)
+    return res
+
+
+def _status(res) -> int:
+    return getattr(res, "status_code", 200)
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.asyncio
+async def test_kalshi_and_polymarket_expand_group_seeds_and_run_chunked_canonical_sql(
+    clock, monkeypatch, source
+) -> None:
+    """#11527: Kalshi & Polymarket resolve virtual-question seeds (with non-null group_id) cleanly."""
+    seeds = [
+        SimpleNamespace(market_id=101, group_id=f"{source}:evt-1", event_id=None),
+    ]
+    roster = [
+        SimpleNamespace(market_id=101, vm_id=f"g:{source}:evt-1", is_grouped=True),
+        SimpleNamespace(market_id=102, vm_id=f"g:{source}:evt-1", is_grouped=True),
+    ]
+    rows = [_sample_row(101, 1001), _sample_row(102, 1002, won=False)]
+    owned = _FakeCandidateDB(clock, settled_seeds=seeds, roster=roster, chunk_rows=rows)
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    res = await cal.calibration_examples(
+        db=_UntouchableRequestDB(owned),
+        source=source,
+        bucket=7,
+        well_traded=1,
+        limit=5,
+    )
+    assert _status(res) == 200
+    body = _body(res)
+    assert body["sampling"]["scope"] == "candidate_chunks"
+    assert body["sampling"]["basis"] == "live_canonical_population"
+    assert sorted(e["outcome_id"] for e in body["examples"]) == [1001, 1002]
+
+    # Seed lookup + candidate roster expansion + frozen chunk query; never full monolith.
+    assert any("fm.settled_at IS NOT NULL" in sql for sql, _ in owned.statements)
+    assert any("seed_pool AS" in sql for sql, _ in owned.statements)
+    assert any("frozen_vm_roster AS" in sql for sql, _ in owned.statements)
+    assert not any("ORDER BY RANDOM()" in sql for sql, _ in owned.statements)
+    assert (owned.opened, owned.closed) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_candidate_seeds_fall_back_to_id_desc_when_settled_at_sparse(
+    clock, monkeypatch
+) -> None:
+    """When settled_at yields < limit rows, fall back cleanly to status='resolved' ORDER BY id DESC."""
+    fallback = [
+        SimpleNamespace(market_id=501, group_id="kalshi:old-1", event_id=None),
+        SimpleNamespace(market_id=502, group_id="kalshi:old-2", event_id=None),
+    ]
+    roster = [
+        SimpleNamespace(market_id=501, vm_id="m:501", is_grouped=False),
+        SimpleNamespace(market_id=502, vm_id="m:502", is_grouped=False),
+    ]
+    owned = _FakeCandidateDB(
+        clock,
+        settled_seeds=[],
+        fallback_seeds=fallback,
+        roster=roster,
+        chunk_rows=[_sample_row(501, 5001), _sample_row(502, 5002)],
+    )
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    body = _body(
+        await cal.calibration_examples(
+            db=_UntouchableRequestDB(owned), source="kalshi", bucket=7, well_traded=1, limit=5
+        )
+    )
+    assert len(body["examples"]) == 2
+    assert any("ORDER BY fm.settled_at DESC" in sql for sql, _ in owned.statements)
+    assert any("ORDER BY fm.id DESC" in sql for sql, _ in owned.statements)
+
+
+@pytest.mark.parametrize("source", ["kalshi", "datagolf"])
+@pytest.mark.asyncio
+async def test_early_stop_halts_chunk_loop_once_sample_target_is_reached(
+    clock, monkeypatch, source
+) -> None:
+    """Collecting >= 20 rows in early chunks stops scanning remaining chunks."""
+    monkeypatch.setattr(cal, "_EXAMPLES_CHUNK_MARKETS", 1)
+    roster = [
+        SimpleNamespace(market_id=m, vm_id=f"m:{m}", is_grouped=False)
+        for m in range(1, 5)
+    ]
+    # 25 outcomes sitting in market 1 already clear sample_target = max(5*4, 20) = 20.
+    chunk_rows = [_sample_row(1, 10_000 + i) for i in range(25)] + [
+        _sample_row(m, 20_000 + m) for m in range(2, 5)
+    ]
+    owned = _FakeCandidateDB(
+        clock,
+        settled_seeds=[SimpleNamespace(market_id=m, group_id=None, event_id=None) for m in range(1, 5)],
+        roster=roster,
+        chunk_rows=chunk_rows,
+    )
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    res = await cal.calibration_examples(
+        db=_UntouchableRequestDB(owned), source=source, bucket=7, well_traded=1, limit=5
+    )
+    assert _status(res) == 200
+    chunk_execs = [p for sql, p in owned.statements if p and "vm_roster_market_ids" in p]
+    assert len(chunk_execs) == 1
+    assert chunk_execs[0]["vm_roster_market_ids"] == [1]
+
+
+@pytest.mark.parametrize("source", ["kalshi", "polymarket"])
+@pytest.mark.asyncio
+async def test_slow_query_returns_bounded_503_json_never_router_html_timeout(
+    clock, monkeypatch, source
+) -> None:
+    """Slow case (#11527 Done-when): statement timeout returns JSON 503 inside request budget."""
+    wall = cal._EXAMPLES_SCOPED_STATEMENT_WALL_S
+    owned = _FakeCandidateDB(clock, durations=[wall + 1.0])
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    res = await cal.calibration_examples(
+        db=_UntouchableRequestDB(owned), source=source, bucket=7, well_traded=1, limit=5
+    )
+    assert _status(res) == 503
+    assert _body(res) == {
+        "source": source,
+        "bucket_idx": 7,
+        "reason": "examples_query_timeout",
+    }
+    assert (owned.opened, owned.closed) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_hung_candidate_query_cancels_at_deadline_and_closes_session(
+    monkeypatch,
+) -> None:
+    """Hung checkout/query on kalshi hits event-loop backstop, cancels task, closes owned session."""
+    monkeypatch.setattr(cal, "_EXAMPLES_SCOPED_DEADLINE_S", 0.05)
+    monkeypatch.setattr(cal, "_EXAMPLES_SCOPED_CLEANUP_S", 0.3)
+    owned = _HangingOwnedDB()
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    t0 = time.monotonic()
+    res = await cal.calibration_examples(
+        db=_UntouchableRequestDB(owned), source="kalshi", bucket=7, well_traded=1, limit=5
+    )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0
+    assert _status(res) == 503
+    assert _body(res) == {
+        "source": "kalshi",
+        "bucket_idx": 7,
+        "reason": "examples_deadline",
+    }
+    assert owned.cancelled.is_set()
+    assert (owned.opened, owned.closed) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_shared_async_redis_cache_serves_and_fails_open(
+    clock, monkeypatch
+) -> None:
+    """Async Redis hit avoids DB work, slices limit cleanly, and failures fail open."""
+    from app.utils import request_cache as rc_mod
+
+    store: dict[str, str] = {}
+
+    class _FakeAsyncRedis:
+        def __init__(self, *, broken: bool = False) -> None:
+            self.broken = broken
+
+        async def get(self, key: str):
+            if self.broken:
+                raise RuntimeError("redis down")
+            return store.get(key)
+
+        async def set(self, key: str, value: str, ex=None):
+            if self.broken:
+                raise RuntimeError("redis down")
+            store[key] = value
+            return True
+
+    fake_redis = _FakeAsyncRedis()
+
+    async def _get_redis():
+        return fake_redis
+
+    monkeypatch.setattr(cal, "_examples_redis_enabled", lambda _db: True)
+    monkeypatch.setattr(rc_mod, "get_shared_async_redis", _get_redis)
+
+    seeds = [SimpleNamespace(market_id=10, group_id=None, event_id=None)]
+    roster = [SimpleNamespace(market_id=10, vm_id="m:10", is_grouped=False)]
+    rows = [_sample_row(10, 100 + i) for i in range(6)]
+    owned = _FakeCandidateDB(clock, settled_seeds=seeds, roster=roster, chunk_rows=rows)
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+
+    first = _body(
+        await cal.calibration_examples(
+            db=_UntouchableRequestDB(owned), source="kalshi", bucket=7, well_traded=1, limit=5
+        )
+    )
+    assert len(first["examples"]) == 5
+    assert len(store) == 1
+
+    # Simulate another web dyno with empty in-process cache -> hits Redis with 0 DB calls.
+    cal._examples_cache.clear()
+    second_owned = _FakeCandidateDB(clock)
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(second_owned))
+    second = _body(
+        await cal.calibration_examples(
+            db=_UntouchableRequestDB(second_owned), source="kalshi", bucket=7, well_traded=1, limit=3
+        )
+    )
+    assert len(second["examples"]) == 3
+    assert second["sampling"]["limit"] == 3
+    assert second_owned.statements == []
+
+    # Redis outage must fail open to DB compute cleanly.
+    cal._examples_cache.clear()
+    fake_redis.broken = True
+    third_owned = _FakeCandidateDB(clock, settled_seeds=seeds, roster=roster, chunk_rows=rows)
+    monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(third_owned))
+    third = _body(
+        await cal.calibration_examples(
+            db=_UntouchableRequestDB(third_owned), source="kalshi", bucket=7, well_traded=1, limit=2
+        )
+    )
+    assert len(third["examples"]) == 2
+    assert len(third_owned.statements) > 0
+
+
+@pytest.mark.asyncio
+async def test_shared_redis_cache_keys_isolate_range_filter_and_population_version(
+    clock, monkeypatch
+) -> None:
+    """#11527 review: two ranges, two price-moved filters, and two versions never collide."""
+    from app.tasks import precompute_calibration as pc
+    from app.utils import request_cache as rc_mod
+
+    store: dict[str, str] = {}
+
+    class _FakeAsyncRedis:
+        async def get(self, key: str):
+            return store.get(key)
+
+        async def set(self, key: str, value: str, ex=None):
+            store[key] = value
+            return True
+
+    fake_redis = _FakeAsyncRedis()
+
+    async def _get_redis():
+        return fake_redis
+
+    monkeypatch.setattr(cal, "_examples_redis_enabled", lambda _db: True)
+    monkeypatch.setattr(rc_mod, "get_shared_async_redis", _get_redis)
+
+    def _run_with_rows(mid: int, oid: int, price: float, *, bucket: int, wt: int):
+        seeds = [SimpleNamespace(market_id=mid, group_id=None, event_id=None)]
+        roster = [SimpleNamespace(market_id=mid, vm_id=f"m:{mid}", is_grouped=False)]
+        owned = _FakeCandidateDB(
+            clock,
+            settled_seeds=seeds,
+            roster=roster,
+            chunk_rows=[_sample_row(mid, oid, price=price)],
+        )
+        monkeypatch.setattr(cal, "_owned_examples_session", lambda _db: _OwnedCM(owned))
+        return owned, cal.calibration_examples(
+            db=_UntouchableRequestDB(owned),
+            source="kalshi",
+            bucket=bucket,
+            well_traded=wt,
+            limit=5,
+        )
+
+    # 1. Range isolation: bucket 7 vs bucket 2
+    monkeypatch.setattr(pc, "CALIBRATION_POPULATION_VERSION", "pop-v1")
+    owned7, coro7 = _run_with_rows(701, 7010, 0.75, bucket=7, wt=1)
+    res7 = _body(await coro7)
+    assert [e["outcome_id"] for e in res7["examples"]] == [7010]
+    assert len(owned7.statements) > 0
+
+    cal._examples_cache.clear()
+    owned2, coro2 = _run_with_rows(201, 2010, 0.25, bucket=2, wt=1)
+    res2 = _body(await coro2)
+    assert [e["outcome_id"] for e in res2["examples"]] == [2010]
+    assert len(owned2.statements) > 0
+
+    # 2. Price-moved filter isolation: well_traded=1 vs well_traded=0
+    cal._examples_cache.clear()
+    owned_all, coro_all = _run_with_rows(702, 7020, 0.76, bucket=7, wt=0)
+    res_all = _body(await coro_all)
+    assert [e["outcome_id"] for e in res_all["examples"]] == [7020]
+    assert len(owned_all.statements) > 0
+
+    # 3. Population version isolation: pop-v1 vs pop-v2
+    cal._examples_cache.clear()
+    monkeypatch.setattr(pc, "CALIBRATION_POPULATION_VERSION", "pop-v2")
+    owned_v2, coro_v2 = _run_with_rows(703, 7030, 0.77, bucket=7, wt=1)
+    res_v2 = _body(await coro_v2)
+    assert [e["outcome_id"] for e in res_v2["examples"]] == [7030]
+    assert len(owned_v2.statements) > 0
+
+    assert len(store) == 4
+
+
+@pytest.mark.parametrize("wt", [True, False])
+@pytest.mark.parametrize("use_settled_at", [True, False])
+def test_candidate_sql_compiles_for_postgresql_asyncpg(wt: bool, use_settled_at: bool) -> None:
+    dialect = postgresql.dialect(paramstyle="numeric")
+    c_seeds = text(cal._examples_candidate_seeds_sql(wt, use_settled_at=use_settled_at)).compile(
+        dialect=dialect
+    )
+    assert ":1" in str(c_seeds) and ":2" in str(c_seeds) and ":3" in str(c_seeds)
+    c_roster = text(cal._examples_candidate_roster_sql()).compile(dialect=dialect)
+    assert "CAST(:2 AS bigint[])" in str(c_roster)
+    assert "CAST(:3 AS text[])" in str(c_roster)
+    assert "CAST(:4 AS bigint[])" in str(c_roster)

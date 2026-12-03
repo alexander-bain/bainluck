@@ -252,12 +252,15 @@ async def test_the_remaining_count_shares_the_bind_and_therefore_the_fix(
 
 
 async def test_the_at_risk_band_query_executes_against_real_postgres(pg_session):
-    """A cold at-risk watermark selects an outcome inside the at-risk band."""
+    """A cold at-risk watermark selects an outcome inside the live at-risk band."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
 
     outcome_id, _ = await _seed_one_recoverable_outcome(
         pg_session, age_days=PROVABLY_PURGED_AGE_DAYS - 5   # 81d — in the band
+    )
+    now = datetime.now(timezone.utc)
+    live_cutoff, live_upper, _ = drain._live_at_risk_window(
+        now, now - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
     )
 
     rows = (
@@ -265,7 +268,8 @@ async def test_the_at_risk_band_query_executes_against_real_postgres(pg_session)
             text(drain._AT_RISK_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_upper": live_upper,
                 "limit": 10,
                 **drain._at_risk_cursor_params(drain._default_state()),
             },
@@ -283,10 +287,13 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
     """The ceiling is load-bearing: without it the 'at-risk' pass is just a
     second full sweep of the window competing with the main drain."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
 
     await _seed_one_recoverable_outcome(
         pg_session, age_days=10, ext="KXBINDYOUNG-26"   # nowhere near the band
+    )
+    now = datetime.now(timezone.utc)
+    live_cutoff, live_upper, _ = drain._live_at_risk_window(
+        now, now - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
     )
 
     rows = (
@@ -294,7 +301,8 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
             text(drain._AT_RISK_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_upper": live_upper,
                 "limit": 10,
                 **drain._at_risk_cursor_params(drain._default_state()),
             },
@@ -307,10 +315,13 @@ async def test_the_at_risk_band_excludes_what_is_not_yet_at_risk(pg_session):
 async def test_warm_cursor_lower_bound_preserves_same_timestamp_tie_breaking(pg_session):
     """``fm.resolution_date >= :cursor_date`` preserves tie-breaking across all 4 queries."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
 
     # Inside both the main cohort window and the at-risk band.
-    settled = datetime.now(timezone.utc) - timedelta(days=PROVABLY_PURGED_AGE_DAYS - 5)
+    now = datetime.now(timezone.utc)
+    settled = now - timedelta(days=PROVABLY_PURGED_AGE_DAYS - 5)
+    live_cutoff, live_upper, live_expiry_edge = drain._live_at_risk_window(
+        now, now - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
+    )
     mid = (
         await pg_session.execute(
             text(
@@ -390,7 +401,8 @@ async def test_warm_cursor_lower_bound_preserves_same_timestamp_tie_breaking(pg_
             text(drain._AT_RISK_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_upper": live_upper,
                 "limit": 10,
                 **drain._at_risk_cursor_params(warm),
             },
@@ -403,8 +415,9 @@ async def test_warm_cursor_lower_bound_preserves_same_timestamp_tie_breaking(pg_
             text(drain._AT_RISK_COUNT_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
-                "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_upper": live_upper,
+                "live_expiry_edge": live_expiry_edge,
                 **drain._at_risk_cursor_params(warm),
             },
         )
@@ -416,7 +429,6 @@ async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
     """`ahead` is recoverable; `expiring_soon` has a deadline. One number for
     both would make the alarm fire on work that is merely queued."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
 
     # 76d: in the band, comfortably clear of the grace edge (86 - 2 = 84d).
     await _seed_one_recoverable_outcome(
@@ -426,16 +438,19 @@ async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
     await _seed_one_recoverable_outcome(
         pg_session, age_days=85, ext="KXBINDDYING-26"
     )
+    now = datetime.now(timezone.utc)
+    live_cutoff, live_upper, live_expiry_edge = drain._live_at_risk_window(
+        now, now - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
+    )
 
     row = (
         await pg_session.execute(
             text(drain._AT_RISK_COUNT_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
-                "expiry_edge_days": (
-                    PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS
-                ),
+                "live_cutoff": live_cutoff,
+                "live_upper": live_upper,
+                "live_expiry_edge": live_expiry_edge,
                 **drain._at_risk_cursor_params(drain._default_state()),
             },
         )
@@ -446,13 +461,16 @@ async def test_the_at_risk_count_separates_a_backlog_from_a_loss(pg_session):
 
 
 async def test_split_at_risk_counts_execute_against_real_postgres(pg_session):
-    """Split expiring + ahead probes execute with real timestamptz binds & tie-breaking."""
+    """Split expiring + ahead + historical probes execute with real timestamptz binds."""
     from sqlalchemy import text
-    from app.utils.kalshi_retention import AT_RISK_AGE_DAYS
 
     # Seed one non-expiring (76d) and two identical-timestamp expiring (85d) rows.
     await _seed_one_recoverable_outcome(pg_session, age_days=76, ext="KXSPLIT-76")
-    settled_85 = datetime.now(timezone.utc) - timedelta(days=85)
+    now = datetime.now(timezone.utc)
+    settled_85 = now - timedelta(days=85)
+    live_cutoff, live_upper, live_expiry_edge = drain._live_at_risk_window(
+        now, now - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
+    )
     mid = (
         await pg_session.execute(
             text(
@@ -500,7 +518,8 @@ async def test_split_at_risk_counts_execute_against_real_postgres(pg_session):
             text(drain._AT_RISK_EXPIRING_COUNT_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_expiry_edge": live_expiry_edge,
                 "cap": drain._AT_RISK_COUNT_CAP,
                 **cold_params,
             },
@@ -511,14 +530,26 @@ async def test_split_at_risk_counts_execute_against_real_postgres(pg_session):
             text(drain._AT_RISK_AHEAD_COUNT_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_upper": live_upper,
                 "cap": drain._AT_RISK_COUNT_CAP,
                 **cold_params,
             },
         )
     ).scalar()
+    hist_61 = (
+        await pg_session.execute(
+            text(drain._AT_RISK_HISTORICAL_COUNT_SQL),
+            {
+                "purge_days": PROVABLY_PURGED_AGE_DAYS,
+                "live_cutoff": now - timedelta(days=61),
+                "cap": drain._AT_RISK_COUNT_CAP,
+            },
+        )
+    ).scalar()
     assert exp_cold == 2
     assert ahead_cold == 3
+    assert hist_61 == 3
 
     warm = drain._default_state()
     warm["at_risk_cursor_date"] = settled_85.isoformat()
@@ -529,7 +560,8 @@ async def test_split_at_risk_counts_execute_against_real_postgres(pg_session):
             text(drain._AT_RISK_EXPIRING_COUNT_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "expiry_edge_days": PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_expiry_edge": live_expiry_edge,
                 "cap": drain._AT_RISK_COUNT_CAP,
                 **warm_params,
             },
@@ -540,7 +572,8 @@ async def test_split_at_risk_counts_execute_against_real_postgres(pg_session):
             text(drain._AT_RISK_AHEAD_COUNT_SQL),
             {
                 "purge_days": PROVABLY_PURGED_AGE_DAYS,
-                "at_risk_days": AT_RISK_AGE_DAYS,
+                "live_cutoff": live_cutoff,
+                "live_upper": live_upper,
                 "cap": drain._AT_RISK_COUNT_CAP,
                 **warm_params,
             },
@@ -638,21 +671,30 @@ def _wire_pg_session(monkeypatch, pg_session):
 async def test_count_at_risk_binds_expiry_edge_not_whole_band_against_real_postgres(
     pg_session, monkeypatch
 ):
-    """``_count_at_risk`` binds expiry_edge_days on expiring_soon, not at_risk_days."""
-    # One outcome 1 day inside the 2d grace (85d), one 1 day outside it (83d).
+    """``_count_at_risk`` binds live_expiry_edge near live cutoff and separates historical-only."""
+    from app.utils.kalshi_retention import OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS
+
+    # One outcome 1 day inside the 2d live cutoff grace (60d), one 1 day outside it (58d),
+    # and one inside PROVABLY_PURGED_AGE_DAYS but already past the live cutoff (85d).
     await _seed_one_recoverable_outcome(
-        pg_session, age_days=PROVABLY_PURGED_AGE_DAYS - 1, ext="KXEDGE-IN"
+        pg_session, age_days=OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS - 1, ext="KXEDGE-IN"
     )
     await _seed_one_recoverable_outcome(
         pg_session,
-        age_days=PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS - 1,
+        age_days=OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS - drain.AT_RISK_GRACE_DAYS - 1,
         ext="KXEDGE-OUT",
+    )
+    await _seed_one_recoverable_outcome(
+        pg_session,
+        age_days=PROVABLY_PURGED_AGE_DAYS - 1,
+        ext="KXEDGE-HIST",
     )
 
     _wire_pg_session(monkeypatch, pg_session)
     res = await drain._count_at_risk(drain._default_state())
     assert res["expiring_soon"] == 1
     assert res["ahead"] == 2
+    assert res["historical_only"] == 1
 
 
 async def test_crossed_7d_empty_and_zero_volume_saved_against_real_postgres(
@@ -706,21 +748,29 @@ async def test_crossed_7d_empty_and_zero_volume_saved_against_real_postgres(
 
 async def test_exact_cap_flag_at_limit_against_real_postgres(pg_session, monkeypatch):
     """Real Postgres sets ``capped=True`` at exact ``count == cap`` and ``False`` below it."""
+    from app.utils.kalshi_retention import OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS
+
     await _seed_one_recoverable_outcome(pg_session, age_days=85, ext="KXCAP-1")
     await _seed_one_recoverable_outcome(pg_session, age_days=85, ext="KXCAP-2")
 
     _wire_pg_session(monkeypatch, pg_session)
     state = drain._default_state()
+    now = datetime.now(timezone.utc)
+    live_86_cutoff = now - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
+    live_61_cutoff = now - timedelta(days=OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS)
 
     monkeypatch.setattr(drain, "_AT_RISK_COUNT_CAP", 2)
     monkeypatch.setattr(drain, "_REMAINING_CAP", 2)
-    at_risk_eq = await drain._count_at_risk(state)
+    at_risk_eq = await drain._count_at_risk(state, live_cutoff=live_86_cutoff)
+    at_risk_hist_eq = await drain._count_at_risk(state, live_cutoff=live_61_cutoff)
     rem_eq = await drain._count_remaining(state)
     bands_eq = await drain._count_age_bands()
     assert at_risk_eq["expiring_soon"] == 2
     assert at_risk_eq["expiring_capped"] is True
     assert at_risk_eq["ahead"] == 2
     assert at_risk_eq["ahead_capped"] is True
+    assert at_risk_hist_eq["historical_only"] == 2
+    assert at_risk_hist_eq["historical_capped"] is True
     assert rem_eq["count"] == 2
     assert rem_eq["capped"] is True
     assert bands_eq["bands"]["at_risk_expiring"]["count"] == 2
@@ -728,10 +778,12 @@ async def test_exact_cap_flag_at_limit_against_real_postgres(pg_session, monkeyp
 
     monkeypatch.setattr(drain, "_AT_RISK_COUNT_CAP", 3)
     monkeypatch.setattr(drain, "_REMAINING_CAP", 3)
-    at_risk_under = await drain._count_at_risk(state)
+    at_risk_under = await drain._count_at_risk(state, live_cutoff=live_86_cutoff)
+    at_risk_hist_under = await drain._count_at_risk(state, live_cutoff=live_61_cutoff)
     rem_under = await drain._count_remaining(state)
     bands_under = await drain._count_age_bands()
     assert at_risk_under["expiring_capped"] is False
     assert at_risk_under["ahead_capped"] is False
+    assert at_risk_hist_under["historical_capped"] is False
     assert rem_under["capped"] is False
     assert bands_under["bands"]["at_risk_expiring"]["capped"] is False

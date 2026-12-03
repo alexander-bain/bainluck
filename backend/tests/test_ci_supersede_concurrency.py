@@ -32,14 +32,8 @@ REQUIRED_JOBS = {
     "frontend-build",
     "e2e-contract",
     "release-required",
-    "deploy",
     "deploy-after-full",
     "post-deploy-smoke",
-}
-DEPLOY_NEEDS = {
-    "release-required",
-    "change-scope",
-    "fast-gate",
 }
 DEPLOY_AFTER_FULL_NEEDS = {
     "backend-tests",
@@ -153,10 +147,10 @@ def test_two_different_prs_never_touch_each_other():
 
 
 def test_master_pushes_share_one_group_and_an_in_progress_run_is_never_cancelled():
-    """Ruling 394 Change 3: workflow-level master push runs use one group per SHA so
-    merges 2-4 release immediately without queuing behind merge 1's full suite, while
-    integrator/compose-* keeps one non-cancellable group per ref.
-    Heavy beside-release full-suite jobs supersede older master runs at the job level.
+    """Ruling 394 Change 3 + #14355: workflow-level master push runs use one group
+    per SHA so a 2-minute live-path merge starts immediately without queuing behind a
+    full master run, while integrator/compose-* keeps one non-cancellable group per ref.
+    Superseded master commits skip heavy downstream jobs and deploys via ci-master-superseded.sh.
     """
     a, b = _slot(_push("95bd398", 10)), _slot(_push("1074051", 11))
     assert a[0] == "ci-push-master-95bd398" and b[0] == "ci-push-master-1074051", (a, b)
@@ -203,10 +197,9 @@ def test_deploy_keeps_never_backwards_guard():
     deploy_script = (REPO_ROOT / ".github" / "scripts" / "heroku-deploy.sh").read_text()
     assert 'git merge-base --is-ancestor "$GITHUB_SHA" "$LIVE"' in deploy_script
     assert 'git merge-base --is-ancestor "$GITHUB_SHA" "$LIVE_NOW"' in deploy_script
-    for job_name in ("deploy", "deploy-after-full"):
-        deploy_steps = _workflow()["jobs"][job_name]["steps"]
-        deploy_run = next(s["run"] for s in deploy_steps if "Deploy to Heroku" in s.get("name", ""))
-        assert deploy_run.strip() == "bash .github/scripts/heroku-deploy.sh"
+    deploy_steps = _workflow()["jobs"]["deploy-after-full"]["steps"]
+    deploy_run = next(s["run"] for s in deploy_steps if "Deploy to Heroku" in s.get("name", ""))
+    assert deploy_run.strip() == "bash .github/scripts/heroku-deploy.sh"
 
 
 def test_rerunning_an_OLD_pr_sha_cancels_that_prs_head_run__known_and_fail_closed():
@@ -261,12 +254,7 @@ def test_triggers_jobs_and_release_serialization_are_untouched():
     assert REQUIRED_JOBS <= set(
         wf["jobs"]
     ), f"missing jobs: {REQUIRED_JOBS - set(wf['jobs'])}"
-    deploy = wf["jobs"]["deploy"]
-    assert set(deploy["needs"]) == DEPLOY_NEEDS
-    assert deploy["concurrency"] == {
-        "group": "heroku-deploy",
-        "cancel-in-progress": False,
-    }
+    assert "deploy" not in wf["jobs"]
     deploy_full = wf["jobs"]["deploy-after-full"]
     assert set(deploy_full["needs"]) == DEPLOY_AFTER_FULL_NEEDS
     assert deploy_full["concurrency"] == {
@@ -274,7 +262,6 @@ def test_triggers_jobs_and_release_serialization_are_untouched():
         "cancel-in-progress": False,
     }
     allowed_concurrency_jobs = {
-        "deploy",
         "deploy-after-full",
     }
     assert not any(
@@ -305,5 +292,5 @@ def test_compose_pushes_are_independent_and_cannot_release():
     assert _slot(a)[0] == _slot(b)[0] == "ci-push-refs/heads/integrator/compose-example"
     assert _slot(a)[0] != _slot(c)[0] != _slot(_push("four", 33))[0]
     assert _slot(a)[1] is False
-    for name in ("release-required", "deploy", "deploy-after-full"):
+    for name in ("release-required", "deploy-after-full"):
         assert "github.ref == 'refs/heads/master'" in _workflow()["jobs"][name]["if"]

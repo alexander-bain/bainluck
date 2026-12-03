@@ -212,4 +212,105 @@ final class Contrast12317Tests: XCTestCase {
             "Cowboys chart gutter ink failed Dark WCAG AA"
         )
     }
+
+    func testMyStuffDarkAndLightTeamProbabilityInksAndCountPillMeetWCAGAA() {
+        let lightCard = Color(red: 1.0, green: 1.0, blue: 1.0)
+        let darkCard = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0)
+        let dsDarkCard = Color(hex: "#1A1D24")
+
+        for (team, hex) in [
+            ("Stanford Cardinal", "#8C1515"),
+            ("Navy Dark", "#0C2340"),
+            ("Indigo Dark", "#002D62"),
+            ("Pure Black", "#000000"),
+            ("Pure White", "#FFFFFF"),
+            ("Missing", "")
+        ] {
+            let input: String? = hex.isEmpty ? nil : hex
+            let darkInk = Color(hex: MyStuffTeamTextColour.probabilityHex(input, colorScheme: .dark))
+            let lightInk = Color(hex: MyStuffTeamTextColour.probabilityHex(input, colorScheme: .light))
+
+            XCTAssertGreaterThanOrEqual(
+                contrast(darkInk, against: darkCard, isDark: true),
+                4.5,
+                "\(team) (\(hex)) My Stuff Dark probability ink failed WCAG AA against #1C1C1E"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(darkInk, against: dsDarkCard, isDark: true),
+                4.5,
+                "\(team) (\(hex)) My Stuff Dark probability ink failed WCAG AA against #1A1D24"
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrast(lightInk, against: lightCard, isDark: false),
+                3.0,
+                "\(team) (\(hex)) My Stuff Light probability ink failed 3:1 large text contrast"
+            )
+        }
+
+        // Section count badge pill: DS.textPrimary on Capsule().fill(Color.primary.opacity(0.08)) over DS.surface / groupedBackground
+        // Light DS.surface #F5F5F7 (0.9608,0.9608,0.9686) composited with 8% black -> (0.8839,0.8839,0.8911)
+        let lightPillBg = Color(red: 245.0 / 255.0 * 0.92, green: 245.0 / 255.0 * 0.92, blue: 247.0 / 255.0 * 0.92)
+        // Dark DS.surface #0F1115 (15,17,21) composited with 8% white
+        let darkPillBg = Color(
+            red: (15.0 / 255.0) * 0.92 + 0.08,
+            green: (17.0 / 255.0) * 0.92 + 0.08,
+            blue: (21.0 / 255.0) * 0.92 + 0.08
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(DS.textPrimary, against: lightPillBg, isDark: false),
+            4.5,
+            "My Stuff Light count badge ink failed WCAG AA"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(DS.textPrimary, against: darkPillBg, isDark: true),
+            4.5,
+            "My Stuff Dark count badge ink failed WCAG AA"
+        )
+    }
+
+    func testPairedMetricFooterLinksMeetWCAGAAInLightAndDark() throws {
+        let lightCard = Color(red: 1.0, green: 1.0, blue: 1.0)
+        let darkCard = Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 30.0 / 255.0)
+        let dsDarkCard = Color(hex: "#1A1D24")
+
+        XCTAssertGreaterThanOrEqual(
+            contrast(DiscoverPairedMetricCardView.readableGreenInk(for: .light), against: lightCard, isDark: false),
+            4.5,
+            "DiscoverPairedMetricCardView footer link ink failed Light WCAG AA"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(DiscoverPairedMetricCardView.readableGreenInk(for: .dark), against: darkCard, isDark: true),
+            4.5,
+            "DiscoverPairedMetricCardView footer link ink failed Dark WCAG AA (#1C1C1E)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(DiscoverPairedMetricCardView.readableGreenInk(for: .dark), against: dsDarkCard, isDark: true),
+            4.5,
+            "DiscoverPairedMetricCardView footer link ink failed Dark WCAG AA (#1A1D24)"
+        )
+
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck")
+        let cardSrc = try String(
+            contentsOf: root.appendingPathComponent("Components/DiscoverPairedMetricCardView.swift"),
+            encoding: .utf8
+        )
+        let footerMarker = "private func marketFooterLink"
+        guard let footerStart = cardSrc.range(of: footerMarker)?.lowerBound,
+              let rowEnd = cardSrc.range(of: "private var footerBlock", range: footerStart..<cardSrc.endIndex)?.lowerBound else {
+            XCTFail("Expected marketFooterLink...footerBlock section in DiscoverPairedMetricCardView.swift")
+            return
+        }
+        let footerSection = String(cardSrc[footerStart..<rowEnd])
+        XCTAssertFalse(
+            footerSection.contains("foregroundStyle(DS.emerald)"),
+            "#14411: PairedMetric footer links must use greenReadableInk, not DS.emerald"
+        )
+        XCTAssertTrue(
+            footerSection.contains("foregroundStyle(greenReadableInk)"),
+            "#14411: PairedMetric footer links should use greenReadableInk"
+        )
+    }
 }

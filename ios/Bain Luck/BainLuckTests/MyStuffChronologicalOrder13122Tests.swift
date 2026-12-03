@@ -34,50 +34,20 @@ final class MyStuffChronologicalOrder13122Tests: XCTestCase {
         dynamicTypeSize: DynamicTypeSize,
         colorScheme: ColorScheme
     ) -> UIImage {
-        let contentSizeCategory: UIContentSizeCategory = {
-            switch dynamicTypeSize {
-            case .accessibility5: return .accessibilityExtraExtraExtraLarge
-            default: return .large
-            }
-        }()
         let bg = colorScheme == .dark
             ? Color(red: 0.05, green: 0.07, blue: 0.11)
             : Color(red: 0.95, green: 0.96, blue: 0.98)
         let wrapped = view
-            .fixedSize(horizontal: false, vertical: true)
             .padding(16)
             .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
             .background(bg)
-            .environment(\.dynamicTypeSize, dynamicTypeSize)
             .environment(\.colorScheme, colorScheme)
             .environmentObject(PinManager())
 
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 2600))
-        window.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        let host = hostForMeasurement(wrapped, at: dynamicTypeSize)
-        host.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        host.sizingOptions = [.intrinsicContentSize]
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        host.view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        host.traitOverrides.preferredContentSizeCategory = contentSizeCategory
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
-        host.view.layoutIfNeeded()
-
-        let measured = host.sizeThatFits(in: CGSize(width: width, height: 10000))
-        let height = max(ceil(measured.height), 120)
-        window.frame = CGRect(x: 0, y: 0, width: width, height: height)
-        host.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 3.0
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
-        return renderer.image { _ in
-            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
-        }
+        let renderer = rendererForMeasurement(wrapped, at: dynamicTypeSize)
+        renderer.scale = dynamicTypeSize.isAccessibilitySize ? 2.0 : 3.0
+        return renderer.uiImage ?? UIImage()
     }
 
     private func sideBySide(_ left: UIImage, _ right: UIImage) -> UIImage {

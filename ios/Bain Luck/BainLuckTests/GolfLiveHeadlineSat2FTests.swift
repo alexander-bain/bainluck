@@ -29,10 +29,10 @@ final class GolfLiveHeadlineSat2FTests: XCTestCase {
         leaderboard: GolfLeaderboardResponse
     ) {
         let topFour: [[String: Any]] = [
-            ["name": "Trace Crowe", "probability": 0.173, "opening_probability": 0.02, "movement_24h": 0.085, "rank": 1],
-            ["name": "Blades Brown", "probability": 0.108, "opening_probability": 0.04, "movement_24h": 0.052, "rank": 2],
-            ["name": "Max Greyserman", "probability": 0.078, "opening_probability": 0.03, "movement_24h": 0.031, "rank": 3],
-            ["name": "Erik Van Rooyen", "probability": 0.059, "opening_probability": 0.02, "movement_24h": 0.024, "rank": 4],
+            ["name": "Trace Crowe", "probability": 0.173, "opening_probability": 0.02, "pregame_probability": 0.02, "movement_24h": 0.085, "rank": 1],
+            ["name": "Blades Brown", "probability": 0.108, "opening_probability": 0.04, "pregame_probability": 0.04, "movement_24h": 0.052, "rank": 2],
+            ["name": "Max Greyserman", "probability": 0.078, "opening_probability": 0.03, "pregame_probability": 0.03, "movement_24h": 0.031, "rank": 3],
+            ["name": "Erik Van Rooyen", "probability": 0.059, "opening_probability": 0.02, "pregame_probability": 0.02, "movement_24h": 0.024, "rank": 4],
         ]
         var golfers = topFour
         for idx in 5...max(4, fieldSize) {
@@ -40,6 +40,7 @@ final class GolfLiveHeadlineSat2FTests: XCTestCase {
                 "name": "Player \(idx) Contender",
                 "probability": max(0.002, 0.05 / Double(idx)),
                 "opening_probability": 0.01,
+                "pregame_probability": 0.01,
                 "movement_24h": 0.0,
                 "rank": idx,
             ])

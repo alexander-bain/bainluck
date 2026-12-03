@@ -230,12 +230,17 @@ ONE_PERSONS_TYPING = {
 
 
 async def _serve(monkeypatch, rc) -> list[dict]:
-    """Call the real route function with the client swapped underneath it."""
+    """Call the real route function with Redis + resolver swapped for unit isolation."""
     from app.routes import events as ev
     from app.tasks import redis_state
+    from app.utils import search_trending_resolver as str_mod
+
+    async def _identity_resolve(_db, rows, *, limit=5):
+        return [(query, int(score)) for query, score in rows[:limit]]
 
     monkeypatch.setattr(redis_state, "get_redis_client", lambda: rc)
-    payload = await ev.get_trending_searches()
+    monkeypatch.setattr(str_mod, "resolve_trending_rows", _identity_resolve)
+    payload = await ev.get_trending_searches(db=object())
     return payload["trending"]
 
 
