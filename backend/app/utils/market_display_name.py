@@ -338,11 +338,65 @@ def rewrite_question_colon_display(name: str | None) -> str | None:
 PRESIDENTIAL_INAUGURATION_2029_ID = 108326
 PRESIDENTIAL_ELECTION_CALL_2028_ID = 112897
 
+# Single source of truth for futures whose reader-facing display title differs
+# from `FuturesMarket.name` in storage; search reads this alongside `name`
+# (#14459) so typing a market's shown title finds it.
+FUTURES_READER_NAME_OVERRIDES: tuple[tuple[int, str, str], ...] = (
+    (
+        PRESIDENTIAL_INAUGURATION_2029_ID,
+        "kalshi",
+        "Who will be inaugurated U.S. president in 2029?",
+    ),
+)
+
+_CONTIGUOUS_ALNUM_RUN = re.compile(r"[0-9A-Za-z]{3,}")
+
+
+def _term_matches_override_title(
+    raw_term: str, title: str, *, allow_prefix: bool = False
+) -> bool:
+    """Return True when ``raw_term`` matches ``title`` at a word start/boundary."""
+    term = (raw_term or "").strip().rstrip("?,!")
+    if not term or not any(ch.isalnum() for ch in term):
+        return False
+    is_short_or_punct = _CONTIGUOUS_ALNUM_RUN.search(term) is None
+    if allow_prefix or is_short_or_punct:
+        pattern = r"(?:^|[^0-9A-Za-z])" + re.escape(term)
+    else:
+        pattern = r"(?:^|[^0-9A-Za-z])" + re.escape(term) + r"(?:$|[^0-9A-Za-z])"
+    return re.search(pattern, title, re.IGNORECASE) is not None
+
+
+def matching_reader_name_overrides(
+    expanded: list[tuple[str, str | None]],
+    *,
+    allow_prefix: bool = False,
+) -> list[tuple[int, str]]:
+    """Return ``(market_id, source)`` for reader-name overrides matching ``expanded``."""
+    if not expanded:
+        return []
+    matches: list[tuple[int, str]] = []
+    for market_id, source, reader_name in FUTURES_READER_NAME_OVERRIDES:
+        if all(
+            _term_matches_override_title(term, reader_name, allow_prefix=allow_prefix)
+            or (
+                exp is not None
+                and _term_matches_override_title(
+                    exp, reader_name, allow_prefix=allow_prefix
+                )
+            )
+            for term, exp in expanded
+        ):
+            matches.append((market_id, source))
+    return matches
+
 
 def futures_reader_name(market) -> str | None:
     market_id = getattr(market, "id", None)
-    if market_id == PRESIDENTIAL_INAUGURATION_2029_ID and market.source == "kalshi":
-        return "Who will be inaugurated U.S. president in 2029?"
+    market_source = getattr(market, "source", None)
+    for override_id, override_source, reader_name in FUTURES_READER_NAME_OVERRIDES:
+        if market_id == override_id and market_source == override_source:
+            return reader_name
     return market.name
 
 
