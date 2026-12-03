@@ -12,7 +12,8 @@ import asyncio
 import re
 import json
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -1933,12 +1934,22 @@ async def enrich_cu_v2_profiles(limit: int = 125):
     return stats
 
 
+def _judge_prompt_json_default(value: Any) -> Any:
+    """Serialize Decimal/date values in judge payloads safely (#14183)."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
 def _compact_feed_item_for_llm(
     item: dict[str, Any], profile: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     data = item.get("data") or {}
     top = data.get("top_outcomes") or []
-    leader_prob = top[0].get("probability") if top else None
+    raw_prob = top[0].get("probability") if top else None
+    leader_prob = float(raw_prob) if raw_prob is not None else None
 
     is_extreme = False
     if leader_prob is not None:
@@ -2063,9 +2074,9 @@ def _assemble_judge_prompt(
         "Return JSON only: "
         "{\"reviews\":[{\"id\":123,\"grade\":1-5,\"action\":\"keep|promote|downrank|investigate\","
         "\"reason\":\"short reason\"}]}\n\n"
-        f"Top cards:\n{json.dumps(compact, separators=(',', ':'))}\n\n"
+        f"Top cards:\n{json.dumps(compact, separators=(',', ':'), default=_judge_prompt_json_default)}\n\n"
         f"Polymarket email highlights missing from top feed:\n"
-        f"{json.dumps(email_misses[:10], separators=(',', ':'))}"
+        f"{json.dumps(email_misses[:10], separators=(',', ':'), default=_judge_prompt_json_default)}"
     )
 
 
