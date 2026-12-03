@@ -100,10 +100,12 @@
   font-weight: 600;
 }
 .injurySign strong {
+  flex-basis: 100%;
   font-family: var(--factory-heading), sans-serif;
   font-size: 17px;
 }
 .injurySign small {
+  flex-basis: 100%;
   color: var(--secondary);
   font-size: 10px;
 }

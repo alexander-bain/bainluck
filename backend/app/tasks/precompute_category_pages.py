@@ -50,11 +50,11 @@ _PREWARM_MACHINERY_SKIP_TRICKLE_VAR: contextvars.ContextVar[bool] = (
 MACHINERY_TRICKLE_COOLDOWN_PREFIX = "bainluck:roundup:machinery:trickle_cooldown:"
 MACHINERY_TRICKLE_COOLDOWN_TTL_S = 180
 
-#: Outer wall grace past ``FEED_LIVE_REPUBLISH_BUDGET_S`` (20 s + 1.5 s = 21.5 s),
+#: Outer wall grace past ``FEED_LIVE_REPUBLISH_BUDGET_S`` (20 s + 0.5 s = 20.5 s),
 #: strictly below Celery's ``_LIVE_PREWARM_SOFT_LIMIT_S`` (24 s) so a stalled
-#: build, session close, or roundup wave cancels cleanly inside Python instead
-#: of tripping ``SoftTimeLimitExceeded`` (#14183).
-_LIVE_PREWARM_PASS_WALL_GRACE_S = 1.5
+#: build, session close, or roundup wave cancels cleanly with 3.5 s of unwind
+#: headroom instead of tripping ``SoftTimeLimitExceeded`` (#14183).
+_LIVE_PREWARM_PASS_WALL_GRACE_S = 0.5
 
 
 def _redis_mget_safe(rc: Any, keys: list[str]) -> list[Any] | None:
@@ -71,6 +71,31 @@ def _redis_mget_safe(rc: Any, keys: list[str]) -> list[Any] | None:
     if not isinstance(vals, (list, tuple)) or len(vals) != len(keys):
         return None
     return list(vals)
+
+
+def _redis_exists_batch(rc: Any, keys: list[str]) -> dict[str, bool]:
+    """Batch-probe Redis key existence via one pipeline when supported (#14183)."""
+    if rc is None or not keys:
+        return {}
+    unique_keys = list(dict.fromkeys(keys))
+    if len(unique_keys) > 1 and callable(getattr(type(rc), "pipeline", None)):
+        try:
+            pipe = rc.pipeline(transaction=False)
+            if pipe is not None and callable(getattr(type(pipe), "exists", None)):
+                for key in unique_keys:
+                    pipe.exists(key)
+                vals = pipe.execute()
+                if isinstance(vals, (list, tuple)) and len(vals) == len(unique_keys):
+                    return {k: bool(v) for k, v in zip(unique_keys, vals)}
+        except Exception:
+            logger.debug("Redis EXISTS pipeline failed; falling back sequentially", exc_info=True)
+    out: dict[str, bool] = {}
+    for key in unique_keys:
+        try:
+            out[key] = bool(rc.exists(key))
+        except Exception:
+            logger.debug("shape-absence probe failed for %s", key, exc_info=True)
+    return out
 
 
 def _redis_setex_batch(rc: Any, entries: list[tuple[str, int, str]]) -> None:
@@ -1183,7 +1208,8 @@ def _absent_prewarm_labels(rc, *, exclude: set[str] | None = None) -> set[str]:
     except Exception:
         known_mach = {}
 
-    absent: set[str] = set()
+    probe_keys: list[str] = []
+    label_cache_keys: list[tuple[str, str, list[str]]] = []
     for label in candidates:
         cache_key = known.get(label)
         if not cache_key:
@@ -1192,24 +1218,34 @@ def _absent_prewarm_labels(rc, *, exclude: set[str] | None = None) -> set[str]:
             # `EXISTS ":stale"` — 0 for every shape — which marks the whole pool
             # absent off one bad hash write.
             continue
-        try:
-            if not rc.exists(f"{cache_key}:stale"):
-                absent.add(label)
-                continue
-        except Exception:
-            logger.debug("shape-absence probe failed for %s", label, exc_info=True)
-            continue
+        stale_key = f"{cache_key}:stale"
+        probe_keys.append(stale_key)
+        extra_stale_keys: list[str] = []
         # #12529: Discover web/app readers skip `feed_cache:*` and
         # read `feed:pagebase:*:stale` or `feed:machinery_pagebase:*:stale`.
         for extra_key in (known_pb.get(label), known_mach.get(label)):
             if not extra_key or extra_key == cache_key:
                 continue
-            try:
-                if not rc.exists(f"{extra_key}:stale"):
-                    absent.add(label)
-                    break
-            except Exception:
-                logger.debug("shape-absence probe failed for %s", label, exc_info=True)
+            extra_stale = f"{extra_key}:stale"
+            probe_keys.append(extra_stale)
+            extra_stale_keys.append(extra_stale)
+        label_cache_keys.append((label, stale_key, extra_stale_keys))
+
+    exists_map = _redis_exists_batch(rc, probe_keys)
+    absent: set[str] = set()
+    for label, stale_key, extra_stale_keys in label_cache_keys:
+        stale_hit = exists_map.get(stale_key)
+        if stale_hit is None:
+            continue
+        if not stale_hit:
+            absent.add(label)
+            continue
+        for extra_stale in extra_stale_keys:
+            extra_hit = exists_map.get(extra_stale)
+            if extra_hit is None:
+                break
+            if not extra_hit:
+                absent.add(label)
                 break
     return absent
 
@@ -3503,13 +3539,14 @@ async def _prewarm_live_standing_roundups(rc, *, deadline_s: float = 15.0) -> di
         )
     }
     live_slugs = sorted(s for s in live_decoded if s in registered_set)
-    absent_slugs: list[str] = []
-    for slug in sorted(s for s in warm_decoded if s in registered_set and s not in live_slugs):
-        try:
-            if not rc.exists(_redis_cache_key(slug)):
-                absent_slugs.append(slug)
-        except Exception:
-            continue
+    eligible_warm = sorted(
+        s for s in warm_decoded if s in registered_set and s not in live_slugs
+    )
+    warm_key_by_slug = {slug: _redis_cache_key(slug) for slug in eligible_warm}
+    exists_map = _redis_exists_batch(rc, list(warm_key_by_slug.values()))
+    absent_slugs = [
+        slug for slug in eligible_warm if exists_map.get(warm_key_by_slug[slug]) is False
+    ]
 
     if not live_slugs and not absent_slugs:
         return {"outcome": "idle", "warmed": 0, "live_slugs": [], "absent_slugs": []}

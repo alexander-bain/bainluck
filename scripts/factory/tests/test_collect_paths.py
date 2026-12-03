@@ -246,7 +246,7 @@ class EvidenceTests(TestCase):
             ])], "unused", True),
         ]
         with patch("collect.git", return_value="head\nolder"):
-            receipts, latest, starts, reports = collect.history_signals(api, collect.instant(AT), BEFORE)
+            receipts, latest, starts, reports = collect.history_signals(api, collect.instant(AT))
         self.assertEqual([r["line"] for r in receipts], ["Website", "Apps"])
         self.assertEqual(latest["Apps"]["state"], "pending")
         self.assertEqual([r["line"] for r in starts], ["Website", "Apps", "Server"])
@@ -256,7 +256,7 @@ class EvidenceTests(TestCase):
         api.request.return_value = {"errors": [{"path": ["repository"]}]}
         with patch("collect.git", return_value="head"):
             with self.assertRaisesRegex(RuntimeError, "deployment status history"):
-                collect.history_signals(api, collect.instant(AT), BEFORE)
+                collect.history_signals(api, collect.instant(AT))
 
     def test_failed_or_unreadable_master_job_evidence_stays_conservative(self):
         api = Mock()
