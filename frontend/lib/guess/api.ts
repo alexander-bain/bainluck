@@ -384,15 +384,32 @@ export function saveCardVote(day: string, cardId: string, target: CardRatingTarg
   }
 }
 
+async function resolveOptionalRatingAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (typeof window === "undefined") return headers;
+  try {
+    const { hasStoredAccountSession } = await import("@/lib/adminAccountSession");
+    const { BACKEND_AUTH_KEY, getIdTokenAfterAuthReady } = await import("@/lib/firebase");
+    const { SIGNED_IN_MARKER } = await import("@/hooks/useAuth");
+    if (!hasStoredAccountSession(SIGNED_IN_MARKER, BACKEND_AUTH_KEY)) return headers;
+    const token = await getIdTokenAfterAuthReady();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {
+    // Signed-out or test environments omit Authorization and record an anonymous guest vote.
+  }
+  return headers;
+}
+
 export async function submitCardRating(payload: {
   day: string;
   cardId: string;
   target: CardRatingTarget;
   vote: CardRatingVote;
 }): Promise<void> {
+  const headers = await resolveOptionalRatingAuthHeaders();
   const res = await fetch(`${API_URL}/api/guess/rate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({
       day: payload.day,
       card_id: payload.cardId,

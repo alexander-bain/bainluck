@@ -1,4 +1,4 @@
-"""Tests for #14482 Part 2 — POST /api/guess/rate and Layer 3 counts in eval-summary (#14495)."""
+"""Tests for #14482 Part 2 — POST /api/guess/rate (Ruling 581: C) and Layer 3 eval counts (#14495)."""
 
 from __future__ import annotations
 
@@ -9,12 +9,26 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
+from app.dependencies import auth as auth_deps
 from app.main import app
-from app.models.models import GuessCardRating, GuessDailyEdition, GuessGroupEntry
+from app.models.models import (
+    Base,
+    GuessCardRating,
+    GuessDailyEdition,
+    GuessGroupEntry,
+    User,
+)
 from app.routes import guess as guess_routes
 from app.services.database import get_db, get_db_rw
+
+
+@compiles(JSONB, "sqlite")
+def _jsonb_on_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+    return "JSON"
 
 
 class _SyncAsyncSession:
@@ -55,9 +69,15 @@ class _SyncAsyncSession:
 
 def _setup_db():
     engine = create_engine("sqlite:///:memory:")
-    GuessDailyEdition.__table__.create(engine)
-    GuessGroupEntry.__table__.create(engine)
-    GuessCardRating.__table__.create(engine)
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            User.__table__,
+            GuessDailyEdition.__table__,
+            GuessGroupEntry.__table__,
+            GuessCardRating.__table__,
+        ],
+    )
     sess = sessionmaker(bind=engine)()
     return engine, sess, _SyncAsyncSession(sess)
 
@@ -70,24 +90,28 @@ def _clear_rate_limits():
 
 
 @pytest.mark.asyncio
-async def test_post_guess_rate_records_card_and_roast_counts_and_feeds_eval_summary(monkeypatch):
+async def test_post_guess_rate_records_signed_in_user_and_guest_rows_for_eval_summary(monkeypatch):
     engine, db_sess, async_db = _setup_db()
     day = date(2026, 12, 6)
-    db_sess.add(
-        GuessDailyEdition(
-            day_pt=day,
-            edition_code="DEC006",
-            frozen_at=datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc),
-            pack_json={
-                "id": day.isoformat(),
-                "code": "DEC006",
-                "cards": [
-                    {"id": "w_e_tap1", "kind": "side", "topic": "Sports", "answer": 72},
-                    {"id": "w_h_chance1", "kind": "chance", "topic": "Odd stuff", "answer": 35},
-                ],
-            },
-            source_snapshot=[],
-        )
+    db_sess.add_all(
+        [
+            User(id=101, firebase_uid="uid-helper-1", email="helper1@example.com"),
+            User(id=102, firebase_uid="uid-helper-2", email="helper2@example.com"),
+            GuessDailyEdition(
+                day_pt=day,
+                edition_code="DEC006",
+                frozen_at=datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc),
+                pack_json={
+                    "id": day.isoformat(),
+                    "code": "DEC006",
+                    "cards": [
+                        {"id": "w_e_tap1", "kind": "side", "topic": "Sports", "answer": 72},
+                        {"id": "w_h_chance1", "kind": "chance", "topic": "Odd stuff", "answer": 35},
+                    ],
+                },
+                source_snapshot=[],
+            ),
+        ]
     )
     db_sess.commit()
 
@@ -103,39 +127,58 @@ async def test_post_guess_rate_records_card_and_roast_counts_and_feeds_eval_summ
     monkeypatch.setattr(guess_routes, "_check_admin_secret", lambda *a, **k: None)
     monkeypatch.setattr(guess_routes, "admin_account_identity", lambda: "owner")
 
+    def _verify(token: str):
+        mapping = {"tok-101": {"uid": "uid-helper-1"}, "tok-102": {"uid": "uid-helper-2"}}
+        return mapping.get(token)
+
+    monkeypatch.setattr(auth_deps, "verify_id_token", _verify)
+
     try:
         with patch("app.main.init_db", new_callable=AsyncMock):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                r1 = await client.post(
+                # 1. Guest vote stores user_id=None
+                r_guest = await client.post(
                     "/api/guess/rate",
                     json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
                 )
-                assert r1.status_code == 200
-                assert r1.json()["status"] == "recorded"
+                assert r_guest.status_code == 200
+                assert r_guest.json()["status"] == "recorded"
 
-                # Same reader voting on the same (day, card, target) is deduplicated (limit 1/24h)
-                r1_dup = await client.post(
+                # Same guest voting again on the same (day, card, target) is deduplicated (1/24h)
+                r_guest_dup = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
+                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
                 )
-                assert r1_dup.status_code == 200
-                assert r1_dup.json()["status"] == "already_recorded"
+                assert r_guest_dup.status_code == 200
+                assert r_guest_dup.json()["status"] == "already_recorded"
 
-                # A second reader (different client address) still increments card_down cleanly
+                # 2. Signed-in helper 1 vote stores user_id=101 (even from same IP as guest above)
+                r_u1 = await client.post(
+                    "/api/guess/rate",
+                    headers={"Authorization": "Bearer tok-101"},
+                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
+                )
+                assert r_u1.status_code == 200
+                assert r_u1.json()["status"] == "recorded"
+
+                # Signed-in helper 1 voting again — even from a new IP — is deduplicated by user_id
                 with patch("app.routes.guess._router_peer_ip", return_value="198.51.100.2"):
-                    r2 = await client.post(
+                    r_u1_dup = await client.post(
                         "/api/guess/rate",
-                        json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
+                        headers={"Authorization": "Bearer tok-101"},
+                        json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
                     )
-                assert r2.status_code == 200
-                assert r2.json()["status"] == "recorded"
+                assert r_u1_dup.status_code == 200
+                assert r_u1_dup.json()["status"] == "already_recorded"
 
-                r3 = await client.post(
+                # Signed-in helper 2 voting on the roast stores user_id=102
+                r_u2 = await client.post(
                     "/api/guess/rate",
+                    headers={"Authorization": "Bearer tok-102"},
                     json={"day": "2026-12-06", "card_id": "w_h_chance1", "target": "roast", "vote": "up"},
                 )
-                assert r3.status_code == 200
-                assert r3.json()["status"] == "recorded"
+                assert r_u2.status_code == 200
+                assert r_u2.json()["status"] == "recorded"
 
                 # Tap card has no roast line -> 422
                 r_tap_roast = await client.post(
@@ -158,7 +201,7 @@ async def test_post_guess_rate_records_card_and_roast_counts_and_feeds_eval_summ
                 )
                 assert r_extra.status_code == 422
 
-                # Eval summary includes Layer 3 per-card counts
+                # Eval summary aggregates counts with zero user/account fields exposed
                 ev = await client.get("/api/guess/admin/eval-summary?days=1&end_day=2026-12-06")
                 assert ev.status_code == 200
                 body = ev.json()
@@ -173,17 +216,19 @@ async def test_post_guess_rate_records_card_and_roast_counts_and_feeds_eval_summ
                     {"card_id": "w_e_tap1", "card_up": 1, "card_down": 1, "roast_up": 0, "roast_down": 0},
                     {"card_id": "w_h_chance1", "card_up": 0, "card_down": 0, "roast_up": 1, "roast_down": 0},
                 ]
+                assert "user_id" not in str(body)
+                assert "uid-helper" not in str(body)
 
-        row = db_sess.scalar(
-            select(GuessCardRating).where(
-                GuessCardRating.day_pt == day,
-                GuessCardRating.card_id == "w_e_tap1",
-            )
-        )
-        assert row is not None
-        assert row.card_up == 1
-        assert row.card_down == 1
-        assert row.roast_up == 0
+        rows = db_sess.scalars(
+            select(GuessCardRating)
+            .where(GuessCardRating.day_pt == day)
+            .order_by(GuessCardRating.id.asc())
+        ).all()
+        assert [(r.card_id, r.target, r.vote, r.user_id) for r in rows] == [
+            ("w_e_tap1", "card", "up", None),
+            ("w_e_tap1", "card", "down", 101),
+            ("w_h_chance1", "roast", "up", 102),
+        ]
     finally:
         app.dependency_overrides.clear()
         db_sess.close()

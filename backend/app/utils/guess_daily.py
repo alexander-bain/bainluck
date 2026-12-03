@@ -2057,7 +2057,7 @@ def summarize_guess_eval_window(
     entries_by_day: dict[date, list[Any]] = {d: [] for d in day_list}
     boards_by_day: dict[date, dict[str, int]] = {d: {} for d in day_list}
     day_pairs: dict[date, set[tuple[str, str]]] = {d: set() for d in day_list}
-    ratings_by_day: dict[date, list[dict[str, Any]]] = {d: [] for d in day_list}
+    ratings_by_day_card: dict[date, dict[str, dict[str, Any]]] = {d: {} for d in day_list}
 
     for r_row in ratings or ():
         r_day = _row_field(r_row, "day_pt", None)
@@ -2066,17 +2066,25 @@ def summarize_guess_eval_window(
         cid = str(_row_field(r_row, "card_id", "") or "").strip()
         if not cid:
             continue
-        ratings_by_day[r_day].append(
+        bucket = ratings_by_day_card[r_day].setdefault(
+            cid,
             {
                 "card_id": cid,
-                "card_up": max(0, int(_row_field(r_row, "card_up", 0) or 0)),
-                "card_down": max(0, int(_row_field(r_row, "card_down", 0) or 0)),
-                "roast_up": max(0, int(_row_field(r_row, "roast_up", 0) or 0)),
-                "roast_down": max(0, int(_row_field(r_row, "roast_down", 0) or 0)),
-            }
+                "card_up": 0,
+                "card_down": 0,
+                "roast_up": 0,
+                "roast_down": 0,
+            },
         )
-    for d in day_list:
-        ratings_by_day[d].sort(key=lambda item: item["card_id"])
+        target = str(_row_field(r_row, "target", "") or "").strip().lower()
+        vote = str(_row_field(r_row, "vote", "") or "").strip().lower()
+        key = f"{target}_{vote}"
+        if key in ("card_up", "card_down", "roast_up", "roast_down"):
+            bucket[key] += 1
+    ratings_by_day: dict[date, list[dict[str, Any]]] = {
+        d: sorted(ratings_by_day_card[d].values(), key=lambda item: item["card_id"])
+        for d in day_list
+    }
 
     for row in entries:
         if _row_field(row, "hidden_at", None) is not None:

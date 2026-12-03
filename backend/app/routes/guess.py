@@ -24,11 +24,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import GuessCardRating, GuessDailyEdition, GuessGroupEntry
+from app.dependencies.auth import get_optional_user
+from app.models.models import GuessCardRating, GuessDailyEdition, GuessGroupEntry, User
 from app.routes.admin_utils import _check_admin_secret, admin_account_identity
 from app.services.database import get_db, get_db_rw
 from app.utils.guess_daily import (
@@ -305,7 +305,7 @@ class GuessEntrySubmission(BaseModel):
 
 
 class GuessCardRatingRequest(BaseModel):
-    """Aggregate card/roast thumbs vote (#14482 Part 2) — zero user/session identifiers."""
+    """Per-card/roast thumbs vote (#14482 Part 2, Ruling 581: C)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -313,14 +313,6 @@ class GuessCardRatingRequest(BaseModel):
     card_id: str = Field(..., min_length=1, max_length=80)
     target: Literal["card", "roast"]
     vote: Literal["up", "down"]
-
-
-_RATING_COL_BY_KEY: dict[tuple[str, str], str] = {
-    ("card", "up"): "card_up",
-    ("card", "down"): "card_down",
-    ("roast", "up"): "roast_up",
-    ("roast", "down"): "roast_down",
-}
 
 
 async def _enforce_rate_burst_limit(request: Request) -> str:
@@ -371,9 +363,10 @@ async def _claim_rate_vote_slot(
 async def rate_guess_card(
     payload: GuessCardRatingRequest,
     request: Request,
+    current_user: Optional[User] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """Increment aggregate card or roast thumbs counter for one frozen daily card."""
+    """Record one card or roast thumbs rating for one frozen daily card (Ruling 581: C)."""
     reader_bucket = await _enforce_rate_burst_limit(request)
 
     edition = await db.scalar(
@@ -403,7 +396,25 @@ async def rate_guess_card(
             status_code=422, detail="Only slider cards show roast lines to rate."
         )
 
-    if not await _claim_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target):
+    user_id = int(current_user.id) if current_user is not None else None
+    if user_id is not None:
+        existing_id = await db.scalar(
+            select(GuessCardRating.id).where(
+                GuessCardRating.day_pt == payload.day,
+                GuessCardRating.card_id == clean_cid,
+                GuessCardRating.target == payload.target,
+                GuessCardRating.user_id == user_id,
+            )
+        )
+        if existing_id is not None:
+            return {
+                "status": "already_recorded",
+                "day": payload.day.isoformat(),
+                "card_id": clean_cid,
+                "target": payload.target,
+                "vote": payload.vote,
+            }
+    elif not await _claim_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target):
         return {
             "status": "already_recorded",
             "day": payload.day.isoformat(),
@@ -412,60 +423,26 @@ async def rate_guess_card(
             "vote": payload.vote,
         }
 
-    col_name = _RATING_COL_BY_KEY[(payload.target, payload.vote)]
-    now_utc = datetime.now(timezone.utc)
+    db.add(
+        GuessCardRating(
+            day_pt=payload.day,
+            card_id=clean_cid,
+            target=payload.target,
+            vote=payload.vote,
+            user_id=user_id,
+        )
+    )
     try:
-        bind = db.get_bind()
-    except Exception:
-        bind = None
-    dialect_name = bind.dialect.name if bind is not None else ""
-
-    if dialect_name == "postgresql":
-        insert_vals = {
-            "day_pt": payload.day,
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return {
+            "status": "already_recorded",
+            "day": payload.day.isoformat(),
             "card_id": clean_cid,
-            "card_up": 1 if col_name == "card_up" else 0,
-            "card_down": 1 if col_name == "card_down" else 0,
-            "roast_up": 1 if col_name == "roast_up" else 0,
-            "roast_down": 1 if col_name == "roast_down" else 0,
-            "updated_at": now_utc,
+            "target": payload.target,
+            "vote": payload.vote,
         }
-        col_attr = getattr(GuessCardRating, col_name)
-        stmt = (
-            pg_insert(GuessCardRating)
-            .values(**insert_vals)
-            .on_conflict_do_update(
-                index_elements=["day_pt", "card_id"],
-                set_={
-                    col_name: col_attr + 1,
-                    "updated_at": now_utc,
-                },
-            )
-        )
-        await db.execute(stmt)
-        await db.commit()
-    else:
-        existing_row = await db.scalar(
-            select(GuessCardRating).where(
-                GuessCardRating.day_pt == payload.day,
-                GuessCardRating.card_id == clean_cid,
-            )
-        )
-        if existing_row is None:
-            existing_row = GuessCardRating(
-                day_pt=payload.day,
-                card_id=clean_cid,
-                card_up=1 if col_name == "card_up" else 0,
-                card_down=1 if col_name == "card_down" else 0,
-                roast_up=1 if col_name == "roast_up" else 0,
-                roast_down=1 if col_name == "roast_down" else 0,
-                updated_at=now_utc,
-            )
-            db.add(existing_row)
-        else:
-            setattr(existing_row, col_name, int(getattr(existing_row, col_name) or 0) + 1)
-            existing_row.updated_at = now_utc
-        await db.commit()
 
     return {
         "status": "recorded",
