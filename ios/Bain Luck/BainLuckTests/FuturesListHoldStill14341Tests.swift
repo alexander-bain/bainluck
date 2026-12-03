@@ -227,7 +227,8 @@ final class FuturesListHoldStill14341Tests: XCTestCase {
                 fetchMovers: { _, _ in
                     await moversGate.wait()
                     return moversResp
-                }
+                },
+                moversWaitBudget: .seconds(10)
             )
             let (window, container) = makeHostedExplore(viewModel: vm, dynamicTypeSize: size, height: h)
             defer {
@@ -277,5 +278,49 @@ final class FuturesListHoldStill14341Tests: XCTestCase {
                 try XCTUnwrap(imgSettled2.pngData()).write(to: dir.appendingPathComponent("futureslist-after-\(tag)-390.png"))
             }
         }
+    }
+
+    func testHangingMoversDoesNotBlockAllMarketsPastWaitBudget() async throws {
+        let marketsResp = try decodeMarkets()
+        let hangingMoversGate = AsyncGate14341()
+        defer {
+            Task { await hangingMoversGate.release() }
+        }
+
+        let vm = FuturesListViewModel(
+            fetchMarkets: { _, _, _, _ in
+                marketsResp
+            },
+            fetchMovers: { _, _ in
+                await hangingMoversGate.wait()
+                return FuturesMoversResponse(movers: [], timeframeHours: 24)
+            },
+            moversWaitBudget: .milliseconds(250)
+        )
+        let (window, container) = makeHostedExplore(viewModel: vm, dynamicTypeSize: .large, height: 920)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        var obsSettled1: [TextObservation14341] = []
+        for _ in 0..<20 {
+            try? await Task.sleep(for: .milliseconds(100))
+            let candidate = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+            let text = candidate.map { $0.text }.joined(separator: " ")
+            if text.localizedCaseInsensitiveContains("All Markets") {
+                obsSettled1 = candidate
+                break
+            }
+        }
+        let text1 = obsSettled1.map { $0.text }.joined(separator: " ")
+        XCTAssertTrue(text1.localizedCaseInsensitiveContains("All Markets"), "Hanging movers must not block All Markets past budget: \(text1)")
+        XCTAssertFalse(text1.localizedCaseInsensitiveContains("Biggest Movers"))
+        let allMarketsY1 = try XCTUnwrap(topY(containing: "All Markets", in: obsSettled1))
+
+        try? await Task.sleep(for: .milliseconds(400))
+        let obsSettled2 = try ocrObservations(snapshot(container, height: 920), heightPt: 920)
+        let allMarketsY2 = try XCTUnwrap(topY(containing: "All Markets", in: obsSettled2))
+        XCTAssertLessThanOrEqual(abs(allMarketsY2 - allMarketsY1), 1.0, "All Markets moved after timed-out movers (\(allMarketsY1) -> \(allMarketsY2))")
     }
 }

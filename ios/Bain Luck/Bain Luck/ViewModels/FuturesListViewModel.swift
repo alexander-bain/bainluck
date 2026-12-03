@@ -52,15 +52,18 @@ final class FuturesListViewModel: ObservableObject {
     private var searchDebounce: AnyCancellable?
     private let fetchMarkets: MarketsFetcher
     private let fetchMoversOverride: MoversFetcher?
+    private let moversWaitBudget: Duration
 
     init(
         fetchMarkets: @escaping MarketsFetcher = { tags, page, search, sort in
             try await APIClient.shared.fetchFacetedFutures(tags: tags, page: page, search: search, sort: sort)
         },
-        fetchMovers: MoversFetcher? = nil
+        fetchMovers: MoversFetcher? = nil,
+        moversWaitBudget: Duration = .milliseconds(1200)
     ) {
         self.fetchMarkets = fetchMarkets
         self.fetchMoversOverride = fetchMovers
+        self.moversWaitBudget = moversWaitBudget
         // Debounce user search input without firing a redundant load at init (#14341).
         searchDebounce = $searchText
             .dropFirst()
@@ -72,13 +75,16 @@ final class FuturesListViewModel: ObservableObject {
             }
     }
 
-    private nonisolated static func fetchDefaultMovers() async throws -> FuturesMoversResponse {
-        try await APIClient.shared.fetchFuturesMovers(hours: 24, limit: 10)
+    private nonisolated static func fetchMoversOrDefault(_ override: MoversFetcher?) async throws -> FuturesMoversResponse {
+        if let override {
+            return try await override(24, 10)
+        }
+        return try await APIClient.shared.fetchFuturesMovers(hours: 24, limit: 10)
     }
 
-    /// Loads initial markets and 24h Biggest Movers concurrently before clearing
-    /// `loading`, so `Biggest Movers` never inserts above `All markets` after
-    /// the list has already painted (`#14341`).
+    /// Loads initial markets and 24h Biggest Movers concurrently (bounded by
+    /// `moversWaitBudget`) before clearing `loading`, so `Biggest Movers`
+    /// never inserts above `All markets` without holding the screen on slow movers (#14341).
     @MainActor
     func loadInitial() async {
         loadGeneration += 1
@@ -101,15 +107,25 @@ final class FuturesListViewModel: ObservableObject {
         }
 
         async let marketsTask = marketsFetcher(tags, 1, search.isEmpty ? nil : search, sort.rawValue)
-        async let moversTask: [FuturesMover]? = shouldLoadMovers
-            ? (try? await (moversOverride != nil
-                ? moversOverride!(24, 10)
-                : Self.fetchDefaultMovers()).movers)
+        let moversHandle: Task<[FuturesMover]?, Never>? = shouldLoadMovers
+            ? Task { [logger] in
+                do {
+                    return try await Self.fetchMoversOrDefault(moversOverride).movers
+                } catch {
+                    logger.error("Movers load failed: \(error)")
+                    return nil
+                }
+            }
             : nil
 
         do {
             let response = try await marketsTask
-            let fetchedMovers = await moversTask
+            let fetchedMovers: [FuturesMover]?
+            if let moversHandle {
+                fetchedMovers = await Self.awaitMovers(moversHandle, budget: moversWaitBudget)
+            } else {
+                fetchedMovers = nil
+            }
             guard shouldApplyLoadResult(generation: generation, category: category, search: search) else {
                 moversLoading = false
                 return
@@ -120,12 +136,45 @@ final class FuturesListViewModel: ObservableObject {
             moversLoading = false
             applyFirstPage(response)
         } catch {
-            _ = await moversTask
+            moversHandle?.cancel()
             moversLoading = false
             guard shouldApplyLoadResult(generation: generation, category: category, search: search) else { return }
             self.error = error.localizedDescription
             loading = false
             logger.error("Futures initial load failed: \(error)")
+        }
+    }
+
+    @MainActor
+    private static func awaitMovers(
+        _ moversHandle: Task<[FuturesMover]?, Never>,
+        budget: Duration
+    ) async -> [FuturesMover]? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[FuturesMover]?, Never>) in
+            var settled = false
+            var timeoutTask: Task<Void, Never>?
+            var observerTask: Task<Void, Never>?
+
+            func finish(_ value: [FuturesMover]?) {
+                guard !settled else { return }
+                settled = true
+                timeoutTask?.cancel()
+                observerTask?.cancel()
+                if value == nil {
+                    moversHandle.cancel()
+                }
+                continuation.resume(returning: value)
+            }
+
+            observerTask = Task { @MainActor in
+                let result = await moversHandle.value
+                finish(result)
+            }
+
+            timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: budget)
+                finish(nil)
+            }
         }
     }
 
@@ -202,11 +251,7 @@ final class FuturesListViewModel: ObservableObject {
         guard movers.isEmpty else { return }
         moversLoading = true
         do {
-            let response = if let fetchMoversOverride {
-                try await fetchMoversOverride(24, 10)
-            } else {
-                try await Self.fetchDefaultMovers()
-            }
+            let response = try await Self.fetchMoversOrDefault(fetchMoversOverride)
             movers = response.movers
             moversLoading = false
         } catch {
