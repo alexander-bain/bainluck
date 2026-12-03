@@ -135,31 +135,31 @@ def _check_admin_secret(
     request: Request | None = None,
     allow_account: bool = True,
     allow_readonly: bool = False,
+    min_level: str = "admin",
 ) -> bool:
     """Verify the caller's admin authorization for protected endpoints.
 
+    Four stored levels (#11996, Ruling 537: A):
+    ``reader`` (0) < ``labeler`` (1) < ``admin`` (2) < ``owner`` (3).
+
     Credentials accepted, all via ``Authorization: Bearer <token>``:
 
-    1. **The machine token** (``ADMIN_TOKEN``) — lanes, scripts, the bus.
+    1. **The machine token** (``ADMIN_TOKEN``) — accepted for ``min_level``
+       of ``admin`` or ``labeler`` (never ``owner``).
     2. **The read-only key** (``ADMIN_READONLY_TOKEN``, #11996 / Ruling 552) —
        accepted ONLY when ``allow_readonly=True`` is opted in at the call site
-       AND ``request.method`` is ``GET`` or ``HEAD`` AND the configured secret
-       is at least 32 characters. Any write method or non-opted-in route is
-       rejected ``403``.
-    3. **A signed-in admin account** (#5952) — the Google account Alex is
-       already signed into Bain Luck with. The token is verified and resolved to
-       a ``User`` row by ``admin_account_identity``, the router-level dependency
-       on every admin router, which leaves the result on ``request.state``. This
-       function only *reads* that decision: authorization is decided server-side
-       from the allowlist, never from anything the client asserts about itself.
+       AND ``min_level != "owner"`` AND ``request.method`` is ``GET`` or
+       ``HEAD`` AND the configured secret is at least 32 characters. Any write
+       method or non-opted-in route is rejected ``403``.
+    3. **A signed-in account** (#5952, #11996) — resolved to a ``User`` row
+       by ``admin_account_identity``:
+       - ``min_level="labeler"`` accepts ``labeler``, ``admin``, or ``owner``.
+       - ``min_level="admin"`` (default) accepts ``admin`` or ``owner``.
+       - ``min_level="owner"`` accepts ONLY an authenticated ``owner`` account
+         session (never a machine or read-only token, never lower tiers).
 
-    The token is tried first, so machine callers are unaffected and pay no
-    Firebase/DB cost, and an admin account is consulted only when the token
-    path has already failed.
-
-    ``allow_account=False`` restricts the check to the machine token alone. It
-    exists for ``_check_admin_destructive``, whose docstring asked for exactly
-    this decision to be made deliberately rather than discovered — see there.
+    ``allow_account=False`` restricts the check to the machine token alone
+    (unless ``allow_readonly=True`` is explicitly requested on a read route).
     (Note ``allow_readonly`` also defaults to ``False`` so destructive and
     mutating routes never accept the read-only key.)
 
@@ -173,6 +173,14 @@ def _check_admin_secret(
     Raises HTTPException(403) on failure. Returns True on success.
     """
     from fastapi import HTTPException
+
+    if min_level not in ACCESS_LEVEL_RANK:
+        raise ValueError(f"Unknown min_level {min_level!r}")
+
+    if min_level == "owner":
+        if allow_account and account_access_level(request) == "owner":
+            return True
+        raise HTTPException(status_code=403, detail="Owner access required")
 
     expected = os.getenv("ADMIN_TOKEN") or os.getenv("ADMIN_SECRET")
     presented = bearer_credentials(request)
@@ -197,11 +205,16 @@ def _check_admin_secret(
             audit_admin_call(request, kind="readonly")
             return True
 
-    # #5952: a verified, allowlisted account session. Checked before the
-    # "not configured" refusal below so that an admin account still works on a
-    # deployment with no ADMIN_TOKEN set — the account path does not depend on
-    # that env var existing.
+    # #5952: a verified, allowlisted or admin+ account session. Checked before
+    # "not configured" so signed-in admins still work when ADMIN_TOKEN is unset.
     if allow_account and account_admin_email(request):
+        return True
+
+    if (
+        min_level == "labeler"
+        and allow_account
+        and account_meets_level(request, "labeler")
+    ):
         return True
 
     if not expected:
@@ -364,34 +377,99 @@ async def _check_admin_auth(
 
 
 # ---------------------------------------------------------------------------
-# Account admin identity (#5952)
+# Account access levels (#11996, Ruling 537: A) & admin identity (#5952)
 # ---------------------------------------------------------------------------
 
+ACCESS_LEVELS: tuple[str, ...] = ("reader", "labeler", "admin", "owner")
+ACCESS_LEVEL_RANK: dict[str, int] = {lvl: idx for idx, lvl in enumerate(ACCESS_LEVELS)}
+
+
+def normalize_access_level(raw: str | None) -> str:
+    """Normalize stored or supplied level names; invalid/absent defaults to ``reader``."""
+    cleaned = str(raw or "").strip().lower()
+    return cleaned if cleaned in ACCESS_LEVEL_RANK else "reader"
+
+
+def effective_access_level(user) -> str:
+    """Compute effective privilege tier, preserving today's admin allowlists."""
+    rank = ACCESS_LEVEL_RANK[
+        normalize_access_level(getattr(user, "access_level", None))
+    ]
+    if getattr(user, "id", None) in _admin_user_ids():
+        rank = max(rank, ACCESS_LEVEL_RANK["owner"])
+    email = (getattr(user, "email", None) or "").strip().lower()
+    if email and email in _admin_user_emails():
+        rank = max(rank, ACCESS_LEVEL_RANK["admin"])
+    return ACCESS_LEVELS[rank]
+
+
 #: Where ``admin_account_identity`` leaves its decision for ``_check_admin_secret``.
-#: A private attribute name on ``request.state`` rather than a header or a
-#: contextvar: it is per-request by construction, it cannot be set by a client,
-#: and it dies with the request.
 ACCOUNT_ADMIN_STATE_ATTR = "_bainluck_account_admin_email"
+ACCOUNT_ACCESS_LEVEL_STATE_ATTR = "_bainluck_account_access_level"
+ACCOUNT_USER_ID_STATE_ATTR = "_bainluck_account_user_id"
+ACCOUNT_USER_EMAIL_STATE_ATTR = "_bainluck_account_user_email"
 
 
 def account_admin_email(request: Request | None) -> str | None:
-    """The admin email ``admin_account_identity`` resolved for THIS request.
-
-    ``None`` when the caller is anonymous, is signed in but not an admin, or
-    when the request never went through the dependency (a router that does not
-    mount it, or a unit test constructing a bare ``Request``). ``None`` is
-    always a denial here, never a fallback — a route that cannot tell whether
-    the caller is an admin must ask for the machine token.
-    """
+    """The admin email ``admin_account_identity`` resolved for THIS request."""
     if request is None:
         return None
-    # `getattr` twice, not `request.state`: a hand-built stand-in for a Request
-    # (several suites pass a SimpleNamespace carrying only `headers`) has no
-    # `.state`, and an AttributeError raised out of the gate would turn "this
-    # caller is not an account admin" into a 500. Absent state reads as "no
-    # account admin", which is the closed answer.
     state = getattr(request, "state", None)
     return getattr(state, ACCOUNT_ADMIN_STATE_ATTR, None)
+
+
+def account_access_level(request: Request | None) -> str | None:
+    """Resolved access level (``reader``..``owner``) for the authenticated account."""
+    if request is None:
+        return None
+    state = getattr(request, "state", None)
+    level = getattr(state, ACCOUNT_ACCESS_LEVEL_STATE_ATTR, None)
+    if isinstance(level, str) and level in ACCESS_LEVEL_RANK:
+        return level
+    if getattr(state, ACCOUNT_ADMIN_STATE_ATTR, None):
+        return "admin"
+    return None
+
+
+def account_user_id(request: Request | None) -> int | None:
+    """Resolved ``users.id`` for the authenticated account, or ``None``."""
+    if request is None:
+        return None
+    state = getattr(request, "state", None)
+    uid = getattr(state, ACCOUNT_USER_ID_STATE_ATTR, None)
+    return int(uid) if isinstance(uid, int) else None
+
+
+def account_user_email(request: Request | None) -> str | None:
+    """Resolved lowercased email for any signed-in account, or ``None``."""
+    if request is None:
+        return None
+    state = getattr(request, "state", None)
+    email = getattr(state, ACCOUNT_USER_EMAIL_STATE_ATTR, None)
+    if isinstance(email, str) and email:
+        return email
+    return account_admin_email(request)
+
+
+def account_meets_level(request: Request | None, min_level: str) -> bool:
+    """True when request carries an authenticated account at or above ``min_level``."""
+    required = ACCESS_LEVEL_RANK.get(min_level)
+    level = account_access_level(request)
+    if required is None or level is None:
+        return False
+    return ACCESS_LEVEL_RANK[level] >= required
+
+
+def require_owner_account(request: Request | None) -> tuple[int, str]:
+    """Enforce owner-only account access (rejects tokens, admins, labelers, readers)."""
+    from fastapi import HTTPException
+
+    if account_access_level(request) != "owner":
+        raise HTTPException(status_code=403, detail="Owner access required")
+    uid = account_user_id(request)
+    if uid is None:
+        raise HTTPException(status_code=403, detail="Owner account identity required")
+    return uid, account_user_email(request) or ""
 
 
 async def admin_account_identity(request: Request) -> None:
@@ -451,12 +529,12 @@ async def _stamp_account_admin(request: Request, db=None) -> str | None:
 
     try:
         if db is not None:
-            email = await _resolve_admin_email(request, db)
+            identity = await _resolve_account_identity(request, db)
         else:
             from app.services.database import async_session_maker
 
             async with async_session_maker() as session:
-                email = await _resolve_admin_email(request, session)
+                identity = await _resolve_account_identity(request, session)
     except Exception:
         # Never raise out of a router-level dependency: a database or Firebase
         # failure must not change the shape of an unrelated admin request, and
@@ -464,18 +542,24 @@ async def _stamp_account_admin(request: Request, db=None) -> str | None:
         _logger.warning("Account-admin identity resolution failed", exc_info=True)
         return None
 
+    if identity is None:
+        return None
+
+    user_id, email, level = identity
+    setattr(request.state, ACCOUNT_USER_ID_STATE_ATTR, user_id)
     if email:
+        setattr(request.state, ACCOUNT_USER_EMAIL_STATE_ATTR, email)
+    setattr(request.state, ACCOUNT_ACCESS_LEVEL_STATE_ATTR, level)
+    if level in ("admin", "owner") and email:
         setattr(request.state, ACCOUNT_ADMIN_STATE_ATTR, email)
         return email
     return None
 
 
-async def _resolve_admin_email(request: Request, db=None) -> str | None:
-    """Extract the authenticated admin user's email from a Bearer token.
-
-    Returns the email string when the request carries a valid admin Bearer
-    token, or ``None`` when the caller is not authenticated or not an admin.
-    """
+async def _resolve_account_identity(
+    request: Request, db=None
+) -> tuple[int, str, str] | None:
+    """Resolve authenticated ``(user.id, email, effective_access_level)`` or ``None``."""
     token = bearer_credentials(request)
     if not token:
         return None
@@ -494,13 +578,22 @@ async def _resolve_admin_email(request: Request, db=None) -> str | None:
             select(User).where(User.firebase_uid == firebase_uid)
         )
         user = result.scalar_one_or_none()
-        if user and (
-            user.id in _admin_user_ids()
-            or (user.email or "").lower() in _admin_user_emails()
-        ):
-            return (user.email or "").lower() or None
+        if user is None:
+            return None
+        email = (user.email or "").strip().lower()
+        return int(user.id), email, effective_access_level(user)
     except Exception:
-        pass
+        return None
+
+
+async def _resolve_admin_email(request: Request, db=None) -> str | None:
+    """Extract the authenticated admin/owner email from a Bearer token, or ``None``."""
+    identity = await _resolve_account_identity(request, db=db)
+    if identity is None:
+        return None
+    _uid, email, level = identity
+    if level in ("admin", "owner") and email:
+        return email
     return None
 
 

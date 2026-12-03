@@ -21,6 +21,8 @@
  */
 export type AdminAuthMode = "account" | "secret";
 
+export type AdminAuthAccessLevel = "reader" | "labeler" | "admin" | "owner" | "token";
+
 export interface AdminAuthState {
   /** The bearer this tab sends. `null` ⇒ show the prompt. */
   secret: string | null;
@@ -28,6 +30,8 @@ export interface AdminAuthState {
   mode: AdminAuthMode;
   /** The email the SERVER resolved, for display only. Never sent, never trusted. */
   email: string | null;
+  /** Resolved server access level (`reader`..`owner` or `token`), display/UI hint only. */
+  accessLevel?: AdminAuthAccessLevel | null;
   /** True when the prompt is showing because the server refused the last one. */
   rejected: boolean;
 }
@@ -41,15 +45,16 @@ export const ADMIN_AUTH_INITIAL: AdminAuthState = {
 };
 
 /**
- * Adopt a verified admin account session (#5952).
- *
- * Only ever called with a `{token, email}` the SERVER returned from
- * `/api/admin/whoami` — see `lib/adminAccountSession.ts`. The email is carried
- * for display; it is not a credential and removing it would change nothing
- * about what the server allows.
+ * Adopt a verified admin account session (#5952, extended for #11996 levels).
  */
-export function adminAuthAccount(token: string, email: string | null): AdminAuthState {
-  return { secret: token, mode: "account", email, rejected: false };
+export function adminAuthAccount(
+  token: string,
+  email: string | null,
+  accessLevel?: AdminAuthAccessLevel | null
+): AdminAuthState {
+  return accessLevel !== undefined
+    ? { secret: token, mode: "account", email, accessLevel, rejected: false }
+    : { secret: token, mode: "account", email, rejected: false };
 }
 
 /**

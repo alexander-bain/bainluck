@@ -89,7 +89,7 @@ const COLLAPSE_KEY = "bainluck_admin_sidebar_collapsed";
 
 export default function AdminSidebar() {
   const pathname = usePathname();
-  const { clearSecret, mode, email } = useAdminAuth();
+  const { clearSecret, mode, email, accessLevel } = useAdminAuth();
   const [collapsed, setCollapsed] = useState(false);
   const [expandedPillars, setExpandedPillars] = useState<Set<string>>(
     new Set()
@@ -258,6 +258,19 @@ export default function AdminSidebar() {
           );
         })}
         <div className="mt-4 pt-3 border-t border-surface-border">
+          {accessLevel === "owner" && (
+            <Link
+              href="/admin/access"
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                isActive("/admin/access")
+                  ? "text-accent-brand bg-accent-brand/10"
+                  : "text-text-secondary hover:text-text-primary hover:bg-surface-elevated"
+              }`}
+            >
+              <Lock className="w-4 h-4" />
+              Account Access
+            </Link>
+          )}
           <Link
             href="/admin/story"
             className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-accent-brand hover:bg-accent-brand/5 transition-colors"

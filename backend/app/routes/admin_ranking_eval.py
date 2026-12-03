@@ -3044,6 +3044,21 @@ def _clean_label_grader(raw: str | None) -> str:
 
 
 def _resolve_label_grader(request: Request, grader: str | None = None) -> str:
+    """Resolve the grader key: authenticated account identity takes precedence (#11996)."""
+    from app.routes.admin_utils import (
+        account_access_level,
+        account_user_email,
+        account_user_id,
+    )
+
+    if account_access_level(request) is not None:
+        acct_email = account_user_email(request)
+        acct_uid = account_user_id(request)
+        if acct_email:
+            return _clean_label_grader(acct_email)
+        if acct_uid is not None:
+            return _clean_label_grader(f"user:{acct_uid}")
+
     raw = (
         grader
         if isinstance(grader, str)
@@ -3054,7 +3069,7 @@ def _resolve_label_grader(request: Request, grader: str | None = None) -> str:
 
 class UnifiedLabelAnswerIn(BaseModel):
     batch_id: str = Field(..., min_length=1, max_length=64)
-    grader: str = Field(..., min_length=1, max_length=40)
+    grader: str | None = Field(None, max_length=40)
     expert: bool = False
     position: int = Field(..., ge=1, le=500)
     item_key: str = Field(..., min_length=1, max_length=120)
@@ -3070,7 +3085,7 @@ async def list_unified_label_batches(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """List the three 506: A question-kind batches and this grader's counts (#11996)."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, min_level="labeler")
     clean_grader = _resolve_label_grader(request, grader)
     completed: dict[tuple[str, str], set[str]] = {}
     if clean_grader:
@@ -3100,7 +3115,7 @@ async def get_unified_label_batch(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A batch."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, min_level="labeler")
     spec = get_batch_spec(batch_id)
     if spec is None:
         raise HTTPException(status_code=404, detail="no such labeling batch")
@@ -3134,12 +3149,12 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A labeling answer to existing ``ranking_grades`` storage (#11996)."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, min_level="labeler")
     spec = get_batch_spec(body.batch_id)
     if spec is None:
         raise HTTPException(status_code=404, detail="no such labeling batch")
 
-    grader = _clean_label_grader(body.grader)
+    grader = _resolve_label_grader(request, body.grader)
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
 
@@ -3189,7 +3204,7 @@ async def get_unified_label_summary(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, min_level="labeler")
     spec = get_batch_spec(batch_id)
     if spec is None:
         raise HTTPException(status_code=404, detail="no such labeling batch")

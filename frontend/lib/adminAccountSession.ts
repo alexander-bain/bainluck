@@ -19,6 +19,31 @@ export interface AdminAccountSession {
   email: string | null;
 }
 
+export type AdminAccessLevel = "reader" | "labeler" | "admin" | "owner" | "token";
+export type AdminRequiredLevel = "labeler" | "admin" | "owner";
+
+export interface AdminAccessSession extends AdminAccountSession {
+  accessLevel: AdminAccessLevel | null;
+  userId: number | null;
+}
+
+const ACCESS_LEVEL_RANK: Record<string, number> = {
+  reader: 0,
+  labeler: 1,
+  admin: 2,
+  owner: 3,
+  token: 2,
+};
+
+export function accessLevelMeets(
+  actual: AdminAccessLevel | null | undefined,
+  minLevel: AdminRequiredLevel
+): boolean {
+  if (!actual) return false;
+  if (minLevel === "owner") return actual === "owner";
+  return (ACCESS_LEVEL_RANK[actual] ?? -1) >= ACCESS_LEVEL_RANK[minLevel];
+}
+
 export interface AdminAccountProbeDeps {
   /**
    * True when this browser has a stored account session worth probing.
@@ -120,4 +145,52 @@ export function readWhoami(body: unknown, token: string): AdminAccountSession | 
     token,
     email: typeof answer.email === "string" && answer.email ? answer.email : null,
   };
+}
+
+export function readAccessWhoami(body: unknown, token: string): AdminAccessSession | null {
+  const base = readWhoami(body, token);
+  if (!base) return null;
+  const answer = body as { access_level?: unknown; user_id?: unknown };
+  const raw = answer.access_level;
+  const accessLevel: AdminAccessLevel | null =
+    raw === "reader" ||
+    raw === "labeler" ||
+    raw === "admin" ||
+    raw === "owner" ||
+    raw === "token"
+      ? raw
+      : null;
+  return {
+    ...base,
+    accessLevel,
+    userId: typeof answer.user_id === "number" ? answer.user_id : null,
+  };
+}
+
+export async function probeAccessSession(
+  deps: AdminAccountProbeDeps
+): Promise<AdminAccessSession | null> {
+  try {
+    if (deps.hasStoredSession && !deps.hasStoredSession()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  let token: string | null = null;
+  try {
+    token = await deps.getToken();
+  } catch {
+    return null;
+  }
+  if (!token) return null;
+
+  let body: unknown;
+  try {
+    body = await deps.whoami(token);
+  } catch {
+    return null;
+  }
+  return readAccessWhoami(body, token);
 }

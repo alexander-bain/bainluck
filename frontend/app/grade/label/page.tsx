@@ -50,14 +50,15 @@ export default function UnifiedLabelPage() {
   }, []);
 
   return (
-    <AdminAuthProvider>
+    <AdminAuthProvider minLevel="labeler">
       <UnifiedLabelSession />
     </AdminAuthProvider>
   );
 }
 
 function UnifiedLabelSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, clearSecret } = useAdminAuth();
+  const isAccountLabeler = mode === "account" && Boolean(email);
   const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("label-claim-v1");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
@@ -139,12 +140,16 @@ function UnifiedLabelSession() {
 
   const startBatch = useCallback(
     async (targetStage: "examples" | "batch") => {
-      const cleanName = normalizeLabelerName(nameInput);
+      const cleanName = isAccountLabeler
+        ? email || ""
+        : normalizeLabelerName(nameInput);
       if (!cleanName) return;
-      try {
-        localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
-      } catch {
-        // storage unavailable
+      if (!isAccountLabeler) {
+        try {
+          localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
+        } catch {
+          // storage unavailable
+        }
       }
       setError(null);
       setLoading(true);
@@ -155,7 +160,7 @@ function UnifiedLabelSession() {
         const detail = await adminFetchJSON<UnifiedBatchDetailResponse>(
           batchDetailPath(selectedBatchId),
           secret,
-          labelRequestInit(cleanName),
+          labelRequestInit(isAccountLabeler ? null : cleanName),
         );
         setBatchDetail(detail);
         setExampleIdx(0);
@@ -176,7 +181,7 @@ function UnifiedLabelSession() {
         setLoading(false);
       }
     },
-    [nameInput, selectedBatchId, secret, clearSecret, loadSummary],
+    [isAccountLabeler, email, nameInput, selectedBatchId, secret, clearSecret, loadSummary],
   );
 
   const finishExamples = () => {
@@ -202,20 +207,23 @@ function UnifiedLabelSession() {
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
+        const payloadBody: Record<string, unknown> = {
+          batch_id: batchDetail.batch_id,
+          expert,
+          position: item.position,
+          item_key: item.item_key,
+          answer,
+          note: note.trim() || null,
+        };
+        if (!isAccountLabeler) {
+          payloadBody.grader = grader;
+        }
         const res = await saveWithOneRetry(
           () =>
             adminFetch("/api/admin/ranking/label/answers", secret, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                batch_id: batchDetail.batch_id,
-                grader,
-                expert,
-                position: item.position,
-                item_key: item.item_key,
-                answer,
-                note: note.trim() || null,
-              }),
+              body: JSON.stringify(payloadBody),
             }),
           sleep,
           startWait,
@@ -246,7 +254,7 @@ function UnifiedLabelSession() {
         setSaving(false);
       }
     },
-    [batchDetail, grader, saving, itemIdx, expert, note, secret, startWait, clearNotice, clearSecret, loadSummary],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, expert, note, secret, startWait, clearNotice, clearSecret, loadSummary],
   );
 
   useEffect(() => {
@@ -264,7 +272,9 @@ function UnifiedLabelSession() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [stage, batchDetail, submitAnswer]);
 
-  const cleanName = normalizeLabelerName(nameInput);
+  const cleanName = isAccountLabeler
+    ? email || ""
+    : normalizeLabelerName(nameInput);
   const selectedBatchMeta = batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const alreadyDidExamples = Boolean(
     selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id],
@@ -293,17 +303,27 @@ function UnifiedLabelSession() {
             Start with 5 quick practice examples that explain the rules as you tap.
           </p>
 
-          <label className="mt-4 block text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-            Your name
-          </label>
-          <input
-            aria-label="Your name"
-            className="mt-1.5 w-full rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5 text-base text-text-primary"
-            placeholder="First name or handle"
-            value={nameInput}
-            maxLength={40}
-            onChange={(e) => setNameInput(e.target.value)}
-          />
+          {isAccountLabeler ? (
+            <div className="mt-4 rounded-lg border border-surface-border bg-surface-elevated px-3 py-2.5 text-xs text-text-secondary-strong">
+              Signed in as{" "}
+              <strong className="font-semibold text-text-primary">{email}</strong>
+              {" "}— your answers are recorded to your account automatically.
+            </div>
+          ) : (
+            <>
+              <label className="mt-4 block text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                Your name
+              </label>
+              <input
+                aria-label="Your name"
+                className="mt-1.5 w-full rounded-lg border border-surface-border bg-surface-deep px-3 py-2.5 text-base text-text-primary"
+                placeholder="First name or handle"
+                value={nameInput}
+                maxLength={40}
+                onChange={(e) => setNameInput(e.target.value)}
+              />
+            </>
+          )}
 
           <label className="mt-3 flex items-start gap-2.5 rounded-lg border border-surface-border bg-surface-elevated p-2.5 text-xs text-text-secondary-strong">
             <input
