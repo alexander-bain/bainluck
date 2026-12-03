@@ -75,8 +75,8 @@ MUTATIONS: list[tuple[str, Path, str, str, str]] = [
         "at 60s under a 120s host beat, so every shape reads as absent on "
         "almost every pass and the net rebuilds the entire feed surface every "
         "40 seconds",
-        '            if not rc.exists(f"{cache_key}:stale"):\n',
-        '            if not rc.exists(cache_key):\n',
+        '        stale_key = f"{cache_key}:stale"\n',
+        '        stale_key = cache_key\n',
     ),
     (
         "M4", PCP,

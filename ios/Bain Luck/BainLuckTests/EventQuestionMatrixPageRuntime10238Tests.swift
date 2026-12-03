@@ -177,12 +177,12 @@ final class EventQuestionMatrixPageRuntime10238Tests: XCTestCase {
         settle(host, 0.6)
         var all = try lines(host, "\(name)-frame0")
         if let scroll = pageScroll(in: host.view) {
-            var y = scroll.bounds.height * 0.8, index = 1
-            while y < scroll.contentSize.height && index < 30 {
+            var y = scroll.bounds.height * 0.5, index = 1
+            while y < scroll.contentSize.height && index < 40 {
                 scroll.setContentOffset(CGPoint(x: 0, y: y), animated: false)
                 settle(host, 0.25)
                 all += try lines(host, "\(name)-frame\(index)")
-                y += scroll.bounds.height * 0.8; index += 1
+                y += scroll.bounds.height * 0.5; index += 1
             }
         }
         return all

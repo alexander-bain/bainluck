@@ -1471,6 +1471,34 @@ actor APIClient {
         return response.items
     }
 
+    /// #14353: Fetches the owner's today Keep/Kill verdicts for proposed machinery groupings.
+    /// Public, signed-out, and switched-off callers return `[:]` with zero network requests.
+    func fetchMachineryProposalFeedback(user: AuthUser?) async throws -> [String: MachineryProposalVerdict14353] {
+        guard GroupingMachineryGate12288.canAccessMachinery(user: user) else {
+            return [:]
+        }
+        let response: MachineryProposalFeedbackListResponse14353 = try await fetch(
+            "/api/admin/ranking-judgments/machinery-proposals",
+            requiresNetwork: true
+        )
+        return response.todayVerdicts
+    }
+
+    /// #14353: Records one owner Keep/Kill verdict for a proposed machinery grouping.
+    func submitMachineryProposalFeedback(
+        _ submission: MachineryProposalFeedbackSubmission14353,
+        user: AuthUser?
+    ) async throws -> MachineryProposalVerdict14353 {
+        guard GroupingMachineryGate12288.canAccessMachinery(user: user) else {
+            throw APIError.httpError(statusCode: 403, body: nil)
+        }
+        let saved: MachineryProposalFeedbackSaveResponse14353 = try await postEncodable(
+            "/api/admin/ranking-judgments/machinery-proposals",
+            body: submission
+        )
+        return saved.asVerdict
+    }
+
     /// Theme cursors are positions within their exact published revision.
     func fetchContainerHub(slug: String, cursor: String, revision: Int, limit: Int) async throws -> ContainerHubResponse {
         guard revision > 0, ContainerHubPage.validCursor(cursor), (1...100).contains(limit) else { throw APIError.invalidURL }

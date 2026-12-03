@@ -621,6 +621,8 @@ ENFORCED_TASKS = frozenset({
     # unreadable, `partial` when some were, and `complete` otherwise — a quiet
     # board is not an alarm, or the alarm stops being read.
     "statpal_schedules",               # terminal + fetch_failures
+    # #14183 (row 7): daily recategorize_other sweep uses keyset cursor + 240s budget.
+    "recategorize_other",              # terminal + cursor_end + duration_s
     # #14183 (row 6): hourly theme collection pass shares one task-level deadline
     # across all containers; enrolled so budget/soft-limit partial runs read NOT-GREEN.
     "assemble_theme_collections",      # terminal + containers[].terminal
