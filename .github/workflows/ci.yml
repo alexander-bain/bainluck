@@ -25,12 +25,12 @@ on:
   push:
     branches: [master, 'integrator/compose-**']
 
-# Ruling 394 Change 3 + Decide 76 + #14175:
+# Ruling 394 Change 3 + Decide 76 + #14175 + #14355 (551: A + 553: A):
 # - PRs share one cancellable group per PR (`ci-pr-<number>`).
 # - Compose pushes share one serial non-cancelling group per ref.
-# - Master pushes use per-commit workflow groups (`ci-push-master-<sha>`) with
-#   no shared `ci-master-full-*` job concurrency groups so out-of-order queue
-#   starts never let an older merge cancel the head commit's run.
+# - Master pushes use per-SHA groups (`ci-push-master-<sha>`) so a 2-minute
+#   live-path merge never queues behind an in-progress full master run, and
+#   out-of-order queue starts never cancel the head commit's run.
 # - Superseded master commits skip heavy downstream jobs and deploys via
 #   commit-ancestry (`ci-master-superseded.sh`) in change-scope and fast-gate;
 #   `heroku-deploy` serializes actual Heroku pushes with `cancel-in-progress: false`.
@@ -63,6 +63,11 @@ jobs:
       superseded: ${{ steps.head_check.outputs.superseded }}
       quarantine: ${{ steps.quarantine.outputs.ids }}
       native_tests: ${{ steps.decide.outputs.native_tests }}
+      pr_mode: ${{ steps.pr_impact.outputs.pr_mode }}
+      pr_tests: ${{ steps.pr_impact.outputs.pr_tests }}
+      run_db_groups: ${{ steps.pr_impact.outputs.run_db_groups }}
+      has_frontend: ${{ steps.pr_impact.outputs.has_frontend }}
+      has_ios: ${{ steps.pr_impact.outputs.has_ios }}
       reuse: ${{ steps.prior.outputs.reuse }}
       reuse_run: ${{ steps.prior.outputs.reuse_run }}
       reuse_attempt: ${{ steps.prior.outputs.reuse_attempt }}
@@ -196,6 +201,18 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Select impacted backend tests for PR short gate (#14355)
+        id: pr_impact
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          SCOPE: ${{ steps.decide.outputs.scope }}
+        run: |
+          set -euo pipefail
+          BASE="$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null || echo "$PR_BASE")"
+          python3 tools/release/pr_impact_tests.py --base "$BASE" --head "$PR_HEAD" --scope "$SCOPE"
+
       - name: Extend change-scope with impacted tests for live-path
         id: live
         env:
@@ -274,7 +291,7 @@ jobs:
     env:
       # #12252 item 2: open `Flaky:` issues; their failures warn, not fail (conftest).
       CI_QUARANTINE: ${{ needs.change-scope.outputs.quarantine }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Require this run's change-scope attempt
         if: needs.change-scope.outputs.live == 'true'
@@ -319,6 +336,40 @@ jobs:
         run: pip install -r backend/requirements.txt
       - name: "Run housekeeping guard tests (412: D)"
         run: python3 .github/scripts/run_fast_gate_housekeeping.py
+      - name: Private redis-server binary for impacted PR tests (#14355)
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/redislite"
+          wheel=redislite-6.2.912183-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+          pip download --no-deps --only-binary=:all: redislite==6.2.912183 -d "$dir"
+          echo "d5ed8af4d03225a9b19e279d40f8d8feae872f87a9cd9f017751864fe7b224c6  $dir/$wheel" | sha256sum -c -
+          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract('redislite/bin/redis-server', sys.argv[2])" "$dir/$wheel" "$dir"
+          chmod +x "$dir/redislite/bin/redis-server"
+          echo "EVENT_FRAME_REDIS_SERVER=$dir/redislite/bin/redis-server" >> "$GITHUB_ENV"
+          echo "EVENT_FRAME_REDIS_REQUIRED=1" >> "$GITHUB_ENV"
+      - name: "Run impacted PR backend tests (#14355, 553: A)"
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'
+        env:
+          PR_TESTS: ${{ needs.change-scope.outputs.pr_tests }}
+        run: |
+          set -euo pipefail
+          python3 -m compileall -q backend/app backend/tests
+          python3 backend/scripts/ci_shard_parallel.py --files-json "$PR_TESTS" --workers 4
+      - name: Setup Node for mixed ios/ guard suites (#14167)
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: "Run the iOS guard suites for mixed ios/ PRs (#14167)"
+        if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'
+        working-directory: frontend
+        run: |
+          set -o pipefail
+          npm ci
+          npx jest --ci __tests__/ios/
       - name: Python 3.11 syntax, smoke test and change-scope selected tests
         if: needs.change-scope.outputs.live == 'true'
         env:
@@ -353,13 +404,11 @@ jobs:
           echo "master superseded: $SUP"
 
   backend-tests:
-    # #10708: `native-backend-readers` is in `needs` so that, on a native
-    # candidate, every leg (each a REQUIRED context) goes red when the native
-    # readers fail — see the native step below. That job is skipped on every
-    # other scope, and a skipped need fails the implicit success(), so this
-    # condition names what success() used to check: fast-gate passed (fast-gate
-    # itself needs change-scope). It never reads the scope, so the matrix always
-    # expands and the per-leg contexts always exist.
+    # #10708 & #14355 (553: A): `native-backend-readers` and `fast-gate` are in `needs` so
+    # every required matrix context `backend-tests (1)..(8)` always expands cleanly. On
+    # bounded PRs (`pr_mode != 'full_pr'`), `fast-gate` ran the impacted tests and each leg
+    # passes in seconds without checkout; on `master` (or `full_pr`), the 8 shards run 4
+    # pytest processes apiece.
     needs: [change-scope, fast-gate, native-backend-readers]
     if: ${{ !cancelled() && needs.fast-gate.result == 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.fast-gate.outputs.superseded == 'true') }}
     runs-on: ubuntu-latest
@@ -372,7 +421,7 @@ jobs:
       # you re-discover the others one push at a time.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     defaults:
       run:
         working-directory: backend
@@ -401,10 +450,10 @@ jobs:
 
       # Says so in the log, so a green leg that did no work never reads as a
       # tested one. Runs from the workspace root: nothing is checked out.
-      - name: Frontend-only or live-path candidate — the full shard is deferred
-        if: needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true'
+      - name: Frontend-only, live-path, or bounded PR candidate — the full shard is deferred
+        if: needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')
         working-directory: .
-        run: echo "change scope is 'frontend'; shard ${{ matrix.shard }} intentionally ran nothing."
+        run: echo "full shard ${{ matrix.shard }} deferred (scope=${{ needs.change-scope.outputs.scope }}, pr_mode=${{ needs.change-scope.outputs.pr_mode }}, live=${{ needs.change-scope.outputs.live }}); fast-gate verified impacted tests."
 
       # #10708: a pure-ios/ candidate. The shard is replaced by the
       # `native-backend-readers` job; this leg reports that job's result, so a
@@ -422,18 +471,18 @@ jobs:
           echo "change scope is 'native'; native-backend-readers passed; shard ${{ matrix.shard }} intentionally ran nothing."
 
       - uses: actions/checkout@v6
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
         with:
           fetch-depth: 0
           filter: blob:none
 
       - name: Record compose checkout provenance
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr') && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
         working-directory: .
         run: python3 .github/scripts/ci-prior-evidence.py --record "$RUNNER_TEMP/ci-provenance.json" --identity backend-tests-${{ matrix.shard }}
 
       - name: Publish compose checkout provenance
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr') && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integrator/compose-')
         uses: actions/upload-artifact@v4
         with:
           name: compose-source-provenance-${{ github.run_attempt }}-backend-tests-${{ matrix.shard }}
@@ -442,18 +491,18 @@ jobs:
           retention-days: 2
 
       - uses: actions/setup-python@v7
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
       - name: Install dependencies
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
         run: pip install -r requirements.txt
 
       - name: Private redis-server binary for the real-Redis publication controls (#10090)
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/redislite"
@@ -467,26 +516,19 @@ jobs:
           echo "EVENT_FRAME_REDIS_REQUIRED=1" >> "$GITHUB_ENV"
 
       - name: This run's shard timings (decided once in change-scope)
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
         uses: actions/download-artifact@v4
         with:
           name: ci-shard-timings-run
           path: ${{ runner.temp }}/shard-timings
       - name: Apply this run's shard timings
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
         run: python scripts/ci_shard_hints_fetch.py adopt "$RUNNER_TEMP/shard-timings/ci_shard_durations.json"
       - name: Run tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
-        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true'
+        if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')
         run: |
           set -o pipefail
-          FILES="$(python scripts/ci_shard.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }})"
-          if [ -z "$FILES" ]; then
-            echo "::error::shard ${{ matrix.shard }} resolved to ZERO test files — the"
-            echo "::error::partition is broken and this leg would pass without testing anything."
-            exit 1
-          fi
-          echo "shard ${{ matrix.shard }}/${{ strategy.job-total }}: $(echo $FILES | wc -w) test files"
-          python -m pytest $FILES -q --durations=0
+          python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4
 
   native-backend-readers:
     # #10708 (Alex 77: A). On a pure-ios/ pull request this ONE job replaces the
@@ -557,9 +599,9 @@ jobs:
 
   shard-completeness:
     # #5007 — this proves the SHARD PARTITION is complete, so it is meaningful
-    # only when the shards run. Skipped with them, never independently.
+    # only when the full shards run. Skipped on bounded PRs, frontend, native, live.
     needs: change-scope
-    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')
+    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.pr_mode != 'full_pr')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -604,7 +646,7 @@ jobs:
         # Keep --of in step with the matrix above. A mismatch is not a
         # correctness hole (the partition is total for any N) but it would
         # report balance for a split nobody runs.
-        run: python scripts/ci_shard.py --verify --of 16
+        run: python scripts/ci_shard.py --verify --of 8
 
   golden-baseline-floor:
     needs: change-scope
@@ -662,7 +704,7 @@ jobs:
     # #5007 — the recall rail exercises backend search. A candidate confined to
     # `frontend/` and touching no cross-tier path cannot change what it measures.
     needs: change-scope
-    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')
+    if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -5107,6 +5149,10 @@ jobs:
         id: db_14164_futures_snapshot_dedup_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh dedup14164 tests/integration/test_futures_snapshot_dedup_14164_pg.py
+      - name: "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)"
+        id: db_14002_futures_chart_cache_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-12612-pg-gates.sh ccache14002 tests/integration/test_futures_chart_cache_14002_pg.py tests/integration/test_futures_chart_cache_race_moments_14291_pg.py
       - name: "#14324 search trending entities resolver uses indexed SQL (real Postgres)"
         id: db_14324_search_trending_entities_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
@@ -5156,7 +5202,7 @@ jobs:
   # or turns a run red. Skipped when nothing is quarantined.
   flaky-canary:
     needs: change-scope
-    if: ${{ !cancelled() && needs.change-scope.result == 'success' && needs.change-scope.outputs.quarantine != '[]' && needs.change-scope.outputs.quarantine != '' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.change-scope.result == 'success' && needs.change-scope.outputs.quarantine != '[]' && needs.change-scope.outputs.quarantine != '' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true') }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -5203,7 +5249,7 @@ jobs:
         run: bash ../.github/scripts/flaky-canary.sh
   search-recall:
     needs: [change-scope, database-integration, backend-tests]
-    if: ${{ !cancelled() && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || needs.backend-tests.result == 'skipped')) }}
+    if: ${{ !cancelled() && !contains(github.event.pull_request.labels.*.name, 'eval-candidate') && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled' || needs.backend-tests.result == 'skipped' || needs.change-scope.outputs.superseded == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Every database integration group passed
@@ -5229,8 +5275,9 @@ jobs:
 
   frontend-build:
     needs: [change-scope, fast-gate]
-    # #10708: a pure-ios/ candidate cannot reach the frontend build.
-    if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || needs.fast-gate.outputs.superseded == 'true'))
+    # #10708 & #14355: run website build/jest/typecheck on PRs whenever frontend/ changes
+    # (or scope == 'frontend'), and on master pushes whenever scope != 'native'.
+    if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || needs.fast-gate.outputs.superseded == 'true'))
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -5486,13 +5533,12 @@ jobs:
           echo "wait_full=$WAIT_FULL" >> "$GITHUB_OUTPUT"
           echo "release required: $REQUIRED (wait_full=$WAIT_FULL base_status=$BASE_STATUS)"
 
-  deploy:
-    # Ruling 394(a): release on merge for classified non-migration/non-.github changes
-    # with a resolved deploy base, waiting only on change-scope, fast-gate, and
-    # release-required while the full suite runs beside it in parallel.
+  deploy-after-full:
+    # Call 95 / #14355 (553: A): the single Heroku deploy gate after master's
+    # full run finishes green (`release-required` still skips non-server merges).
     # KEEP THIS CONDITION ON ONE LINE (ciTriggerCoverage.contract.test.js).
-    needs: [change-scope, fast-gate, release-required]
-    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && needs.release-required.outputs.wait_full == 'false' && needs.change-scope.result == 'success' && (needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend') && needs.fast-gate.result == 'success' && needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'
+    needs: [change-scope, fast-gate, backend-tests, shard-completeness, database-integration, frontend-build, e2e-contract, release-required]
+    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && needs.change-scope.result == 'success' && needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || (needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && needs.frontend-build.result == 'success')) && needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'
     runs-on: ubuntu-latest
     # THRU-F: the group SERIALIZES releases; it must not KILL one mid-release.
     concurrency:
@@ -5552,74 +5598,9 @@ jobs:
         id: heroku_deploy
         run: bash .github/scripts/heroku-deploy.sh
 
-  deploy-after-full:
-    # Ruling 394(b) fail-closed path: waits for the full suite whenever
-    # release-required.outputs.wait_full != 'false' (migrations, .github/,
-    # unclassifiable changes, or unresolved base).
-    # KEEP THIS CONDITION ON ONE LINE (ciTriggerCoverage.contract.test.js).
-    needs: [change-scope, fast-gate, backend-tests, shard-completeness, database-integration, frontend-build, e2e-contract, release-required]
-    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && !(needs.release-required.outputs.wait_full == 'false' && (needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend')) && needs.change-scope.result == 'success' && needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || (needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && needs.frontend-build.result == 'success')) && needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: heroku-deploy
-      cancel-in-progress: false
-    outputs:
-      deployed: ${{ steps.heroku_deploy.outputs.deployed }}
-      prev_live_sha: ${{ steps.heroku_deploy.outputs.prev_live_sha }}
-    env:
-      HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Require this run's change-scope attempt
-        if: needs.change-scope.outputs.live == 'true'
-        working-directory: .
-        env:
-          SCOPE_ATTEMPT: ${{ needs.change-scope.outputs.run_attempt }}
-          CURRENT_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          if [ -z "$SCOPE_ATTEMPT" ] || [ "$SCOPE_ATTEMPT" != "$CURRENT_ATTEMPT" ]; then
-            echo "::error::Retained change-scope outputs are stale; rerun ALL jobs."
-            exit 1
-          fi
-
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Recheck current fast eligibility
-        if: needs.change-scope.outputs.live == 'true'
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SCOPE_ATTEMPT: ${{ needs.change-scope.outputs.run_attempt }}
-          SCOPE_HEAD: ${{ needs.change-scope.outputs.head }}
-        run: python3 tools/release/verify_fast.py
-
-      - uses: actions/setup-python@v7
-        if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend'
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-
-      - name: Install dependencies
-        if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend'
-        run: pip install -r backend/requirements.txt
-
-      - name: Boot check for release (compile backend and run startup test, Ruling 394 Change 1)
-        if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend'
-        working-directory: backend
-        run: |
-          python -m compileall -q app
-          python -m pytest tests/test_startup.py -q
-
-      - name: Deploy to Heroku (never-backwards guarded)
-        id: heroku_deploy
-        run: bash .github/scripts/heroku-deploy.sh
-
   post-deploy-smoke:
-    needs: [deploy, deploy-after-full]
-    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && ((needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true') || (needs.deploy-after-full.result == 'success' && needs.deploy-after-full.outputs.deployed == 'true'))
+    needs: [deploy-after-full]
+    if: always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.deploy-after-full.result == 'success' && needs.deploy-after-full.outputs.deployed == 'true'
     permissions:
       contents: read
       issues: write
@@ -5637,7 +5618,7 @@ jobs:
           REPO: ${{ github.repository }}
           NOW_LINES_ISSUE: "13580"
           EXPECTED_SHA: ${{ github.sha }}
-          PREV_LIVE_SHA: ${{ needs.deploy.outputs.prev_live_sha || needs.deploy-after-full.outputs.prev_live_sha }}
+          PREV_LIVE_SHA: ${{ needs.deploy-after-full.outputs.prev_live_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 .github/scripts/post_deploy_smoke_rollback.py \

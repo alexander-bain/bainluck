@@ -583,8 +583,17 @@ class TestEnforcementScope:
             "collapse_snapshots:futures",
             # #14183 row 1: movement retirement, dated-basis banking, and movers warm.
             "update_max_movement",
+            # #14183 row 8: team-link backfill + phase budget + soft time limit handling.
+            "backfill_team_links",
             # #13081: Live Activity push-to-start dispatch sweep.
             "deliver_activitykit_starts",
+            # #14002 Order #3 (517: A): stored-chart maintenance & scope fill.
+            "maintain_futures_chart_cache",
+            "fill_futures_chart_cache_scope",
+            # #14183 row 6: hourly theme collection assembly pass.
+            "assemble_theme_collections",
+            # #12492/#12611: Calibration Sentinel.
+            "calibration_sentinel",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

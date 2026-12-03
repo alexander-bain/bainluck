@@ -447,7 +447,7 @@ test('pairedMetricSetMarketIds, patchMachineryVisualBlock, and applyEventConcept
   ).toBe(settledConcept);
 });
 
-test('CollectionHub machinery section (market_preview) and AwardCategoryPairedCard (server invalidation) re-price in < 500 ms', async () => {
+test('CollectionHub machinery section (market_preview) and AwardCategoryPairedCard (server invalidation) re-price live', async () => {
   const futuresItem: FeedItem = {
     type: 'futures',
     data: {

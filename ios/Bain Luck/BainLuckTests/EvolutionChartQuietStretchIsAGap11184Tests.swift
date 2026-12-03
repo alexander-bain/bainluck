@@ -192,8 +192,10 @@ final class EvolutionChartQuietStretchIsAGap11184Tests: XCTestCase {
         XCTAssertTrue(source.contains("dash: Self.gapBridgeDash"))
         XCTAssertTrue(source.contains("isCombined: false) * 0.3)"),
                       "a bridge is a third of its line's opacity, never as loud as data")
-        XCTAssertTrue(source.contains("showsObservationMarks || point.standsAlone ? 14 : 0"),
-                      "a point alone in its run must still be visible")
+        XCTAssertTrue(
+            source.contains("if showsObservationMarks || point.standsAlone {\n                        return differentiateWithoutColor ? 26 : 14\n                    }")
+                && source.contains(".symbolSize(markerArea)"),
+            "a point alone in its run must still be visible")
         XCTAssertEqual(EvolutionChartView.gapBridgeDash, [1, 5])
     }
 }

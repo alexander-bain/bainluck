@@ -29,7 +29,7 @@ final class SelectedGameJourneyTests: XCTestCase {
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         XCTAssertTrue(probability.waitForExistence(timeout: 15), "Selection did not open a game")
         XCTAssertTrue(probability.label.contains("San Francisco Giants"))
-        XCTAssertTrue(probability.label.contains("64%"))
+        XCTAssertTrue(probability.label.contains("64 percent"))
         try assertQualifierKeepsWholeWords(probability)
         let state = app.descendants(matching: .any)["watch.game-state"].firstMatch
         XCTAssertTrue(state.waitForExistence(timeout: 15))
@@ -59,7 +59,7 @@ final class SelectedGameJourneyTests: XCTestCase {
         XCTAssertEqual(state.value as? String, receivedSize)
         XCTAssertTrue(probability.exists)
         XCTAssertTrue(probability.label.contains("San Francisco Giants"))
-        XCTAssertTrue(probability.label.contains("64%"))
+        XCTAssertTrue(probability.label.contains("64 percent"))
         capture(app, name: "Saved reading after offline relaunch")
         if largeText {
             try reveal(probability, in: app)
@@ -75,7 +75,7 @@ final class SelectedGameJourneyTests: XCTestCase {
         let second = app.buttons["watch.pick.202"]
         XCTAssertTrue(second.waitForExistence(timeout: 15))
         try tap(second, in: app)
-        let changed = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Buffalo Bills", "55%")
+        let changed = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Buffalo Bills", "55 percent")
         expectation(for: changed, evaluatedWith: probability)
         waitForExpectations(timeout: 15)
         // Scheduled 202 renders the start header instead of the live state row.

@@ -547,12 +547,13 @@ async def get_discoverable_containers(
 async def get_container_sets(
     response: Response,
     limit: int = Query(24, ge=1, le=50),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Browse published public sets (`machinery-*`) without fetching a Discover feed (496: A)."""
     from app.utils.roundup_containers import list_public_sets
 
-    sets, total_count = await list_public_sets(db, limit=limit)
+    sets, total_count = await list_public_sets(db, limit=limit, offset=offset)
     response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     return {"sets": sets, "total_count": total_count}
 
