@@ -502,3 +502,56 @@ def test_commits_since_last_green_and_compose_list_covered_merges():
         raise RuntimeError("boom")
 
     assert alarm.commits_since_last_green(repo="o/r", head_sha=head, ci_runs=runs, gh_fn=failing_gh) == (last_green, [])
+
+
+def test_post_ci_alarm_steps_cannot_be_blocked_by_other_helpers():
+    """Alarms in post-ci-helpers.yml must survive helper failures earlier in the job."""
+    helpers = yaml.safe_load((WORKFLOW.parent / "post-ci-helpers.yml").read_text())
+    steps = helpers["jobs"]["post-ci"]["steps"]
+
+    def _step_index(name: str) -> int:
+        return next(i for i, s in enumerate(steps) if s.get("name") == name)
+
+    def _non_checkout_before(idx: int) -> list[dict]:
+        return [
+            s for s in steps[:idx]
+            if not str(s.get("uses", "")).startswith("actions/checkout@")
+        ]
+
+    # 1. Master red alarm sits directly after checkout with no step ahead of it
+    # (or explicitly overrides failure gating).
+    red_idx = _step_index("Master red alarm (#241-A)")
+    assert _non_checkout_before(red_idx) == [] or any(
+        token in str(steps[red_idx].get("if", ""))
+        for token in ("!cancelled()", "always()")
+    )
+
+    # 2. Every alarm step either has no non-checkout predecessors or carries
+    # `!cancelled()` / `always()`, and any predecessor can continue-on-error if it fails.
+    for alarm_name in (
+        "Master red alarm (#241-A)",
+        "Check master head CI run age (#14175)",
+        "Deploy staleness inside 8 AM-10 PM Pacific?",
+        "Compare production with master (plan)",
+        "File, update or close the one Deploy stale issue",
+    ):
+        idx = _step_index(alarm_name)
+        cond = str(steps[idx].get("if", ""))
+        assert _non_checkout_before(idx) == [] or any(
+            token in cond for token in ("!cancelled()", "always()")
+        ), f"{alarm_name} must not skip if an earlier helper fails"
+
+    # 3. Non-alarm helpers (alert intake, shard timings refresh, factory publish)
+    # cannot fail the job and block alarms.
+    for helper_name in (
+        "GitHub Actions alert intake",
+        "Shard timings refresh due? (#3497)",
+        "Fetch shard logs for timing refresh",
+        "Record refreshed shard timings (#3497)",
+        "Upload refreshed shard timings artifact",
+        "Publish Factory public snapshot from master",
+    ):
+        idx = _step_index(helper_name)
+        assert steps[idx].get("continue-on-error") is True, (
+            f"{helper_name} must set continue-on-error: true"
+        )

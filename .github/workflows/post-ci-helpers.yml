@@ -42,12 +42,6 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: ${{ github.event.workflow_run.head_branch == 'master' && '0' || '1' }}
 
-      - name: GitHub Actions alert intake
-        if: github.event.workflow_run.conclusion != 'success'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/alert_intake.py --mode github-workflow-run
-
       - name: Master red alarm (#241-A)
         if: >-
           github.event.workflow_run.event == 'push' &&
@@ -68,7 +62,7 @@ jobs:
           python3 backend/scripts/master_red_alarm.py
 
       - name: Check master head CI run age (#14175)
-        if: github.event.workflow_run.head_branch == 'master'
+        if: "!cancelled() && github.event.workflow_run.head_branch == 'master'"
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -83,7 +77,7 @@ jobs:
 
       - name: Deploy staleness inside 8 AM-10 PM Pacific?
         id: hours
-        if: github.event.workflow_run.head_branch == 'master'
+        if: "!cancelled() && github.event.workflow_run.head_branch == 'master'"
         run: |
           h=$(TZ=America/Los_Angeles date +%-H)
           if [ "$h" -ge 8 ] && [ "$h" -lt 22 ]; then
@@ -95,7 +89,7 @@ jobs:
 
       - name: Compare production with master (plan)
         id: staleness_plan
-        if: github.event.workflow_run.head_branch == 'master' && steps.hours.outputs.open == 'true'
+        if: "!cancelled() && github.event.workflow_run.head_branch == 'master' && steps.hours.outputs.open == 'true'"
         working-directory: backend
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -103,7 +97,9 @@ jobs:
 
       - name: Shard timings refresh due? (#3497)
         id: hints_staleness
+        continue-on-error: true
         if: >-
+          !cancelled() &&
           github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.event == 'push' &&
           github.event.workflow_run.head_branch == 'master'
@@ -140,7 +136,8 @@ jobs:
 
       - name: Fetch shard logs for timing refresh
         id: hints_logs
-        if: steps.hints_staleness.outputs.due
+        continue-on-error: true
+        if: "!cancelled() && steps.hints_staleness.outputs.due"
         working-directory: backend
         env:
           GH_TOKEN: ${{ github.token }}
@@ -161,26 +158,34 @@ jobs:
           echo "$(wc -l < "$TMP/shards.log" | tr -d ' ') log lines"
 
       - uses: actions/setup-python@v7
-        if: steps.staleness_plan.outputs.act == 'true' || steps.hints_logs.outputs.have
+        if: "!cancelled() && (steps.staleness_plan.outputs.act == 'true' || steps.hints_logs.outputs.have)"
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
       - name: Install backend dependencies (staleness or shard hints refresh)
-        if: steps.staleness_plan.outputs.act == 'true' || steps.hints_logs.outputs.have
+        if: "!cancelled() && (steps.staleness_plan.outputs.act == 'true' || steps.hints_logs.outputs.have)"
         working-directory: backend
         run: pip install -r requirements.txt
 
       - name: File, update or close the one Deploy stale issue
-        if: steps.staleness_plan.outputs.act == 'true'
+        if: "!cancelled() && steps.staleness_plan.outputs.act == 'true'"
         working-directory: backend
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/deploy_staleness_alert.py
 
+      - name: GitHub Actions alert intake
+        continue-on-error: true
+        if: "!cancelled() && github.event.workflow_run.conclusion != 'success'"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/alert_intake.py --mode github-workflow-run
+
       - name: Record refreshed shard timings (#3497)
-        if: steps.hints_logs.outputs.have
+        continue-on-error: true
+        if: "!cancelled() && steps.hints_logs.outputs.have"
         working-directory: backend
         run: |
           set -uo pipefail
@@ -197,7 +202,8 @@ jobs:
           python3 scripts/ci_shard.py --verify --of 8
 
       - name: Upload refreshed shard timings artifact
-        if: steps.hints_logs.outputs.have
+        continue-on-error: true
+        if: "!cancelled() && steps.hints_logs.outputs.have"
         uses: actions/upload-artifact@v4
         with:
           name: ci-shard-durations
@@ -206,7 +212,8 @@ jobs:
           retention-days: 30
 
       - name: Publish Factory public snapshot from master
-        if: github.event.workflow_run.head_branch == 'master'
+        continue-on-error: true
+        if: "!cancelled() && github.event.workflow_run.head_branch == 'master'"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
