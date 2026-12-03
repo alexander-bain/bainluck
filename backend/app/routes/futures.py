@@ -1171,34 +1171,50 @@ def _to_utc_datetime(dt: datetime | None) -> datetime | None:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
-def _movers_resolution_passed(market, *, now: datetime | None = None) -> bool:
-    """True when ``market.resolution_date`` is known and already in the past."""
+def _movers_has_sport(market) -> bool:
+    """True when ``market`` carries sport identity without lazy-loading relationships."""
+    if getattr(market, "sport_id", None) is not None:
+        return True
+    if getattr(market, "llm_sport_category", None):
+        return True
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.exc import NoInspectionAvailable
+
+    try:
+        if "sport" in sa_inspect(market).unloaded:
+            return False
+    except NoInspectionAvailable:
+        pass
+    return bool(getattr(market, "sport", None))
+
+
+def _movers_is_single_game(market) -> bool:
+    """True when ``market`` belongs to one game (#14183 Amended Call 102)."""
     if market is None:
         return False
-    res_utc = _to_utc_datetime(getattr(market, "resolution_date", None))
-    if res_utc is None:
-        return False
-    now_utc = _to_utc_datetime(now) or datetime.now(timezone.utc)
-    return res_utc <= now_utc
-
-
-def _movers_is_game_like(market, *, now_utc: datetime) -> bool:
-    """True when an unlinked market still carries single-game identity/schedule (#14183 Call 102)."""
     if getattr(market, "event_id", None) is not None:
         return True
     if getattr(market, "container_of_event_id", None) is not None:
         return True
+    if not _movers_has_sport(market):
+        return False
+    name = getattr(market, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        return False
+    from app.utils.prediction_market_matching import extract_matchup
+
+    return extract_matchup(name, getattr(market, "external_id", None)) is not None
+
+
+def _movers_game_time_passed(market, *, now_utc: datetime) -> bool:
+    """True when a single-game market's resolution/scheduled window has passed."""
     res_utc = _to_utc_datetime(getattr(market, "resolution_date", None))
-    if res_utc is not None and res_utc <= now_utc + _MOVERS_GAME_RESOLUTION_WINDOW:
-        return True
-    has_group = bool(getattr(market, "group_id", None))
-    has_sport = (
-        getattr(market, "sport_id", None) is not None
-        or bool(getattr(market, "llm_sport_category", None))
-        or bool(getattr(market, "sport", None))
-    )
-    has_start = getattr(market, "commence_time", None) is not None
-    return has_group and has_sport and has_start
+    if res_utc is not None:
+        return res_utc <= now_utc
+    commence_utc = _to_utc_datetime(getattr(market, "commence_time", None))
+    if commence_utc is not None:
+        return commence_utc + _MOVERS_GAME_RESOLUTION_WINDOW <= now_utc
+    return False
 
 
 def _movers_loaded_siblings(market):
@@ -1267,22 +1283,23 @@ def _movers_market_is_graded(market) -> bool:
 
 
 def _movers_should_exclude_decided(market, *, now: datetime | None = None) -> bool:
-    """Apply Decision 535: A + Call 102 narrowing to decided movers (#14183).
+    """Apply Decision 535: A + Amended Call 102 rules to open movers (#14183).
 
-    - Graded/settled markets never appear on the open movers strip (*settled means settled*).
-    - Markets whose resolution time has passed never appear on open movers.
-    - Undecided open markets whose resolution time has not passed are kept.
-    - Decided open markets tied to a game (`event_id`, `container_of_event_id`, venue game group
-      with sport + commence_time, or resolution time passed / <= 1d away) or stored <7d ago stay off.
-    - Long-running decided open markets (open >= 7d, no game identity/schedule) keep their seat.
+    - Graded/settled markets never appear on the open movers strip.
+    - Single-game markets (`event_id`, `container_of_event_id`, or sport + matchup name)
+      stay off once decided or once that game's time has passed.
+    - Non-game markets ignore `resolution_date` completely: undecided stays on;
+      decided stays on iff stored `created_at` >= 7 days before `now`.
     """
     now_utc = _to_utc_datetime(now) or datetime.now(timezone.utc)
-    if _movers_market_is_graded(market) or _movers_resolution_passed(market, now=now_utc):
+    if _movers_market_is_graded(market):
         return True
+    if _movers_is_single_game(market):
+        return _movers_market_is_decided(market) or _movers_game_time_passed(
+            market, now_utc=now_utc
+        )
     if not _movers_market_is_decided(market):
         return False
-    if _movers_is_game_like(market, now_utc=now_utc):
-        return True
     created_utc = _to_utc_datetime(getattr(market, "created_at", None))
     if created_utc is None:
         return True

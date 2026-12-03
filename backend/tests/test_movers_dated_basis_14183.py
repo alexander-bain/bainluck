@@ -755,7 +755,7 @@ async def test_decision_535a_end_to_end_real_sqlite_long_running_vs_young_and_ga
                 status="live",
             )
         )
-        # 1. 30-day unlinked decided ungraded market -> kept.
+        # 1. 30-day unlinked decided ungraded market -> kept even on its resolution day (#14375).
         s.add(
             FuturesMarket(
                 id=101,
@@ -765,6 +765,7 @@ async def test_decision_535a_end_to_end_real_sqlite_long_running_vs_young_and_ga
                 status="open",
                 event_id=None,
                 created_at=now - timedelta(days=30),
+                resolution_date=now + timedelta(hours=2),
                 max_movement_24h=0.60,
                 market_metadata={DATED_BASIS_METADATA_KEY: {"1011": [0.395, stamp_iso]}},
             )
@@ -939,11 +940,110 @@ def test_decision_535a_golf_withdrawn_drops_withdrawn_keeps_live_golfers():
     assert [r["outcome_id"] for r in payload["movers"]] == [970302]
 
 
-def test_call102_excludes_finished_game_container_without_event_id_even_when_14_days_old():
-    """Fault 1 (#14183 Call 102): Kentucky-Virginia 71087346 shape stays off movers."""
+@pytest.mark.parametrize(
+    "market_name",
+    [
+        "Kentucky Wildcats vs. Virginia Cavaliers",
+        "Grizzlies vs. Pistons",
+        "Deportivo Toluca FC vs. CF Cruz Azul - More Markets",
+        "Los Angeles L vs New Orleans: Assists",
+        "Santos FC vs. Botafogo FR - More Markets",
+    ],
+)
+def test_amended_call102_detector_knows_all_five_single_game_containers(market_name: str):
+    """Amended Call 102 (#14183): unlinked single-game detector knows tonight's five by name."""
+    from types import SimpleNamespace
+    from app.routes.futures import _movers_is_single_game
+
+    container = SimpleNamespace(
+        name=market_name,
+        external_id="poly-123",
+        event_id=None,
+        container_of_event_id=None,
+        sport_id=None,
+        llm_sport_category="sports",
+        sport=None,
+    )
+    assert _movers_is_single_game(container) is True
+
+    title_market = SimpleNamespace(
+        name="NBA Champion 2027",
+        external_id="poly-title",
+        event_id=None,
+        container_of_event_id=None,
+        sport_id=1,
+        llm_sport_category="basketball",
+        sport=None,
+    )
+    assert _movers_is_single_game(title_market) is False
+
+
+def test_amended_call102_six_shapes_preserve_535a_and_exclude_single_game():
+    """Amended Call 102 (#14183): exact 6-shape truth table for _movers_should_exclude_decided + payload."""
     now = datetime.now(timezone.utc)
-    # 1a. Both resolution_date passed (2.5h ago) AND venue game group + sport + commence_time set.
-    ky_uva_past_res = _attach_outcomes(
+
+    # Shape 1: Open 60d, no sport; decided 2h ago, on its resolution day (resolved 2h ago) -> ON.
+    shape1 = _attach_outcomes(
+        mid=98011,
+        market_name="Federal Shutdown Resolution Day Market",
+        source="polymarket",
+        event_id=None,
+        created_at=now - timedelta(days=60),
+        specs=[
+            (281001, "Yes", 0.995, 0.55, 0.445),
+            (281002, "No", 0.005, -0.55, 0.555),
+        ],
+    )
+    shape1[0].market.resolution_date = now - timedelta(hours=2)
+
+    # Shape 2: Open 60d, no sport; decided this afternoon, resolving tonight -> ON.
+    shape2 = _attach_outcomes(
+        mid=98012,
+        market_name="Decided This Afternoon Resolving Tonight",
+        source="kalshi",
+        event_id=None,
+        created_at=now - timedelta(days=60),
+        specs=[
+            (281003, "Yes", 0.995, 0.52, 0.475),
+            (281004, "No", 0.005, -0.52, 0.525),
+        ],
+    )
+    shape2[0].market.resolution_date = now + timedelta(hours=3)
+
+    # Shape 3: Title market decided the night title is won (sport + group + commence_time set, resolves in 3 weeks) -> ON.
+    shape3 = _attach_outcomes(
+        mid=98013,
+        market_name="2027 World Series Champion",
+        source="polymarket",
+        event_id=None,
+        created_at=now - timedelta(days=60),
+        specs=[
+            (281005, "Dodgers", 0.995, 0.48, 0.515),
+            (281006, "Yankees", 0.005, -0.48, 0.485),
+        ],
+    )
+    shape3[0].market.group_id = "polymarket:title-98013"
+    shape3[0].market.llm_sport_category = "baseball"
+    shape3[0].market.sport_id = 3
+    shape3[0].market.commence_time = now - timedelta(days=60)
+    shape3[0].market.resolution_date = now + timedelta(days=21)
+
+    # Shape 4: Long-running market decided early, resolving in a month, no sport -> ON.
+    shape4 = _attach_outcomes(
+        mid=98014,
+        market_name="Long-running Early Decided Month Out",
+        source="kalshi",
+        event_id=None,
+        created_at=now - timedelta(days=60),
+        specs=[
+            (281007, "Yes", 0.995, 0.45, 0.545),
+            (281008, "No", 0.005, -0.45, 0.455),
+        ],
+    )
+    shape4[0].market.resolution_date = now + timedelta(days=30)
+
+    # Shape 5: Kentucky-Virginia single-game container (unlinked, 14d old, resolution_date 2.5h ago) -> OFF.
+    shape5 = _attach_outcomes(
         mid=71087346,
         market_name="Kentucky Wildcats vs. Virginia Cavaliers",
         source="polymarket",
@@ -951,65 +1051,52 @@ def test_call102_excludes_finished_game_container_without_event_id_even_when_14_
         created_at=now - timedelta(days=14),
         mutually_exclusive=False,
         specs=[
-            (280001, "Spread -2.5", 0.995, 0.925, 0.070),
-            (280002, "Spread -1.5", 0.005, -0.830, 0.835),
+            (281009, "Spread -2.5", 0.995, 0.925, 0.070),
+            (281010, "Spread -1.5", 0.005, -0.830, 0.835),
         ],
     )
-    ky_uva_past_res[0].market.group_id = "polymarket:1414405"
-    ky_uva_past_res[0].market.llm_sport_category = "basketball"
-    ky_uva_past_res[0].market.sport_id = 12
-    ky_uva_past_res[0].market.commence_time = now - timedelta(days=14)
-    ky_uva_past_res[0].market.resolution_date = now - timedelta(hours=2, minutes=30)
+    shape5[0].market.group_id = "polymarket:1414405"
+    shape5[0].market.llm_sport_category = "basketball"
+    shape5[0].market.sport_id = 12
+    shape5[0].market.commence_time = now - timedelta(days=14)
+    shape5[0].market.resolution_date = now - timedelta(hours=2, minutes=30)
 
-    # 1b. Game container with resolution_date missing -> group_id + sport + commence_time alone still excludes.
-    game_container_no_res = _attach_outcomes(
+    # Shape 5b: Single-game container still undecided whose game time has already passed -> OFF.
+    shape5_undecided_past = _attach_outcomes(
         mid=71087347,
-        market_name="Duke vs. North Carolina",
+        market_name="Grizzlies vs. Pistons",
         source="polymarket",
         event_id=None,
-        created_at=now - timedelta(days=14),
+        created_at=now - timedelta(days=2),
         mutually_exclusive=False,
         specs=[
-            (280003, "Spread -4.5", 0.995, 0.80, 0.195),
-            (280004, "Spread -5.5", 0.005, -0.80, 0.805),
+            (281011, "Spread -3.5", 0.60, 0.40, 0.20),
+            (281012, "Spread +3.5", 0.40, -0.40, 0.80),
         ],
     )
-    game_container_no_res[0].market.group_id = "polymarket:1414999"
-    game_container_no_res[0].market.llm_sport_category = "basketball"
-    game_container_no_res[0].market.commence_time = now - timedelta(days=14)
-    game_container_no_res[0].market.resolution_date = None
+    shape5_undecided_past[0].market.llm_sport_category = "basketball"
+    shape5_undecided_past[0].market.resolution_date = now - timedelta(hours=1)
 
-    # 2. Undecided market whose resolution_date already passed is excluded unconditionally.
-    expired_undecided = _attach_outcomes(
-        mid=71087348,
-        market_name="Expired Undecided Market",
+    # Shape 6: Undecided long-running market 1 hour past its resolution time -> ON.
+    shape6 = _attach_outcomes(
+        mid=98016,
+        market_name="Undecided Past Resolution Time Market",
         source="polymarket",
-        event_id=None,
-        created_at=now - timedelta(days=20),
-        specs=[
-            (280005, "Yes", 0.65, 0.30, 0.35),
-            (280006, "No", 0.35, -0.30, 0.65),
-        ],
-    )
-    expired_undecided[0].market.resolution_date = now - timedelta(minutes=5)
-
-    # 3. Genuine 535: A long-running market (60d old, resolution_date 30d ahead) stays ON.
-    long_running = _attach_outcomes(
-        mid=98001,
-        market_name="Long-running Nominee Market",
-        source="kalshi",
         event_id=None,
         created_at=now - timedelta(days=60),
         specs=[
-            (280007, "Yes", 0.995, 0.55, 0.445),
-            (280008, "No", 0.005, -0.55, 0.555),
+            (281013, "Yes", 0.65, 0.30, 0.35),
+            (281014, "No", 0.35, -0.30, 0.65),
         ],
     )
-    long_running[0].market.resolution_date = now + timedelta(days=30)
+    shape6[0].market.resolution_date = now - timedelta(hours=1)
 
-    payload = _movers_payload(ky_uva_past_res + game_container_no_res + expired_undecided + long_running, 24)
-    assert [r["market_id"] for r in payload["movers"]] == [98001]
-    assert payload["movers"][0]["outcome_id"] == 280007
+    payload = _movers_payload(
+        shape1 + shape2 + shape3 + shape4 + shape5 + shape5_undecided_past + shape6,
+        24,
+        limit=10,
+    )
+    assert [r["market_id"] for r in payload["movers"]] == [98011, 98012, 98013, 98014, 98016]
 
 
 def test_call102_one_market_one_row_flood_and_two_sided_tie_and_quiet_day():
