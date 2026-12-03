@@ -128,5 +128,110 @@ final class UnpinEndsLiveActivity14357Tests: XCTestCase {
         pinManager.togglePin(type: "future", id: 86832)
         XCTAssertFalse(triggered, "Unpinning a futures market must not fire event Live Activity stop")
     }
+
+    func testRemotePinSyncRemovalEndsPinStartedLiveActivity() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let removedElsewhereID = 15357301
+        let keptID = 15357302
+        let manuallyStartedID = 15357303
+        let service = UnpinMockGameActivityService14357()
+        let controller = GameActivityController(
+            service: service,
+            isForeground: { true },
+            defaults: defaults
+        )
+        controller.start(snapshot: try makeSnapshot(eventID: manuallyStartedID))
+        service.records.append(contentsOf: [
+            GameActivityRecord(id: "push-\(removedElsewhereID)", eventID: removedElsewhereID, snapshot: try makeSnapshot(eventID: removedElsewhereID)),
+            GameActivityRecord(id: "push-\(keptID)", eventID: keptID, snapshot: try makeSnapshot(eventID: keptID)),
+        ])
+        controller.reconcile()
+
+        var serverEvents = [removedElsewhereID, keptID, manuallyStartedID]
+        var unpinnedEvents: [Int] = []
+        let remoteRemovalExpectation = expectation(description: "remote sync removal stops non-manual Live Activities")
+        remoteRemovalExpectation.expectedFulfillmentCount = 2
+
+        let pinManager = PinManager(
+            defaults: defaults,
+            allowLegacyGuestPins: false,
+            initialBinding: PinAccountBinding(userID: "user-sync-14357", authenticated: true),
+            serverLoad: { PinsResponse(events: serverEvents, futures: []) },
+            gameAlertsConfig: GameAlertsPromptConfig13084(preference: nil, authorizationStatus: { .notDetermined }, requestPermission: { .notDetermined }),
+            onEventUnpinned: { id in
+                unpinnedEvents.append(id)
+                Task { @MainActor in
+                    await controller.stopIfNotManuallyStarted(eventID: id)
+                    remoteRemovalExpectation.fulfill()
+                }
+            }
+        )
+
+        await pinManager.loadPins()
+        XCTAssertEqual(pinManager.pinnedEventIDs, [removedElsewhereID, keptID, manuallyStartedID])
+
+        // Website or another device unpins two games while keeping keptID pinned.
+        serverEvents = [keptID]
+        await pinManager.loadPins()
+        await fulfillment(of: [remoteRemovalExpectation], timeout: 2.0)
+
+        XCTAssertEqual(pinManager.pinnedEventIDs, [keptID])
+        XCTAssertEqual(unpinnedEvents, [removedElsewhereID, manuallyStartedID])
+        XCTAssertEqual(service.endedIDs, ["push-\(removedElsewhereID)"])
+        XCTAssertTrue(controller.activeEventIDs.contains(keptID))
+        XCTAssertTrue(controller.activeEventIDs.contains(manuallyStartedID))
+        XCTAssertFalse(controller.activeEventIDs.contains(removedElsewhereID))
+    }
+
+    func testSignOutEndsPinStartedLiveActivityWithoutStoppingManualCard() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let pinnedGameID = 15357401
+        let manualGameID = 15357402
+        let service = UnpinMockGameActivityService14357()
+        let controller = GameActivityController(
+            service: service,
+            isForeground: { true },
+            defaults: defaults
+        )
+        controller.start(snapshot: try makeSnapshot(eventID: manualGameID))
+        service.records.append(
+            GameActivityRecord(id: "push-\(pinnedGameID)", eventID: pinnedGameID, snapshot: try makeSnapshot(eventID: pinnedGameID))
+        )
+        controller.reconcile()
+
+        var unpinnedEvents: [Int] = []
+        let signOutExpectation = expectation(description: "sign-out ends pin-started Live Activity")
+        let pinManager = PinManager(
+            defaults: defaults,
+            allowLegacyGuestPins: false,
+            initialBinding: PinAccountBinding(userID: "user-signout-14357", authenticated: true),
+            serverLoad: { PinsResponse(events: [pinnedGameID], futures: []) },
+            gameAlertsConfig: GameAlertsPromptConfig13084(preference: nil, authorizationStatus: { .notDetermined }, requestPermission: { .notDetermined }),
+            onEventUnpinned: { id in
+                unpinnedEvents.append(id)
+                Task { @MainActor in
+                    await controller.stopIfNotManuallyStarted(eventID: id)
+                    signOutExpectation.fulfill()
+                }
+            }
+        )
+
+        await pinManager.loadPins()
+        XCTAssertEqual(pinManager.pinnedEventIDs, [pinnedGameID])
+
+        // Signing out rebinds PinManager to guest (userID: nil, authenticated: false).
+        pinManager.bindAccount(PinAccountBinding(userID: nil, authenticated: false))
+        await fulfillment(of: [signOutExpectation], timeout: 2.0)
+
+        XCTAssertTrue(pinManager.pinnedEventIDs.isEmpty)
+        XCTAssertEqual(unpinnedEvents, [pinnedGameID])
+        XCTAssertEqual(service.endedIDs, ["push-\(pinnedGameID)"])
+        XCTAssertFalse(controller.activeEventIDs.contains(pinnedGameID))
+        XCTAssertTrue(controller.activeEventIDs.contains(manualGameID))
+    }
 }
 #endif

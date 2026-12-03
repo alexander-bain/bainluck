@@ -104,6 +104,8 @@ final class PinManager: ObservableObject {
     /// A remembered identity during restore is still that account, not a guest.
     func bindAccount(_ next: PinAccountBinding) {
         guard !usesAccountStorage || binding != next else { return }
+        let previousBinding = binding
+        let previousPinnedEventIDs = pinnedEventIDs
         usesAccountStorage = true
         binding = next
         isAuthenticated = next.authenticated
@@ -120,6 +122,20 @@ final class PinManager: ObservableObject {
         gameAlertsOptInPresentation = nil
         loadFromDefaults()
         loadState = next.userID == nil ? .local : .loading
+        let unpinnedEventIDs: Set<Int>
+        if previousBinding.userID != nil, next.userID != previousBinding.userID {
+            unpinnedEventIDs = previousPinnedEventIDs
+        } else {
+            unpinnedEventIDs = previousPinnedEventIDs.subtracting(pinnedEventIDs)
+        }
+        notifyUnpinnedEvents(unpinnedEventIDs)
+    }
+
+    private func notifyUnpinnedEvents(_ eventIDs: Set<Int>) {
+        guard !eventIDs.isEmpty, let onEventUnpinned else { return }
+        for eventID in eventIDs.sorted() {
+            onEventUnpinned(eventID)
+        }
     }
 
     static let maxPinsPerType = 6
@@ -522,6 +538,7 @@ final class PinManager: ObservableObject {
         do {
             let pins = try await serverLoad()
             guard identityGeneration == generation, loadRequest == request else { return }
+            let previousPinnedEventIDs = pinnedEventIDs
             // Keep unrelated server pins while preserving edits made during this
             // read. Dropping the entire response would hide those other pins.
             orderedEventIDs = Self.dedupPreservingOrder(pins.events)
@@ -537,6 +554,7 @@ final class PinManager: ObservableObject {
             }
             saveToDefaults()
             loadState = .loaded
+            notifyUnpinnedEvents(previousPinnedEventIDs.subtracting(pinnedEventIDs))
         } catch {
             guard identityGeneration == generation, loadRequest == request else { return }
             logger.error("Failed to load pins from server: \(error)")
