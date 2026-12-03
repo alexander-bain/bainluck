@@ -48,11 +48,14 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
         }
     }
 
-    private func makeMarket(id: Int = 108326, p1: Double, p2: Double) throws -> FuturesMarketDetail {
-        let outcomes: [[String: Any]] = [
+    private func makeMarket(id: Int = 108326, p1: Double, p2: Double, extraOutcomeP3: Double? = nil) throws -> FuturesMarketDetail {
+        var outcomes: [[String: Any]] = [
             ["id": 1, "name": "Candidate A", "probability": p1, "observed_at": "2026-12-03T12:00:00Z"],
             ["id": 2, "name": "Candidate B", "probability": p2, "observed_at": "2026-12-03T12:00:00Z"],
         ]
+        if let extraOutcomeP3 {
+            outcomes.append(["id": 99, "name": "Candidate C", "probability": extraOutcomeP3, "observed_at": "2026-12-03T12:00:00Z"])
+        }
         let dict: [String: Any] = [
             "id": id,
             "name": "Who will win the 2028 US Presidential Election?",
@@ -69,7 +72,7 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
         return try dec.decode(FuturesMarketDetail.self, from: JSONSerialization.data(withJSONObject: dict))
     }
 
-    private func makePairedSet() throws -> PairedMetricSet {
+    private func makePairedSet(stage2Probability: Double = 0.42) throws -> PairedMetricSet {
         let entries: [[String: Any]] = [
             [
                 "subject": "Candidate A",
@@ -77,7 +80,7 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
                 "stage1_market_id": 1001,
                 "stage2_market_id": 108326,
                 "stage1_probability": 0.55,
-                "stage2_probability": 0.42,
+                "stage2_probability": stage2Probability,
             ]
         ]
         let dict: [String: Any] = [
@@ -150,6 +153,55 @@ final class MarketRefreshHoldStill14341Tests: XCTestCase {
         await vm.refresh()
         XCTAssertEqual(vm.lockedOutcomeOrder, [2, 1])
         XCTAssertEqual(vm.pairedMetricSet?.setId, "test-paired-14341")
+
+        // Outcome added after order lock receives fallback rank and trails locked outcomes.
+        let withNewcomer = try makeMarket(p1: 0.42, p2: 0.58, extraOutcomeP3: 0.90)
+        let pWithNewcomer = FuturesAtlasPresentation11666.build(
+            market: withNewcomer,
+            lockedOutcomeOrder: vm.lockedOutcomeOrder
+        )
+        XCTAssertEqual(pWithNewcomer.body.listedRows.map(\.id), [2, 1, 99])
+
+        vm.setVisible(false)
+    }
+
+    func testPassiveRefreshUpdatesExistingPairedCardProbabilities() async throws {
+        let initial = try makeMarket(p1: 0.60, p2: 0.40)
+        let updated = try makeMarket(p1: 0.42, p2: 0.58)
+        let pairedInitial = try makePairedSet(stage2Probability: 0.60)
+        let pairedUpdated = try makePairedSet(stage2Probability: 0.42)
+
+        let handle = StubStreamHandle14341()
+        let client = ScriptedDetailClient14341(
+            responses: [initial, updated],
+            pairedResponses: [pairedInitial, pairedUpdated]
+        )
+
+        var clock: TimeInterval = 2_000
+        let vm = FuturesDetailViewModel(
+            marketId: 108326,
+            client: client,
+            makeStreamHandle: { _ in handle },
+            now: { clock },
+            minimumRefreshInterval: 0,
+            refreshSleep: { _ in },
+            sleep: { _ in try? await Task.sleep(for: .seconds(3600)) }
+        )
+
+        vm.setVisible(true)
+        await vm.load()
+        XCTAssertEqual(vm.pairedMetricSet?.entries.first?.stage2Probability, 0.60)
+
+        clock += 5
+        handle.emit("open")
+        try? await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertEqual(vm.market?.outcomes.first(where: { $0.id == 1 })?.probability, 0.42)
+        XCTAssertEqual(
+            vm.pairedMetricSet?.entries.first?.stage2Probability,
+            0.42,
+            "Existing paired card probabilities must stay in sync with live stream market updates"
+        )
 
         vm.setVisible(false)
     }

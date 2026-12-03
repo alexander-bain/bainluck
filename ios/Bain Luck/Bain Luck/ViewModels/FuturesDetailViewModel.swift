@@ -105,6 +105,8 @@ final class FuturesDetailViewModel: ObservableObject {
                     pairedMetricSet = nil
                 }
                 hasCompletedInitialLoad = true
+            } else if pairedMetricSet != nil, let fetchedPaired, !fetchedPaired.entries.isEmpty {
+                pairedMetricSet = fetchedPaired
             }
             error = nil
         } catch {
