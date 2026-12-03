@@ -387,6 +387,19 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
         XCTAssertFalse(techVM.drawsNoRows)
         XCTAssertEqual(techVM.topMarkets.count, 3)
 
+        let savedRecents = RecentSearches.load()
+        RecentSearches.clear()
+        defer {
+            RecentSearches.clear()
+            for query in savedRecents.reversed() {
+                RecentSearches.save(query)
+            }
+        }
+        let deterministicTrending = [
+            TrendingQuery(query: "Boston Celtics", count: 20),
+            TrendingQuery(query: "LAFC", count: 6),
+        ]
+
         let outPath = ProcessInfo.processInfo.environment["TEST_RUNNER_BUILDER_C_RENDER_402A_DIR"]
             ?? ProcessInfo.processInfo.environment["BUILDER_C_RENDER_402A_DIR"]
         if let outPath, !outPath.isEmpty {
@@ -460,7 +473,12 @@ final class BrowseHome402AFirstDraftTests: XCTestCase {
             // 2. Search empty state using publicSetsService (default caps at 6 sets + "All sets")
             let searchImg = await render390(
                 view: NavigationStack {
-                    SearchView(discoveryService: svc, previewSets: [], publicSetsService: setsSvc)
+                    SearchView(
+                        discoveryService: svc,
+                        previewSets: [],
+                        publicSetsService: setsSvc,
+                        preloadedTrendingSearches: deterministicTrending
+                    )
                 },
                 scheme: scheme,
                 height: 1180
