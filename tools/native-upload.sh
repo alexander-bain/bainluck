@@ -96,6 +96,8 @@ EXPORT_OPTIONS="${NATIVE_EXPORT_OPTIONS:-$REPO_ROOT/ios/ExportOptions-AppStore.p
 LOG_DIR="${NATIVE_UPLOAD_LOG_DIR:-/tmp}"
 ARCHIVE="${NATIVE_UPLOAD_ARCHIVE:-/tmp/BainLuck-appstore.xcarchive}"
 EXPORT_DIR="${NATIVE_UPLOAD_EXPORT_DIR:-/tmp/BainLuck-appstore-export}"
+DERIVED_DATA_ROOT="${NATIVE_DERIVED_DATA_ROOT:-$HOME/Library/Developer/Xcode/DerivedData}"
+ARCHIVE_DERIVED_DATA="${NATIVE_UPLOAD_DERIVED_DATA:-$LOG_DIR/BainLuck-appstore-deriveddata}"
 ARCHIVE_LOG="$LOG_DIR/native-upload-archive.txt"
 EXPORT_LOG="$LOG_DIR/native-upload-export.txt"
 DELIVER_LOG="$LOG_DIR/native-upload-deliver.txt"
@@ -448,16 +450,66 @@ else
   note "asc key : ABSENT — archive and export still run; upload does not"
 fi
 
-# Master's resolved SPM checkout, borrowed rather than re-resolved (#117). See
-# the archive step for the measurement; stated here because a preflight that
-# does not name it cannot be read as the reason an archive later worked.
-SPM_STORE="${BAINLUCK_SPM_STORE:-$HOME/Library/Developer/Xcode/DerivedData/Bain_Luck-cwkxplfeuucvrvbplvqqlcgmpcgx/SourcePackages}"
-SPM_FLAGS=()
-if [ -d "$SPM_STORE" ]; then
-  SPM_FLAGS=(-clonedSourcePackagesDirPath "$SPM_STORE")
-  note "spm     : borrowing $SPM_STORE"
+# Master's resolved SPM checkout, borrowed rather than re-resolved (#117) and
+# linked into the archive's own DerivedData folder so `Upload Crashlytics dSYMs`
+# (`${BUILD_DIR%/Build/*}/SourcePackages/.../Crashlytics/run`) finds it on any
+# worktree or `--repo` tree without manual setup or exit 65.
+CRASHLYTICS_REL="checkouts/firebase-ios-sdk/Crashlytics/run"
+count_spm_entries() {
+  local sp_dir="$1" count=0 entry
+  for entry in "$sp_dir/artifacts"/* "$sp_dir/checkouts"/*; do
+    [ -e "$entry" ] && count=$((count + 1))
+  done
+  echo "$count"
+}
+
+SPM_STORE=""
+SPM_STORE_SOURCE=""
+if [ -n "${BAINLUCK_SPM_STORE:-}" ]; then
+  SPM_STORE="$BAINLUCK_SPM_STORE"
+  SPM_STORE_SOURCE="BAINLUCK_SPM_STORE"
 else
-  note "spm     : no store at $SPM_STORE — the archive will resolve packages itself"
+  best_spm=""
+  best_count=-1
+  best_is_real=0
+  for cand in "$DERIVED_DATA_ROOT"/Bain_Luck-*/SourcePackages; do
+    [ -d "$cand" ] || continue
+    [ -e "$cand/$CRASHLYTICS_REL" ] || continue
+    cand_count=$(count_spm_entries "$cand")
+    cand_is_real=1
+    [ -L "$cand" ] && cand_is_real=0
+    if [ "$cand_count" -gt "$best_count" ] || { [ "$cand_count" -eq "$best_count" ] && [ "$cand_is_real" -gt "$best_is_real" ]; }; then
+      best_spm="$cand"
+      best_count="$cand_count"
+      best_is_real="$cand_is_real"
+    fi
+  done
+  if [ -n "$best_spm" ]; then
+    SPM_STORE="$best_spm"
+    SPM_STORE_SOURCE="discovered under $DERIVED_DATA_ROOT"
+  fi
+fi
+
+NEEDS_CRASHLYTICS=0
+if /usr/bin/grep -q "SourcePackages/$CRASHLYTICS_REL" "$PBXPROJ" 2>/dev/null; then
+  NEEDS_CRASHLYTICS=1
+fi
+
+SPM_FLAGS=()
+if [ -n "${BAINLUCK_SPM_STORE:-}" ] && [ ! -d "$SPM_STORE" ]; then
+  fail=1
+  echo "FAIL: BAINLUCK_SPM_STORE does not exist: $SPM_STORE"
+elif [ "$NEEDS_CRASHLYTICS" = "1" ] && [ "$REUSE_ARCHIVE" != "1" ] && { [ -z "$SPM_STORE" ] || [ ! -e "$SPM_STORE/$CRASHLYTICS_REL" ]; }; then
+  fail=1
+  echo "FAIL: no borrowed SourcePackages checkout containing $CRASHLYTICS_REL under $DERIVED_DATA_ROOT (needed by Upload Crashlytics dSYMs, or archive stops with exit 65; resolve packages in Xcode once or set BAINLUCK_SPM_STORE)."
+fi
+
+if [ -n "$SPM_STORE" ] && [ -d "$SPM_STORE" ]; then
+  SPM_FLAGS=(-derivedDataPath "$ARCHIVE_DERIVED_DATA" -clonedSourcePackagesDirPath "$SPM_STORE")
+  note "spm     : borrowing $SPM_STORE ($SPM_STORE_SOURCE)"
+  note "derived : $ARCHIVE_DERIVED_DATA (SourcePackages linked before archive)"
+elif [ "$fail" -eq 0 ]; then
+  note "spm     : no store under $DERIVED_DATA_ROOT — the archive will resolve packages itself"
 fi
 
 if [ "$fail" -ne 0 ]; then
@@ -493,6 +545,9 @@ echo "PREFLIGHT: PASS"
 if [ "$MODE" = "dry-run" ]; then
   echo
   echo "would run, in order:"
+  if [ -n "$SPM_STORE" ] && [ -d "$SPM_STORE" ]; then
+    echo "  mkdir -p '$ARCHIVE_DERIVED_DATA' && ln -sfn '$SPM_STORE' '$ARCHIVE_DERIVED_DATA/SourcePackages'"
+  fi
   echo "  xcodebuild -project '<repo>/ios/Bain Luck/Bain Luck.xcodeproj' -scheme '$SCHEME' \\"
   echo "    -destination 'generic/platform=iOS' -archivePath '$ARCHIVE' \\"
   echo "    -disableAutomaticPackageResolution ${SPM_FLAGS[*]+${SPM_FLAGS[*]}} \\"
@@ -574,6 +629,12 @@ else
   # Same store, same variable, same reason as `scripts/ios_native_gate.sh` and
   # (since native/233c) `tools/native-gates.sh`; absent store ⇒ flag omitted, so
   # a machine with egress is unaffected.
+  if [ -n "$SPM_STORE" ] && [ -d "$SPM_STORE" ]; then
+    mkdir -p "$ARCHIVE_DERIVED_DATA"
+    if [ ! -d "$ARCHIVE_DERIVED_DATA/SourcePackages" ] || [ -L "$ARCHIVE_DERIVED_DATA/SourcePackages" ]; then
+      ln -sfn "$SPM_STORE" "$ARCHIVE_DERIVED_DATA/SourcePackages"
+    fi
+  fi
   xcodebuild \
     -project "$PROJECT" \
     -scheme "$SCHEME" \
