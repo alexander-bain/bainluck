@@ -2998,7 +2998,7 @@ def generate_discover_comparison_candidates(self, limit: int = 60):
 @celery_app.task(bind=True, name="app.tasks.evaluate_discover_with_llm")
 def evaluate_discover_with_llm(self, limit: int = 50):
     """Grade Discover cards daily and log LLM proposals for admin review."""
-    from app.tasks.enrich_markets import evaluate_discover_with_llm as _evaluate
+    from app.tasks.discover_llm_eval import evaluate_discover_with_llm as _evaluate
     return _tracked_run("discover_llm_eval", _evaluate(limit))
 
 

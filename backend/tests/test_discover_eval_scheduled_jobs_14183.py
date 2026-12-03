@@ -8,11 +8,19 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from app.routes.admin_utils import _check_admin_secret
-from app.tasks.enrich_markets import (
-    _assemble_judge_prompt,
-    _compact_feed_item_for_llm,
+from app.tasks.discover_llm_eval import (
+    assemble_judge_prompt,
+    compact_feed_item_for_llm,
 )
 from app.utils.discover_ground_truth_diagnostics import fetch_debug_payload
+
+
+def test_evaluate_discover_task_delegates_to_discover_llm_eval_module():
+    import inspect
+    from app.tasks import evaluate_discover_with_llm
+
+    src = inspect.getsource(evaluate_discover_with_llm)
+    assert "app.tasks.discover_llm_eval" in src
 
 
 def test_evaluate_discover_judge_prompt_serializes_decimal_and_datetime_fields():
@@ -37,7 +45,7 @@ def test_evaluate_discover_judge_prompt_serializes_decimal_and_datetime_fields()
             ],
         },
     }
-    compact = _compact_feed_item_for_llm(item, {"temporal_class": "deadline", "liveness": "active"})
+    compact = compact_feed_item_for_llm(item, {"temporal_class": "deadline", "liveness": "active"})
     assert isinstance(compact["leader_probability"], float)
     assert compact["leader_probability"] == 0.542
     assert compact["probability_extreme"] is False
@@ -49,7 +57,7 @@ def test_evaluate_discover_judge_prompt_serializes_decimal_and_datetime_fields()
             "captured_at": obs_dt,
         }
     ]
-    prompt = _assemble_judge_prompt(
+    prompt = assemble_judge_prompt(
         "2025-06-15",
         "LIVE/IMMINENT SPORTS THIS WEEK: nba (4)",
         "- Sample",
