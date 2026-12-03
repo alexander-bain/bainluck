@@ -211,6 +211,8 @@ from app.utils.feed_market_quality import (
     diversify_discover_first_page,
     diversify_quality_families,
     editorial_archetype,
+    DISCOVER_VISIBLE_REASON_FLOOR_WINDOW,
+    enforce_discover_scroll_reason_floor,
     enforce_first_page_quality_floor,
     space_discover_concept_families,
     FIRST_PAGE_WHY_NOW_WINDOW,
@@ -2921,6 +2923,26 @@ def apply_discover_display_chain(
             )
     _tick("first_page_quality_floor")
 
+    scroll_reason_floor_meta = None
+    if discover_mode:
+        items, scroll_reason_floor_meta = enforce_discover_scroll_reason_floor(
+            items,
+            preserve_prefix=DISCOVER_COMPOSITION_WINDOW,
+            window_size=DISCOVER_VISIBLE_REASON_FLOOR_WINDOW,
+        )
+        if scroll_reason_floor_meta["unreplaced"]:
+            logger.warning(
+                "Discover scroll reason floor: %d offender(s) kept in slots %d..%d "
+                "— no clean replacement available (%d demoted, %d clean cards "
+                "beyond window)",
+                scroll_reason_floor_meta["unreplaced"],
+                scroll_reason_floor_meta["preserve_prefix"],
+                scroll_reason_floor_meta["window_size"] - 1,
+                scroll_reason_floor_meta["demoted"],
+                scroll_reason_floor_meta["clean_replacements_available"],
+            )
+    _tick("scroll_reason_floor")
+
     # === SAME-DOMAIN CONCEPT CARDS DO NOT SIT SHOULDER TO SHOULDER (#2602) ===
     #
     # Editorial spacing, not eligibility: nothing is dropped, rescored or
@@ -3201,6 +3223,7 @@ def apply_discover_display_chain(
         # means it ran and found nothing to seat. Opposite facts (gotcha #53).
         "final_seating": final_seating_meta,
         "first_page_quality_floor": first_page_floor_meta,
+        "scroll_reason_floor": scroll_reason_floor_meta,
         # None = not Discover; `moved: 0` = ran and found nothing to space.
         "concept_spacing": concept_spacing_meta,
         "finished_rail_cap": finished_rail_cap_meta,
