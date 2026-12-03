@@ -102,7 +102,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         XCTAssertFalse(app.buttons["watch.picker-cancel"].exists)
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         XCTAssertTrue(probability.waitForExistence(timeout: 15))
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         XCTAssertTrue(app.staticTexts["Score observed 1 hour ago"].exists)
         XCTAssertTrue(app.staticTexts["Probability observed 3 hours ago"].exists)
         try captureComplete(probability, in: app, name: "Return preserves named64 - " + size)
@@ -151,7 +151,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         dismiss.tap()
         XCTAssertFalse(message.exists)
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         XCTAssertTrue(app.staticTexts["Score observed 1 hour ago"].exists)
         XCTAssertTrue(app.staticTexts["Probability observed 3 hours ago"].exists)
         try captureComplete(probability, in: app, name: "Handoff dismissal retains current game - " + size)
@@ -204,7 +204,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         }
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         XCTAssertTrue(probability.waitForExistence(timeout: 15))
-        XCTAssertEqual(probability.label, "Association Sportive de Saint-Étienne Full Canonical Name win probability, 64%")
+        XCTAssertEqual(probability.label, "Association Sportive de Saint-Étienne Full Canonical Name win probability, 64 percent")
         let size = large ? "accessibility5" : "standard"
         capture(app, "Shared full home identity and both scores natural top - " + size)
         try assertGameValueHierarchy(in: app, large: large,
@@ -226,22 +226,22 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
 
     @MainActor
     func testProbabilityArcZeroStaysZero() throws {
-        try checkProbabilityArcEndpoint(scenario: "probability-zero", value: "<1%")
+        try checkProbabilityArcEndpoint(scenario: "probability-zero", value: "less than 1 percent")
     }
 
     @MainActor
     func testProbabilityArcHundredStaysHundred() throws {
-        try checkProbabilityArcEndpoint(scenario: "probability-hundred", value: ">99%")
+        try checkProbabilityArcEndpoint(scenario: "probability-hundred", value: "more than 99 percent")
     }
 
     @MainActor
     func testProbabilityArcZeroUsesNativeAccessibilityFallback() throws {
-        try checkProbabilityArcEndpoint(scenario: "probability-zero", value: "<1%", large: true)
+        try checkProbabilityArcEndpoint(scenario: "probability-zero", value: "less than 1 percent", large: true)
     }
 
     @MainActor
     func testProbabilityArcHundredUsesNativeAccessibilityFallback() throws {
-        try checkProbabilityArcEndpoint(scenario: "probability-hundred", value: ">99%", large: true)
+        try checkProbabilityArcEndpoint(scenario: "probability-hundred", value: "more than 99 percent", large: true)
     }
 
     @MainActor
@@ -296,7 +296,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         XCTAssertEqual(probabilityAge.value as? String, "May be out of date")
         try captureComplete(probabilityAge, in: app, name: "Original probability age below full clock")
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64%")
+        XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64 percent")
         try captureComplete(probability, in: app, name: "Long clock retains full named probability")
         print("WATCH_UI_COMPACT_STATE_CLOCK_FALLBACK=PASS")
     }
@@ -365,7 +365,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Probability observed 3 hours ago")).count, 1)
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         let score = app.descendants(matching: .any)["watch.away-score"].firstMatch
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         XCTAssertLessThanOrEqual(probability.frame.maxY, score.frame.minY)
         XCTAssertLessThanOrEqual(probability.frame.width, app.frame.width)
         try captureComplete(probability, in: app, name: "Complete named probability poster - " + size)
@@ -418,7 +418,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         XCTAssertTrue(state.label.contains("Saved reading. Refresh to confirm."))
         XCTAssertTrue(state.label.contains("Offline."))
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         try captureComplete(probability, in: app, name: "Saved poster named64 remains original")
         try captureComplete(savedExplanation, in: app, name: "Quiet last saved update below scores")
         try captureComplete(connectionExplanation, in: app, name: "Quiet connection action below scores")
@@ -461,7 +461,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         XCTAssertLessThanOrEqual(app.descendants(matching: .any)["watch.home-probability"].firstMatch.frame.maxY, start.frame.minY)
         XCTAssertLessThanOrEqual(start.frame.maxY, matchup.frame.minY)
         XCTAssertEqual(app.descendants(matching: .any)["watch.home-probability"].firstMatch.label,
-                       "Buffalo Bills win probability, 64%")
+                       "Buffalo Bills win probability, 64 percent")
         capture(app, "Scheduled missing score natural opening - \(large ? "AX" : "standard")")
         try captureComplete(matchup, in: app, name: "Full scheduled matchup without manufactured score")
         print("WATCH_UI_SCHEDULED_MISSING_SCORE=\(large ? "AX" : "standard"),PASS")
@@ -498,7 +498,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
             app.launch()
             let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
             XCTAssertTrue(probability.waitForExistence(timeout: 15))
-            XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64%")
+            XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64 percent")
             let header = app.staticTexts["watch.scheduled-start"]
             let state = app.descendants(matching: .any)["watch.game-state"].firstMatch
             if expectedHeader.isEmpty {
@@ -555,7 +555,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         let matchup = app.staticTexts["watch.scheduled-matchup"]
         XCTAssertEqual(matchup.label, "Kansas City Chiefs at Buffalo Bills")
         XCTAssertEqual(app.descendants(matching: .any)["watch.home-probability"].firstMatch.label,
-                       "Buffalo Bills win probability, 64%")
+                       "Buffalo Bills win probability, 64 percent")
         let saved = app.staticTexts["watch.saved-update"]
         XCTAssertEqual(saved.label, "Last saved update")
         XCTAssertTrue(app.descendants(matching: .any)["watch.game-state"].firstMatch.label.contains("Saved reading. Refresh to confirm."))
@@ -645,7 +645,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         }
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         if scenario == "short-live" {
-            XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64%")
+            XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64 percent")
             XCTAssertTrue(app.staticTexts["Probability observed 3 hours ago"].exists)
         } else {
             XCTAssertFalse(probability.exists)
@@ -975,7 +975,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         XCTAssertEqual(state.label, "Live")
         XCTAssertFalse(app.staticTexts["watch.picker-heading"].exists)
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64%")
+        XCTAssertEqual(probability.label, "Buffalo Bills win probability, 64 percent")
         let away = app.descendants(matching: .any)["watch.away-score"].firstMatch
         let home = app.descendants(matching: .any)["watch.home-score"].firstMatch
         XCTAssertEqual(away.label, "Kansas City Chiefs, " + (missingAway ? "score unavailable" : "score 12"))
@@ -1067,7 +1067,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         deliver.tap()
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         XCTAssertTrue(probability.waitForExistence(timeout: 15))
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         XCTAssertFalse(context.exists)
         XCTAssertTrue(app.staticTexts["Score observed 1 hour ago"].exists)
         XCTAssertTrue(app.staticTexts["Probability observed 3 hours ago"].exists)
@@ -1170,7 +1170,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         other.tap()
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         let bills = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@",
-            "Buffalo Bills win probability, 55%"), object: probability)
+            "Buffalo Bills win probability, 55 percent"), object: probability)
         XCTAssertEqual(XCTWaiter.wait(for: [bills], timeout: 45), .completed)
         try captureMainScoreNames(in: app, away: "Kansas City Chiefs", home: "Buffalo Bills", awayScore: 0, homeScore: 0, specimen: "exact202-valid-colors-" + size)
         try openPicker(app)
@@ -1232,7 +1232,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
             let home = long ? "Association Sportive de Saint-Étienne Full Canonical Name" : "Buffalo Bills"
             let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
             let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@",
-                home + " win probability, 55%"), object: probability)
+                home + " win probability, 55 percent"), object: probability)
             XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 45), .completed)
             try captureMainScoreNames(in: app, away: away, home: home, awayScore: 0, homeScore: 0,
                                       specimen: scenario + "-" + size)
@@ -1271,7 +1271,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         let app = try launchCurrentGame(large: large)
         defer { app.terminate() }
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         let size = large ? "accessibility5" : "standard"
         try captureComplete(probability, in: app, name: "Named64 with compact scalar bar - " + size)
         XCTAssertTrue(app.staticTexts["Score observed 1 hour ago"].exists)
@@ -1322,7 +1322,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         other.tap()
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         let bills = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@",
-            "Buffalo Bills win probability, 55%"), object: probability)
+            "Buffalo Bills win probability, 55 percent"), object: probability)
         XCTAssertEqual(XCTWaiter.wait(for: [bills], timeout: 45), .completed)
         try openPicker(app)
         let current = app.buttons["watch.pick.202"]
@@ -1351,7 +1351,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         other.tap()
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         let bills = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@",
-            "Buffalo Bills win probability, 55%"), object: probability)
+            "Buffalo Bills win probability, 55 percent"), object: probability)
         XCTAssertEqual(XCTWaiter.wait(for: [bills], timeout: 45), .completed)
         capture(app, "Selected scheduled game at natural top - accessibility5")
         try captureComplete(probability, in: app, name: "Alternative selected Bills55 - accessibility5")
@@ -1375,7 +1375,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero).withOffset(
             CGVector(dx: target.x - app.frame.minX, dy: target.y - app.frame.minY)).tap()
         XCTAssertFalse(app.buttons["watch.picker-cancel"].exists)
-        XCTAssertEqual(probability.label, "Buffalo Bills win probability, 55%")
+        XCTAssertEqual(probability.label, "Buffalo Bills win probability, 55 percent")
         XCTAssertTrue(app.staticTexts["Score observed 1 hour ago"].exists)
         XCTAssertTrue(app.staticTexts["Probability observed 3 hours ago"].exists)
         capture(app, "Returned scheduled game at natural top - accessibility5")
@@ -1413,7 +1413,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         retained.tap()
         XCTAssertTrue(app.descendants(matching: .any)["watch.home-probability"].firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(app.descendants(matching: .any)["watch.home-probability"].firstMatch.label,
-                       "San Francisco Giants win probability, 64%")
+                       "San Francisco Giants win probability, 64 percent")
         XCTAssertTrue(app.staticTexts["Probability observed 3 hours ago"].exists)
         XCTAssertTrue(app.staticTexts["Score observed 1 hour ago"].exists)
         try openPicker(app) // Fifth list response recovers the proven101 alias.
@@ -1426,7 +1426,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         other.tap()
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@",
-            "Buffalo Bills win probability, 55%"), object: probability)
+            "Buffalo Bills win probability, 55 percent"), object: probability)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 45), .completed)
         try captureComplete(probability, in: app, name: "Other choice loads its own Bills55 reading")
         print("WATCH_UI_CURRENT_GAME_STANDARD=PASS")
@@ -1534,7 +1534,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         let app = try launchCurrentGame(large: false)
         defer { app.terminate() }
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         XCTAssertEqual(app.descendants(matching: .any)["watch.away-score"].firstMatch.label,
                        "Los Angeles Dodgers, score 2")
         XCTAssertEqual(app.descendants(matching: .any)["watch.home-score"].firstMatch.label,
@@ -1579,7 +1579,7 @@ final class PickerCurrentGameJourneyTests: XCTestCase {
         XCTAssertFalse(app.buttons["watch.picker-cancel"].exists)
         XCTAssertTrue(state.label.contains("Saved reading. Refresh to confirm."))
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
-        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64%")
+        XCTAssertEqual(probability.label, "San Francisco Giants win probability, 64 percent")
         let scoreAge = app.staticTexts["Score observed 1 hour ago"]
         let probabilityAge = app.staticTexts["Probability observed 3 hours ago"]
         XCTAssertTrue(scoreAge.exists)

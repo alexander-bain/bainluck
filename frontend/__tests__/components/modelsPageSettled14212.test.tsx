@@ -10,6 +10,7 @@ const NOW = Date.parse("2026-12-02T02:55:00.000Z");
 const hoursAgo = (h: number) => new Date(NOW - h * 60 * 60 * 1000).toISOString();
 
 let mockEvent: Record<string, unknown> = {};
+let mockHistoryOverride: Record<string, unknown> | null = null;
 
 const HISTORY = {
   points: 120,
@@ -45,8 +46,9 @@ jest.mock("swr", () => ({
   __esModule: true,
   default: (key: string | null) => {
     if (key === null) return { data: undefined, error: undefined };
+    const hist = mockHistoryOverride ?? HISTORY;
     return {
-      data: String(key).endsWith("/history") ? HISTORY : mockEvent,
+      data: String(key).endsWith("/history") || String(key).includes("/history?") ? hist : mockEvent,
       error: undefined,
     };
   },
@@ -179,8 +181,158 @@ describe("#14212 Part 1 — settled games omit open-game model percentages", () 
       const sources = cardSources(html);
       expect(sources).toHaveLength(5);
       expect(countTestId(html, "model-source-live-pct")).toBe(3);
+      expect(html).not.toContain("Why show multiple sources?");
       expect(html).toContain("58.0%");
       expect(html).toContain("61.2%");
     },
   );
+});
+
+describe("#14212 Part 2 — /events/[id]/models omits methodology, formulas, and gambling jargon", () => {
+  afterEach(() => {
+    mockHistoryOverride = null;
+  });
+
+  const JARGON_HISTORY = {
+    points: 40,
+    history: Array.from({ length: 40 }, (_, i) => ({
+      timestamp: hoursAgo(40 - i),
+      home_probability: 0.55,
+    })),
+    win_prob_history: {
+      kalshi: Array.from({ length: 40 }, (_, i) => ({
+        timestamp: hoursAgo(40 - i),
+        home_probability: 0.56,
+      })),
+    },
+    win_prob_sources: {
+      betting: {
+        display_name: "Betting Odds",
+        type: "market",
+        color: "#374151",
+        description:
+          "Consensus win probability derived from sportsbook moneyline odds.",
+        methodology:
+          "Moneyline odds from each sportsbook are converted to implied probabilities, then the vig (overround) is removed.",
+        attribution_url: "https://the-odds-api.com",
+        attribution_name: "The Odds API",
+        snapshot_count: 40,
+      },
+      kalshi: {
+        display_name: "Kalshi",
+        type: "market",
+        color: "#22c55e",
+        description:
+          "Kalshi odds represent the consensus of market participants betting on game outcomes.",
+        methodology:
+          "The midpoint of the bid/ask spread for the 'Yes' contract on the game outcome market. Kalshi contracts settle at $1 if the event occurs and $0 otherwise, so the price directly represents implied probability.",
+        attribution_url: "https://kalshi.com",
+        attribution_name: "Kalshi",
+        snapshot_count: 40,
+      },
+      polymarket: {
+        display_name: "Polymarket",
+        type: "market",
+        color: "#3b82f6",
+        description:
+          "Polymarket prices reflect the consensus of thousands of traders betting real money.",
+        methodology:
+          "The outcome price from Polymarket's CLOB. Prices range from $0.00 to $1.00.",
+        attribution_url: "https://polymarket.com",
+        attribution_name: "Polymarket",
+        snapshot_count: 25,
+      },
+      espn: {
+        display_name: "ESPN",
+        type: "model",
+        color: "#f97316",
+        description: "ESPN proprietary model.",
+        methodology: "Methodology is not publicly documented.",
+        attribution_url: "https://www.espn.com",
+        attribution_name: "ESPN",
+        snapshot_count: 15,
+      },
+      stat_model: {
+        display_name: "Bain Luck Model",
+        type: "model",
+        color: "#8b5cf6",
+        description:
+          "Clock sports use a normal distribution model inspired by nflfastR.",
+        methodology:
+          "Clock sports: Based on Hal Stern's research. Final margin modeled as N(score_diff + spread * remaining_fraction, base_std). Baseball uses Poisson(runs_per_half_inning * half_innings_remaining).",
+        attribution_url: "https://www.pro-football-reference.com/about/win_prob.htm",
+        attribution_name: "nflfastR / PFR methodology",
+        snapshot_count: 30,
+      },
+    },
+  };
+
+  const FORBIDDEN = [
+    "Methodology",
+    "Why show multiple sources?",
+    "Hal Stern",
+    "Poisson",
+    "score_diff",
+    "overround",
+    "bid",
+    "ask",
+    "contract",
+    "price",
+    "$1",
+    "$0",
+    "$0.00",
+    "$1.00",
+  ];
+
+  it.each(["live", "completed"] as const)(
+    "strips every methodology, formula, jargon, and footer string on %s games while keeping source names, links, chart keys, and open numbers",
+    (status) => {
+      mockHistoryOverride = JARGON_HISTORY;
+      const html = renderModels(makeEvent(status, 0.62, 0.59, 0.61));
+      const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+      for (const term of FORBIDDEN) {
+        expect(text).not.toContain(term);
+      }
+
+      expect(html).toContain("Betting Odds");
+      expect(html).toContain("The Odds API");
+      expect(html).toContain("Kalshi");
+      expect(html).toContain("Polymarket");
+      expect(html).toContain("ESPN");
+      expect(html).toContain("Bain Luck Model");
+      expect(html).toContain("Shown as this line on the chart");
+
+      if (status === "live") {
+        expect(html).toContain("62.0%");
+        expect(html).toContain("59.0%");
+      } else {
+        expect(countTestId(html, "model-source-live-pct")).toBe(0);
+      }
+    },
+  );
+
+  it("legacy FALLBACK_SOURCES render cleanly without methodology paragraphs or footer", () => {
+    mockHistoryOverride = {
+      points: 0,
+      win_prob_sources: {},
+      espn_history: [{ timestamp: hoursAgo(2), home_probability: 0.54 }],
+    };
+    const html = renderModels({
+      id: 15356451,
+      home_team: "Dallas Mavericks",
+      away_team: "Boston Celtics",
+      status: "live",
+      current_odds: { home_probability: 0.55 },
+      espn: { win_probability: 0.54 },
+    });
+    const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    for (const term of FORBIDDEN) {
+      expect(text).not.toContain(term);
+    }
+    expect(html).toContain("Betting Odds");
+    expect(html).toContain("ESPN");
+    expect(html).toContain("55.0%");
+    expect(html).toContain("54.0%");
+  });
 });

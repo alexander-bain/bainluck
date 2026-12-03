@@ -592,6 +592,10 @@ class TestEnforcementScope:
             # #14002 Order #3 (517: A): stored-chart maintenance & scope fill.
             "maintain_futures_chart_cache",
             "fill_futures_chart_cache_scope",
+            # #14183 row 7: daily recategorize_other sweep.
+            "recategorize_other",
+            # #14183 row 6: hourly theme collection assembly pass.
+            "assemble_theme_collections",
             # #12492/#12611: Calibration Sentinel.
             "calibration_sentinel",
         }

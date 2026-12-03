@@ -1498,6 +1498,7 @@ async def _backfill_kalshi_winners(
         "commit_errors": 0,
         "fresh_selected": 0,
         "fresh_graded": 0,
+        "fresh_unchanged": 0,
         # #1853 band 7 — never-graded markets nearest the purge. Its own
         # receipt for band 1's reason: the shared counters cannot say whether
         # the markets about to become unprovable were the ones graded.
@@ -1842,6 +1843,7 @@ async def _backfill_kalshi_winners(
                 stats["unchanged_skipped"],
                 stats["not_found"],
                 stats["fresh_graded"],
+                stats["fresh_unchanged"],
                 stats["expiring_graded"],
                 stats["archive_graded"],
                 stats["status_resolved"],
@@ -2017,9 +2019,15 @@ async def _backfill_kalshi_winners(
                             no_tickers.append(ticker)
 
                     # #14183: batch each event's explicit yes/no grades (at most
-                    # one UPDATE per side) and skip rows whose settlement,
-                    # resolution_source, terminal price, and odds are unchanged
-                    # while preserving corrections and price_changed_at stamps.
+                    # one UPDATE per side). When every venue market is terminal,
+                    # skip unchanged rows so settled timestamps freeze while
+                    # preserving corrections and price_changed_at stamps; on a
+                    # still-open market keep co-observing early-settled legs in
+                    # the same batched write so `stale_observation_keys` does not
+                    # age them out behind active siblings.
+                    event_all_terminal = bool(
+                        kms.all_terminal(m.get("status") for m in nested)
+                    )
                     if not dry_run:
                         for grade_winner, raw_side_tickers in (
                             (True, yes_tickers),
@@ -2029,16 +2037,17 @@ async def _backfill_kalshi_winners(
                             if not side_tickers:
                                 continue
                             target_prob = 1.0 if grade_winner else 0.0
-                            updated = await session.execute(
-                                update(FuturesOutcome)
-                                .where(
-                                    FuturesOutcome.external_id.in_(side_tickers),
-                                    FuturesOutcome.market_id.in_(
-                                        select(FuturesMarket.id).where(
-                                            FuturesMarket.source == "kalshi",
-                                            FuturesMarket.external_id == event_ticker,
-                                        )
-                                    ),
+                            where_clauses = [
+                                FuturesOutcome.external_id.in_(side_tickers),
+                                FuturesOutcome.market_id.in_(
+                                    select(FuturesMarket.id).where(
+                                        FuturesMarket.source == "kalshi",
+                                        FuturesMarket.external_id == event_ticker,
+                                    )
+                                ),
+                            ]
+                            if event_all_terminal:
+                                where_clauses.append(
                                     or_(
                                         FuturesOutcome.is_winner.is_distinct_from(
                                             grade_winner
@@ -2052,8 +2061,11 @@ async def _backfill_kalshi_winners(
                                         FuturesOutcome.current_american_odds.is_not(
                                             None
                                         ),
-                                    ),
+                                    )
                                 )
+                            updated = await session.execute(
+                                update(FuturesOutcome)
+                                .where(*where_clauses)
                                 .values(
                                     is_winner=grade_winner,
                                     resolution_source="api_settlement",
@@ -2082,7 +2094,7 @@ async def _backfill_kalshi_winners(
                                 # #1853: band 7's receipt, same shape.
                                 if event_ticker in expiring_set:
                                     stats["expiring_graded"] += changed
-                            if changed < len(side_tickers):
+                            if changed != len(side_tickers):
                                 existing_res = await session.execute(
                                     select(FuturesOutcome.external_id).where(
                                         FuturesOutcome.external_id.in_(side_tickers),
@@ -2105,6 +2117,8 @@ async def _backfill_kalshi_winners(
                                     0, (len(side_tickers) - len(missing)) - changed
                                 )
                                 stats["unchanged_skipped"] += unchanged
+                                if event_ticker in fresh_set:
+                                    stats["fresh_unchanged"] += unchanged
                                 if missing:
                                     stats["not_found"] += len(missing)
                                     samples = stats.setdefault(
@@ -2213,9 +2227,7 @@ async def _backfill_kalshi_winners(
                     # a settlement (gotcha #53) — and 31 of the tickers probed
                     # above answered 200 with an empty market list, which is
                     # exactly the shape that rule exists for.
-                    if not dry_run and kms.all_terminal(
-                        m.get("status") for m in nested
-                    ):
+                    if not dry_run and event_all_terminal:
                         resolved = await session.execute(
                             update(FuturesMarket)
                             .where(
@@ -2252,6 +2264,7 @@ async def _backfill_kalshi_winners(
                             stats["unchanged_skipped"],
                             stats["not_found"],
                             stats["fresh_graded"],
+                            stats["fresh_unchanged"],
                             stats["expiring_graded"],
                             stats["archive_graded"],
                             stats["status_resolved"],
@@ -2300,7 +2313,7 @@ async def _backfill_kalshi_winners(
     logger.info(
         "Kalshi winner backfill: %d queried, %d found, %d api_miss, "
         "%d winners, %d losers, %d not_found, %d errors "
-        "(just-settled band: %d selected, %d outcomes graded; "
+        "(just-settled band: %d selected, %d outcomes graded, %d unchanged; "
         "status-sync band: %d selected; "
         "%d market(s) flipped to resolved)",
         stats["tickers_queried"],
@@ -2312,6 +2325,7 @@ async def _backfill_kalshi_winners(
         len(stats["errors"]),
         stats["fresh_selected"],
         stats["fresh_graded"],
+        stats["fresh_unchanged"],
         # #7870 band 5: the selection count is the half that proves the band is
         # ARMED. `status_resolved` alone cannot — it reads 0 both when the band
         # asked about 50 rows the venue has not finished (correct, the common

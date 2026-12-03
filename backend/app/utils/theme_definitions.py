@@ -661,22 +661,43 @@ def _prior_decision_arm(container_id: int):
     )
 
 
+def _prefix_upper_bound(prefix: str) -> str:
+    """Strict exclusive upper bound for a non-empty ASCII ticker prefix."""
+    return f"{prefix[:-1]}{chr(ord(prefix[-1]) + 1)}"
+
+
 def _oscars_population(defn: "ThemeDefinition", *, container_id: int, now: datetime) -> dict:
     """(K) the ceremony's own ticker family + (P) structurally titled Polymarket
-    rows, any status, no settled/created/resolution cutoff, + prior decisions."""
+    rows + prior decisions (#14183: keep every arm indexed so 2.6M-row scans never run).
+
+    Intentionally narrows the ``event_title`` fallback arm to ``status == "open"``
+    and ``llm_sport_category == "entertainment"`` so it uses ``ix_fm_open_category``;
+    all 422 shown ``oscars-2027`` members qualify by ``name`` alone, so no member
+    a reader sees depends on this fallback.
+    """
     del now  # finite scope has no time cutoff
-    from sqlalchemy import or_, select
+    from sqlalchemy import select, union
 
     from app.models.models import FuturesMarket as FM
 
+    ticker_prefix = _OSCARS.ticker
+    upper_prefix = _prefix_upper_bound(ticker_prefix)
     return {
         "kalshi_ticker_family": select(FM.id).where(
-            FM.source == "kalshi", FM.external_id.like(f"{_OSCARS.ticker}%")
+            FM.source == "kalshi",
+            FM.external_id >= ticker_prefix,
+            FM.external_id < upper_prefix,
+            FM.external_id.like(f"{ticker_prefix}%"),
         ),
-        "polymarket_structural_title": select(FM.id).where(
-            FM.source == "polymarket",
-            or_(
+        "polymarket_structural_title": union(
+            select(FM.id).where(
+                FM.source == "polymarket",
                 FM.name.regexp_match(OSCARS_STRUCTURAL_PG, flags="i"),
+            ),
+            select(FM.id).where(
+                FM.source == "polymarket",
+                FM.status == "open",
+                FM.llm_sport_category == "entertainment",
                 FM.market_metadata["event_title"].astext.regexp_match(
                     OSCARS_STRUCTURAL_PG, flags="i"
                 ),

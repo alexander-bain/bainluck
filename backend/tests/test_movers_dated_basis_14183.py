@@ -648,22 +648,36 @@ def test_decision_535a_narrowed_decided_rule_age_and_game_link():
             (950032, "Team B", 0.005, -0.60, 0.605),
         ],
     )
-    # 4. Undecided open market (2 days old, game-tied) -> listed as before.
+    # 4. Undecided open non-game market (2 days old, no event_id) -> listed as before.
     undecided = _attach_outcomes(
         mid=95004,
-        market_name="Series Winner",
+        market_name="2026 Senate Control",
         source="polymarket",
-        event_id=88002,
+        event_id=None,
         created_at=now - timedelta(days=2),
         specs=[
             (950041, "Yes", 0.68, 0.22, 0.46),
             (950042, "No", 0.32, -0.22, 0.54),
         ],
     )
+    # 5. Undecided open game-tied market (Decision 560: A) -> dropped at all times.
+    undecided_game = _attach_outcomes(
+        mid=95005,
+        market_name="Game Moneyline",
+        source="polymarket",
+        event_id=88002,
+        created_at=now - timedelta(days=2),
+        specs=[
+            (950051, "Team X", 0.68, 0.42, 0.26),
+            (950052, "Team Y", 0.32, -0.42, 0.74),
+        ],
+    )
 
-    payload = _movers_payload(old_unlinked + young_unlinked + old_game_tied + undecided, 24)
+    payload = _movers_payload(
+        old_unlinked + young_unlinked + old_game_tied + undecided + undecided_game, 24
+    )
     returned_ids = [r["market_id"] for r in payload["movers"]]
-    # #14183 535: A + Call 102: 30d unlinked decided market and undecided market each keep 1 row (rising side).
+    # #14183 535: A + 560: A: 30d unlinked decided market and undecided non-game market stay; games stay off.
     assert returned_ids == [95001, 95004]
     assert [r["probability_change_24h"] for r in payload["movers"]] == pytest.approx([0.65, 0.22])
 
@@ -1440,22 +1454,22 @@ def test_one_row_per_group_id_collapses_group_and_preserves_shared_canonical_key
         specs=[(910301, "Yes", 0.72, 0.42, 0.30)],
     )
 
-    # Keep direction (a): unrelated markets with distinct group_ids sharing one canonical_market_key BOTH stay.
-    tennis_a = _attach_outcomes(
+    # Keep direction (a): unrelated non-game markets with distinct group_ids sharing one canonical_market_key BOTH stay.
+    futures_a = _attach_outcomes(
         mid=9201,
-        market_name="WTA Rome: Player One vs Player Two",
+        market_name="2027 World Series: Dodgers vs Yankees",
         source="kalshi",
-        group_id="kalshi:KXWTAROME-1",
-        canonical_market_key="tennis:WTA:match:2026",
-        specs=[(920101, "Yes", 0.62, 0.35, 0.27)],
+        group_id="kalshi:KXWS-27",
+        canonical_market_key="baseball:MLB:futures:2027",
+        specs=[(920101, "Dodgers", 0.62, 0.35, 0.27)],
     )
-    tennis_b = _attach_outcomes(
+    futures_b = _attach_outcomes(
         mid=9202,
-        market_name="WTA Madrid: Player Three vs Player Four",
+        market_name="2027 ALCS Champion",
         source="polymarket",
         group_id="polymarket:9901",
-        canonical_market_key="tennis:WTA:match:2026",
-        specs=[(920201, "Yes", 0.25, -0.22, 0.47)],
+        canonical_market_key="baseball:MLB:futures:2027",
+        specs=[(920201, "Yankees", 0.25, -0.22, 0.47)],
     )
 
     # Keep direction (b): distinct group_id + unkeyed/blank group_id markets are all preserved.
@@ -1488,8 +1502,8 @@ def test_one_row_per_group_id_collapses_group_and_preserves_shared_canonical_key
         spacex_ladder
         + spacex_down_rung
         + spacex_up_tie
-        + tennis_a
-        + tennis_b
+        + futures_a
+        + futures_b
         + silver
         + unkeyed_a
         + unkeyed_b,

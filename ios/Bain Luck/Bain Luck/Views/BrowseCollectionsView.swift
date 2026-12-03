@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Real public set entry for 402: A Browse & Search discovery (`machinery-*` / container hubs),
 /// carrying its own verified cover image rather than one generic icon repeated across sets.
-struct BrowsePublicSet402A: Identifiable, Hashable, Sendable {
+struct BrowsePublicSet402A: Identifiable, Hashable, Codable, Sendable {
     let slug: String
     let title: String
     let subtitle: String
@@ -159,46 +159,104 @@ struct BrowseCategoryLink402A: Identifiable, Sendable {
     ]
 }
 
-/// No heading, placeholder or spinner when discovery is unavailable/disabled.
-/// The ordinary Browse destinations continue rendering during this fresh read.
+/// Synchronous last-known Sets snapshot for cold Browse opens (`#14341`).
+/// Only consulted when production services are active so injected test
+/// services stay isolated and deterministic.
+private enum BrowseSetsCache14341 {
+    private static let defaultsKey = "bainluck_browse_public_sets_cache_v1"
+
+    static func load() -> [BrowsePublicSet402A] {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([BrowsePublicSet402A].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func save(_ sets: [BrowsePublicSet402A]) {
+        guard let encoded = try? JSONEncoder().encode(sets) else { return }
+        UserDefaults.standard.set(encoded, forKey: defaultsKey)
+    }
+}
+
+private struct BrowseCollectionsHeightKey14341: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+/// Reserves the cold-open Sets slot at exact settled height so Categories and
+/// Leagues never shift downward when Sets resolve (`#14341`).
 struct BrowseCollectionsView: View {
     @StateObject private var vm: ContainerDiscoveryViewModel
     private let previewSets: [BrowsePublicSet402A]
     private let preloadedSetImages: [String: Image]
     private let publicSetsService: (any BrowsePublicSetsLoading)?
-    @State private var loadedPublicSets: [BrowsePublicSet402A] = []
+    private let usesLiveServices: Bool
+    private let refreshNonce: Int
+    @State private var displayedSets: [BrowsePublicSet402A]
+    @State private var hasResolvedInitialLoad: Bool
+    @State private var lockedColdHeight: CGFloat? = nil
+    @State private var wasBackgrounded = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private static let placeholderSets: [BrowsePublicSet402A] = [
+        BrowsePublicSet402A(slug: "placeholder-0", title: "Loading featured public set\nacross markets", subtitle: "Category · 4 markets", imageURL: nil),
+        BrowsePublicSet402A(slug: "placeholder-1", title: "Loading featured public set", subtitle: "Category · 6 markets", imageURL: nil),
+        BrowsePublicSet402A(slug: "placeholder-2", title: "Loading featured public set", subtitle: "Category · 5 markets", imageURL: nil),
+        BrowsePublicSet402A(slug: "placeholder-3", title: "Loading featured public set", subtitle: "Category · 6 markets", imageURL: nil),
+    ]
 
     init(
         service: any ContainerDiscoveryLoading = ContainerDiscoveryService(),
         previewSets: [BrowsePublicSet402A] = [],
         preloadedSetImages: [String: Image] = [:],
-        publicSetsService: (any BrowsePublicSetsLoading)? = nil
+        publicSetsService: (any BrowsePublicSetsLoading)? = nil,
+        refreshNonce: Int = 0
     ) {
         _vm = StateObject(wrappedValue: ContainerDiscoveryViewModel(service: service))
         self.previewSets = previewSets
         self.preloadedSetImages = preloadedSetImages
+        self.refreshNonce = refreshNonce
+        let live: Bool
         if let publicSetsService {
             self.publicSetsService = publicSetsService
+            live = false
         } else if service is ContainerDiscoveryService && previewSets.isEmpty {
             self.publicSetsService = FeedPublicSetsService402A()
+            live = true
         } else {
             self.publicSetsService = nil
+            live = false
         }
+        self.usesLiveServices = live
+        let seeded: [BrowsePublicSet402A] = {
+            if !previewSets.isEmpty { return previewSets }
+            if live { return BrowseSetsCache14341.load() }
+            return []
+        }()
+        _displayedSets = State(initialValue: seeded)
+        _hasResolvedInitialLoad = State(initialValue: !seeded.isEmpty)
     }
 
-    private var combinedSets: [BrowsePublicSet402A] {
+    static func mergeSets(
+        previewSets: [BrowsePublicSet402A],
+        publicSets: [BrowsePublicSet402A],
+        discoveryEntries: [ContainerDiscoveryEntry]
+    ) -> [BrowsePublicSet402A] {
         var seen = Set<String>()
         var result: [BrowsePublicSet402A] = []
         for s in previewSets where seen.insert(s.slug).inserted {
             result.append(s)
         }
-        for s in loadedPublicSets where seen.insert(s.slug).inserted {
+        for s in publicSets where seen.insert(s.slug).inserted {
             result.append(s)
         }
-        for entry in vm.entries where seen.insert(entry.collection.slug).inserted {
+        for entry in discoveryEntries where seen.insert(entry.collection.slug).inserted {
             result.append(
                 BrowsePublicSet402A(
                     slug: entry.collection.slug,
@@ -219,82 +277,180 @@ struct BrowseCollectionsView: View {
     }
 
     var body: some View {
-        // #9989 — the load modifiers need a container that exists while entries
-        // are empty. A `Group` has no view of its own: with its `if` false it
-        // resolves to nothing, `.task` attaches to nothing, and the first read
-        // that would fill it never starts.
-        let visibleSets = Self.visibleSetsOnBrowse(combinedSets)
-        let hasMoreSets = combinedSets.count > Self.initialVisibleSetCount
+        // #9989 — keep a concrete outer container so `.task` always starts on
+        // cold open even before entries resolve.
+        // #14341 — hold initial frame height until both set sources settle, and
+        // never swap already-drawn sets or expand the header while open.
+        let showPlaceholder = displayedSets.isEmpty && !hasResolvedInitialLoad
+        let visibleSets = Self.visibleSetsOnBrowse(displayedSets)
+        let hasMoreSets = displayedSets.count > Self.initialVisibleSetCount
+        let isA11ySize = dynamicTypeSize.isAccessibilitySize
 
         VStack(alignment: .leading, spacing: 0) {
-            if !visibleSets.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    let headerLayout = dynamicTypeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
-                    headerLayout {
-                        Text("Sets")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .textCase(.uppercase)
-                            .tracking(0.6)
-                        if !dynamicTypeSize.isAccessibilitySize {
-                            Spacer()
-                        }
-                        if hasMoreSets {
-                            NavigationLink {
-                                BrowseAllSetsView(
-                                    sets: combinedSets,
-                                    preloadedSetImages: preloadedSetImages
-                                )
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text("See all sets")
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.semibold))
-                                        .accessibilityHidden(true)
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.blue)
-                                .frame(minHeight: 44, alignment: .trailing)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("browse-see-all-sets")
-                        }
-                    }
-
-                    ForEach(visibleSets) { setItem in
-                        BrowseSetRow402A(
-                            setItem: setItem,
-                            preloadedImage: preloadedSetImages[setItem.slug],
-                            compactRow: true
-                        )
-                    }
+            if showPlaceholder {
+                setsSectionContent(
+                    visibleSets: Self.placeholderSets,
+                    allSets: Self.placeholderSets,
+                    hasMoreSets: false,
+                    isPlaceholder: true,
+                    isA11ySize: isA11ySize
+                )
+            } else if !visibleSets.isEmpty {
+                setsSectionContent(
+                    visibleSets: visibleSets,
+                    allSets: displayedSets,
+                    hasMoreSets: hasMoreSets,
+                    isPlaceholder: false,
+                    isA11ySize: isA11ySize
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: lockedColdHeight, alignment: .topLeading)
+        .background {
+            GeometryReader { geo in
+                Color.clear.preference(key: BrowseCollectionsHeightKey14341.self, value: geo.size.height)
+            }
+        }
+        .onPreferenceChange(BrowseCollectionsHeightKey14341.self) { measured in
+            guard showPlaceholder, lockedColdHeight == nil, measured > 0 else { return }
+            DispatchQueue.main.async {
+                if !self.hasResolvedInitialLoad, self.displayedSets.isEmpty, self.lockedColdHeight == nil {
+                    self.lockedColdHeight = measured
                 }
             }
         }
-        .task {
-            await loadAllSets()
+        .task(id: refreshNonce) {
+            let isExplicitRefresh = refreshNonce > 0
+            if isExplicitRefresh {
+                lockedColdHeight = nil
+            }
+            await loadAllSets(forceDisplayCommit: isExplicitRefresh)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                Task { await loadAllSets() }
+            switch phase {
+            case .background:
+                wasBackgrounded = true
+            case .active:
+                if wasBackgrounded {
+                    wasBackgrounded = false
+                    Task {
+                        lockedColdHeight = nil
+                        await loadAllSets(forceDisplayCommit: true)
+                    }
+                }
+            default:
+                break
             }
         }
     }
 
-    private func loadAllSets() async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
-                await vm.load()
-            }
-            if let publicSetsService {
-                group.addTask { @MainActor in
-                    if let sets = try? await publicSetsService.loadPublicSets(), !sets.isEmpty {
-                        loadedPublicSets = sets
-                    }
+    @ViewBuilder
+    private func setsSectionContent(
+        visibleSets: [BrowsePublicSet402A],
+        allSets: [BrowsePublicSet402A],
+        hasMoreSets: Bool,
+        isPlaceholder: Bool,
+        isA11ySize: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let headerLayout = isA11ySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+            headerLayout {
+                Text("Sets")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                if !isA11ySize {
+                    Spacer()
                 }
+                if hasMoreSets {
+                    NavigationLink {
+                        BrowseAllSetsView(
+                            sets: allSets,
+                            preloadedSetImages: preloadedSetImages
+                        )
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("See all sets")
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.blue)
+                        .frame(minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("browse-see-all-sets")
+                } else {
+                    // Reserve the exact "See all sets >" height across all Dynamic
+                    // Type sizes (including AX stacks) so mounting it moves nothing
+                    // underneath (#14341).
+                    HStack(spacing: 4) {
+                        Text("See all sets")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 44, alignment: .trailing)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: 44)
+
+            ForEach(visibleSets) { setItem in
+                BrowseSetRow402A(
+                    setItem: setItem,
+                    preloadedImage: isPlaceholder ? nil : preloadedSetImages[setItem.slug],
+                    compactRow: true
+                )
+            }
+        }
+        .redacted(reason: isPlaceholder ? .placeholder : [])
+        .allowsHitTesting(!isPlaceholder)
+        .accessibilityHidden(isPlaceholder)
+    }
+
+    private func loadAllSets(forceDisplayCommit: Bool) async {
+        async let discoveryTask: Void = vm.load()
+        async let publicSetsTask: (sets: [BrowsePublicSet402A], failed: Bool) = {
+            guard let publicSetsService else { return ([], false) }
+            do {
+                return (try await publicSetsService.loadPublicSets(), false)
+            } catch {
+                return ([], true)
+            }
+        }()
+        _ = await discoveryTask
+        let publicSetsResult = await publicSetsTask
+        guard !Task.isCancelled else { return }
+
+        let merged = Self.mergeSets(
+            previewSets: previewSets,
+            publicSets: publicSetsResult.sets,
+            discoveryEntries: vm.entries
+        )
+        let anyReadFailed = publicSetsResult.failed || !vm.failedLeagues.isEmpty
+
+        if usesLiveServices && !merged.isEmpty {
+            BrowseSetsCache14341.save(merged)
+        }
+
+        if !displayedSets.isEmpty && merged.isEmpty && anyReadFailed {
+            hasResolvedInitialLoad = true
+            lockedColdHeight = nil
+            return
+        }
+
+        if forceDisplayCommit || !hasResolvedInitialLoad || displayedSets.isEmpty {
+            displayedSets = merged
+            hasResolvedInitialLoad = true
+            if merged.isEmpty {
+                lockedColdHeight = nil
             }
         }
     }
@@ -307,6 +463,7 @@ private struct BrowseSetRow402A: View {
     var compactRow: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var compactRowMinHeight: CGFloat = 74
 
     var body: some View {
         NavigationLink(value: setItem.route) {
@@ -337,7 +494,11 @@ private struct BrowseSetRow402A: View {
             }
             .padding(.horizontal, compactRow ? 12 : 14)
             .padding(.vertical, compactRow ? 8 : 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(
+                maxWidth: .infinity,
+                minHeight: compactRow ? compactRowMinHeight : nil,
+                alignment: .leading
+            )
             .background(
                 colorScheme == .dark ? Color.cardBackground : DS.cardBg,
                 in: RoundedRectangle(cornerRadius: compactRow ? 12 : 14)

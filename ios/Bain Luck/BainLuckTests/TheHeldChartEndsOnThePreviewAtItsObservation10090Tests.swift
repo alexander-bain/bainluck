@@ -340,7 +340,7 @@ final class TheHeldChartEndsOnThePreviewAtItsObservation10090Tests: XCTestCase {
     func testTheChartItsEdgeAndThePhaseClockReadTheDisplayedPreview() throws {
         let page = try Self.source("Bain Luck/Views/EventDetailView.swift")
         let head = try XCTUnwrap(page.range(of: "OddsChartView(eventId:"))
-        let tail = try XCTUnwrap(page.range(of: "vm.publicationJourney, key: publicationTaskKey))",
+        let tail = try XCTUnwrap(page.range(of: "vm.publicationJourney, key: publicationTaskKey),",
                                             range: head.upperBound..<page.endIndex))
         let chart = String(page[head.lowerBound..<tail.upperBound])
         XCTAssertTrue(chart.contains("liveFrames: vm.chartFrames(event)"))

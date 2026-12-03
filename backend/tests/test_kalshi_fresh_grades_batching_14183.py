@@ -5,17 +5,21 @@ reporting on `kalshi_fresh_grades`.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib
+import logging
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from app.models.models import FuturesMarket, FuturesOutcome, Sport
+from app.routes.futures import _format_market_detail
 from app.utils.task_verdict import (
     COMPLETE,
     ENFORCED_TASKS,
@@ -535,6 +539,337 @@ async def test_task_verdict_enforces_kalshi_fresh_grades_reads_and_commits(
         )
         assert empty_stats["terminal"] == "complete"
         assert verdict_for("kalshi_fresh_grades", empty_stats).verdict == COMPLETE
+    finally:
+        sync_sess.close()
+        engine.dispose()
+
+
+def test_early_settled_leg_on_open_market_detail_at_one_day_vs_stale_lag() -> None:
+    """#14183 review (1): routes/futures.py serves 0.0 (not No recent probability) at 1 day lag,
+    and withholds probability once lag exceeds OBSERVATION_LAG_DAYS (7d) behind active siblings."""
+    base = datetime(2026, 10, 10, 12, 0, tzinfo=timezone.utc)
+
+    def _make_detail_board(active_stamp: datetime):
+        early_loser = SimpleNamespace(
+            id=101,
+            name="Dropped Candidate",
+            external_id="LEG-EARLY-NO",
+            current_probability=0.0,
+            current_american_odds=None,
+            rank=2,
+            rank_change_24h=None,
+            probability_change_24h=None,
+            opening_probability=0.12,
+            opening_american_odds=None,
+            is_winner=False,
+            resolution_source="api_settlement",
+            last_updated=base,
+            price_changed_at=base,
+            team_id=None,
+            yes_bid=0.0,
+            yes_ask=1.0,
+            last_price=0.0,
+            volume_24h=0.0,
+        )
+        active_leader = SimpleNamespace(
+            id=102,
+            name="Active Contender",
+            external_id="LEG-LIVE",
+            current_probability=0.65,
+            current_american_odds=-186,
+            rank=1,
+            rank_change_24h=None,
+            probability_change_24h=None,
+            opening_probability=0.55,
+            opening_american_odds=None,
+            is_winner=None,
+            resolution_source=None,
+            last_updated=active_stamp,
+            price_changed_at=active_stamp,
+            team_id=None,
+            yes_bid=0.64,
+            yes_ask=0.66,
+            last_price=0.65,
+            volume_24h=1500.0,
+        )
+        market = SimpleNamespace(
+            id=990001,
+            name="Primary Nominee",
+            description=None,
+            category="politics",
+            source="kalshi",
+            external_id="EVT-OPEN-EARLY",
+            status="open",
+            sport=None,
+            sport_id=None,
+            event_id=None,
+            market_type=None,
+            market_tier=1,
+            llm_sport_category="politics",
+            mutually_exclusive=True,
+            commence_time=None,
+            resolution_date=None,
+            created_at=base,
+            updated_at=active_stamp,
+            group_id=None,
+            canonical_market_key=None,
+            hook_description=None,
+            image_url=None,
+            category_tags=[],
+            market_metadata=None,
+            outcomes=[active_leader, early_loser],
+        )
+        return _format_market_detail(market, None, set(), normalize_numbers=False)
+
+    # At 1 day lag (< OBSERVATION_LAG_DAYS = 7d), early-settled leg keeps 0.0 (not withheld).
+    day1 = _make_detail_board(base + timedelta(days=1))
+    day1_early = next(o for o in day1["outcomes"] if o["id"] == 101)
+    assert day1_early["probability"] == 0.0
+    assert day1_early["is_winner"] is False
+    assert day1_early["resolution_source"] == "api_settlement"
+
+    # Past 7 days (8 days lag) without co-stamping, stale_observation_keys nulls probability
+    # so open OutcomeRow renders "No recent probability".
+    day8 = _make_detail_board(base + timedelta(days=8))
+    day8_early = next(o for o in day8["outcomes"] if o["id"] == 101)
+    assert day8_early["probability"] is None
+    assert day8["prices_withheld"] == 1
+
+
+@pytest.mark.asyncio
+async def test_open_market_early_settled_leg_restamps_last_updated_until_terminal(
+    monkeypatch,
+) -> None:
+    """#14183 review (1): while a market still has active legs, keep co-stamping early-settled
+    legs' last_updated (freezing price_changed_at); once all venue legs are terminal, flip
+    status to resolved and skip unchanged rows on subsequent passes."""
+    engine, sync_sess, sport = _make_sync_db()
+    prior_stamp = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
+    try:
+        mkt = FuturesMarket(
+            sport_id=sport.id,
+            source="kalshi",
+            external_id="EVT-OPEN-MID",
+            name="Mid-Flight Field",
+            status="open",
+        )
+        sync_sess.add(mkt)
+        sync_sess.flush()
+        sync_sess.add_all(
+            [
+                FuturesOutcome(
+                    market_id=mkt.id,
+                    external_id="LEG-EARLY-NO",
+                    name="Out Early",
+                    current_probability=0.0,
+                    current_american_odds=None,
+                    is_winner=False,
+                    resolution_source="api_settlement",
+                    last_updated=prior_stamp,
+                    price_changed_at=prior_stamp,
+                ),
+                FuturesOutcome(
+                    market_id=mkt.id,
+                    external_id="LEG-LIVE",
+                    name="Still Trading",
+                    current_probability=0.55,
+                    current_american_odds=-122,
+                    is_winner=None,
+                    resolution_source=None,
+                    last_updated=prior_stamp,
+                    price_changed_at=prior_stamp,
+                ),
+            ]
+        )
+        sync_sess.commit()
+
+        # Pass 1: venue has LEG-EARLY-NO finalized/no and LEG-LIVE still active -> not terminal.
+        pass1 = await _run_kalshi_backfill(
+            monkeypatch,
+            sessions=[_SyncAsyncSession(sync_sess), _SyncAsyncSession(sync_sess)],
+            fresh=["EVT-OPEN-MID"],
+            answers={
+                "EVT-OPEN-MID": {
+                    "markets": [
+                        {"ticker": "LEG-EARLY-NO", "status": "finalized", "result": "no"},
+                        {"ticker": "LEG-LIVE", "status": "active", "result": ""},
+                    ]
+                }
+            },
+        )
+        assert pass1["status_resolved"] == 0
+        rows_p1 = {
+            r.external_id: r
+            for r in sync_sess.execute(
+                select(FuturesOutcome).where(FuturesOutcome.market_id == mkt.id)
+            )
+            .scalars()
+            .all()
+        }
+        assert rows_p1["LEG-EARLY-NO"].last_updated.replace(tzinfo=timezone.utc) > prior_stamp
+        assert rows_p1["LEG-EARLY-NO"].price_changed_at.replace(tzinfo=timezone.utc) == prior_stamp
+
+        frozen_mid_stamp = rows_p1["LEG-EARLY-NO"].last_updated.replace(tzinfo=timezone.utc)
+
+        # Pass 2: venue finalizes remaining sibling -> all_terminal flips market to resolved.
+        pass2 = await _run_kalshi_backfill(
+            monkeypatch,
+            sessions=[_SyncAsyncSession(sync_sess), _SyncAsyncSession(sync_sess)],
+            fresh=["EVT-OPEN-MID"],
+            answers={
+                "EVT-OPEN-MID": {
+                    "markets": [
+                        {"ticker": "LEG-EARLY-NO", "status": "finalized", "result": "no"},
+                        {"ticker": "LEG-LIVE", "status": "finalized", "result": "yes"},
+                    ]
+                }
+            },
+        )
+        assert pass2["status_resolved"] == 1
+        assert pass2["winners_set"] == 1
+
+        # Pass 3: now all_terminal and unchanged -> skipped cleanly with timestamps frozen.
+        rows_p2 = {
+            r.external_id: r
+            for r in sync_sess.execute(
+                select(FuturesOutcome).where(FuturesOutcome.market_id == mkt.id)
+            )
+            .scalars()
+            .all()
+        }
+        settled_stamp = rows_p2["LEG-EARLY-NO"].last_updated.replace(tzinfo=timezone.utc)
+        assert settled_stamp >= frozen_mid_stamp
+
+        pass3 = await _run_kalshi_backfill(
+            monkeypatch,
+            sessions=[_SyncAsyncSession(sync_sess), _SyncAsyncSession(sync_sess)],
+            fresh=["EVT-OPEN-MID"],
+            answers={
+                "EVT-OPEN-MID": {
+                    "markets": [
+                        {"ticker": "LEG-EARLY-NO", "status": "finalized", "result": "no"},
+                        {"ticker": "LEG-LIVE", "status": "finalized", "result": "yes"},
+                    ]
+                }
+            },
+        )
+        assert pass3["unchanged_skipped"] == 2
+        assert pass3["fresh_unchanged"] == 2
+        assert pass3["fresh_graded"] == 0
+        rows_p3 = {
+            r.external_id: r
+            for r in sync_sess.execute(
+                select(FuturesOutcome).where(FuturesOutcome.market_id == mkt.id)
+            )
+            .scalars()
+            .all()
+        }
+        assert rows_p3["LEG-EARLY-NO"].last_updated.replace(tzinfo=timezone.utc) == settled_stamp
+    finally:
+        sync_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_fresh_unchanged_counted_logged_rolled_back_and_schema_unique(
+    monkeypatch,
+    caplog,
+) -> None:
+    """#14183 review (2, 4): print both graded and unchanged counts for just-settled band,
+    roll back fresh_unchanged on commit failure, and prove unique (market_id, external_id)."""
+    engine, sync_sess, sport = _make_sync_db()
+    sentinel_time = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
+    try:
+        mkt = FuturesMarket(
+            sport_id=sport.id,
+            source="kalshi",
+            external_id="EVT-FRESH-UNCH",
+            name="Fresh Unchanged Event",
+            status="resolved",
+        )
+        sync_sess.add(mkt)
+        sync_sess.flush()
+        sync_sess.add_all(
+            [
+                FuturesOutcome(
+                    market_id=mkt.id,
+                    external_id="FU-Y",
+                    name="Winner",
+                    current_probability=1.0,
+                    current_american_odds=None,
+                    is_winner=True,
+                    resolution_source="api_settlement",
+                    last_updated=sentinel_time,
+                    price_changed_at=sentinel_time,
+                ),
+                FuturesOutcome(
+                    market_id=mkt.id,
+                    external_id="FU-N",
+                    name="Loser",
+                    current_probability=0.0,
+                    current_american_odds=None,
+                    is_winner=False,
+                    resolution_source="api_settlement",
+                    last_updated=sentinel_time,
+                    price_changed_at=sentinel_time,
+                ),
+            ]
+        )
+        sync_sess.commit()
+
+        caplog.set_level(logging.INFO, logger=bw.logger.name)
+        stats = await _run_kalshi_backfill(
+            monkeypatch,
+            sessions=[_SyncAsyncSession(sync_sess), _SyncAsyncSession(sync_sess)],
+            fresh=["EVT-FRESH-UNCH"],
+            answers={
+                "EVT-FRESH-UNCH": {
+                    "markets": [
+                        {"ticker": "FU-Y", "status": "finalized", "result": "yes"},
+                        {"ticker": "FU-N", "status": "finalized", "result": "no"},
+                    ]
+                }
+            },
+        )
+        assert stats["fresh_selected"] == 1
+        assert stats["fresh_graded"] == 0
+        assert stats["fresh_unchanged"] == 2
+        assert any(
+            "(just-settled band: 1 selected, 0 outcomes graded, 2 unchanged;"
+            in rec.getMessage()
+            for rec in caplog.records
+        )
+
+        # Commit error rolls back fresh_unchanged as well as fresh_graded.
+        commit_fail_sess = _SyncAsyncSession(sync_sess, fail_on_commit_call={1})
+        rollback_stats = await _run_kalshi_backfill(
+            monkeypatch,
+            sessions=[_SyncAsyncSession(sync_sess), commit_fail_sess],
+            fresh=["EVT-FRESH-UNCH"],
+            answers={
+                "EVT-FRESH-UNCH": {
+                    "markets": [
+                        {"ticker": "FU-Y", "status": "finalized", "result": "yes"},
+                        {"ticker": "FU-N", "status": "finalized", "result": "no"},
+                    ]
+                }
+            },
+        )
+        assert rollback_stats["fresh_unchanged"] == 0
+        assert rollback_stats["terminal"] == "failed"
+
+        # UniqueConstraint("market_id", "external_id") prevents duplicate external_id rows in one event.
+        sync_sess.add(
+            FuturesOutcome(
+                market_id=mkt.id,
+                external_id="FU-Y",
+                name="Duplicate Leg",
+                current_probability=1.0,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            sync_sess.flush()
+        sync_sess.rollback()
     finally:
         sync_sess.close()
         engine.dispose()

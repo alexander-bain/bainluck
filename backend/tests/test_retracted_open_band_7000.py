@@ -92,7 +92,7 @@ class TestTheScheduledCallerRunsBandSix:
         assert stats["winners_set"] == 1, "Milwaukee's `yes` was not written"
         assert stats["losers_set"] == 2
         grades = _outcome_grades(session)
-        assert 1 <= len(grades) <= 2
+        assert len(grades) == 2
         joined_grades = "\n".join(grades)
         for leg in (
             "KXMLBBESTRECORD-26-MIL",

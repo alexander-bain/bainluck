@@ -16,7 +16,8 @@ import XCTest
 @MainActor
 final class UnifiedHeadlineContactSheetGuard199Tests: XCTestCase {
 
-    private let fixedNow = ISO8601DateFormatter().date(from: "2026-11-15T19:15:00Z")!
+    private static let referenceNow = ISO8601DateFormatter().date(from: "2026-11-15T19:15:00Z")!
+    private let fixedNow = Date()
 
     private struct Specimen {
         let title: String
@@ -30,9 +31,23 @@ final class UnifiedHeadlineContactSheetGuard199Tests: XCTestCase {
     }
 
     private func decodeEvent(_ json: String) throws -> EventDetail {
+        // Shift Nov 2026 fixture timestamps alongside `fixedNow` so `EventDetailView`'s
+        // wall-clock `Date()` resolution agrees with `EventSportHeadlines12472(..., now: fixedNow)`.
+        let iso = ISO8601DateFormatter()
+        let shift = fixedNow.timeIntervalSince(Self.referenceNow)
+        let pattern = try NSRegularExpression(pattern: #"\b2026-11-\d{2}T\d{2}:\d{2}:\d{2}Z\b"#)
+        let ns = json as NSString
+        var rewritten = json
+        for match in pattern.matches(in: json, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let raw = ns.substring(with: match.range)
+            if let date = iso.date(from: raw),
+               let range = Range(match.range, in: rewritten) {
+                rewritten.replaceSubrange(range, with: iso.string(from: date.addingTimeInterval(shift)))
+            }
+        }
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
-        return try dec.decode(EventDetail.self, from: Data(json.utf8))
+        return try dec.decode(EventDetail.self, from: Data(rewritten.utf8))
     }
 
     private func collectVisibleLabels(in view: UIView) -> [UILabel] {
