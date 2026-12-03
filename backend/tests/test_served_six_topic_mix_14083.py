@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.utils.feed_quality_debug import (
+from app.utils.served_six_topic_mix import (
     ALEX_SIX_TOPIC_TARGET_PER_10,
     ALEX_SIX_TOPICS,
     classify_served_card_six_topic,

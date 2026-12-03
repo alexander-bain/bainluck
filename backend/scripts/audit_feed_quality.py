@@ -25,12 +25,14 @@ from app.utils.external_curator_ground_truth import (  # noqa: E402
     load_external_curator_ground_truth_report_from_env,
 )
 from app.utils.feed_quality_debug import (  # noqa: E402
-    ALEX_SIX_TOPICS,
     build_feed_quality_debug,
     load_default_ground_truth_items,
-    served_six_topic_mix,
     served_window_quality,
     why_now_coverage,
+)
+from app.utils.served_six_topic_mix import (  # noqa: E402
+    ALEX_SIX_TOPICS,
+    served_six_topic_mix,
 )
 from app.utils.polymarket_email_ground_truth import (  # noqa: E402
     load_polymarket_email_ground_truth_report_from_env,
