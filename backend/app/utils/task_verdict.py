@@ -704,6 +704,10 @@ ENFORCED_TASKS = frozenset({
     # (`events_scanned < events_matched`, `terminal: "partial"`) is loud via both
     # the `_UNIT_PAIRS` check and explicit `terminal` rather than reading GREEN.
     "deliver_activitykit_starts",
+    # #14002 Order #3 (517: A): enrolled from birth with explicit terminals
+    # (`complete`/`partial`/`failed`) and slice/byte counters.
+    "maintain_futures_chart_cache",
+    "fill_futures_chart_cache_scope",
 })
 
 

@@ -691,7 +691,24 @@ async def purge_orphan_pm_events(
                     await db.execute(text(
                         f"DELETE FROM {tbl} WHERE event_id = :eid"
                     ).bindparams(eid=eid))
-                # futures chain: odds → outcomes → markets
+                # futures chain: cache -> odds → outcomes → markets
+                fm_rows = (
+                    await db.execute(
+                        text("SELECT id FROM futures_markets WHERE event_id = :eid")
+                        .bindparams(eid=eid)
+                    )
+                ).all()
+                if fm_rows:
+                    from app.services.futures_chart_cache import (
+                        mark_futures_chart_cache_dirty,
+                    )
+
+                    await mark_futures_chart_cache_dirty(
+                        db,
+                        (),
+                        market_ids=[int(r[0]) for r in fm_rows if r and r[0] is not None],
+                        earliest_ts=None,
+                    )
                 await db.execute(text("""
                     DELETE FROM futures_odds_snapshots WHERE outcome_id IN (
                         SELECT fo.id FROM futures_outcomes fo
@@ -1133,9 +1150,10 @@ async def delete_orphan_futures_snapshots(
         "   SELECT id FROM futures_odds_snapshots"
         "   WHERE outcome_id NOT IN (SELECT id FROM futures_outcomes)"
         "   LIMIT :batch"
-        ")"
+        " )"
     ).bindparams(batch=batch_size))
     deleted = result.rowcount
+    # futures_chart_cache: deleted rows have no matching FuturesOutcome (nothing left to invalidate)
     await db.commit()
 
     return {
