@@ -1,0 +1,774 @@
+import SwiftUI
+
+/// #12619 PR 1 — Playable iPhone 15-card daily game (`GET /api/guess/today`).
+///
+/// Reuses `CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth)`
+/// and `DS` light/dark tokens. Every reader-facing string comes from `DailyGameCopy12619`.
+struct DailyGameView12619: View {
+    @ObservedObject var vm: DailyGameViewModel12619
+
+    init(vm: DailyGameViewModel12619) {
+        self.vm = vm
+    }
+
+    var body: some View {
+        Group {
+            switch vm.phase {
+            case .loading:
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text(DailyGameCopy12619.loadingMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DS.surface)
+
+            case .failed(let message):
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.largeTitle)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .multilineTextAlignment(.center)
+                    Button(DailyGameCopy12619.retryButton) {
+                        Task { await vm.load(restoreSavedCompletion: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DS.blueReadable)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DS.surface)
+
+            case .playingCard:
+                if let pack = vm.pack, let card = vm.currentCard {
+                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerSection(pack: pack)
+                            stepStrip(pack: pack)
+                            clockBanner
+                            cardPlaySection(card: card, pack: pack)
+                        }
+                        .padding(DailyChallengeLayout.pagePadding)
+                    }
+                    .background(DS.surface)
+                }
+
+            case .revealedCard(let reveal):
+                if let pack = vm.pack, let card = vm.currentCard {
+                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerSection(pack: pack)
+                            stepStrip(pack: pack)
+                            cardRevealSection(card: card, pack: pack, reveal: reveal)
+                        }
+                        .padding(DailyChallengeLayout.pagePadding)
+                    }
+                    .background(DS.surface)
+                }
+
+            case .stepComplete(let stepIndex):
+                if let pack = vm.pack {
+                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerSection(pack: pack)
+                            stepCompleteSection(pack: pack, stepIndex: stepIndex)
+                        }
+                        .padding(DailyChallengeLayout.pagePadding)
+                    }
+                    .background(DS.surface)
+                }
+
+            case .finished:
+                if let pack = vm.pack {
+                    CenteredPageContent(maxContentWidth: DailyChallengeLayout.maxContentWidth) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerSection(pack: pack)
+                            finishedSection(pack: pack)
+                        }
+                        .padding(DailyChallengeLayout.pagePadding)
+                    }
+                    .background(DS.surface)
+                }
+            }
+        }
+        .navigationTitle(DailyGameCopy12619.navigationTitle)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onAppear {
+            AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
+        }
+    }
+
+    // MARK: - Header & Steps
+
+    private func headerSection(pack: DailyGamePack12619) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(DailyGameCopy12619.inlineHeaderTitle)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                Text(DailyGameCopy12619.editionSubtitle(asOf: pack.asOf, code: pack.code))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
+            Spacer()
+            if vm.isPlayedToday {
+                Label(DailyGameCopy12619.playedTodayBadge, systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DS.greenReadable)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(DS.greenReadable.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+        }
+    }
+
+    private func stepStrip(pack: DailyGamePack12619) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(Array(pack.steps.enumerated()), id: \.offset) { idx, info in
+                let isActive = idx == vm.currentStepIndex
+                let done = vm.completedCount(inStep: idx)
+                let per = max(1, pack.perRound)
+                let isDone = done >= per
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text("\(idx + 1). \(info.name)")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        Text("\(done)/\(per)")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(isDone ? DS.greenReadable : DS.textSecondaryReadable)
+                    }
+                    Text(DailyGameCopy12619.stepStripHint(stepIndex: idx, serverHow: info.how))
+                        .font(.caption2)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(isActive ? DS.blueReadable.opacity(0.10) : DS.cardBg)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(
+                            isDone ? DS.greenReadable : (isActive ? DS.blueReadable : DS.border),
+                            lineWidth: isActive || isDone ? 1.5 : 1
+                        )
+                )
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - 30s Clock (`570: A`)
+
+    private var clockBanner: some View {
+        let ratio = Double(vm.secondsRemaining) / Double(DailyGameScoring12619.cardTimeLimitSeconds)
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(DailyGameCopy12619.clockTitle)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                    Text(DailyGameCopy12619.clockNoSpeedBonusHint)
+                        .font(.caption2)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                Spacer()
+                Label(
+                    DailyGameCopy12619.clockCountdownLabel(secondsRemaining: vm.secondsRemaining),
+                    systemImage: "timer"
+                )
+                .font(.subheadline.weight(.heavy).monospacedDigit())
+                .foregroundStyle(vm.secondsRemaining <= 5 ? DS.danger : DS.amber)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background((vm.secondsRemaining <= 5 ? DS.danger : DS.amber).opacity(0.15))
+                .clipShape(Capsule())
+                .accessibilityLabel(
+                    DailyGameCopy12619.clockAccessibilityLabel(secondsRemaining: vm.secondsRemaining)
+                )
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(DS.trackBg)
+                    Capsule()
+                        .fill(vm.secondsRemaining <= 5 ? DS.danger : DS.amber)
+                        .frame(width: max(0, geo.size.width * min(1, max(0, ratio))))
+                }
+            }
+            .frame(height: 5)
+        }
+        .padding(12)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Card In Play
+
+    private func cardPlaySection(card: DailyGameCard12619, pack: DailyGamePack12619) -> some View {
+        let stepName = pack.steps.indices.contains(vm.currentStepIndex) ? pack.steps[vm.currentStepIndex].name : ""
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("\(card.topic) · \(DailyGameCopy12619.cardProgressLabel(inStep: vm.indexWithinStep, perStep: vm.perStepCount))")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DS.greenReadable)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(DS.greenReadable.opacity(0.12))
+                    .clipShape(Capsule())
+                Spacer()
+                Text(stepName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
+
+            emojiStage(card: card)
+
+            Text(card.prompt)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let sub = card.sub, !sub.isEmpty {
+                Text(sub)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            answerControls(card: card)
+
+            Button {
+                vm.lockInCurrentAnswer()
+            } label: {
+                Text(DailyGameCopy12619.lockInButton)
+                    .font(.headline)
+                    .foregroundStyle(DS.textOnAccent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(vm.canLockInDraft ? DS.blueReadable : DS.textMuted.opacity(0.35))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!vm.canLockInDraft)
+            .accessibilityIdentifier("dailyGame.lockIn")
+        }
+        .padding(14)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+    }
+
+    private func emojiStage(card: DailyGameCard12619) -> some View {
+        HStack(spacing: 18) {
+            if card.extras.indices.contains(0) {
+                Text(card.extras[0]).font(.title2)
+            }
+            Text(card.emoji).font(.system(size: 38))
+            if card.extras.indices.contains(1) {
+                Text(card.extras[1]).font(.title2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 76)
+        .background(DS.trackBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func answerControls(card: DailyGameCard12619) -> some View {
+        switch card.kind {
+        case .side:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(DailyGameCopy12619.sideQuestionHint)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                HStack(spacing: 10) {
+                    choiceButton(title: DailyGameCopy12619.sideBelowLabel, index: 0)
+                    choiceButton(title: DailyGameCopy12619.sideAboveLabel, index: 1)
+                }
+            }
+
+        case .versus:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(DailyGameCopy12619.versusQuestionHint)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
+                    choiceRowButton(
+                        title: "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces),
+                        index: idx
+                    )
+                }
+            }
+
+        case .four:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(DailyGameCopy12619.fourQuestionHint)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    ForEach(Array(card.percentOptions.enumerated()), id: \.offset) { idx, pct in
+                        choiceButton(title: "\(pct)%", index: idx)
+                    }
+                }
+            }
+
+        case .leader:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(DailyGameCopy12619.leaderQuestionHint)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
+                    choiceRowButton(
+                        title: "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces),
+                        index: idx
+                    )
+                }
+            }
+
+        case .chance:
+            let current = vm.draftGuess ?? 50
+            VStack(alignment: .leading, spacing: 10) {
+                if let given = card.given {
+                    Text(given.text)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.trackBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                HStack {
+                    Text(DailyGameCopy12619.chanceSliderHint)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Spacer()
+                    Text("\(current)%")
+                        .font(.title2.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(DS.blueReadable)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(vm.draftGuess ?? 50) },
+                        set: { vm.updateSliderGuess(Int($0.rounded())) }
+                    ),
+                    in: 0...100,
+                    step: 1
+                )
+                .tint(DS.blueReadable)
+            }
+
+        case .count:
+            let upper = max(1, card.maxCount ?? 10)
+            let current = vm.draftGuess ?? (upper / 2)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(DailyGameCopy12619.countSliderHint)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Spacer()
+                    Text("\(current) \(card.noun ?? "")".trimmingCharacters(in: .whitespaces))
+                        .font(.title3.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(DS.blueReadable)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(vm.draftGuess ?? (upper / 2)) },
+                        set: { vm.updateSliderGuess(Int($0.rounded())) }
+                    ),
+                    in: 0...Double(upper),
+                    step: 1
+                )
+                .tint(DS.blueReadable)
+            }
+
+        case .duo:
+            let encoded = vm.draftGuess ?? (50 * DailyGameScoring12619.duoBase + 50)
+            let first = encoded / DailyGameScoring12619.duoBase
+            let second = encoded % DailyGameScoring12619.duoBase
+            VStack(alignment: .leading, spacing: 10) {
+                if card.parts.indices.contains(0) {
+                    Text("\(card.parts[0].label): \(first)%")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                    Slider(
+                        value: Binding(
+                            get: { Double(first) },
+                            set: { vm.updateSliderGuess(Int($0.rounded()) * DailyGameScoring12619.duoBase + second) }
+                        ),
+                        in: 0...100,
+                        step: 1
+                    )
+                    .tint(DS.blueReadable)
+                }
+                if card.parts.indices.contains(1) {
+                    Text("\(card.parts[1].label): \(second)%")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                    Slider(
+                        value: Binding(
+                            get: { Double(second) },
+                            set: { vm.updateSliderGuess(first * DailyGameScoring12619.duoBase + Int($0.rounded())) }
+                        ),
+                        in: 0...100,
+                        step: 1
+                    )
+                    .tint(DS.blueReadable)
+                }
+            }
+        }
+    }
+
+    private func choiceButton(title: String, index: Int) -> some View {
+        let selected = vm.draftGuess == index
+        return Button {
+            vm.selectTapOption(index)
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(selected ? DS.textOnAccent : DS.textPrimary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .padding(.horizontal, 10)
+                .background(selected ? DS.blueReadable : DS.trackBg)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(selected ? DS.blueReadable : DS.border, lineWidth: 1.2)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func choiceRowButton(title: String, index: Int) -> some View {
+        let selected = vm.draftGuess == index
+        return Button {
+            vm.selectTapOption(index)
+        } label: {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(selected ? DS.textOnAccent : DS.textPrimary)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(DS.textOnAccent)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? DS.blueReadable : DS.trackBg)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(selected ? DS.blueReadable : DS.border, lineWidth: 1.2)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Card Reveal
+
+    private func cardRevealSection(
+        card: DailyGameCard12619,
+        pack: DailyGamePack12619,
+        reveal: DailyGameViewModel12619.CardReveal
+    ) -> some View {
+        let full = DailyGameScoring12619.fullPoints(card)
+        let isExact = reveal.points == full
+        let isLastCard = reveal.cardIndex + 1 >= pack.cards.count
+        let isStepEnd = (reveal.cardIndex + 1) % vm.perStepCount == 0
+        let currentStepName = pack.steps.indices.contains(vm.currentStepIndex) ? pack.steps[vm.currentStepIndex].name : ""
+        let buttonTitle: String = {
+            if isLastCard { return DailyGameCopy12619.seeFinalRecapButton() }
+            if isStepEnd { return DailyGameCopy12619.seeStepSummaryButton(stepName: currentStepName) }
+            return DailyGameCopy12619.nextCardButton
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            if reveal.timedOut {
+                Text(DailyGameCopy12619.clockTimedOutBanner)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DS.amber)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(DS.amber.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+
+            HStack {
+                Text(isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading)
+                    .font(.headline)
+                    .foregroundStyle(DS.textPrimary)
+                Spacer()
+                Text(DailyGameCopy12619.pointsEarnedBadge(reveal.points))
+                    .font(.subheadline.weight(.heavy).monospacedDigit())
+                    .foregroundStyle(reveal.points > 0 ? DS.greenReadable : DS.textSecondaryReadable)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background((reveal.points > 0 ? DS.greenReadable : DS.textMuted).opacity(0.14))
+                    .clipShape(Capsule())
+            }
+
+            Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))
+                .font(.title3.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+
+            Text(DailyGameCopy12619.yourPickSummary(DailyGameScoring12619.guessSummaryText(for: card, guess: reveal.guess)))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.textSecondaryReadable)
+
+            if !card.tapOptions.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { _, opt in
+                        HStack {
+                            Text("\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textPrimary)
+                            Spacer()
+                            Text("\(opt.percent)%")
+                                .font(.caption.weight(.bold).monospacedDigit())
+                                .foregroundStyle(DS.textPrimary)
+                        }
+                        .padding(8)
+                        .background(DS.trackBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+            }
+
+            if let roast = roastLine(for: card, guess: reveal.guess) {
+                Text(roast)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.textPrimary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.blueReadable.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            if !card.context.isEmpty {
+                Text(card.context)
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let coinPick = reveal.coinTapIndex {
+                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: coinPick)
+                Text(coinPick == reveal.guess
+                     ? DailyGameCopy12619.coinSamePick
+                     : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
+
+            Button {
+                vm.advanceAfterReveal()
+            } label: {
+                Text(buttonTitle)
+                    .font(.headline)
+                    .foregroundStyle(DS.textOnAccent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(DS.blueReadable)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dailyGame.nextAfterReveal")
+        }
+        .padding(14)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+    }
+
+    private func roastLine(for card: DailyGameCard12619, guess: Int?) -> String? {
+        guard let guess, card.kind == .chance, let answer = card.answer else { return nil }
+        if guess - answer >= 20, let high = card.roastHigh, !high.isEmpty { return high }
+        if answer - guess >= 20, let low = card.roastLow, !low.isEmpty { return low }
+        return nil
+    }
+
+    // MARK: - Step Complete
+
+    private func stepCompleteSection(pack: DailyGamePack12619, stepIndex: Int) -> some View {
+        let stepName = pack.steps.indices.contains(stepIndex) ? pack.steps[stepIndex].name : ""
+        let stepScore = DailyGameScoring12619.stepScoreLabel(pack: pack, stepIndex: stepIndex, answers: vm.answers)
+        let nextStep = pack.steps.indices.contains(stepIndex + 1) ? pack.steps[stepIndex + 1] : nil
+
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(DailyGameCopy12619.stepCompleteHeadline(stepName: stepName))
+                .font(.title2.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+
+            Text(stepScore)
+                .font(.largeTitle.weight(.heavy).monospacedDigit())
+                .foregroundStyle(DS.blueReadable)
+
+            if stepIndex == 0 && vm.isPlayedToday {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(DailyGameCopy12619.easyMilestoneHeadline, systemImage: "checkmark.seal.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(DS.greenReadable)
+                    Text(DailyGameCopy12619.easyMilestoneBody)
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DS.greenReadable.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if let nextStep {
+                Text(nextStep.how)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                Button {
+                    vm.advanceToNextStep()
+                } label: {
+                    Text(DailyGameCopy12619.continueToStepButton(nextStepName: nextStep.name))
+                        .font(.headline)
+                        .foregroundStyle(DS.textOnAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(DS.blueReadable)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+    }
+
+    // MARK: - Finished Summary
+
+    private func finishedSection(pack: DailyGamePack12619) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(DailyGameCopy12619.finishedTitle)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                Text(DailyGameCopy12619.finishedSubtitle)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                Text(DailyGameCopy12619.scoreRatioLabel(points: vm.totalPoints, maxPoints: vm.maxPossiblePoints))
+                    .font(.system(size: 32, weight: .heavy).monospacedDigit())
+                    .foregroundStyle(DS.textPrimary)
+                    .padding(.top, 2)
+                Text(DailyGameCopy12619.keptOnPhoneNote)
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.cardBg)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(DS.border, lineWidth: 1.5)
+            )
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(DailyGameCopy12619.stepBreakdownHeading)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                HStack(spacing: 8) {
+                    ForEach(Array(pack.steps.enumerated()), id: \.offset) { idx, info in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(info.name)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            Text(DailyGameScoring12619.stepScoreLabel(pack: pack, stepIndex: idx, answers: vm.answers))
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(DS.textPrimary)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.cardBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
+                    }
+                }
+            }
+
+            if !vm.topicSummaries.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(DailyGameCopy12619.topicBreakdownHeading)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    HStack(spacing: 8) {
+                        ForEach(vm.topicSummaries) { topic in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(topic.topic)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .lineLimit(1)
+                                Text(DailyGameCopy12619.topicScoreValue(points: topic.points, maxPoints: topic.maxPoints))
+                                    .font(.headline.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(DS.textPrimary)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(DS.cardBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        }
+                    }
+                }
+            }
+
+            if let coin = vm.coinComparison {
+                HStack {
+                    Text(DailyGameCopy12619.coinComparisonHeading)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                    Spacer()
+                    Text(DailyGameCopy12619.coinComparisonValue(
+                        playerTapsCorrect: coin.playerCorrect,
+                        coinTapsCorrect: coin.coinCorrect,
+                        tapCardCount: coin.totalTaps
+                    ))
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(coin.playerCorrect >= coin.coinCorrect ? DS.greenReadable : DS.textPrimary)
+                }
+                .padding(12)
+                .background(DS.cardBg)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+            }
+        }
+    }
+}
