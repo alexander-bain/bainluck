@@ -8,7 +8,7 @@ import pytest
 from app.routes import events, futures, title_feed_projection
 from app.routes.events import _dedup_verified_title_markets
 from app.routes.feed import _dedupe_futures_by_canonical
-from app.tasks import base, redis_state
+from app.tasks import base
 from app.utils.futures_verified_title import BoardRow
 from app.utils.registered_futures_pairs import (
     PRESIDENTIAL_RACE_2028,
@@ -245,18 +245,15 @@ async def test_feed_reads_the_registered_board_warmed_without_a_feed_page(monkey
     saved = {}
 
     class Redis:
-        async def get(self, key):
+        def get(self, key):
             return saved.get(key)
 
-        async def set(self, key, value, *, ex, nx):
+        def set(self, key, value, *, ex, nx):
             assert ex == 60 and nx
             saved[key] = value
 
     redis = Redis()
-
-    @asynccontextmanager
-    async def redis_for_warm_pass():
-        yield redis
+    request_redis = SimpleNamespace(get=AsyncMock(side_effect=redis.get))
 
     @asynccontextmanager
     async def task_session(*, statement_timeout_ms):
@@ -265,10 +262,9 @@ async def test_feed_reads_the_registered_board_warmed_without_a_feed_page(monkey
 
     monkeypatch.setattr(futures, "_held_verified_title", lambda _: None)
     monkeypatch.setattr(futures, "_verified_title_cache_seconds", lambda: 60)
-    monkeypatch.setattr(redis_state, "get_async_redis_client", redis_for_warm_pass)
     monkeypatch.setattr(base, "get_task_session", task_session)
     monkeypatch.setattr(
-        title_feed_projection.request_cache, "get_shared_async_redis", AsyncMock(return_value=redis)
+        title_feed_projection.request_cache, "get_shared_async_redis", AsyncMock(return_value=request_redis)
     )
     market = object()
     read_row = AsyncMock(return_value=market)
@@ -279,8 +275,8 @@ async def test_feed_reads_the_registered_board_warmed_without_a_feed_page(monkey
     assert await title_feed_projection.project_registered_futures_cards([card]) == []
     read_row.assert_not_called()
     resolve.assert_not_called()
-    await title_feed_projection.warm_registered_futures_projections(5.0)
-    await title_feed_projection.warm_registered_futures_projections(5.0)
+    await title_feed_projection.warm_registered_futures_projections(redis, 5.0)
+    await title_feed_projection.warm_registered_futures_projections(redis, 5.0)
     [warmed] = await title_feed_projection.project_registered_futures_cards([card])
     assert warmed["data"]["top_outcomes"][0]["probability"] == 0.16325
     read_row.assert_awaited_once_with(db, PAIR.canonical.market_id)

@@ -96,10 +96,14 @@ async def remember_title_projection(
         if projection is None:
             return None
         body = json.dumps({"saved_at": time.time(), "projection": projection})
-        client = redis if redis is not None else await request_cache.get_shared_async_redis()
+        key = _shared_key(market_id)
+        expires = math.ceil(ttl)
         # One agreed reading for the hold window, even when several cold
         # workers finish resolving at once.
-        return await client.set(_shared_key(market_id), body, ex=math.ceil(ttl), nx=True)
+        if redis is not None:
+            return await asyncio.to_thread(redis.set, key, body, ex=expires, nx=True)
+        client = await request_cache.get_shared_async_redis()
+        return await client.set(key, body, ex=expires, nx=True)
 
     await request_cache.bounded_redis_call(store, deadline_ms=_CACHE_OP_MS)
 
@@ -109,8 +113,11 @@ async def _shared_title_projection(market_id: int, ttl: float, *, redis=None) ->
         return None
 
     async def read():
-        client = redis if redis is not None else await request_cache.get_shared_async_redis()
-        return await client.get(_shared_key(market_id))
+        key = _shared_key(market_id)
+        if redis is not None:
+            return await asyncio.to_thread(redis.get, key)
+        client = await request_cache.get_shared_async_redis()
+        return await client.get(key)
 
     result = await request_cache.bounded_redis_call(read, deadline_ms=_CACHE_OP_MS)
     if not result.is_ok or not isinstance(result.value, (str, bytes)):
@@ -202,18 +209,17 @@ async def project_registered_futures_cards(
     return updated if seen else items
 
 
-async def warm_registered_futures_projections(deadline_s: float) -> None:
+async def warm_registered_futures_projections(redis, deadline_s: float) -> None:
     """Keep registered boards available even when a race is past page one."""
     from app.routes.events import _verified_title_row
     from app.routes.futures import _compose_verified_title, _verified_title_cache_seconds
     from app.tasks.base import get_task_session
-    from app.tasks.redis_state import get_async_redis_client
 
     ttl = _verified_title_cache_seconds()
     if not math.isfinite(ttl) or ttl <= 0:
         return
     try:
-        async with asyncio.timeout(deadline_s), get_async_redis_client() as redis:
+        async with asyncio.timeout(deadline_s):
             for pair in REGISTERED_FUTURES_PAIRS:
                 market_id = pair.canonical.market_id
                 if await _shared_title_projection(market_id, ttl, redis=redis) is not None:

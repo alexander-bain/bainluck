@@ -3869,7 +3869,7 @@ async def _prewarm_live_feed_shapes():
         gather_fut = asyncio.gather(
             *(_republish(label, shape) for label, shape in targets),
             _run_machinery_live(),
-            warm_registered_futures_projections(5.0),
+            warm_registered_futures_projections(rc, 5.0),
         )
         try:
             await asyncio.wait_for(gather_fut, timeout=outer_timeout_s)
