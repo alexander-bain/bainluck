@@ -42,8 +42,8 @@ class TestNeverAStoppage:
 
 
 def test_the_dropdown_and_the_team_brief_share_one_allowlist():
-    """Two surfaces, one word: both read `authority_stoppage_label`."""
-    assert ev_mod.authority_stoppage_label is teams_mod.authority_stoppage_label
+    """Two surfaces, one word: both read `served_stoppage_label`."""
+    assert ev_mod.served_stoppage_label is teams_mod.served_stoppage_label
 
 
 def test_the_primary_pool_spends_the_rule_on_the_served_status():

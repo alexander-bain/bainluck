@@ -321,6 +321,88 @@ async def test_pg_pregame_count_excludes_post_start_books_and_includes_exact_sta
     assert counts == {ev.id: 3}
 
 
+async def test_pg_pregame_count_skips_interleaved_post_start_book_in_single_pass(pg_session):
+    """#14259: Post-start-only bookmakers between pregame ones are skipped in one index pass."""
+    from sqlalchemy import event as sa_event
+
+    sport_row = (
+        await pg_session.execute(select(Sport).where(Sport.key == UNIQUE_SPORT_KEY))
+    ).scalars().first()
+    if sport_row is None:
+        sport_row = Sport(key=UNIQUE_SPORT_KEY, name="NBA")
+        pg_session.add(sport_row)
+        await pg_session.flush()
+        pg_session._test_created_sport_ids.append(sport_row.id)
+
+    kickoff = NOW - timedelta(minutes=25)
+    ev = Event(
+        sport_id=sport_row.id,
+        home_team_name="Home Team Gap",
+        away_team_name="Away Team Gap",
+        commence_time=kickoff,
+        status="live",
+        win_probability_sources={"betting": 0.55},
+    )
+    pg_session.add(ev)
+    await pg_session.flush()
+    pg_session._test_created_event_ids.append(ev.id)
+
+    pg_session.add_all(
+        [
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="bk_a",
+                captured_at=kickoff - timedelta(minutes=15),
+                home_win_probability=0.55,
+                away_win_probability=0.45,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="bk_b",
+                captured_at=kickoff + timedelta(minutes=3),
+                home_win_probability=0.60,
+                away_win_probability=0.40,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="bk_c",
+                captured_at=kickoff - timedelta(minutes=5),
+                home_win_probability=0.56,
+                away_win_probability=0.44,
+            ),
+        ]
+    )
+    await pg_session.commit()
+
+    captured_sql: list[tuple[str, object]] = []
+
+    def _capture(_conn, _cursor, statement, parameters, _context, _executemany):
+        if "WITH RECURSIVE" in statement and "odds_snapshots" in statement:
+            captured_sql.append((statement, parameters))
+
+    sync_engine = pg_session.get_bind()
+    sa_event.listen(sync_engine, "before_cursor_execute", _capture)
+    try:
+        counts = await size_score.load_pregame_bookmaker_counts(
+            pg_session,
+            [ev.id],
+            commence_by_id={ev.id: kickoff},
+        )
+    finally:
+        sa_event.remove(sync_engine, "before_cursor_execute", _capture)
+
+    assert counts == {ev.id: 2}
+    assert len(captured_sql) == 1
+    query_sql, params = captured_sql[0]
+    assert "JOIN LATERAL" in query_sql
+    assert "ORDER BY o.captured_at LIMIT 1" not in query_sql
+
+    conn = await pg_session.connection()
+    plan_rows = (await conn.exec_driver_sql(f"EXPLAIN {query_sql}", params)).scalars().all()
+    plan_text = "\n".join(plan_rows)
+    assert "SubPlan" not in plan_text
+
+
 async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
     """Done When #1 (#14094): 100 cold live games with 2,500 unvacuumed rows each finish <250ms."""
     import time
@@ -426,6 +508,27 @@ async def test_100_live_games_cold_postgres_lookup_meets_budget(pg_session):
     assert elapsed_ms < 250.0, f"100 live games took {elapsed_ms:.1f}ms (>250ms budget)"
     assert await _timeout_now(pg_session) == OUTER_TIMEOUT
 
-    # Verify exact count (12 pregame, 3 post-start excluded) matches as well.
-    pregame_counts = await size_score.load_pregame_bookmaker_counts(pg_session, eids)
+    # Verify exact count (12 pregame, 3 post-start excluded) matches and uses the loose-index-scan.
+    from sqlalchemy import event as sa_event
+
+    captured_sql: list[tuple[str, object]] = []
+
+    def _capture(_conn, _cursor, statement, parameters, _context, _executemany):
+        if "WITH RECURSIVE" in statement and "odds_snapshots" in statement:
+            captured_sql.append((statement, parameters))
+
+    sync_engine = pg_session.get_bind()
+    sa_event.listen(sync_engine, "before_cursor_execute", _capture)
+    try:
+        pregame_counts = await size_score.load_pregame_bookmaker_counts(pg_session, eids)
+    finally:
+        sa_event.remove(sync_engine, "before_cursor_execute", _capture)
+
     assert all(pregame_counts[eid] == 12 for eid in eids)
+    assert len(captured_sql) == 1
+    query_sql, params = captured_sql[0]
+    conn = await pg_session.connection()
+    plan_rows = (await conn.exec_driver_sql(f"EXPLAIN {query_sql}", params)).scalars().all()
+    plan_text = "\n".join(plan_rows)
+    assert "ix_odds_snap_evt_bk_time" in plan_text
+    assert "SubPlan" not in plan_text

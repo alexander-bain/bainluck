@@ -83,17 +83,37 @@ function eventShape(event_name) {
     event: {pull_request: {draft: false, labels: []}},
   };
 }
-const ciOutputs = {
-  'change-scope': {scope: 'full', reuse: 'false', live: 'false', quarantine: '["tests/test_x.py::test_y"]'},
+const ciOutputsFull = {
+  'change-scope': {
+    scope: 'full',
+    reuse: 'false',
+    live: 'false',
+    pr_mode: 'full_pr',
+    run_db_groups: 'true',
+    has_frontend: 'true',
+    quarantine: '["tests/test_x.py::test_y"]',
+  },
+};
+const ciOutputsBounded = {
+  'change-scope': {
+    scope: 'full',
+    reuse: 'false',
+    live: 'false',
+    pr_mode: 'subset',
+    run_db_groups: 'false',
+    has_frontend: 'false',
+    quarantine: '[]',
+  },
 };
 const watchOutputs = {'watch-scope': {relevant: 'true'}};
 const out = {
   ci: {
-    draft_opened: selectJobs(payload.ci.jobs, prShape('opened', true), ciOutputs),
-    draft_sync: selectJobs(payload.ci.jobs, prShape('synchronize', true), ciOutputs),
-    ready_for_review: selectJobs(payload.ci.jobs, prShape('ready_for_review', false), ciOutputs),
-    ready_sync: selectJobs(payload.ci.jobs, prShape('synchronize', false), ciOutputs),
-    push_master: selectJobs(payload.ci.jobs, eventShape('push'), ciOutputs),
+    draft_opened: selectJobs(payload.ci.jobs, prShape('opened', true), ciOutputsFull),
+    draft_sync: selectJobs(payload.ci.jobs, prShape('synchronize', true), ciOutputsFull),
+    ready_for_review: selectJobs(payload.ci.jobs, prShape('ready_for_review', false), ciOutputsFull),
+    ready_sync: selectJobs(payload.ci.jobs, prShape('synchronize', false), ciOutputsFull),
+    ready_bounded: selectJobs(payload.ci.jobs, prShape('synchronize', false), ciOutputsBounded),
+    push_master: selectJobs(payload.ci.jobs, eventShape('push'), ciOutputsFull),
   },
   watch: {
     pr_relevant: selectJobs(payload.watch.jobs, prShape('opened', false), watchOutputs),
@@ -191,6 +211,10 @@ def test_heavy_ci_jobs_skip_draft_prs_and_run_on_ready_and_master_pushes():
     for key in ("ready_for_review", "ready_sync", "push_master"):
         selected = set(out[key])
         assert HEAVY_PR_JOBS.issubset(selected), (key, selected)
+
+    bounded = set(out["ready_bounded"])
+    assert {"change-scope", "fast-gate", "backend-tests", "e2e-contract"} <= bounded
+    assert {"database-integration", "search-recall", "frontend-build", "shard-completeness"}.isdisjoint(bounded)
 
 
 def test_watch_mvp_runs_only_behavior_and_unsigned_builds_on_prs_and_journeys_nightly():

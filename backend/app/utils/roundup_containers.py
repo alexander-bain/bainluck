@@ -67,6 +67,7 @@ __all__ = [
     "add_roundup_feed_items",
     "apply_novelty_seats",
     "build_roundup_producer_from_definition",
+    "clean_roundup_row_label",
     "compose_roundup_container",
     "compose_roundup_feed_item",
     "evaluate_roundup_producer",
@@ -834,6 +835,89 @@ def compose_roundup_container(
     return out_payload
 
 
+_DANGLING_ROW_LABEL_END_WORDS: frozenset[str] = frozenset(
+    {
+        "and",
+        "or",
+        "for",
+        "of",
+        "the",
+        "a",
+        "an",
+        "in",
+        "on",
+        "at",
+        "to",
+        "with",
+        "by",
+        "from",
+        "as",
+        "into",
+        "about",
+        "after",
+        "before",
+        "under",
+        "over",
+        "between",
+        "through",
+        "during",
+        "without",
+        "within",
+        "vs",
+        "v",
+        "versus",
+        "featuring",
+        "feat",
+    }
+)
+
+
+def _clean_row_label_segment(segment: str, *, min_tokens: int = 1) -> str:
+    """Strip trailing dangling connectors/prepositions so no segment stops mid-phrase."""
+    text = " ".join(str(segment or "").strip().split())
+    if not text:
+        return ""
+    tokens = text.split(" ")
+    while (
+        len(tokens) > min_tokens
+        and tokens[-1].rstrip(".,:;!?\"'").casefold() in _DANGLING_ROW_LABEL_END_WORDS
+    ):
+        tokens.pop()
+    return " ".join(tokens).rstrip(",:;")
+
+
+def clean_roundup_row_label(label: str) -> str:
+    """Clean only the title segment so it never ends on a dangling connector (#14372).
+
+    Outcome segments after ``" · "`` (such as ``Over``, ``Under``, ``Before``,
+    ``After``, ``Between``, ``Within``, ``Without``) are whole answers and are
+    never modified or dropped.
+    """
+    raw = str(label or "").strip()
+    if not raw:
+        return ""
+    if " · " in raw:
+        parts = raw.split(" · ")
+        cleaned_head = _clean_row_label_segment(parts[0], min_tokens=1)
+        if not cleaned_head:
+            return raw
+        return " · ".join([cleaned_head, *parts[1:]])
+    return _clean_row_label_segment(raw, min_tokens=1)
+
+
+def _sanitize_roundup_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    sanitized: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        item = dict(row)
+        raw_lbl = item.get("label")
+        if isinstance(raw_lbl, str) and raw_lbl.strip():
+            item["label"] = clean_roundup_row_label(raw_lbl)
+        sanitized.append(item)
+    return sanitized
+
+
 def compose_roundup_feed_item(
     producer: RoundupProducer,
     members: RoundupMembers,
@@ -843,7 +927,7 @@ def compose_roundup_feed_item(
         return None
     if not members.members:
         return copy.deepcopy(members.feed_item) if members.feed_item is not None else None
-    rows = list(members.rows)
+    rows = _sanitize_roundup_rows(members.rows)
     normalized = [_normalize_member_entry(x) for x in members.members]
     member_ids = [int(m["id"]) for m in normalized]
     all_member_ids = list(
@@ -909,6 +993,12 @@ def compose_roundup_feed_item(
         if isinstance(out.get("data"), dict):
             out["data"]["items"] = member_items
             out["data"]["collection_ref"] = collection_ref
+            if isinstance(out["data"].get("roundup"), dict) and isinstance(
+                out["data"]["roundup"].get("rows"), Sequence
+            ):
+                out["data"]["roundup"]["rows"] = _sanitize_roundup_rows(
+                    out["data"]["roundup"]["rows"]
+                )
         return out
     tag_value = (
         producer.tag if producer.tag is not None else producer.category.upper()
@@ -3673,6 +3763,7 @@ async def list_public_sets(
     db: Any,
     *,
     limit: int = 24,
+    offset: int = 0,
     now: Optional[float | datetime] = None,
     budget_seconds: float = 1.5,
     evaluate_uncached: Optional[bool] = None,
@@ -3690,7 +3781,7 @@ async def list_public_sets(
     from app.utils.discover_image_policy import apply_discover_image_policy_in_place
     from app.utils.discover_opening_mix import apply_discover_opening_mix
 
-    if limit <= 0 or not containers_read_enabled() or not container_machinery_enabled():
+    if limit <= 0 or offset < 0 or not containers_read_enabled() or not container_machinery_enabled():
         return [], 0
 
     ensure_optional_roundup_candidates()
@@ -3793,7 +3884,7 @@ async def list_public_sets(
         seen_slugs.add(summary["slug"])
         summaries.append(summary)
 
-    return summaries[:limit], len(summaries)
+    return summaries[offset : offset + limit], len(summaries)
 
 
 def roundup_feed_enabled(

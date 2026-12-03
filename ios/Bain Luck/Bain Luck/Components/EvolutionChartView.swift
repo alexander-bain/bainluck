@@ -393,6 +393,7 @@ struct EvolutionChartView: View {
     var preloadedTimeline: ProbabilityTimelineResponse? = nil
     var referenceNow: Date? = nil
     var onTimelineOutcomesLoaded: (([TimelineOutcomeMeta]) -> Void)? = nil
+    var firstScreenOutcomeLimit192A: Int = 50
 
     @State private var data: ProbabilityTimelineResponse?
     /// #10955 — the settled lines' results, set aside from `data`'s timeline.
@@ -465,7 +466,8 @@ struct EvolutionChartView: View {
         onOpenAllField: (() -> Void)? = nil,
         preloadedTimeline: ProbabilityTimelineResponse? = nil,
         referenceNow: Date? = nil,
-        onTimelineOutcomesLoaded: (([TimelineOutcomeMeta]) -> Void)? = nil
+        onTimelineOutcomesLoaded: (([TimelineOutcomeMeta]) -> Void)? = nil,
+        firstScreenOutcomeLimit192A: Int = 50
     ) {
         self.marketId = marketId
         self.hours = hours
@@ -486,6 +488,7 @@ struct EvolutionChartView: View {
         self.preloadedTimeline = preloadedTimeline
         self.referenceNow = referenceNow
         self.onTimelineOutcomesLoaded = onTimelineOutcomesLoaded
+        self.firstScreenOutcomeLimit192A = firstScreenOutcomeLimit192A
         _data = State(initialValue: preloadedTimeline)
         _loading = State(initialValue: preloadedTimeline == nil)
         _requestedHours = State(initialValue: preloadedTimeline?.hours ?? 0)
@@ -556,6 +559,14 @@ struct EvolutionChartView: View {
         return [.season, .week, .day, .today]
     }
 
+    nonisolated static func requestedTopCount(isFirstScreenInline: Bool, firstScreenLimit: Int) -> Int {
+        isFirstScreenInline ? max(1, min(50, firstScreenLimit)) : 50
+    }
+
+    nonisolated static func loadKeyRefreshToken(hasLoadedData: Bool, refreshToken: Int) -> Int {
+        hasLoadedData ? refreshToken : 0
+    }
+
     private var isFirstScreenInline192A: Bool {
         firstScreenCompact192A && !isPresentedFullscreen192A
     }
@@ -565,8 +576,7 @@ struct EvolutionChartView: View {
     var body: some View {
         Group {
             if loading {
-                ProgressView()
-                    .frame(height: height)
+                loadingPlaceholderView
             } else if let error {
                 emptyState(error, retryable: errorIsRetryable)
                     .noteReviewPromptTrouble12304()
@@ -648,7 +658,10 @@ struct EvolutionChartView: View {
                 }
             }
         }
-        .task(id: ChartLoadKey(refreshToken: refreshToken, expectation: expectation)) {
+        .task(id: ChartLoadKey(
+            refreshToken: Self.loadKeyRefreshToken(hasLoadedData: data != nil, refreshToken: refreshToken),
+            expectation: expectation
+        )) {
             guard preloadedTimeline == nil else { return }
             if data == nil, hasTournamentDates, let start = parsedTournamentStart, start <= Date() {
                 selectedRange = .tournament
@@ -677,7 +690,8 @@ struct EvolutionChartView: View {
                         allFieldButtonLabel: allFieldButtonLabel,
                         onOpenAllField: onOpenAllField,
                         preloadedTimeline: preloadedTimeline != nil ? data : nil,
-                        referenceNow: referenceNow
+                        referenceNow: referenceNow,
+                        firstScreenOutcomeLimit192A: 50
                     )
                     .padding(16)
                 }
@@ -755,6 +769,31 @@ struct EvolutionChartView: View {
     /// MONTH — three of the gaps longer than a week. Nothing in the payload supports
     /// a cadence, so nothing here says one: the `hint` is passed in by the caller
     /// that has evidence, and is absent otherwise.
+    @ViewBuilder
+    private var loadingPlaceholderView: some View {
+        if isFirstScreenInline192A {
+            VStack(spacing: 0) {
+                firstScreenHeaderBar192A
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+            }
+            .frame(maxWidth: .infinity)
+            .background(Color.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+            .accessibilityIdentifier("evolution-chart-loading")
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .accessibilityIdentifier("evolution-chart-loading")
+        }
+    }
+
     private func emptyState(
         _ message: String, hint: String? = nil, retryable: Bool = false
     ) -> some View {
@@ -774,7 +813,7 @@ struct EvolutionChartView: View {
             }
             if retryable {
                 Button {
-                    Task { await loadData() }
+                    Task { await loadData(forceFresh: true) }
                 } label: {
                     Label("Retry", systemImage: "arrow.clockwise")
                         .font(.caption)
@@ -790,11 +829,50 @@ struct EvolutionChartView: View {
 
     // MARK: - Load Data
 
-    private func loadData() async {
+    private func loadData(forceFresh: Bool = false) async {
         requestGeneration += 1
         let generation = requestGeneration
         loading = data == nil
         errorIsRetryable = false
+        let useFresh = forceFresh || refreshToken > 0
+        let requestedTop = Self.requestedTopCount(
+            isFirstScreenInline: isFirstScreenInline192A,
+            firstScreenLimit: firstScreenOutcomeLimit192A
+        )
+        let needsVerifiedUpfront = VerifiedTitleHistory.drawsSourceHistory(
+            detail: expectation?.representation, response: nil)
+        let speculativeHistoryTask: Task<Result<FuturesHistoryResponse, Error>, Never>? =
+            (!needsVerifiedUpfront && isFirstScreenInline192A)
+            ? Task { [marketId, selectedRange, hours, parsedTournamentStart, requestedTop, useFresh] in
+                let specHours: Int = {
+                    switch selectedRange {
+                    case .season: return 4320
+                    case .week: return hours
+                    case .tournament:
+                        if let start = parsedTournamentStart {
+                            return max(Int(Date().timeIntervalSince(start) / 3600) + 12, 48)
+                        }
+                        return hours
+                    case .day, .today: return 24
+                    }
+                }()
+                let specFullRange = EvolutionFullRange.asksForFullHistory(selectedRange)
+                do {
+                    let fetched = try await APIClient.shared.fetchFuturesHistory(
+                        marketId: marketId,
+                        hours: specHours,
+                        topN: requestedTop,
+                        fullRange: specFullRange,
+                        fresh: useFresh
+                    )
+                    return .success(fetched)
+                } catch {
+                    return .failure(error)
+                }
+            }
+            : nil
+        defer { speculativeHistoryTask?.cancel() }
+
         do {
             let fetchHours: Int
             switch selectedRange {
@@ -823,8 +901,8 @@ struct EvolutionChartView: View {
                 when: VerifiedTitleHistory.drawsSourceHistory(
                     detail: expectation?.representation, response: nil))
             let result = try await APIClient.shared.fetchProbabilityTimeline(
-                marketId: marketId, top: 50, hours: fetchHours, representation: representation,
-                fullRange: fullRange
+                marketId: marketId, top: requestedTop, hours: fetchHours, representation: representation,
+                fullRange: fullRange, fresh: useFresh
             )
             guard !Task.isCancelled, generation == requestGeneration else { return }
             let withholds: Bool
@@ -832,7 +910,7 @@ struct EvolutionChartView: View {
                 refreshToken: refreshToken, range: selectedRange.rawValue, expectation: expectation)) {
             case .refetch:
                 // Discarded, never drawn: one more read for this generation.
-                await loadData()
+                await loadData(forceFresh: true)
                 return
             case .adopt(let withholdsCurrentColumn):
                 withholds = withholdsCurrentColumn
@@ -841,9 +919,15 @@ struct EvolutionChartView: View {
             if lines == nil, VerifiedTitleHistory.drawsSourceHistory(
                 detail: expectation?.representation, response: result.effectiveRepresentation)
                 || VerifiedTitleHistory.needsCanonicalHistory(for: result) {
-                // The response is verified, or served raw venue-yes points that need `/history`'s canonical basis (#12633).
-                lines = try await Self.verifiedHistoryLines(
-                    marketId: marketId, hours: fetchHours, fullRange: fullRange, when: true)
+                if let speculativeHistoryTask {
+                    lines = try await speculativeHistoryTask.value.get()
+                } else {
+                    // The response is verified, or served raw venue-yes points that need `/history`'s canonical basis (#12633).
+                    lines = try await Self.verifiedHistoryLines(
+                        marketId: marketId, hours: fetchHours, fullRange: fullRange, when: true)
+                }
+            } else {
+                speculativeHistoryTask?.cancel()
             }
             guard !Task.isCancelled, generation == requestGeneration else { return }
             withholdsCurrent = withholds

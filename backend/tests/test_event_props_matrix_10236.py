@@ -97,7 +97,8 @@ def _graded(row):
 
 
 def _build(rows, *, window=lambda r: False, mono=None, redundant=lambda rows: set(),
-           pins=None, home="San Diego Padres", away="San Francisco Giants"):
+           pins=None, home="San Diego Padres", away="San Francisco Giants",
+           sport_key=None):
     return build_during_player_props(
         rows,
         player_and_stat=_prop_player_and_stat,
@@ -110,6 +111,7 @@ def _build(rows, *, window=lambda r: False, mono=None, redundant=lambda rows: se
         commence_time=COMMENCE,
         home_team=home,
         away_team=away,
+        sport_key=sport_key,
     )
 
 
@@ -264,6 +266,39 @@ class TestTheFold:
         out = _one(_build([_row(KALSHI_HITS, "Aaron Judge: 2+", 0.40)]),
                    "s:aaron judge|hits|full_game|ge:2|over")
         assert out["current"]["basis"] == "single_source"
+
+    @pytest.mark.parametrize(
+        ("lag_minutes", "probability", "sources", "baseline"),
+        [
+            (13, 0.875, ["kalshi"], 0.485),
+            (10, 0.67, ["kalshi", "polymarket"], 0.475),
+        ],
+    )
+    def test_the_nba_grid_compares_the_same_sources_it_quotes(
+        self, lag_minutes, probability, sources, baseline
+    ):
+        rows = [
+            _row("Toronto vs Houston: Points", "Scottie Barnes: 25+", 0.875),
+            _row(
+                "Scottie Barnes: Points O/U 24.5",
+                "Over",
+                0.465,
+                source="polymarket",
+                market_id=2,
+                outcome_id=21,
+                observed_at=NOW_SEEN - timedelta(minutes=lag_minutes),
+            ),
+        ]
+        payload = _build(
+            rows,
+            sport_key="basketball_nba",
+            pins={1: _pin({11: 0.485}), 2: _pin({21: 0.465})},
+        )
+        out = _one(payload, "s:scottie barnes|points|full_game|ge:25|over")
+        assert out["current"]["probability"] == probability
+        assert [leg["source"] for leg in out["contributors"]] == sources
+        assert [leg["key"] for leg in out["source_mark"]["sources"]] == sources
+        assert out["comparison"]["baseline"]["probability"] == baseline
 
     def test_the_subject_label_comes_from_kalshi_first(self):
         rows = [

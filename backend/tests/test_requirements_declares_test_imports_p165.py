@@ -46,6 +46,7 @@ is why the new root is scanned non-recursively (see ``BACKEND_TOPLEVEL_ROOT``).
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import importlib.metadata as importlib_metadata
 import re
 import sys
@@ -141,11 +142,22 @@ def _toplevel_module_names(root: Path) -> set[str]:
     }
 
 
+@lru_cache(maxsize=1)
+def _cached_local_import_names() -> frozenset[str]:
+    return frozenset(
+        _local_module_names(*SIBLING_IMPORT_ROOTS)
+        | _toplevel_module_names(BACKEND_TOPLEVEL_ROOT)
+    )
+
+
 def local_import_names() -> set[str]:
     """Every name a test can import without it being a third-party dependency."""
-    return _local_module_names(*SIBLING_IMPORT_ROOTS) | _toplevel_module_names(
-        BACKEND_TOPLEVEL_ROOT
-    )
+    return set(_cached_local_import_names())
+
+
+@lru_cache(maxsize=1)
+def _packages_distributions():
+    return importlib_metadata.packages_distributions()
 
 
 def _top_level_imports(tree: ast.AST) -> set[str]:
@@ -162,6 +174,21 @@ def _top_level_imports(tree: ast.AST) -> set[str]:
     return modules
 
 
+@lru_cache(maxsize=4)
+def _cached_repo_scan(
+    tests_root_str: str,
+    requirements_str: str,
+    local_names_key: frozenset[str],
+    allowed_key: tuple[tuple[str, str], ...],
+) -> tuple[dict[str, list[str]], list[str], int]:
+    return _scan_undeclared_imports_uncached(
+        Path(tests_root_str),
+        Path(requirements_str),
+        set(local_names_key),
+        dict(allowed_key),
+    )
+
+
 def scan_undeclared_imports(
     tests_root: Path,
     requirements_path: Path,
@@ -175,8 +202,24 @@ def scan_undeclared_imports(
     rather than let a shrunken population read as a clean sweep.
     """
     allowed = allowed or {}
+    if tests_root == TESTS_ROOT and requirements_path == REQUIREMENTS:
+        return _cached_repo_scan(
+            str(tests_root),
+            str(requirements_path),
+            frozenset(local_names),
+            tuple(sorted(allowed.items())),
+        )
+    return _scan_undeclared_imports_uncached(tests_root, requirements_path, local_names, allowed)
+
+
+def _scan_undeclared_imports_uncached(
+    tests_root: Path,
+    requirements_path: Path,
+    local_names: set[str],
+    allowed: dict[str, str],
+) -> tuple[dict[str, list[str]], list[str], int]:
     declared = declared_distributions(requirements_path)
-    package_map = importlib_metadata.packages_distributions()
+    package_map = _packages_distributions()
     stdlib = set(sys.stdlib_module_names)
 
     violations: dict[str, list[str]] = {}
@@ -211,11 +254,15 @@ def scan_undeclared_imports(
 # --------------------------------------------------------------------------------------
 
 
-def test_every_third_party_module_the_tests_import_is_declared_in_requirements():
-    local_names = local_import_names()
-    violations, unparsable, scanned = scan_undeclared_imports(
-        TESTS_ROOT, REQUIREMENTS, local_names, ALLOWED_UNDECLARED
+@lru_cache(maxsize=1)
+def _cached_real_suite_scan() -> tuple[dict[str, list[str]], list[str], int]:
+    return scan_undeclared_imports(
+        TESTS_ROOT, REQUIREMENTS, local_import_names(), ALLOWED_UNDECLARED
     )
+
+
+def test_every_third_party_module_the_tests_import_is_declared_in_requirements():
+    violations, unparsable, _ = _cached_real_suite_scan()
 
     assert not unparsable, (
         "The scanner could not parse these files, so its sweep is INCOMPLETE and its "
@@ -237,10 +284,7 @@ def test_every_third_party_module_the_tests_import_is_declared_in_requirements()
 
 def test_the_scan_actually_covered_the_suite():
     """Non-vacuity: a scan that silently walked an empty tree would pass the guard."""
-    local_names = local_import_names()
-    _, _, scanned = scan_undeclared_imports(
-        TESTS_ROOT, REQUIREMENTS, local_names, ALLOWED_UNDECLARED
-    )
+    _, _, scanned = _cached_real_suite_scan()
     assert scanned > 500, (
         f"Only {scanned} test files scanned. The suite is far larger than that, so the "
         "scanner is looking at the wrong place and its clean result is meaningless."

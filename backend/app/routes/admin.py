@@ -514,7 +514,7 @@ async def operations_dashboard(
     Implementation lives in ``app.utils.admin_dashboard`` — each section is
     an independently testable helper function.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     from app.utils.admin_dashboard import (
         _GAME_STATE_STATEMENT_TIMEOUT,
@@ -1810,7 +1810,7 @@ async def get_calibration_sentinel_last(
 ):
     """#1054: read the last cached Calibration Sentinel run (findings + filed
     issues). Lets an enqueued worker run be inspected without a web-request scan."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     key = (
         "bainluck:calibration_sentinel:last_backtest"
@@ -1861,7 +1861,7 @@ async def get_flow_sentinel_last(
     """#1078: read the last cached Flow Sentinel run (scorecard + filed issues).
     Lets an enqueued worker run be inspected without re-running the flows, and is
     the persisted scorecard the cockpit can tile later."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     return await _sentinel_last_payload(
         "bainluck:flow_sentinel:last", db, identity="sentinel:flow"
@@ -1925,7 +1925,7 @@ async def get_grid_sentinel_last(
     """Queue #196: read the last cached Grid Sentinel run (verdict scorecard +
     filed issues). Lets an enqueued worker run be inspected without re-running,
     and is the persisted scorecard the cockpit grid tile consumes."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     return await _sentinel_last_payload(
         "bainluck:grid_sentinel:last", db, identity="sentinel:grid"
@@ -1982,7 +1982,7 @@ async def get_schedule_sentinel_last(
     scorecard + coverage label + filed issues). Lets an enqueued worker run be
     inspected without re-running, and is the persisted scorecard the cockpit
     schedule-completeness tile consumes."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     return await _sentinel_last_payload(
         "bainluck:schedule_sentinel:last", db, identity="sentinel:schedule"
@@ -2138,7 +2138,7 @@ async def get_board_sentinel_last(
     """Queue #258: read the last cached Board Sentinel run (verdict + counts +
     offenders). Lets an enqueued worker run be inspected without re-running, and is
     the persisted verdict the cockpit board tile consumes."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     # Not yet migrated to the durable substrate: the Board Sentinel producer is
     # owned by an active sibling edit and is excluded from Queue 298. This rail
@@ -2186,7 +2186,7 @@ async def get_horizon_sentinel_last(
     """Queue #223: read the last cached Horizon Sentinel run (scorecard + filed
     issues). Lets an enqueued worker run be inspected without re-running the
     calendar walk."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     return await _sentinel_last_payload(
         "bainluck:horizon_sentinel:last", db, identity="sentinel:horizon"
@@ -2264,7 +2264,7 @@ async def get_ops_snapshot(
     and a degraded snapshot is cached only with that provenance attached — it can
     no longer masquerade as an ordinary cold beat for five minutes.
     """
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     import time as _time
 
@@ -2597,7 +2597,7 @@ async def get_settled_concept_sentinel_last(
 ):
     """Queue #226: read the last cached Settled-Concept Sentinel run (scorecard +
     filed issues) without re-running the checks."""
-    _check_admin_secret(secret, request=request)
+    _check_admin_secret(secret, request=request, allow_readonly=True)
 
     return await _sentinel_last_payload(
         "bainluck:settled_concept_sentinel:last", db, identity="sentinel:settled-concept"

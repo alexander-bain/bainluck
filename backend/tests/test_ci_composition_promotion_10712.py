@@ -42,27 +42,18 @@ from tests.test_ci_matrix_required_contexts import (
     SEARCH_RECALL,
     _validate_backend_partition,
 )
-from tests.test_ci_supersede_concurrency import DEPLOY_AFTER_FULL_NEEDS, DEPLOY_NEEDS
+from tests.test_ci_supersede_concurrency import DEPLOY_AFTER_FULL_NEEDS
 from tests.test_ci_postgres_groups import _normalize_failure_continuation
 
 ROOT = Path(__file__).resolve().parents[2]
 CI = Path(os.environ.get("CI_WORKFLOW_PATH") or ROOT / ".github/workflows/ci.yml")
 HEROKU_DEPLOY_SH = ROOT / ".github/scripts/heroku-deploy.sh"
-DEPLOY_IF = (
-    "always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && "
-    "needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && "
-    "needs.release-required.outputs.wait_full == 'false' && needs.change-scope.result == 'success' && "
-    "(needs.change-scope.outputs.scope == 'full' || needs.change-scope.outputs.scope == 'frontend') && "
-    "needs.fast-gate.result == 'success' && "
-    "needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'"
-)
 DEPLOY_AFTER_FULL_IF = (
     "always() && github.ref == 'refs/heads/master' && github.event_name == 'push' && "
     "needs.release-required.result == 'success' && needs.release-required.outputs.required != 'false' && "
-    "!(needs.release-required.outputs.wait_full == 'false' && (needs.change-scope.outputs.scope == 'full' || "
-    "needs.change-scope.outputs.scope == 'frontend')) && needs.change-scope.result == 'success' && "
-    "needs.fast-gate.result == 'success' && needs.backend-tests.result == 'success' && "
-    "needs.e2e-contract.result == 'success' && (needs.change-scope.outputs.live == 'true' || "
+    "needs.change-scope.result == 'success' && needs.fast-gate.result == 'success' && "
+    "needs.backend-tests.result == 'success' && needs.e2e-contract.result == 'success' && "
+    "(needs.change-scope.outputs.live == 'true' || "
     "(needs.shard-completeness.result == 'success' && needs.database-integration.result == 'success' && "
     "needs.frontend-build.result == 'success')) && "
     "needs.change-scope.outputs.superseded != 'true' && needs.fast-gate.outputs.superseded != 'true'"
@@ -71,14 +62,7 @@ DEPLOY_AFTER_FULL_IF = (
 # Exact approved shell grammar prevents overwriting FILES, component-only tests
 # or swallowing assertions while leaving the expected command as a substring.
 BACKEND_COMMAND = """set -o pipefail
-FILES="$(python scripts/ci_shard.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }})"
-if [ -z "$FILES" ]; then
-  echo "::error::shard ${{ matrix.shard }} resolved to ZERO test files — the"
-  echo "::error::partition is broken and this leg would pass without testing anything."
-  exit 1
-fi
-echo "shard ${{ matrix.shard }}/${{ strategy.job-total }}: $(echo $FILES | wc -w) test files"
-python -m pytest $FILES -q --durations=0
+python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4
 """
 
 
@@ -98,7 +82,6 @@ RETRIES_FILE_ENV = ("FLAKY_RETRIES_FILE", "/tmp/flaky-retries.txt")
 JOB_ENV_KEYS = {
     "database-integration": {"DATABASE_URL", "SEARCH_TEST_DATABASE_URL"},
     "flaky-canary": {"DATABASE_URL", "SEARCH_TEST_DATABASE_URL"},
-    "deploy": {"HEROKU_API_KEY", "GH_TOKEN"},
     "deploy-after-full": {"HEROKU_API_KEY", "GH_TOKEN"},
 }
 STEP_ENV_KEYS = {
@@ -170,16 +153,22 @@ STEP_ENV_KEYS = {
 }
 
 # Live eligibility and attempt guards carry only these reviewed inputs.
-for _guard_job in ("fast-gate", "backend-tests", "e2e-contract", "golden-baseline-floor", "deploy", "deploy-after-full"):
+for _guard_job in ("fast-gate", "backend-tests", "e2e-contract", "golden-baseline-floor", "deploy-after-full"):
     STEP_ENV_KEYS[(_guard_job, "Require this run's change-scope attempt")] = {
         "SCOPE_ATTEMPT", "CURRENT_ATTEMPT",
     }
-for _fast_job in ("fast-gate", "deploy", "deploy-after-full"):
+for _fast_job in ("fast-gate", "deploy-after-full"):
     STEP_ENV_KEYS[(_fast_job, "Recheck current fast eligibility")] = {
         "GH_TOKEN", "SCOPE_ATTEMPT", "SCOPE_HEAD",
     }
 STEP_ENV_KEYS[("change-scope", "Extend change-scope with impacted tests for live-path")] = {
     "GH_TOKEN", "RELEASE_LOOP_FAST_ENABLED", "PR_NUMBER", "PR_BASE", "PR_HEAD", "PUSH_BASE",
+}
+STEP_ENV_KEYS[("change-scope", "Select impacted backend tests for PR short gate (#14355)")] = {
+    "SCOPE", "PR_BASE", "PR_HEAD",
+}
+STEP_ENV_KEYS[("fast-gate", "Run impacted PR backend tests (#14355, 553: A)")] = {
+    "PR_TESTS",
 }
 STEP_ENV_KEYS[("change-scope", "Record the deployed gate for the watchdog")] = {"LIVE_MODE"}
 STEP_ENV_KEYS[("change-scope", "Flaky quarantine (#12252)")] = {"GH_TOKEN"}
@@ -311,16 +300,14 @@ def _validate_current_composed_promotion(
             "shell" not in step for step in job.get("steps", [])
         ), f"{name} step shell"
     _validate_backend_partition(jobs)
-    deploy = jobs["deploy"]
+    assert "deploy" not in jobs, "fast deploy split removed under #14355 (553: A)"
     deploy_full = jobs["deploy-after-full"]
-    assert set(deploy["needs"]) == DEPLOY_NEEDS, "fast release waits only on quick gates"
-    assert deploy.get("if") == DEPLOY_IF, "only the guarded fast-release path"
     assert set(deploy_full["needs"]) == DEPLOY_AFTER_FULL_NEEDS, "fail-closed release waits on all broad gates"
     assert deploy_full.get("if") == DEPLOY_AFTER_FULL_IF, "only the fail-closed full-wait release path"
     # #10708: the one reviewed job condition never reads the scope, so the
     # backend matrix always expands.
     assert jobs["backend-tests"].get("if") == JOB_IF, "backend matrix must expand"
-    for name in DEPLOY_AFTER_FULL_NEEDS | {"change-scope", "database-integration", "deploy", "deploy-after-full"}:
+    for name in DEPLOY_AFTER_FULL_NEEDS | {"change-scope", "database-integration", "deploy-after-full"}:
         job = jobs[name]
         assert "continue-on-error" not in job, f"{name} failure cannot be waived"
         for step in job["steps"]:
@@ -416,20 +403,27 @@ def _validate_current_composed_promotion(
         "EVENT_FRAME_REDIS_SERVER",
     ], exported
     verifier = jobs["shard-completeness"]
-    assert verifier.get("if") == f"{SCOPE_RUNS} && {LIVE} && {NOT_DRAFT} && {NOT_SUPERSEDED_CHANGE_SCOPE}"
+    assert verifier.get("if") == (
+        f"{SCOPE_RUNS} && {LIVE} && "
+        "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.pr_mode != 'full_pr')) && "
+        f"{NOT_SUPERSEDED_CHANGE_SCOPE}"
+    )
     assert verifier["steps"][-1].get("if") == REUSE
     aggregate = jobs["search-recall"]
     assert set(aggregate["needs"]) == {"change-scope", "database-integration", "backend-tests"}
     # 75-A: only the explicitly labelled never-merge study skips this runner.
     # Keep the ordinary scope/live predicates and every master promotion gate.
     assert aggregate["if"] == SEARCH_RECALL
-    for name in ("frontend-build", "e2e-contract", "release-required", "deploy", "deploy-after-full", "native-backend-readers"):
+    for name in ("frontend-build", "e2e-contract", "release-required", "deploy-after-full", "native-backend-readers"):
         _current_checkout(jobs[name])
     assert jobs["frontend-build"].get("if") == (
-        f"{LIVE} && needs.change-scope.outputs.scope != 'native' && {NOT_DRAFT} && {NOT_SUPERSEDED_ANY}"
+        f"{LIVE} && needs.change-scope.outputs.scope != 'native' && "
+        "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || "
+        "(needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && "
+        f"{NOT_SUPERSEDED_ANY}"
     )
     assert jobs["e2e-contract"].get("if") is None
-    for release_job in (deploy, deploy_full):
+    for release_job in (deploy_full,):
         # Ruling 394 Change 1 adds the 3-step boot check right before Heroku deploy.
         assert len(release_job["steps"]) == 7, "no artifact substitution step"
         assert not any(
@@ -496,19 +490,19 @@ def test_actual_workflow_requires_current_composed_source_before_main_promotion(
 )
 def test_current_source_guard_rejects_substituted_or_partial_promotion(mutation):
     jobs = copy.deepcopy(_jobs())
-    backend, deploy = jobs["backend-tests"], jobs["deploy"]
+    backend = jobs["backend-tests"]
     deploy_full = jobs["deploy-after-full"]
     deploy_script_text = None
     if mutation == "lost_backend_dependency":
         deploy_full["needs"].remove("backend-tests")
     elif mutation in ("job_allow_failure", "deploy_allow_failure"):
-        (backend if mutation == "job_allow_failure" else deploy)[
+        (backend if mutation == "job_allow_failure" else deploy_full)[
             "continue-on-error"
         ] = True
     elif mutation == "step_allow_failure":
         _step(backend, "Run tests")["continue-on-error"] = True
     elif mutation == "failure_override":
-        deploy["if"] = f"always() && ({DEPLOY_IF})"
+        deploy_full["if"] = f"always() && ({DEPLOY_AFTER_FULL_IF})"
     elif mutation in (
         "old_backend_checkout",
         "old_deploy_checkout",
@@ -516,7 +510,7 @@ def test_current_source_guard_rejects_substituted_or_partial_promotion(mutation)
         "foreign_checkout",
     ):
         inputs = _current_checkout(
-            deploy if mutation == "old_deploy_checkout" else backend
+            deploy_full if mutation == "old_deploy_checkout" else backend
         ).setdefault("with", {})
         if mutation == "foreign_checkout":
             inputs["repository"] = "example/component"
@@ -540,11 +534,11 @@ def test_current_source_guard_rejects_substituted_or_partial_promotion(mutation)
         step = _step(backend, "Run tests")
         if mutation == "component_only_tests":
             step["run"] = step["run"].replace(
-                "python -m pytest $FILES", "python -m pytest tests/test_startup.py"
+                "python scripts/ci_shard_parallel.py", "python -m pytest tests/test_startup.py"
             )
         elif mutation == "overwritten_partition":
             step["run"] = step["run"].replace(
-                "python -m pytest", "FILES=tests/test_startup.py\npython -m pytest"
+                "--workers 4", "--workers 1\nFILES=tests/test_startup.py"
             )
         else:
             step["run"] += "true\n"
@@ -557,7 +551,7 @@ def test_current_source_guard_rejects_substituted_or_partial_promotion(mutation)
         )
         deploy_script_text = raw.replace(old, new)
     elif mutation == "artifact_substitution":
-        deploy["steps"].insert(
+        deploy_full["steps"].insert(
             1,
             {
                 "uses": "actions/download-artifact@v4",
@@ -583,10 +577,10 @@ def test_current_source_guard_rejects_substituted_or_partial_promotion(mutation)
         ("job", "backend-tests", None),
         ("job", "shard-completeness", None),
         ("job", "search-recall", None),
-        ("job", "deploy", None),
+        ("job", "deploy-after-full", None),
         ("step", "backend-tests", "Run tests"),
         ("step", "database-integration", "Install dependencies"),
-        ("step", "deploy", "Deploy to Heroku"),
+        ("step", "deploy-after-full", "Deploy to Heroku"),
     ],
 )
 def test_custom_shell_cannot_skip_guarded_run_body(scope, job_name, step_prefix):
@@ -615,7 +609,7 @@ def test_custom_shell_cannot_skip_guarded_run_body(scope, job_name, step_prefix)
         ("job", "backend-tests", None, "PYTEST_ADDOPTS", "-k startup"),
         ("job", "shard-completeness", None, "PYTEST_ADDOPTS", "-k startup"),
         ("job", "database-integration", None, "PYTEST_ADDOPTS", "-k startup"),
-        ("job", "deploy", None, "BASH_ENV", "/tmp/skip-body.sh"),
+        ("job", "deploy-after-full", None, "BASH_ENV", "/tmp/skip-body.sh"),
         ("step", "backend-tests", "Run tests", "BASH_ENV", "/tmp/skip-body.sh"),
         ("step", "backend-tests", "Run tests", "PYTEST_ADDOPTS", "-k startup"),
         (
@@ -639,7 +633,7 @@ def test_custom_shell_cannot_skip_guarded_run_body(scope, job_name, step_prefix)
             "BASH_ENV",
             "/tmp/skip-body.sh",
         ),
-        ("step", "deploy", "Deploy to Heroku", "BASH_ENV", "/tmp/skip-body.sh"),
+        ("step", "deploy-after-full", "Deploy to Heroku", "BASH_ENV", "/tmp/skip-body.sh"),
     ],
 )
 def test_unreviewed_environment_cannot_change_the_guarded_execution(

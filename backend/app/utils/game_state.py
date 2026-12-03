@@ -53,11 +53,51 @@ _AUTHORITY_STOPPAGE_WORDS = {
     "cancelled": "Canceled",
 }
 
+#: #14184 (Call 67 inside 520: A) — source-reported resumable play stoppages
+#: matching the client allowlists (`frontend/lib/gameTimeLabel.ts` and
+#: `EventState.swift`). Stored DB rows on baseball can also carry compound
+#: ``"<Delay>, <Inning>"`` strings (``Rain Delay, Top 5th``), which normalize
+#: to the canonical prefix label.
+_RESUMABLE_STOPPAGE_WORDS = {
+    "suspended": "Suspended",
+    "play suspended": "Play Suspended",
+    "suspended - weather": "Suspended - Weather",
+    "suspended - rain": "Suspended - Rain",
+    "suspended - darkness": "Suspended - Darkness",
+    "interrupted": "Interrupted",
+    "rain delay": "Rain Delay",
+    "weather delay": "Weather Delay",
+    "lightning delay": "Lightning Delay",
+    "delayed": "Delayed",
+    "stumps": "Stumps",
+}
+
 
 def authority_stoppage_label(value: str | None) -> str | None:
     """ESPN's word for a game called off ("Postponed", "Canceled") when that is
     exactly what ``value`` holds, else None. Never a period of play."""
     return _AUTHORITY_STOPPAGE_WORDS.get(str(value or "").strip().lower())
+
+
+def resumable_stoppage_label(value: str | None) -> str | None:
+    """Canonical label for a source-reported resumable stoppage or delay (#14184)."""
+    if not value:
+        return None
+    lowered = str(value).strip().lower()
+    if not lowered:
+        return None
+    exact = _RESUMABLE_STOPPAGE_WORDS.get(lowered)
+    if exact is not None:
+        return exact
+    if "," in lowered:
+        prefix = lowered.split(",", 1)[0].strip()
+        return _RESUMABLE_STOPPAGE_WORDS.get(prefix)
+    return None
+
+
+def served_stoppage_label(value: str | None) -> str | None:
+    """Canonical called-off OR resumable stoppage word from a score source (#14184)."""
+    return authority_stoppage_label(value) or resumable_stoppage_label(value)
 
 
 def _ordinal_inning(value: str) -> str | None:
@@ -123,18 +163,19 @@ def normalize_live_game_state(
     says Final) serves its period and NO clock. Lakers at Hawks (15344868)
     served "Final" beside "12:00" and the iPhone titled it "Final 12:00".
     """
-    finished = (str(status or "").strip().lower() in _FINISHED_STATUSES) or bool(
+    status_norm = str(status or "").strip().lower()
+    if status_norm == "suspended":
+        return served_stoppage_label(period), None
+
+    finished = (status_norm in _FINISHED_STATUSES) or bool(
         period and _FINISHED_PERIOD.match(str(period))
     )
     if not sport_key or not sport_key.startswith("baseball"):
         return period, (None if finished else game_clock)
 
-    # #9208: ESPN's stoppage word is not an inning, and baseball kept only
-    # innings — so a called-off game served no period, and the web's
-    # `authorityStoppageLabel` (#8810) printed "No result reported" over a
-    # "Start" line for Orioles @ Yankees 15319530, stored `Postponed`. The same
-    # exact words the web allowlists; ESPN's "0:00" filler clock stays dropped.
-    stoppage = authority_stoppage_label(period)
+    # #9208 / #14184: ESPN's stoppage word is not an inning; keep called-off
+    # and resumable stoppage/delay words instead of stripping to an inning or None.
+    stoppage = served_stoppage_label(period)
     if stoppage:
         return stoppage, None
 

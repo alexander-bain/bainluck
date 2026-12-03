@@ -309,6 +309,8 @@ nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     @TolerantNumeric var contributingSources: [String]? = nil
     @TolerantNumeric var representationFallback: String? = nil
     @TolerantNumeric var createdAt: String? = nil
+    /// 559 A: the only usable quote was withheld from a board of three or more choices.
+    var loneQuoteWithheldOutcomeId: Int? = nil
 }
 
 /// #9387 — the provider-backed question a verified response answers. Every field
@@ -333,6 +335,8 @@ nonisolated struct FuturesOutcome: Decodable, Identifiable, Sendable {
     @TolerantNumeric var rankChange24h: Int?
     @TolerantNumeric var probabilityChange24h: Double?
     let openingProbability: Double?
+    @TolerantNumeric var pregameProbability: Double? = nil
+    // Team enrichment
     let openingAmericanOdds: Int?
     let isWinner: Bool?
     /// #10964: who wrote `is_winner`. Read only through
@@ -360,7 +364,7 @@ nonisolated struct FuturesOutcome: Decodable, Identifiable, Sendable {
         case id, name, probability, americanOdds, rank, renderedPercent
         case rankChange24h = "rankChange24H"
         case probabilityChange24h = "probabilityChange24H"
-        case openingProbability, openingAmericanOdds, isWinner, resolutionSource, lastUpdated
+        case openingProbability, pregameProbability, openingAmericanOdds, isWinner, resolutionSource, lastUpdated
         case contributingSources, observedAt, aggregationRule, sourceMark
         case settlementDisplay, sortKey, isOut
     }
@@ -648,6 +652,7 @@ nonisolated struct TimelineOutcomeMeta: Decodable, Identifiable, Sendable {
     /// `probability_change_24h`. See `TolerantNumeric`.
     @TolerantNumeric var probabilityChange24h: Double?
     let openingProbability: Double?
+    @TolerantNumeric var pregameProbability: Double? = nil
     // Team enrichment
     let teamId: Int?
     let logoSmall: String?
@@ -671,7 +676,7 @@ nonisolated struct TimelineOutcomeMeta: Decodable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, currentProbability, rank
         case probabilityChange24h = "probabilityChange24H"
-        case openingProbability, teamId, logoSmall, logoLarge
+        case openingProbability, pregameProbability, teamId, logoSmall, logoLarge
         case primaryColor, secondaryColor, abbreviation, record, location, espnId
         case renderedPercent, contributingSources, observedAt, aggregationRule
     }

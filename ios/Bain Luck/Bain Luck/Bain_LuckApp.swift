@@ -289,6 +289,7 @@ struct Bain_LuckApp: App {
             #endif
             .onChange(of: PinAccountBinding(userID: authManager.activeFeedUserId, authenticated: authManager.isAuthenticated)) { _, identity in
                 let isAuth = identity.authenticated
+                FirstRunChecklistStore364A.shared.syncAuthState(isAuthenticated: isAuth)
                 #if DEBUG
                 bindPins(identity)
                 #else
@@ -308,6 +309,8 @@ struct Bain_LuckApp: App {
                 #else
                 pinManager.bindAccount(PinAccountBinding(userID: authManager.activeFeedUserId, authenticated: authManager.isAuthenticated))
                 #endif
+                FirstRunChecklistStore364A.shared.syncAuthState(isAuthenticated: authManager.isAuthenticated)
+                FirstRunChecklistStore364A.shared.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
                 await pinManager.loadPins()
                 // Wire up notification deep linking and request permission
                 #if os(macOS)

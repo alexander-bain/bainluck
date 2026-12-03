@@ -176,10 +176,15 @@ def test_only_a_suspended_row_carries_the_word(status):
 
 
 @pytest.mark.parametrize(
-    "period", [None, "", "Delayed", "Rain Delay", "Suspended", "Top 5th"]
+    "period", [None, "", "3rd Period", "Top 5th", "42'"]
 )
 def test_a_suspended_row_without_an_allowlisted_word_serves_no_block(period):
     assert "espn" not in _serialize("suspended", period)
+
+
+@pytest.mark.parametrize("period", ["Delayed", "Rain Delay", "Suspended"])
+def test_resumable_stoppage_words_pass_through_14184(period):
+    assert _serialize("suspended", period)["espn"] == {"period": period}
 
 
 def test_the_suspended_block_is_the_word_alone():

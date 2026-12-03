@@ -544,6 +544,23 @@ def test_checked_in_schedule_file_is_valid_shell_for_fable_and_edition_codes_avo
         assert code not in {"c1", "d1"}
 
 
+def test_no_roast_ends_on_what_the_world_says():
+    """The owner, Dec 2 2026: a roast that ends with what the world said is not funny. Never end that way."""
+    sched = load_daily_schedule(SCHEDULE_PATH)
+    ends_on_world = re.compile(r"\bworld\s+sa(?:ys|id)\b[^.!?]*[.!?]?\s*$", re.IGNORECASE)
+    seen = 0
+    for day_key, day_obj in sched["days"].items():
+        for bucket in ("step_cards", "spares"):
+            for step_key in ("easy", "medium", "hard"):
+                for tmpl in (day_obj.get(bucket) or {}).get(step_key) or ():
+                    for fld in ("roastHigh", "roastLow"):
+                        val = tmpl.get(fld)
+                        if val:
+                            seen += 1
+                            assert not ends_on_world.search(val), f"{day_key} {tmpl['id']}.{fld}: {val}"
+    assert seen > 0
+
+
 def test_rendered_percent_uses_site_value_fallback_and_rejects_extremes():
     now = datetime(2026, 11, 27, 16, 0, tzinfo=timezone.utc)
     # Pair at 0.195 and 0.805 where site rendered_percent rounds to 19 and 81 (half-up would give 20 and 81).
