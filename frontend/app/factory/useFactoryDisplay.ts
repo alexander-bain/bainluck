@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { normalizeCommitSha } from "@/lib/buildInfo";
+import { compareFactoryPublications } from "./data";
 import type { FactoryDisplayReading } from "./displayReading";
+import type { FactoryData } from "./types";
 
 const REFRESH_MS = 60_000;
 const READING_TIMEOUT_MS = 12_000;
@@ -31,11 +33,13 @@ function reloadAllowed(commit: string, now: number) {
 export function useFactoryDisplay(
   renderedAt: string,
   buildCommit: string | null,
+  data: FactoryData | null,
   rememberFloor: () => void,
   onReading: (reading: FactoryDisplayReading) => void,
 ) {
   const loadedBuild = useRef(buildCommit).current;
   const remember = useRef(rememberFloor);
+  const displayed = useRef(data);
   const lastReading = useRef<FactoryDisplayReading>();
   const [now, setNow] = useState(renderedAt);
   const [tabVisible, setTabVisible] = useState(true);
@@ -44,7 +48,8 @@ export function useFactoryDisplay(
 
   useEffect(() => {
     remember.current = rememberFloor;
-  }, [rememberFloor]);
+    displayed.current = data;
+  }, [data, rememberFloor]);
 
   useEffect(() => {
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -70,7 +75,8 @@ export function useFactoryDisplay(
           const commit = typeof reading.buildCommit === "string"
             ? normalizeCommitSha(reading.buildCommit) : null;
           if (loadedBuild && commit && commit !== loadedBuild && reading.data &&
-              !reading.readFailed && reloadAllowed(commit, Date.now())) {
+              !reading.readFailed && compareFactoryPublications(reading.data, displayed.current) >= 0 &&
+              reloadAllowed(commit, Date.now())) {
             remember.current();
             window.location.reload();
             return;

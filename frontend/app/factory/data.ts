@@ -20,6 +20,16 @@ interface VerifiedRead {
 
 type LoadVerifiedRead = () => Promise<VerifiedRead>;
 
+export function compareFactoryPublications(incoming: FactoryData | null, displayed: FactoryData | null) {
+  const publicationTime = (data: FactoryData | null) => {
+    const timestamp = Date.parse(data?.generated_at ?? "");
+    return Number.isFinite(timestamp) ? timestamp : -Infinity;
+  };
+  const next = publicationTime(incoming);
+  const previous = publicationTime(displayed);
+  return next === previous ? 0 : next > previous ? 1 : -1;
+}
+
 function isProgress(done?: number, total?: number) {
   return typeof done === "number" && typeof total === "number" &&
     Number.isSafeInteger(done) && Number.isSafeInteger(total) &&
@@ -380,7 +390,11 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
   };
 }
 
-async function readSnapshot(fetcher: typeof fetch, attempt: 1 | 2) {
+async function readSnapshot(
+  fetcher: typeof fetch,
+  attempt: 1 | 2,
+  accept: (data: FactoryData) => VerifiedRead,
+) {
   const startedAt = performance.now();
   // Cloud reads took up to 620 ms, and five production reads exceeded 800 ms.
   const signal = AbortSignal.timeout(4000);
@@ -393,7 +407,7 @@ async function readSnapshot(fetcher: typeof fetch, attempt: 1 | 2) {
     });
     status = response.status;
     if (!response.ok) throw new Error("Snapshot unavailable");
-    return validateSnapshot(await response.json());
+    return accept(validateSnapshot(await response.json()));
   } catch (error) {
     outcome =
       signal.aborted ||
@@ -422,27 +436,29 @@ export function createFactoryReader(
   let lastFailureAt: number | null = null;
   let pending: Promise<VerifiedRead> | null = null;
 
+  function accept(data: FactoryData): VerifiedRead {
+    if (lastGood && compareFactoryPublications(data, lastGood.data) < 0) {
+      throw new Error("An older factory snapshot was returned");
+    }
+    lastGood = { data, checkedAt: Date.now() };
+    lastFailureAt = null;
+    return lastGood;
+  }
+
   async function fetchWithRetry() {
     try {
-      return await readSnapshot(fetcher, 1);
+      return await readSnapshot(fetcher, 1, accept);
     } catch {
-      return readSnapshot(fetcher, 2);
+      return readSnapshot(fetcher, 2, accept);
     }
   }
 
   function refresh(): Promise<VerifiedRead> {
     pending ??= fetchWithRetry()
-      .then(
-        (data) => {
-          lastGood = { data, checkedAt: Date.now() };
-          lastFailureAt = null;
-          return lastGood;
-        },
-        (error) => {
-          lastFailureAt = Date.now();
-          throw error;
-        },
-      )
+      .catch((error) => {
+        lastFailureAt = Date.now();
+        throw error;
+      })
       .finally(() => {
         pending = null;
       });
@@ -456,7 +472,10 @@ export function createFactoryReader(
     let readFailed: boolean;
     try {
       const read = await load();
-      if (!lastGood || read.checkedAt >= lastGood.checkedAt) lastGood = read;
+      const order = compareFactoryPublications(read.data, lastGood?.data ?? null);
+      if (!lastGood || order > 0 || (order === 0 && read.checkedAt >= lastGood.checkedAt)) {
+        lastGood = read;
+      }
       // Next can return its old entry while refreshing. Wait for that same
       // refresh before rendering after a quiet spell.
       const verified =
