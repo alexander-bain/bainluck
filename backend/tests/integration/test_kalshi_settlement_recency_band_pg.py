@@ -1308,6 +1308,40 @@ async def test_a_resolved_market_band_one_can_see_is_left_to_band_one(pg_engine)
 
 @needs_postgres
 @pytest.mark.asyncio
+async def test_early_band_checks_authority_and_winners_by_market(pg_engine):
+    """The authority check must be a per-market probe on the production-sized rail."""
+    import json
+
+    from app.tasks.backfill_winners import _select_kalshi_early_settled_tickers
+
+    async with pg_engine.connect() as conn:
+        class ExplainSession:
+            async def execute(self, statement, params):
+                return await conn.execute(
+                    text("EXPLAIN (FORMAT JSON) " + str(statement)), params
+                )
+
+        explained = await _select_kalshi_early_settled_tickers(ExplainSession(), 50)
+    plan = explained[0]
+    if isinstance(plan, str):
+        plan = json.loads(plan)
+
+    def correlated_outcome_checks(node):
+        yield from (
+            child
+            for child in node.get("Plans", [])
+            if child.get("Parent Relationship") == "SubPlan"
+            and child.get("Relation Name") == "futures_outcomes"
+        )
+        for child in node.get("Plans", []):
+            yield from correlated_outcome_checks(child)
+
+    # Winner, authority, and the separate band-one exclusion. Without either
+    # OFFSET the planner can flatten that predicate into a join over outcomes.
+    assert len(list(correlated_outcome_checks(plan[0]["Plan"]))) == 3
+
+
+@pytest.mark.asyncio
 async def test_a_resolved_market_NO_band_can_see_is_asked_about(pg_engine):
     """`HHH` is resolved, every leg authoritative, and NOT ONE BAND CAN SEE IT.
 

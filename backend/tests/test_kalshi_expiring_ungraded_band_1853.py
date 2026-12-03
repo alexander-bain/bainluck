@@ -381,6 +381,45 @@ async def test_a_cancelled_phase_leaves_band_sevens_cursor_where_it_was(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_cancelled_second_batch_keeps_the_tail_cursor_at_the_committed_prefix(
+    monkeypatch,
+):
+    tail = [f"KXTAIL-{index:03d}" for index in range(102)]
+    venue = _FailingKalshi(tail[100], asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await _drive(monkeypatch, tail=tail, venue=venue)
+
+    # The first batch can move the cursor. The second has no committed grades.
+    from app.tasks import redis_state
+
+    assert redis_state.get_redis_client().store[
+        "bainluck:kalshi_winner_backfill_cursor"
+    ] == tail[99]
+
+
+@pytest.mark.asyncio
+async def test_fast_grade_stops_when_its_selection_runs_out_of_time(monkeypatch):
+    from app.utils.task_verdict import PARTIAL, verdict_for
+
+    async def slow_select(*args, **kwargs):
+        await asyncio.sleep(0)
+        pytest.fail("the selection crossed its run wall")
+
+    rc = _FakeRedis("OLD")
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: rc)
+    monkeypatch.setattr(bw, "_FRESH_GRADER_BUDGET_S", 0)
+    monkeypatch.setattr(bw, "get_task_session", _SessionCM(_LoopSession()))
+    monkeypatch.setattr(bw, "_select_kalshi_settlement_tickers", slow_select)
+
+    stats = await bw._backfill_kalshi_winners(fast_lane_only=True)
+
+    assert stats["errors"] == ["selection deadline"]
+    assert stats["tickers_queried"] == 0
+    assert not rc.deleted and not rc.setex_calls
+    assert verdict_for("kalshi_fresh_grades", stats).verdict == PARTIAL
+
+
+@pytest.mark.asyncio
 async def test_a_failure_in_the_second_batch_keeps_its_rows_reachable(monkeypatch):
     """Rows 0-99 were fetched and committed; row 150 raises. The cursor steps to
     row 99 and no further, so rows 100-199 head the next cycle's selection."""

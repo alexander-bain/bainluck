@@ -281,6 +281,8 @@ ENFORCED_TASKS = frozenset({
     "compute_time_horizon_calibration",  # status + horizons_done/total
     "precompute_calibration_main",     # phase_ledger.terminal + .health
     "coverage_metrics",                # terminal + published + failed_chunks
+    "kalshi_fresh_grades",              # selected/queried tickers + errors
+    "backfill_winners",                 # phase times + budget exit status
     # CAL-P008 (#683): terminal from `_trade_backfill_terminal`. Added because
     # this task is the exact false-GREEN shape 300H was built for and was not
     # covered: 500 fetched, 500 empty, 0 snapshots, recorded healthy, every 6h
@@ -723,6 +725,29 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
     said, and adding the task to the set is a one-line change), but the verdict
     is non-authoritative ``unknown`` — the pre-300H recording, unchanged.
     """
+    if isinstance(result, dict):
+        # These two jobs already record a summary. Read the counters and
+        # exit status they have instead of adding another stored receipt.
+        if task_name == "kalshi_fresh_grades" and "tickers_queried" in result:
+            errors = result.get("errors")
+            if isinstance(errors, (list, tuple)) and errors:
+                if errors[-1] in ("selection deadline", "batch deadline"):
+                    return TaskVerdict(PARTIAL, errors[-1], authoritative=True)
+                verdict = PARTIAL if _as_int(result.get("events_found")) else FAILED
+                return TaskVerdict(verdict, "kalshi_grade_errors", authoritative=True)
+            if _as_int(result.get("tickers_queried")):
+                return TaskVerdict(COMPLETE, "kalshi_tickers_checked", authoritative=True)
+            return TaskVerdict(UNKNOWN, "no_tickers_selected", authoritative=True)
+        if task_name == "backfill_winners":
+            status = result.get("status")
+            if status in ("partial_budget_guard", "partial_phase_deadline"):
+                return TaskVerdict(PARTIAL, status, authoritative=True)
+            if isinstance(result.get("phase_times_seconds"), dict):
+                for name, phase in result.items():
+                    if isinstance(phase, dict) and phase.get("errors"):
+                        return TaskVerdict(PARTIAL, f"phase_errors:{name}", authoritative=True)
+                return TaskVerdict(COMPLETE, "backfill_phases_finished", authoritative=True)
+
     verdict = classify_summary(result)
     if task_name == "deliver_activitykit_starts" and verdict.verdict == COMPLETE:
         rejected_count = _as_int(result.get("rejected")) if isinstance(result, dict) else None

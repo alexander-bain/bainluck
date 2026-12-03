@@ -219,6 +219,8 @@ class TestEnforcementScope:
             "compute_time_horizon_calibration",
             "precompute_calibration_main",
             "coverage_metrics",
+            "kalshi_fresh_grades",
+            "backfill_winners",
             # CAL-P008 (#683): enrolled after a measured false GREEN — 500 markets
             # fetched, 500 empty, 0 snapshots created, recorded as a success every
             # 6h for ten weeks. Terminal comes from `_trade_backfill_terminal`.
