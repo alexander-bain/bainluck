@@ -60,15 +60,14 @@ class ShipSummaryTests(unittest.TestCase):
         self.assertIn("ten-year-old", template_line)
         self.assertTrue(template.startswith("Fable: needed"))
         self.assertNotIn("reader", copy_fields(template))
-        filled = template.replace(
-            template_line, "What a reader sees: You can read long names (#14004) on a small screen."
-        )
+        author_line = "you can find the U.S. Open on one screen"
+        filled = template.replace(template_line, f"What a reader sees: {author_line}")
         floor, pulls, _ = self.setup_floor()
         example = next(p for p in pulls if p["number"] == 14004)
         example["reader_copy"] = copy_fields(filled + "\nSHIP: The chart shows Sunday.")
         change = next(c for c in floor["changes"] if c["number"] == 14004)
         add_live_today(floor, {"pulls": pulls})
-        self.assertEqual(change["live_today"]["text"], "You can read long names on a small screen.")
+        self.assertEqual(change["live_today"]["text"], author_line)
         example["title_trusted"] = False
         add_live_today(floor, {"pulls": pulls})
         self.assertEqual(change["live_today"]["text"], "A change to golf charts.")
@@ -76,6 +75,22 @@ class ShipSummaryTests(unittest.TestCase):
         example["reader_copy"] = copy_fields(template + "\nSHIP: The chart shows Sunday.")
         add_live_today(floor, {"pulls": pulls})
         self.assertEqual(change["live_today"]["text"], "A change to golf charts.")
+
+    def test_blank_or_unsafe_reader_line_uses_the_area_without_rewriting(self):
+        floor, pulls, _ = self.setup_floor()
+        example = next(p for p in pulls if p["number"] == 14004)
+        change = next(c for c in floor["changes"] if c["number"] == 14004)
+
+        for body in (
+            "What a reader sees:\nA note for review follows.",
+            "What a reader sees: You can follow #14004 on one screen.",
+            "What a reader sees: You can see another card. Use newRows.",
+        ):
+            with self.subTest(body=body):
+                example["reader_copy"] = copy_fields(body)
+                self.assertNotIn("reader", example["reader_copy"])
+                add_live_today(floor, {"pulls": pulls})
+                self.assertEqual(change["live_today"]["text"], "A change to golf charts.")
 
     def test_titles_with_a_ruling_or_a_call_never_become_live_copy(self):
         floor, pulls, _ = self.setup_floor()

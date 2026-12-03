@@ -65,15 +65,38 @@ def within_live_copy_limit(text: str) -> bool:
     return len(text.encode("utf-16-le", errors="surrogatepass")) <= 2 * LIVE_COPY_LIMIT
 
 
-def plain_sentence(text: str, login: str | None = None) -> str | None:
+def _has_internal_copy(text: str) -> bool:
+    code_words = re.sub(r"\b(?:iPhone|iPad|macOS|GitHub)\b", "", text)
+    return bool(
+        JARGON.search(text)
+        or CODE_NAME.search(code_words)
+        or re.search(r"https?://|www\.|…|\.{3}|\[Bug Report\]", text, re.I)
+    )
+
+
+def plain_sentence(text: str | None, login: str | None = None) -> str | None:
+    """Read the builder's line whole, or leave it out if it can't be published."""
+    if not isinstance(text, str):
+        return None
+    sentence = text.strip()
+    if (
+        not within_live_copy_limit(sentence)
+        or len(sentence.splitlines()) != 1
+        or _has_internal_copy(sentence)
+        or REFERENCE.search(sentence)
+        or re.search(r"#|\]\(|</?[A-Za-z]|\*\*|__", sentence)
+        or public_title(sentence) != sentence
+        or (login and re.search(rf"(?<![\w-]){re.escape(login)}(?![\w-])", sentence, re.I))
+        or not any(letter.isalpha() for letter in sentence)
+    ):
+        return None
+    return sentence
+
+
+def _legacy_ship_sentence(text: str, login: str | None) -> str | None:
     text = re.sub(r"!?\[([^]\n]+)\]\([^)]+\)", r"\1", text)
     first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text, maxsplit=1)[0]
-    code_words = re.sub(r"\b(?:iPhone|iPad|macOS|GitHub)\b", "", first)
-    if (
-        JARGON.search(first)
-        or CODE_NAME.search(code_words)
-        or re.search(r"https?://|www\.|…|\.{3}|\[Bug Report\]", first, re.I)
-    ):
+    if _has_internal_copy(first):
         return None
     first = public_title(re.sub(r"</?[A-Za-z][^>]*>", "", first))
     if "[email removed]" in first or "[account removed]" in first:
@@ -101,17 +124,20 @@ def copy_fields(body: str, login: str | None = None):
             key = "ship" if match["kind"].lower() == "ship" else "reader"
             candidate = match["text"]
             waiting = None
-            if candidate and candidate.strip():
-                if sentence := plain_sentence(candidate, login):
-                    copy.setdefault(key, sentence)
-            else:
-                waiting = key
-        elif heading:
+            if not candidate or not candidate.strip():
+                if key == "ship" or candidate is None:
+                    waiting = key
+                continue
+        elif heading or not waiting:
             waiting = None
-        elif waiting:
-            if sentence := plain_sentence(re.sub(r"^[-*+]\s+", "", line), login):
-                copy.setdefault(waiting, sentence)
-            waiting = None
+            continue
+        else:
+            key, waiting = waiting, None
+            candidate = re.sub(r"^[-*+]\s+", "", line)
+
+        parse = plain_sentence if key == "reader" else _legacy_ship_sentence
+        if sentence := parse(candidate, login):
+            copy.setdefault(key, sentence)
     return copy
 
 
@@ -209,7 +235,5 @@ def add_live_today(floor, snapshot):
             }
             continue
         copy = (pull.get("reader_copy") or {}) if pull.get("title_trusted") else {}
-        text = copy.get("reader")
-        if not isinstance(text, str) or not text.strip() or not within_live_copy_limit(text):
-            text = area_text(pull["files"])
+        text = plain_sentence(copy.get("reader")) or area_text(pull["files"])
         change["live_today"] = {"text": text}
