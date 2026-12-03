@@ -324,7 +324,7 @@ private struct MyStuffLandingBody295A: View {
                     sectionBlock(
                         title: "From Discover",
                         systemImage: "safari",
-                        tint: .secondary,
+                        tint: DS.textSecondaryReadable,
                         count: nil,
                         identifier: "myStuff295A.section.fromDiscover"
                     ) {
@@ -441,11 +441,11 @@ private struct MyStuffLandingBody295A: View {
                     HStack {
                         Label("About Bain Luck", systemImage: "info.circle")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                         Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -648,7 +648,7 @@ private struct MyStuffLandingBody295A: View {
                         TeamLogoView(
                             url: subject.logoUrl,
                             teamName: subject.name,
-                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor)),
+                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor, colorScheme: colorScheme)),
                             size: 18,
                             sportKey: subject.sportKey
                         )
@@ -659,13 +659,18 @@ private struct MyStuffLandingBody295A: View {
                                 forCategory: subject.affinityCategory ?? subject.slug,
                                 isSports: false
                             ),
-                            accentHex: subject.primaryColor ?? "#005CC2",
+                            accentHex: TeamTextContrast.textHexOnSurface(
+                                subject.primaryColor,
+                                fallback: "#005CC2",
+                                colorScheme: colorScheme,
+                                darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
+                            ),
                             size: 18
                         )
                     } else {
                         Image(systemName: subject.kind == .league ? "trophy.fill" : "square.stack.3d.up.fill")
                             .font(.system(size: sectionIconSize12312, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.textSecondaryReadable)
                     }
                     Text(MyStuffLandingView295A.disambiguatedChipLabel(for: subject, in: displayedFollowedSubjects))
                         .font(.caption.weight(.semibold))
@@ -787,7 +792,7 @@ private struct MyStuffLandingBody295A: View {
                 if let count {
                     Text("\(count)")
                         .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DS.textPrimary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color.primary.opacity(0.08)))
@@ -841,7 +846,7 @@ private struct MyStuffLandingBody295A: View {
                             TeamLogoView(
                                 url: market.logoUrl,
                                 teamName: market.subjectName ?? market.outcomeLabel,
-                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
+                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor, colorScheme: colorScheme)),
                                 size: 28
                             )
                         }
@@ -853,7 +858,7 @@ private struct MyStuffLandingBody295A: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(market.marketTitle)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -864,7 +869,7 @@ private struct MyStuffLandingBody295A: View {
                             .font(.title3.weight(.bold).monospacedDigit())
                             .foregroundStyle(
                                 market.primaryColor != nil
-                                    ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor))
+                                    ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor, colorScheme: colorScheme))
                                     : .primary
                             )
                             .lineLimit(1)
@@ -891,7 +896,7 @@ private struct MyStuffLandingBody295A: View {
                             TeamLogoView(
                                 url: market.logoUrl,
                                 teamName: market.subjectName ?? market.outcomeLabel,
-                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor)),
+                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor, colorScheme: colorScheme)),
                                 size: 28
                             )
                         }
@@ -903,7 +908,7 @@ private struct MyStuffLandingBody295A: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(market.marketTitle)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
 
@@ -914,7 +919,7 @@ private struct MyStuffLandingBody295A: View {
                                 .font(.title3.weight(.bold).monospacedDigit())
                                 .foregroundStyle(
                                     market.primaryColor != nil
-                                        ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor))
+                                        ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor, colorScheme: colorScheme))
                                         : .primary
                                 )
                                 .lineLimit(1)
@@ -985,7 +990,7 @@ private struct MyStuffLandingBody295A: View {
                     .controlSize(.small)
                 Text("Loading your stuff")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DS.textSecondaryReadable)
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 22)

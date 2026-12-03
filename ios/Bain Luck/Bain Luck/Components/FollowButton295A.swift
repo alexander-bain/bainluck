@@ -185,7 +185,7 @@ private struct GameCardTeamFollowBarBody295A: View {
         let accentInk: Color = following
             ? (colorScheme == .dark ? DS.emerald : DS.greenReadable)
             : (colorScheme == .dark ? Color.white.opacity(0.75) : DS.textSecondaryReadable)
-        let dotInk: Color = colorScheme == .dark ? Color.white.opacity(0.35) : DS.textMuted
+        let dotInk: Color = DS.textSecondaryReadable
         let bgFill: Color = following
             ? (colorScheme == .dark ? DS.emerald.opacity(0.16) : DS.emerald.opacity(0.10))
             : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045)
@@ -206,7 +206,7 @@ private struct GameCardTeamFollowBarBody295A: View {
                             TeamLogoView(
                                 url: subject.logoUrl,
                                 teamName: subject.name,
-                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor)),
+                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor, colorScheme: colorScheme)),
                                 size: 18,
                                 sportKey: sportKey,
                                 opponentName: entry.opponentName
@@ -236,7 +236,7 @@ private struct GameCardTeamFollowBarBody295A: View {
                         TeamLogoView(
                             url: subject.logoUrl,
                             teamName: subject.name,
-                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor)),
+                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(subject.primaryColor, colorScheme: colorScheme)),
                             size: 15,
                             sportKey: sportKey,
                             opponentName: entry.opponentName
