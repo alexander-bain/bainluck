@@ -221,7 +221,7 @@ KALSHI_API_STATS = {"resolved": 7, "no_result": 3, "ungradeable_result": 2}
 POLY_API_STATS = {"resolved": 11, "errors": []}
 
 
-async def _drive_to_the_prob_and_datagolf_guard(budget_left):
+async def _drive_to_the_prob_and_datagolf_guard(budget_left, *, datagolf=None):
     """Drive the real pipeline with `budget_left` seconds remaining at the guard.
 
     `monotonic()` returns 0.0 once (that call is `_pipeline_start`) and the
@@ -261,7 +261,8 @@ async def _drive_to_the_prob_and_datagolf_guard(budget_left):
                 patch.object(kalshi, "_backfill_trade_history",
                              AsyncMock(return_value={"snapshots_created": 0, "errors": []})):
             for name in mocked_no_ops:
-                p = patch.object(bw, name, AsyncMock(return_value={}))
+                effect = datagolf if name == "_backfill_datagolf_winners" else None
+                p = patch.object(bw, name, AsyncMock(return_value={}, side_effect=effect))
                 p.start()
                 patches.append(p)
             for name, payload in (
@@ -287,6 +288,8 @@ class TestTheDeathCycleNowReturns:
             BUDGET_LEFT_AT_THE_DEATH
         )
         assert result["status"] == "partial_budget_guard"
+        assert result["terminal"] == "partial"
+        assert result["terminal_reason"] == "budget_guard"
         assert result["stopped_before"] == "prob_and_datagolf", (
             "at 311.8s left the pipeline must stop BEFORE prob_and_datagolf — "
             "admitting it here is what killed the 09:45Z cycle"
@@ -330,3 +333,47 @@ class TestTheDeathCycleNowReturns:
             "507.3s left is the cycle that completed the phase — stopping here "
             "would starve it"
         )
+
+
+@pytest.mark.asyncio
+async def test_an_admitted_phase_that_overruns_keeps_the_earlier_grades(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from app.utils.task_verdict import PARTIAL, verdict_for
+
+    orig_budget = bw._settlement_budget
+    phases_entered = 0
+    datagolf_entered = False
+
+    @asynccontextmanager
+    async def budget(deadline):
+        nonlocal phases_entered
+        phases_entered += 1
+        # Score, Kalshi, and hygiene can finish. Cancel at the next await
+        # inside the admitted probability/DataGolf phase.
+        if phases_entered == 4:
+            now = asyncio.get_running_loop().time()
+            assert deadline == pytest.approx(now + 398.4)
+            deadline = now
+        async with orig_budget(deadline):
+            yield
+
+    async def datagolf():
+        nonlocal datagolf_entered
+        datagolf_entered = True
+        await asyncio.sleep(0)
+        pytest.fail("DataGolf crossed the phase wall")
+
+    monkeypatch.setattr(bw, "_settlement_budget", budget)
+    result = await _drive_to_the_prob_and_datagolf_guard(428.4, datagolf=datagolf)
+
+    assert datagolf_entered
+    assert result["status"] == "partial_phase_deadline"
+    assert result["terminal"] == "partial"
+    assert result["terminal_reason"] == "phase_deadline"
+    assert result["kalshi_api"] == KALSHI_API_STATS
+    assert result["polymarket_api"] == POLY_API_STATS
+    assert "prob_and_datagolf" in result["phase_times"]
+    assert "link_props" not in result["phase_times"]
+    assert verdict_for("backfill_winners", result).verdict == PARTIAL
