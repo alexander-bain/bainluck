@@ -10906,12 +10906,13 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
         )
         _clear_backfill_running_phase()  # L2-105: the run has ended, drop the latch
         return {
+            # Keep the receipts from the phases that ran before the guard fired.
+            **_phase_stats(),
             "status": "partial_phase_deadline" if interrupted else "partial_budget_guard",
+            "terminal": "partial",
+            "terminal_reason": "phase_deadline" if interrupted else "budget_guard",
             **({} if interrupted else {"stopped_before": phase}),
             "pipeline_elapsed_s": round(_t.monotonic() - _pipeline_start, 1),
-            # #4658: the phases that DID run before the guard fired. Spread
-            # first so a phase key can never shadow the guard's own fields.
-            **_phase_stats(),
             "phase_times": {
                 k: v for k, v in _phase_times.items()
                 if isinstance(v, (int, float)) and v < 100000
@@ -11768,7 +11769,7 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
 
     _clear_backfill_running_phase()  # L2-105: full completion — clear the stale latch
 
-    return {
+    result = {
         # #4658: the same table `_partial_result` reads, so the two
         # return paths cannot drift apart again.
         **_phase_stats(),
@@ -11780,6 +11781,21 @@ async def _backfill_all_winners(dry_run: bool = False, limit: int = 5000):
         # LAT-P154: the six-way split inside score_resolution.
         "score_resolution_sub_s": dict(_score_sub),
     }
+    failed_phase = next(
+        (
+            name
+            for name, phase in result.items()
+            if isinstance(phase, dict) and phase.get("errors")
+        ),
+        None,
+    )
+    result["terminal"] = "partial" if failed_phase is not None else "complete"
+    result["terminal_reason"] = (
+        f"phase_errors:{failed_phase}"
+        if failed_phase is not None
+        else "backfill_phases_finished"
+    )
+    return result
 
 
 #: CAL-P134 (#1835). One bounded slice of the per-bookmaker moneyline curve.

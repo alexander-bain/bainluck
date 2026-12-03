@@ -288,6 +288,8 @@ class TestTheDeathCycleNowReturns:
             BUDGET_LEFT_AT_THE_DEATH
         )
         assert result["status"] == "partial_budget_guard"
+        assert result["terminal"] == "partial"
+        assert result["terminal_reason"] == "budget_guard"
         assert result["stopped_before"] == "prob_and_datagolf", (
             "at 311.8s left the pipeline must stop BEFORE prob_and_datagolf — "
             "admitting it here is what killed the 09:45Z cycle"
@@ -368,6 +370,8 @@ async def test_an_admitted_phase_that_overruns_keeps_the_earlier_grades(monkeypa
 
     assert datagolf_entered
     assert result["status"] == "partial_phase_deadline"
+    assert result["terminal"] == "partial"
+    assert result["terminal_reason"] == "phase_deadline"
     assert result["kalshi_api"] == KALSHI_API_STATS
     assert result["polymarket_api"] == POLY_API_STATS
     assert "prob_and_datagolf" in result["phase_times"]

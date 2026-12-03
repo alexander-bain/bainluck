@@ -740,8 +740,7 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
     is non-authoritative ``unknown`` — the pre-300H recording, unchanged.
     """
     if isinstance(result, dict):
-        # These two jobs already record a summary. Read the counters and
-        # exit status they have instead of adding another stored receipt.
+        # The fast grader still reports its legacy counters and errors here.
         if task_name == "kalshi_fresh_grades" and "tickers_queried" in result:
             errors = result.get("errors")
             if isinstance(errors, (list, tuple)) and errors:
@@ -752,16 +751,6 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
             if _as_int(result.get("tickers_queried")):
                 return TaskVerdict(COMPLETE, "kalshi_tickers_checked", authoritative=True)
             return TaskVerdict(UNKNOWN, "no_tickers_selected", authoritative=True)
-        if task_name == "backfill_winners":
-            status = result.get("status")
-            if status in ("partial_budget_guard", "partial_phase_deadline"):
-                return TaskVerdict(PARTIAL, status, authoritative=True)
-            if isinstance(result.get("phase_times_seconds"), dict):
-                for name, phase in result.items():
-                    if isinstance(phase, dict) and phase.get("errors"):
-                        return TaskVerdict(PARTIAL, f"phase_errors:{name}", authoritative=True)
-                return TaskVerdict(COMPLETE, "backfill_phases_finished", authoritative=True)
-
     verdict = classify_summary(result)
     if task_name == "deliver_activitykit_starts" and verdict.verdict == COMPLETE:
         rejected_count = _as_int(result.get("rejected")) if isinstance(result, dict) else None
