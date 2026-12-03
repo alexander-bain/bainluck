@@ -308,6 +308,8 @@ nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     @TolerantNumeric var contributingSources: [String]? = nil
     @TolerantNumeric var representationFallback: String? = nil
     @TolerantNumeric var createdAt: String? = nil
+    /// 559 A: the only usable quote was withheld from a board of three or more choices.
+    var loneQuoteWithheldOutcomeId: Int? = nil
 }
 
 /// #9387 — the provider-backed question a verified response answers. Every field

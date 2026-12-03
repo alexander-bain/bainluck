@@ -11136,6 +11136,24 @@ def _concept_serves_provider_edition(
         return False
 
 
+def _lone_market_page_quote(
+    market: FuturesMarket,
+    outcomes: Sequence[FuturesOutcome],
+    withheld: set[int],
+) -> int | None:
+    """559 A: refuse a lone usable quote on a board of three or more choices."""
+    if len(outcomes) < 3 or market.status not in {"open", "active"}:
+        return None
+    usable = [
+        outcome.id
+        for outcome in outcomes
+        if outcome.id not in withheld and outcome.current_probability is not None
+    ]
+    if len(usable) == 1 and not _board_has_a_verdict(outcomes):
+        return usable[0]
+    return None
+
+
 def _format_market_detail(
     market: FuturesMarket,
     bookmakers: list[str] = None,
@@ -11830,6 +11848,10 @@ def _format_market_detail(
     if _board_status == WITHDRAWN_STATUS:
         withheld = withheld | {o.id for o in sorted_outcomes}
 
+    lone_market_page_quote = _lone_market_page_quote(market, sorted_outcomes, withheld)
+    if lone_market_page_quote is not None:
+        withheld = withheld | {lone_market_page_quote}
+
     eliminated = []
     grammy_open_field = (
         _board_status == "open"
@@ -12374,6 +12396,7 @@ def _format_market_detail(
             market.llm_sport_category,
         )
     except Exception:
+        # Related-page links are optional. Keep the market detail available.
         pass
 
     # Installed clients still read probability for a graded No on an open
@@ -12441,6 +12464,11 @@ def _format_market_detail(
         # and so the 19 markets where this empties every price are findable.
         # Machine-readable only — notice 34 keeps diagnostics off the page.
         "prices_withheld": prices_withheld,
+        **(
+            {"lone_quote_withheld_outcome_id": lone_market_page_quote}
+            if lone_market_page_quote is not None
+            else {}
+        ),
         # #7274: how many ladder rungs were dropped because their own deadline has
         # passed — the same rule and the same helper the Discover card applies, so
         # the two surfaces divide by one set. A COUNT rather than a flag, for
@@ -12562,6 +12590,9 @@ async def get_group(
         # in another notation, and leaving it lets any consumer reconstruct
         # exactly the price this rule just refused.
         withheld = await _withheld_price_outcome_ids(db, m)
+        lone_market_page_quote = _lone_market_page_quote(m, m.outcomes, withheld)
+        if lone_market_page_quote is not None:
+            withheld = withheld | {lone_market_page_quote}
         outcomes = []
         # Sort on the SERVED value, not the stored one. Ordering by the raw column
         # would seat a withheld leg — `1597367` is a stored 1.0 — at the top of
