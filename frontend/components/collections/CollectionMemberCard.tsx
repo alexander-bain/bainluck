@@ -1,5 +1,7 @@
 "use client";
 
+import { formatAtlasTimestampPT } from "@/components/atlas/atlasStateCopy";
+
 import { useState } from "react";
 import Link from "next/link";
 import FeedCard from "@/components/FeedCard";
@@ -42,18 +44,7 @@ function settledSourceLabel(source: string | null | undefined): string {
 }
 
 function settledTimeLabel(at: string | null | undefined): string {
-  if (!at) return "Settlement time unavailable";
-  const parsed = new Date(at);
-  if (Number.isNaN(parsed.getTime())) return "Settlement time unavailable";
-  const formatted = new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "UTC",
-  }).format(parsed);
-  return `${formatted} UTC`;
+  return formatAtlasTimestampPT(at) ?? "Settlement time unavailable";
 }
 
 export function CollectionMemberCard({ member, relatedGame, presentation, initialSheetOpen = false }: { member: CollectionMember; relatedGame?: CollectionMember; presentation?: string; initialSheetOpen?: boolean }) {
@@ -145,7 +136,7 @@ export function CollectionMemberCard({ member, relatedGame, presentation, initia
       </button>
       {sheetOpen && (
         <div
-          className="fixed inset-0 z-[100] flex items-end justify-center bg-surface-deep/60 p-3 sm:items-center"
+          className="fixed inset-0 z-[100] flex items-end justify-center bg-text-primary/30 p-3 sm:items-center"
           onClick={(e) => { if (e.target === e.currentTarget) setSheetOpen(false); }}
           onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setSheetOpen(false); } }}
         >

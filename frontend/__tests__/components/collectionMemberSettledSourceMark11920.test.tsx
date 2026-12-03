@@ -79,7 +79,8 @@ describe("#11920 settled collection card carries quiet info mark and source shee
     expect(openHtml).toContain("Official result");
     expect(openHtml).toContain("Roger Marshall");
     expect(openHtml).toContain("Kalshi");
-    expect(openHtml).toContain("Nov 4, 2026");
+    expect(openHtml).toContain("Nov 3, 2026, 9:12 PM PT");
+    expect(openHtml).not.toContain("UTC");
   });
 
   it("renders no info control when server source_mark is absent (ruling 137: A)", () => {

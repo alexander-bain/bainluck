@@ -298,9 +298,12 @@ def blend_card(primary: dict, contributors: list[dict]) -> dict:
         source="both" if len(sources) > 1 else (sources[0] if sources else None),
     )
     official = sorted(
-        (*r, str(c.get("source") or "").strip().lower() or None, c.get("settled_at"))
-        for c in contributors
-        if (r := _official_result(c))
+        (
+            (*r, str(c.get("source") or "").strip().lower() or None, c.get("settled_at"))
+            for c in contributors
+            if (r := _official_result(c))
+        ),
+        key=lambda entry: (entry[0], entry[1]),
     )
     if official:
         _stamp, winner, official_source, official_at = official[0]
