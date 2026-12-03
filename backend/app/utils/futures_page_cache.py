@@ -22,28 +22,41 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+import zlib
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
+from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 
 from app.utils import request_cache as _rc
+from app.utils.futures_chart_budget import ChartBudgetExceeded
 
 DETAIL_TTL = 15.0
 SUBROUTE_TTL = 60.0
 RESOLVED_TIMELINE_TTL = 900.0
+STALE_GRACE_SECONDS = 900.0
 
 #: Per-worker ceiling on cached body bytes. Oldest entries evict first.
 MAX_BYTES = 16 * 1024 * 1024
-#: Oversized bodies are returned directly without evicting everything else.
+#: Oversized compressed/stored entries are skipped without evicting everything else.
 MAX_ENTRY_BYTES = 2 * 1024 * 1024
+#: Maximum uncompressed payload accepted for in-process compression.
+MAX_RAW_ENTRY_BYTES = 10 * 1024 * 1024
+MAX_STALE_BYTES = 16 * 1024 * 1024
+_COMPRESS_THRESHOLD_BYTES = 256 * 1024
+_COMPRESS_MAGIC = b"BLZ1"
 
-# key -> (stored_monotonic, ttl_seconds, encoded_body)
+# key -> (stored_monotonic, ttl_seconds, stored_bytes)
 _entries: "OrderedDict[tuple, tuple[float, float, bytes]]" = OrderedDict()
 _total_bytes = 0
+# key -> (expired_at_monotonic, stored_bytes)
+_stale_entries: "OrderedDict[tuple, tuple[float, bytes]]" = OrderedDict()
+_stale_total_bytes = 0
 _fresh_builds: dict[tuple, tuple[float, "asyncio.Future[bytes]"]] = {}
+_market_locks: dict[tuple[int, tuple], asyncio.Lock] = {}
 
 
 class _BuildAbandoned(Exception):
@@ -198,6 +211,36 @@ def related_events_ttl(
     return ttl
 
 
+def _encode_stored(body: bytes) -> bytes:
+    if len(body) > _COMPRESS_THRESHOLD_BYTES:
+        return _COMPRESS_MAGIC + zlib.compress(body, level=1)
+    return body
+
+
+def _decode_stored(stored: bytes) -> bytes:
+    if stored.startswith(_COMPRESS_MAGIC):
+        return zlib.decompress(stored[4:])
+    return stored
+
+
+def _drop_stale(key: tuple) -> None:
+    global _stale_total_bytes
+    entry = _stale_entries.pop(key, None)
+    if entry is not None:
+        _stale_total_bytes -= len(entry[1])
+
+
+def _write_stale(key: tuple, expires_at: float, stored: bytes) -> None:
+    global _stale_total_bytes
+    if len(stored) > MAX_ENTRY_BYTES:
+        return
+    _drop_stale(key)
+    _stale_entries[key] = (expires_at, stored)
+    _stale_total_bytes += len(stored)
+    while _stale_total_bytes > MAX_STALE_BYTES and _stale_entries:
+        _drop_stale(next(iter(_stale_entries)))
+
+
 def read(key: tuple, now: Optional[float] = None) -> Optional[bytes]:
     """Return cached serialized JSON bytes for ``key``, or ``None``."""
     entry = _entries.get(key)
@@ -209,7 +252,21 @@ def read(key: tuple, now: Optional[float] = None) -> Optional[bytes]:
         _drop(key)
         return None
     _entries.move_to_end(key)
-    return body
+    return _decode_stored(body)
+
+
+def read_stale(key: tuple, now: Optional[float] = None) -> Optional[bytes]:
+    """Return a recently expired copy within ``STALE_GRACE_SECONDS``, else ``None``."""
+    entry = _stale_entries.get(key)
+    if entry is None:
+        return None
+    expires_at, body = entry
+    current = now if now is not None else time.monotonic()
+    if current - expires_at >= STALE_GRACE_SECONDS:
+        _drop_stale(key)
+        return None
+    _stale_entries.move_to_end(key)
+    return _decode_stored(body)
 
 
 def write(
@@ -220,14 +277,19 @@ def write(
 ) -> None:
     """Store serialized JSON bytes for ``key`` under the process LRU cap."""
     global _total_bytes
-    if ttl <= 0 or len(body) > MAX_ENTRY_BYTES:
+    if ttl <= 0 or len(body) > MAX_RAW_ENTRY_BYTES:
+        return
+    stored = _encode_stored(body)
+    if len(stored) > MAX_ENTRY_BYTES:
         return
     _drop(key)
     current = now if now is not None else time.monotonic()
-    _entries[key] = (current, float(ttl), body)
-    _total_bytes += len(body)
+    _entries[key] = (current, float(ttl), stored)
+    _total_bytes += len(stored)
     while _total_bytes > MAX_BYTES and _entries:
         _drop(next(iter(_entries)))
+    if key and key[0] in ("history", "probability_timeline"):
+        _write_stale(key, current + float(ttl), stored)
 
 
 def _drop(key: tuple) -> None:
@@ -242,10 +304,13 @@ def total_bytes() -> int:
 
 
 def _reset_for_tests() -> None:
-    global _total_bytes
+    global _total_bytes, _stale_total_bytes
     _entries.clear()
     _total_bytes = 0
+    _stale_entries.clear()
+    _stale_total_bytes = 0
     _fresh_builds.clear()
+    _market_locks.clear()
 
 
 def _encode_body(payload: dict) -> bytes:
@@ -308,12 +373,29 @@ async def _coalesced_fresh_build(
     return body
 
 
+def _is_timeout_failure(exc: BaseException) -> bool:
+    if isinstance(exc, (ChartBudgetExceeded, TimeoutError, asyncio.TimeoutError)):
+        return True
+    return isinstance(exc, HTTPException) and exc.status_code == 504
+
+
+def _get_market_lock(market_lock_key: tuple) -> asyncio.Lock:
+    loop_key = (id(asyncio.get_running_loop()), market_lock_key)
+    lock = _market_locks.get(loop_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _market_locks[loop_key] = lock
+    return lock
+
+
 async def serve_cached_or_build(
     *,
     key: tuple,
     fresh: bool,
     build: Callable[[], Awaitable[dict]],
     ttl_for: Callable[[dict], float],
+    market_lock_key: Optional[tuple] = None,
+    wait_timeout_seconds: Optional[float] = 8.0,
 ) -> Response:
     """Serve a cached futures-page body or build once under per-key singleflight."""
     if fresh:
@@ -338,22 +420,60 @@ async def serve_cached_or_build(
                 raise
             return _json_response(body, "coalesced")
 
+        lock = _get_market_lock(market_lock_key) if market_lock_key is not None else None
+        lock_acquired = False
         try:
-            payload = await build()
-            body = _encode_body(payload)
-        except Exception as exc:
-            _rc.finish_build(flight_key, fut, exc=exc)
-            if fut.done() and not fut.cancelled():
-                fut.exception()
-            raise
-        except BaseException:
-            _rc.finish_build(flight_key, fut, exc=_BuildAbandoned())
-            if fut.done() and not fut.cancelled():
-                fut.exception()
-            raise
+            if lock is not None:
+                try:
+                    if wait_timeout_seconds is not None and wait_timeout_seconds > 0:
+                        await asyncio.wait_for(lock.acquire(), timeout=wait_timeout_seconds)
+                    else:
+                        await lock.acquire()
+                    lock_acquired = True
+                except (asyncio.TimeoutError, TimeoutError) as exc:
+                    stale = read_stale(key)
+                    if stale is not None:
+                        _rc.finish_build(flight_key, fut, result=stale)
+                        return _json_response(stale, "stale-fallback")
+                    timeout_exc = HTTPException(
+                        status_code=504, detail="Chart history timed out"
+                    )
+                    timeout_exc.__cause__ = exc
+                    _rc.finish_build(flight_key, fut, exc=timeout_exc)
+                    if fut.done() and not fut.cancelled():
+                        fut.exception()
+                    raise timeout_exc from exc
 
-        ttl = ttl_for(payload)
-        if ttl > 0:
-            write(key, body, ttl)
-        _rc.finish_build(flight_key, fut, result=body)
-        return _json_response(body, "miss")
+                # Re-check cache after waiting on the per-market lock.
+                post_wait_hit = read(key)
+                if post_wait_hit is not None:
+                    _rc.finish_build(flight_key, fut, result=post_wait_hit)
+                    return _json_response(post_wait_hit, "hit")
+
+            try:
+                payload = await build()
+                body = _encode_body(payload)
+            except Exception as exc:
+                if _is_timeout_failure(exc):
+                    stale = read_stale(key)
+                    if stale is not None:
+                        _rc.finish_build(flight_key, fut, result=stale)
+                        return _json_response(stale, "stale-fallback")
+                _rc.finish_build(flight_key, fut, exc=exc)
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
+            except BaseException:
+                _rc.finish_build(flight_key, fut, exc=_BuildAbandoned())
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
+
+            ttl = ttl_for(payload)
+            if ttl > 0:
+                write(key, body, ttl)
+            _rc.finish_build(flight_key, fut, result=body)
+            return _json_response(body, "miss")
+        finally:
+            if lock_acquired and lock is not None:
+                lock.release()

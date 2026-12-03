@@ -24,7 +24,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import math
 from typing import Any, Iterable, Sequence
 
 from sqlalchemy import text
@@ -85,6 +86,13 @@ def _row_sort_key(row: Any) -> tuple[datetime, int]:
     return (row.captured_at, int(getattr(row, "id", 0) or 0))
 
 
+def _epoch_to_like_dt(epoch_s: float, template: datetime) -> datetime:
+    dt = datetime.fromtimestamp(epoch_s, tz=timezone.utc)
+    if template.tzinfo is None:
+        return dt.replace(tzinfo=None)
+    return dt.astimezone(template.tzinfo)
+
+
 def expand_folded_snapshot_rows(
     rows: Sequence[Any] | Iterable[Any],
     *,
@@ -92,6 +100,7 @@ def expand_folded_snapshot_rows(
     upper_bound: datetime | None = None,
     step_floor_seconds: float | None = None,
     max_points_per_run: int = 360,
+    align_interior_to_grid: bool = False,
 ) -> list[Any]:
     """Expand multi-reading folded keeper rows into explicit points through ``valid_until``.
 
@@ -173,6 +182,41 @@ def expand_folded_snapshot_rows(
             eff_span_s = max(0.0, (raw_end - eff_start).total_seconds())
             if eff_span_s > 0 and (eff_span_s / step_s) > cap_points:
                 step_s = eff_span_s / cap_points
+
+            if align_interior_to_grid and step_floor_seconds is not None and step_floor_seconds > 0:
+                floor_s = float(step_floor_seconds)
+                grid_s = (
+                    math.ceil(step_s / floor_s) * floor_s
+                    if step_s > floor_s
+                    else floor_s
+                )
+                last_emitted: datetime | None = None
+                if (eff_start < raw_end or include_end) and (
+                    strict_ceiling is None or eff_start < strict_ceiling
+                ):
+                    expanded.append(_clone_point(row, eff_start))
+                    last_emitted = eff_start
+
+                eff_epoch = (
+                    eff_start.replace(tzinfo=timezone.utc).timestamp()
+                    if eff_start.tzinfo is None
+                    else eff_start.timestamp()
+                )
+                first_grid_epoch = math.ceil((eff_epoch + 1e-6) / grid_s) * grid_s
+                grid_epoch = first_grid_epoch
+                while True:
+                    ts = _epoch_to_like_dt(grid_epoch, eff_start)
+                    if ts >= raw_end or (strict_ceiling is not None and ts >= strict_ceiling):
+                        break
+                    expanded.append(_clone_point(row, ts))
+                    last_emitted = ts
+                    grid_epoch += grid_s
+
+                if include_end and raw_end > eff_start:
+                    if strict_ceiling is None or raw_end < strict_ceiling:
+                        if last_emitted is None or last_emitted < raw_end:
+                            expanded.append(_clone_point(row, raw_end))
+                continue
 
             step_delta = timedelta(seconds=step_s)
             ts = eff_start
