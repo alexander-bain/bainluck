@@ -5111,6 +5111,20 @@ jobs:
         id: db_14002_futures_chart_cache_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-12612-pg-gates.sh ccache14002 tests/integration/test_futures_chart_cache_14002_pg.py tests/integration/test_futures_chart_cache_race_moments_14291_pg.py
+      - name: "#14324 search trending entities resolver uses indexed SQL (real Postgres)"
+        id: db_14324_search_trending_entities_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: |
+          set -o pipefail
+          python -m pytest tests/integration/test_search_trending_pg_14324.py -v -rs 2>&1 | tee /tmp/trending14324.txt
+          if grep -qiE "[0-9]+ skipped" /tmp/trending14324.txt; then
+            echo "::error::#14324 search trending entities gate skipped"
+            exit 1
+          fi
+          grep -qE "[^0-9]2 passed([,[:space:]]|$)" /tmp/trending14324.txt || {
+            echo "::error::#14324 search trending entities gate did not execute both cases"
+            exit 1
+          }
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.

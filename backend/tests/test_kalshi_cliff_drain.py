@@ -1780,3 +1780,42 @@ class TestHistoricalCutoffRouting14296:
         ]
         assert age_calls == []
         assert crossed_calls == []
+
+    @pytest.mark.asyncio
+    async def test_summary_log_appends_plus_when_bounded_counts_hit_cap(
+        self, monkeypatch, caplog
+    ):
+        """Fable #14296: log '<cap>+' when remaining or at-risk counts hit their cap."""
+        import logging
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        _install_fakes(
+            monkeypatch,
+            rows=[],
+            candles_by_ticker={},
+            markets={},
+            historical_cutoff=cutoff,
+            remaining_count=drain._REMAINING_CAP,
+            at_risk_count=_AtRiskCount(
+                ahead=drain._AT_RISK_COUNT_CAP,
+                expiring_soon=drain._AT_RISK_COUNT_CAP,
+                historical_only=9999,
+            ),
+        )
+
+        with caplog.at_level(logging.INFO, logger=drain.logger.name):
+            await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        summary_lines = [
+            r.message for r in caplog.records if r.message.startswith("cliff drain: terminal=")
+        ]
+        assert len(summary_lines) == 1
+        line = summary_lines[0]
+        assert f"remaining={drain._REMAINING_CAP}+" in line
+        assert f"at_risk_ahead={drain._AT_RISK_COUNT_CAP}+" in line
+        assert f"expiring={drain._AT_RISK_COUNT_CAP}+" in line
+        assert "hist_only=9999 " in line
+
+        assert drain._format_capped_count(None, True) is None
+        assert drain._format_capped_count(0, False) == 0

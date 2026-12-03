@@ -1475,3 +1475,91 @@ async def test_mark_dirty_and_drift_check_skip_blob_loads_on_healthy_rows():
             assert not any("SELECT futures_chart_cache.rows_zlib" in stmt for stmt in sql_log)
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dirty_mark_with_no_time_increments_row_version_and_blocks_stale_cas():
+    """#14291 guard: no-time bulk dirty mark (`earliest_ts=None`) must advance `row_version`."""
+    base_now = datetime(2024, 6, 15, 12, 0, tzinfo=UTC)
+    async with _sqlite_session_maker() as Session:
+        async with Session() as s:
+            s.add_all(
+                [
+                    FuturesMarket(
+                        id=905,
+                        source="kalshi",
+                        external_id="m-905",
+                        name="No-Time Version Guard Market",
+                        status="open",
+                        mutually_exclusive=True,
+                        volume=1000,
+                    ),
+                    FuturesOutcome(
+                        id=9051,
+                        market_id=905,
+                        external_id="o-9051",
+                        name="Side A",
+                        current_probability=0.55,
+                        last_updated=base_now,
+                    ),
+                    FuturesOddsSnapshot(
+                        outcome_id=9051,
+                        bookmaker="kalshi",
+                        probability=0.55,
+                        captured_at=base_now - timedelta(days=5),
+                    ),
+                ]
+            )
+            await s.commit()
+
+        scope = market_scope_key(hours=720)
+        async with Session() as s:
+            res = await fill_futures_chart_cache_scope_async(s, 905, scope, now=base_now)
+            assert res["terminal"] == COMPLETE
+            await s.commit()
+
+        async with Session() as s:
+            before_row = (
+                await s.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == 905,
+                        FuturesChartCache.scope_key == scope,
+                    )
+                )
+            ).scalar_one()
+            version_before = int(before_row.row_version)
+            assert before_row.dirty is False
+            assert before_row.fill_status == "ready"
+
+            marked = await mark_futures_chart_cache_dirty(s, [9051], earliest_ts=None)
+            assert marked == 1
+            await s.commit()
+
+            # A concurrent fill still holding the pre-mark `row_version` must be refused by CAS.
+            stale_won = await futures_cc_service._upsert_cache_row(
+                s,
+                market_id=905,
+                scope_key=scope,
+                values={
+                    "dirty": False,
+                    "fill_status": "ready",
+                    "_expected_row_version": version_before,
+                },
+            )
+            assert stale_won is False
+            await s.commit()
+
+        async with Session() as s:
+            after_row = (
+                await s.execute(
+                    select(FuturesChartCache).where(
+                        FuturesChartCache.market_id == 905,
+                        FuturesChartCache.scope_key == scope,
+                    )
+                )
+            ).scalar_one()
+            assert after_row.dirty is True
+            assert int(after_row.row_version) == version_before + 1
+            assert after_row.rows_zlib == b""
+            assert after_row.carry_state_zlib is None
+            assert after_row.tail_from is None

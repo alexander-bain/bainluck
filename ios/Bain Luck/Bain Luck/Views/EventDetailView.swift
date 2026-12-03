@@ -666,7 +666,9 @@ struct EventDetailView: View {
                                      // finished game and this appearance is
                                      // ready; the chart keeps its own guard.
                                      publicationJourney: Self.chartPublicationJourney(
-                                        vm.publicationJourney, key: publicationTaskKey))
+                                        vm.publicationJourney, key: publicationTaskKey),
+                                     expectsLegendWhileLoading: !WinProbSourceCatalog.entries(from: event.winProbabilitySources).isEmpty
+                                        && event.currentOdds?.drawProbability == nil)
                     }
                     // Bookmaker table (collapsible Sources panel)
                     sourcesToggle(event)

@@ -246,7 +246,8 @@
     "#13426 golf blended timeline SQL pushdown and index plans (real Postgres)",
     "#14002 single-outcome futures history parity and extrema (real Postgres)",
     "#14164 exact-copy futures snapshot dedup (real Postgres)",
-    "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)"
+    "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)",
+    "#14324 search trending entities resolver uses indexed SQL (real Postgres)"
   ],
   "shared-suffix": [
     "#10024 'dodgers world series' reaches the World Series board, not No results (real Postgres)",

@@ -18352,39 +18352,88 @@ async def typeahead_search(
     return await attach_typeahead_collections(db, result)
 
 
+_TRENDING_REFRESH_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _get_trending_refresh_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _TRENDING_REFRESH_LOCKS.get(loop_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _TRENDING_REFRESH_LOCKS[loop_id] = lock
+    return lock
+
+
 @router.get("/search/trending")
-async def get_trending_searches():
-    """Return the top 5 search queries from the last 24 hours.
+async def get_trending_searches(db: AsyncSession = Depends(get_db)):
+    """Return the top 5 held-entity search queries from the last 24 hours.
 
-    This docstring was false until LAT-P080B (#2072): the key it read was an
-    all-time cumulative counter whose TTL was reset on every write, so it served
-    a leaderboard accumulated since the key was created. `read_window` sums
-    hour-buckets and genuinely rolls — see `app/utils/search_trending.py`.
-
-    #3123: the five it serves are the five a reader SEES, and `/typeahead` votes
-    per keystroke, so one person typing "stanford" could take every slot with
-    `sta`, `stan`, `stanf`, `stanfo`, `stanford`. The route over-reads and
-    collapses that ladder here, at the READ — `read_window` itself is unchanged
-    because `typeahead_warmer.resolve_head` is its other caller and what the
-    warmer heads from is not this issue's decision to make.
+    #2072: sums rolling 24h hour-buckets via `read_window`.
+    #3123: collapses per-keystroke `/typeahead` fragments via
+    `collapse_typing_fragments` without changing what `typeahead_warmer` sees.
+    #14324: resolves candidates strictly against held leagues, teams, and
+    `entities`/`entity_aliases` (no `futures_markets`/`futures_outcomes` scans),
+    caches the resolved five in Redis for 10 minutes with single-flight locking,
+    and serves the last-good list on any error while logging one warning line.
     """
+    rc = None
     try:
         from app.tasks.redis_state import get_redis_client
         from app.utils.search_trending import (
             FRAGMENT_SCAN_MULTIPLIER,
             collapse_typing_fragments,
+            read_cached_trending,
+            read_last_good_trending,
             read_window,
+            release_trending_refresh_lock,
+            try_acquire_trending_refresh_lock,
+            write_cached_trending,
         )
+        from app.utils.search_trending_resolver import resolve_trending_rows
 
-        served = 5
-        rows = read_window(get_redis_client(), served * FRAGMENT_SCAN_MULTIPLIER)
-        return {
-            "trending": [
-                {"query": query, "count": int(score)}
-                for query, score in collapse_typing_fragments(rows)[:served]
-            ]
-        }
+        rc = get_redis_client()
+        cached = read_cached_trending(rc)
+        if cached is not None:
+            return {"trending": cached}
+
+        async with _get_trending_refresh_lock():
+            cached = read_cached_trending(rc)
+            if cached is not None:
+                return {"trending": cached}
+
+            acquired = try_acquire_trending_refresh_lock(rc)
+            if not acquired:
+                last_good = read_last_good_trending(rc)
+                if last_good is not None:
+                    return {"trending": last_good}
+                return {"trending": []}
+
+            try:
+                served = 5
+                rows = read_window(rc, served * FRAGMENT_SCAN_MULTIPLIER)
+                collapsed = collapse_typing_fragments(rows)
+                resolved = await resolve_trending_rows(db, collapsed, limit=served)
+                items = [
+                    {"query": query, "count": int(count)}
+                    for query, count in resolved
+                ]
+                write_cached_trending(rc, items)
+                return {"trending": items}
+            finally:
+                release_trending_refresh_lock(rc)
     except Exception:
+        logger.warning(
+            "search_trending: failed to resolve trending searches; serving last good list",
+            exc_info=True,
+        )
+        try:
+            from app.utils.search_trending import read_last_good_trending
+
+            last_good = read_last_good_trending(rc)
+            if last_good is not None:
+                return {"trending": last_good}
+        except Exception:
+            pass
         return {"trending": []}
 
 
@@ -21064,7 +21113,9 @@ async def _coalesced_fresh_build(
     return result
 
 
-async def build_event_detail_uncoalesced(db: AsyncSession, event_id: int) -> dict:
+async def build_event_detail_uncoalesced(
+    db: AsyncSession, event_id: int, *, include_alert_locations: bool = False
+) -> dict:
     """Build canonical detail on the caller's session without shared cache state.
 
     The caller owns transaction isolation and serialization. This reader neither
@@ -21074,7 +21125,24 @@ async def build_event_detail_uncoalesced(db: AsyncSession, event_id: int) -> dic
     leader_token = _detail_fresh_leader.set(True)
     cache_token = _detail_skip_cache_publish.set(True)
     try:
-        return await get_event(event_id, db=db, fresh=True)
+        detail = await get_event(event_id, db=db, fresh=True)
+        if include_alert_locations:
+            # Only the alert senders need city/school labels. Read two indexed
+            # ids from the same canonical detail and transaction as the alert.
+            teams = [
+                team for key in ("away_team_data", "home_team_data")
+                if (team := detail.get(key)) and team.get("team_id") is not None
+            ]
+            if teams:
+                ids = [team["team_id"] for team in teams]
+                rows = await db.execute(
+                    select(Team.id, Team.location).where(Team.id.in_(ids))
+                )
+                locations = dict(rows.all())
+                for team in teams:
+                    if location := locations.get(team["team_id"]):
+                        team["location"] = location
+        return detail
     finally:
         _detail_skip_cache_publish.reset(cache_token)
         _detail_fresh_leader.reset(leader_token)

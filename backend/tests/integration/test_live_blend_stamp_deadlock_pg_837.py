@@ -399,13 +399,15 @@ def lbr_default() -> int:
 
 #: Test-local budget, wide enough that neither single wait below can reach it on
 #: a slow runner, while their sum clearly does.
-CHAIN_BUDGET_MS = 1000
+CHAIN_BUDGET_MS = 2000
 #: How long the holder keeps the row after the arm queues, and how long the
 #: queued writer then keeps it. Each < budget; together > budget.
-CHAIN_HOLD_S = 0.75
+CHAIN_HOLD_S = 1.25
 
 
-async def _one_arm_behind_a_chain(maker, monkeypatch, *, statement_bound):
+async def _one_arm_behind_a_chain(
+    maker, monkeypatch, *, statement_bound, trace: dict | None = None
+):
     import time
 
     from sqlalchemy import text
@@ -437,6 +439,8 @@ async def _one_arm_behind_a_chain(maker, monkeypatch, *, statement_bound):
     holder, writer = maker(), maker()
     await holder.execute(text("SELECT id FROM events WHERE id = :id FOR UPDATE"), {"id": low})
     writer_has_row = asyncio.Event()
+    writer_released = asyncio.Event()
+    writer_released_at: list[float] = []
 
     async def _writer():
         await writer.execute(
@@ -445,12 +449,29 @@ async def _one_arm_behind_a_chain(maker, monkeypatch, *, statement_bound):
         writer_has_row.set()
         await asyncio.sleep(CHAIN_HOLD_S)
         await writer.commit()
+        writer_released_at.append(time.monotonic())
+        writer_released.set()
         await writer.close()
 
     writing = asyncio.create_task(_writer())
-    await asyncio.sleep(0.1)  # the writer is queued first
+    # Wait deterministically until `_writer` is actually queued on Postgres's row lock
+    # so `arm.refresh` can never enter the lock queue ahead of it on a busy runner.
+    writer_queued = False
+    for _ in range(500):
+        async with maker() as probe:
+            seen_writer = (await probe.execute(text(
+                "SELECT 1 FROM pg_stat_activity WHERE datname = current_database()"
+                " AND wait_event_type = 'Lock'"
+                " AND query ILIKE '%SET home_score = 1%'"
+            ))).first()
+        if seen_writer:
+            writer_queued = True
+            break
+        await asyncio.sleep(0.01)
+    assert writer_queued, "rig: writer never queued behind holder"
 
     waiting_since = []
+    holder_released_at: list[float] = []
 
     async def _release_holder():
         # Clocked from the stamp's UPDATE actually waiting, not from the call:
@@ -468,6 +489,7 @@ async def _one_arm_behind_a_chain(maker, monkeypatch, *, statement_bound):
                 await asyncio.sleep(0.01)
         await asyncio.sleep(CHAIN_HOLD_S)
         await holder.commit()
+        holder_released_at.append(time.monotonic())
         await holder.close()
 
     arm = lbr.LiveBlendRefresher("polymarket", stamp_lock_timeout_ms=CHAIN_BUDGET_MS)
@@ -487,9 +509,20 @@ async def _one_arm_behind_a_chain(maker, monkeypatch, *, statement_bound):
 
     releasing = asyncio.create_task(_release_holder())
     await asyncio.wait_for(arm.refresh([low]), 30)
+    stamp_finished_at = time.monotonic()
     assert waiting_since, "rig: the stamp never queued behind the holder"
-    waited = time.monotonic() - waiting_since[0]
+    waited = stamp_finished_at - waiting_since[0]
     assert writer_has_row.is_set() or not frames, "rig: the arm cannot pass the writer"
+    if trace is not None:
+        trace.update(
+            {
+                "waiting_since": waiting_since[0],
+                "holder_released_at": holder_released_at[0] if holder_released_at else None,
+                "writer_released": writer_released,
+                "writer_released_at": writer_released_at[0] if writer_released_at else None,
+                "stamp_finished_at": stamp_finished_at,
+            }
+        )
     return waited, arm, frames, low, releasing, writing
 
 
@@ -516,10 +549,21 @@ async def test_control_lock_timeout_alone_lets_one_stamp_outlive_its_budget(make
     """Without this the case above could pass on a rig whose chain never
     outlasts the budget: here the parent's per-acquisition bound waits through
     both holders and stamps."""
+    trace: dict = {}
     waited, arm, frames, low, releasing, writing = await _one_arm_behind_a_chain(
-        maker, monkeypatch, statement_bound=False,
+        maker, monkeypatch, statement_bound=False, trace=trace,
     )
+    assert trace["writer_released"].is_set(), (
+        f"control returned before second holder released (waited={waited:.2f}s)"
+    )
+    assert trace["stamp_finished_at"] >= trace["writer_released_at"], (
+        f"control stamp finished before second holder committed ({waited:.2f}s)"
+    )
+    chain_held = trace["writer_released_at"] - trace["waiting_since"]
+    assert chain_held > CHAIN_BUDGET_MS / 1000, (
+        f"rig chain ({chain_held:.2f}s) did not outlast {CHAIN_BUDGET_MS / 1000:.2f}s budget"
+    )
+    assert waited >= chain_held, f"stamp waited {waited:.2f}s < chain_held {chain_held:.2f}s"
     await asyncio.gather(releasing, writing)
-    assert waited > CHAIN_BUDGET_MS / 1000 + 0.1, f"returned after {waited:.2f}s"
-    assert [f["event_id"] for f in frames] == [low]
+    assert [f["event_id"] for f in frames] == [low], arm.stats
     assert arm.stats["lock_skipped"] == 0 and arm.stats["errors"] == 0, arm.stats

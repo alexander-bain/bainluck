@@ -9848,7 +9848,9 @@ celery_app.conf.beat_schedule = {
     "collapse-odds-snapshots-daily": {
         "task": "app.tasks.collapse_snapshots",
         "schedule": crontab(minute=30, hour=6),  # Daily at 6:30 AM UTC
-        "kwargs": {"table": "odds"},
+        # #14164: chronological 1h day_walk replaces nightly id_walk (Retires scheduled
+        # id_walk after day_walk caught Jan 29 -> Nov 28; id_walk stays callable).
+        "kwargs": {"table": "odds", "mode": "day_walk", "slice_hours": 1.0},
     },
     "collapse-winprob-snapshots-daily": {
         "task": "app.tasks.collapse_snapshots",

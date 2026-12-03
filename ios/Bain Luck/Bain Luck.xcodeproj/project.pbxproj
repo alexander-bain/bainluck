@@ -249,6 +249,7 @@
 				Utilities/ExternalSurfaceProbabilityFormat.swift,
 				Utilities/RenderedPercent.swift,
 				Utilities/SportVocab.swift,
+				Utilities/TeamShortName.swift,
 				Utilities/WidgetRelevanceRule254A.swift,
 				Utilities/LockScreenSmallSlotFit13430.swift,
 			);
