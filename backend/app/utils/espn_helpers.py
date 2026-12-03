@@ -2800,6 +2800,69 @@ async def create_events_from_unmatched_espn(session, our_events, espn_events, sp
 # Scheduled events pass (team data pre-population)
 # ---------------------------------------------------------------------------
 
+async def _supply_missing_college_fixtures(
+    session, scheduled_events, espn_events, claimed_ids, team_index, stats
+):
+    """Supply an ESPN game with one registered college team and one new opponent."""
+    from app.models.models import Event
+    from app.tasks.espn_sync import espn_team_matches_distinctly, get_event_name_variations
+
+    candidates = []
+    for ee in espn_events:
+        if ee.status != "scheduled" or not ee.espn_id or ee.espn_id in claimed_ids:
+            continue
+        start = espn_start_time(ee)
+        if start is None or not ee.home_team or not ee.away_team:
+            continue
+        home_id, away_id = ee.home_team.espn_id, ee.away_team.espn_id
+        if not home_id or not away_id:
+            continue
+        if (str(home_id) in team_index) == (str(away_id) in team_index):
+            continue
+        candidates.append((ee, start))
+    if not candidates:
+        return
+
+    # An existing catch-all listing may have its sides reversed and its own
+    # spelling. A nearby name match can stop creation without moving any link.
+    window = timedelta(minutes=15)
+    starts = [start for _, start in candidates]
+    result = await session.execute(
+        select(Event).where(
+            Event.sport.has(key="basketball_other"),
+            Event.status == "scheduled",
+            Event.commence_time.between(min(starts) - window, max(starts) + window),
+        )
+    )
+    held = [*scheduled_events, *result.scalars().all()]
+
+    def already_held(ee, start):
+        for event in held:
+            if abs(event.commence_time - start) > window:
+                continue
+            if event.espn_id == ee.espn_id:
+                return True
+            home, away = get_event_name_variations(event)
+            if any(
+                espn_team_matches_distinctly(first, ee.home_team)
+                and espn_team_matches_distinctly(second, ee.away_team)
+                for first, second in ((home, away), (away, home))
+            ):
+                return True
+        return False
+
+    missing = []
+    for ee, start in candidates:
+        if already_held(ee, start):
+            stats["college_fixture_held"] = stats.get("college_fixture_held", 0) + 1
+        else:
+            missing.append(ee)
+    if missing:
+        await create_events_from_unmatched_espn(
+            session, scheduled_events, missing, "basketball_ncaab", stats
+        )
+
+
 async def sync_scheduled_events(session, sport_key, espn_events, stats):
     """Second pass: sync team data for scheduled events.
 
@@ -2826,10 +2889,13 @@ async def sync_scheduled_events(session, sport_key, espn_events, stats):
 
     # Batch-load teams for this sport to avoid N+1 queries
     sched_sport_obj = scheduled_events[0].sport if scheduled_events else None
-    if sched_sport_obj:
-        _sched_team_result = await session.execute(
-            select(Team).where(Team.sport_id == sched_sport_obj.id)
+    if sched_sport_obj or sport_key == "basketball_ncaab":
+        team_scope = (
+            Team.sport_id == sched_sport_obj.id
+            if sched_sport_obj
+            else Team.sport.has(key=sport_key)
         )
+        _sched_team_result = await session.execute(select(Team).where(team_scope))
         _sched_teams = _sched_team_result.scalars().all()
         sched_team_cache = {(t.name, t.sport_id): t for t in _sched_teams}
         # #10305 D2: the same rows, keyed by ESPN team id — no new query.
@@ -3046,21 +3112,9 @@ async def sync_scheduled_events(session, sport_key, espn_events, stats):
             await record_authority_stoppage(session, event, ee, stats)
 
     if sport_key == "basketball_ncaab":
-        # The full slate names non-featured games, including games against
-        # non-Division I opponents that the odds schedule may never carry.
-        # Use ESPN's fixture id and sides to put those games on the right slate.
-        missing_games = [
-            ee
-            for ee in espn_events
-            if ee.status == "pre"
-            and ee.espn_id
-            and ee.espn_id not in sched_claimed_espn_ids
-            and espn_start_time(ee) is not None
-        ]
-        if missing_games:
-            await create_events_from_unmatched_espn(
-                session, scheduled_events, missing_games, sport_key, stats
-            )
+        await _supply_missing_college_fixtures(
+            session, scheduled_events, espn_events, sched_claimed_espn_ids, team_index, stats
+        )
 
 
 # ---------------------------------------------------------------------------

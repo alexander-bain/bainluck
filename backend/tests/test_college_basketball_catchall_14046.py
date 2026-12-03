@@ -8,6 +8,7 @@ import pytest
 
 from app.models.models import Event, Sport, Team
 from app.services import event_registry
+from app.services.espn_api import ESPNAPIService
 from app.tasks.prediction_market_matching import (
     _create_event_from_prediction_market,
 )
@@ -103,20 +104,61 @@ async def test_college_slug_does_not_create_a_catchall_event():
 @pytest.mark.asyncio
 async def test_pregame_slate_supplies_college_fixtures_with_authoritative_starts(monkeypatch):
     session, _, _ = _new_rail()
-
-    def espn_game(key, home_name, away_name, *, status="pre", time_valid=True):
-        return SimpleNamespace(
-            espn_id=key, date=PUCK_DROP, status=status, time_valid=time_valid,
-            home_team=SimpleNamespace(display_name=home_name),
-            away_team=SimpleNamespace(display_name=away_name),
-            home_win_probability=None,
+    espn = ESPNAPIService()
+    college = Sport(key="basketball_ncaab", name="College Basketball")
+    catch_all = Sport(key="basketball_other", name="Other Basketball")
+    session.add_all([college, catch_all])
+    session.flush()
+    session.add_all(
+        Team(name=name, espn_id=espn_id, sport_id=college.id)
+        for name, espn_id in (
+            ("Dayton Flyers", "1001-home"),
+            ("Loyola Maryland Greyhounds", "1001-away"),
+            ("Gonzaga Bulldogs", "1002-home"),
+            ("San Francisco Dons", "1003-home"),
+            ("Tarleton State Texans", "1004-home"),
+            ("Radford Highlanders", "1005-home"),
         )
+    )
+    _shadow(session, catch_all, home="VU of Lynchburg Dragons", away="Radford Highlanders")
+    session.commit()
+
+    def espn_game(key, home_name, away_name, *, status="pre", time_valid=True, away_mascot=None):
+        status_name = "STATUS_SCHEDULED" if status == "pre" else "STATUS_FINAL"
+        event = espn._parse_event(
+            {
+                "id": key,
+                "date": PUCK_DROP.isoformat(),
+                "status": {"type": {"name": status_name, "state": status}},
+                "competitions": [
+                    {
+                        "timeValid": time_valid,
+                        "competitors": [
+                            {
+                                "homeAway": side,
+                                "team": {
+                                    "id": f"{key}-{side}", "displayName": name, "name": mascot,
+                                },
+                            }
+                            for side, name, mascot in (
+                                ("home", home_name, None),
+                                ("away", away_name, away_mascot),
+                            )
+                        ],
+                    }
+                ],
+            }
+        )
+        assert event is not None
+        return event
 
     board = [
         espn_game("1001", "Dayton Flyers", "Loyola Maryland Greyhounds"),
         espn_game("1002", "Gonzaga Bulldogs", "Eastern Oregon Mountaineers"),
         espn_game("1003", "San Francisco Dons", "UNLV Rebels", status="post"),
         espn_game("1004", "Tarleton State Texans", "Randall Saints", time_valid=False),
+        espn_game("1005", "Radford Highlanders", "Virginia Lynchburg Dragons", away_mascot="Dragons"),
+        espn_game("1006", "Team Without an Anchor", "Another Unregistered Team"),
     ]
     write_fixture = AsyncMock(return_value=(SimpleNamespace(id=1), True))
     monkeypatch.setattr(event_registry, "find_or_create_event", write_fixture)
@@ -126,9 +168,9 @@ async def test_pregame_slate_supplies_college_fixtures_with_authoritative_starts
 
     identities = [call.args[1] for call in write_fixture.await_args_list]
     assert [(i.claim.source_id, i.home_team_name, i.away_team_name) for i in identities] == [
-        ("1001", "Dayton Flyers", "Loyola Maryland Greyhounds"),
         ("1002", "Gonzaga Bulldogs", "Eastern Oregon Mountaineers"),
     ]
     assert all(i.claim.source == "espn" and i.claim.schedule_derived for i in identities)
     assert all(i.sport_key == "basketball_ncaab" for i in identities)
-    assert stats["espn_events_created"] == 2
+    assert stats["espn_events_created"] == 1
+    assert stats["college_fixture_held"] == 1
