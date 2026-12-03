@@ -11197,7 +11197,7 @@ async def _run_parallel_search_futures(
             expanded,
             resolved_sport_category,
             team_sport_categories,
-            raw_query=q,
+            raw_query=q_raw,
         )
         probe_seen: set[str] = set()
         probe_kept: dict[str, set] = {}
@@ -11251,7 +11251,7 @@ async def _run_parallel_search_futures(
                     expanded,
                     resolved_sport_category,
                     team_sport_categories,
-                    raw_query=q,
+                    raw_query=q_raw,
                 ):
                     if m.id not in existing_mids and _admit_search_future(
                         m, probe_seen, probe_kept, probe_boards
