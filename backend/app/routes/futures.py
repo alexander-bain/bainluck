@@ -118,6 +118,11 @@ from app.utils.futures_verified_title import (
     question_for,
     title_team_index,
 )
+from app.utils.registered_futures_pairs import (
+    RegisteredFuturesPair,
+    compose_registered_futures_pair,
+    get_registered_futures_pair,
+)
 from app.utils.generic_market_history import captures_are_coarse, captures_cover_cell
 from app.utils.grid_out_division_legs import drop_out_division_legs, out_legs_by_market
 from app.utils.kalshi_archive_reader import (
@@ -5746,20 +5751,19 @@ def _verified_title_candidates_stmt(spec, edition: str, exclude_id: int):
     )
 
 
-async def _verified_title_board(db: AsyncSession, market: FuturesMarket) -> list:
-    """Eligible source probabilities, before the final display normalization.
-
-    Use the detail route's withholding union and fleet clock. Source membership,
-    divergence and blending operate on these source values; the composed full
-    field is normalized only after those decisions.
-    """
-    served = _format_market_detail(
+async def _verified_title_source_rows(
+    db: AsyncSession, market: FuturesMarket
+) -> list[dict]:
+    return _format_market_detail(
         market,
         None,
         await _withheld_price_outcome_ids(db, market),
         fleet_newest_observation=await _fleet_newest_observation(db, market),
         normalize_numbers=False,  # blend/gate inputs remain the source probabilities
     )["outcomes"]
+
+
+def _title_quote_rows(market: FuturesMarket, served: list[dict]) -> list[BoardRow]:
     rows_by_id = {o.id: o for o in market.outcomes}
     board = []
     for row in served:
@@ -5778,8 +5782,47 @@ async def _verified_title_board(db: AsyncSession, market: FuturesMarket) -> list
     return board
 
 
+async def _verified_title_board(db: AsyncSession, market: FuturesMarket) -> list[BoardRow]:
+    """Read eligible source prices before any shared display normalization."""
+    return _title_quote_rows(market, await _verified_title_source_rows(db, market))
+
+
+async def _compose_registered_pair(
+    db: AsyncSession,
+    market: FuturesMarket,
+    pair: RegisteredFuturesPair,
+    now: datetime,
+) -> Composition | Refusal:
+    if not pair.identity_for(market.id).matches(market):
+        return Refusal("registered_market_identity_changed")
+    peer_identity = pair.peer_for(market.id)
+    result = await db.execute(
+        _verified_title_market_stmt().where(FuturesMarket.id == peer_identity.market_id)
+    )
+    peer = result.unique().scalar_one_or_none()
+    if peer is None or not peer_identity.matches(peer):
+        return Refusal("registered_peer_identity_changed")
+    loaded = {market.id: market, peer.id: peer}
+    canonical = loaded[pair.canonical.market_id]
+    alias = loaded[pair.alias.market_id]
+    if canonical.status not in {"open", "active"} or alias.status not in {"open", "active"}:
+        return Refusal("registered_pair_has_settled")
+    canonical_rows = await _verified_title_source_rows(db, canonical)
+    alias_rows = await _verified_title_source_rows(db, alias)
+    return compose_registered_futures_pair(
+        pair,
+        _title_quote_rows(canonical, canonical_rows),
+        _title_quote_rows(alias, alias_rows),
+        {row["id"]: row for row in [*canonical_rows, *alias_rows]},
+        now,
+    )
+
+
 async def _compose_verified_title(db: AsyncSession, market: FuturesMarket):
     now = datetime.now(timezone.utc)
+    pair = get_registered_futures_pair(market.id)
+    if pair is not None:
+        return await _compose_registered_pair(db, market, pair, now)
     spec = question_for(_verified_title_facts(market))
     if spec is None:
         return Refusal("not_a_title_question")
@@ -6055,6 +6098,12 @@ def _apply_verified_title_to_detail(
     )
 
     _stamp_representation(detail, verdict)
+    if isinstance(verdict, Composition) and verdict.registered_outcomes is not None:
+        detail["outcomes"] = [dict(row) for row in verdict.registered_outcomes]
+        detail["outcome_count"] = len(detail["outcomes"])
+        detail["name"] = verdict.canonical_market_name
+        detail["canonical_market_id"] = verdict.canonical_market_id
+        detail["bookmakers"] = list(verdict.contributing_sources)
     field_complete = not detail.get("prices_withheld") or (
         any(row.get("kalshi_no_bid") for row in detail["outcomes"])
         and all(
@@ -6076,6 +6125,8 @@ def _apply_verified_title_to_detail(
                     row["probability"],
                     overlay.aggregation_rule if overlay is not None else "unsupported",
                 )
+                if verdict.settlement_note:
+                    row["source_mark"]["settlement_note"] = verdict.settlement_note
             if (
                 overlay is not None
                 and overlay.probability is not None

@@ -442,6 +442,8 @@ class Composition:
     # Plain-data projections of this same snapshot for the other proven
     # members. Reuse the existing short cache; never retain ORM rows or cycles.
     peer_verdicts: dict[int, Composition] = field(default_factory=dict, repr=False)
+    registered_outcomes: tuple[dict, ...] | None = None
+    settlement_note: str | None = None
 
 
 # #12110: this pair has different settlement rules while the election is open.
@@ -555,13 +557,47 @@ def apply_title_display(rows: list[dict], composition: Composition) -> bool | No
 
 
 def _usable(row: BoardRow, member: Member, now: datetime) -> bool:
+    return title_quote_is_usable(row, now, support_since=member.support_since)
+
+
+def title_quote_is_usable(
+    row: BoardRow, now: datetime, *, support_since: datetime | None = None
+) -> bool:
     if row.probability is None or row.observed_at is None:
         return False
     if row.observed_at < now - timedelta(days=OBSERVATION_LAG_DAYS):
         return False
-    if member.support_since is not None and row.observed_at < member.support_since:
+    if support_since is not None and row.observed_at < support_since:
         return False
     return True
+
+
+def combine_title_quotes(
+    picks: list[tuple[str, BoardRow]], requested_source: str
+) -> OutcomeOverlay:
+    """Apply the same pricing and attribution to sports titles and named pairs."""
+    if not picks:
+        return OutcomeOverlay(None, [], None, "unsupported", True)
+    if len(picks) == 1:
+        value, rule, used = picks[0][1].probability, "single_source", picks
+    else:
+        value, divergence, rule = blend_with_verdict(
+            [{"source": source, "probability": row.probability} for source, row in picks]
+        )
+        used = (
+            [pick for pick in picks if pick[0] == divergence.primary_source]
+            if divergence is not None
+            else picks
+        )
+    sources = [source for source, _ in used]
+    return OutcomeOverlay(
+        probability=value,
+        contributing_sources=sources,
+        observed_at=min(row.observed_at for _, row in used).isoformat(),
+        aggregation_rule=rule,
+        changed=sources != [requested_source],
+        source_inputs=tuple((source, float(row.probability)) for source, row in used),
+    )
 
 
 def compose_outcomes(
@@ -596,40 +632,17 @@ def compose_outcomes(
     # (and the contributor list) cannot depend on which venue's page was opened.
     voices = sorted(members, key=lambda m: CONTRIBUTOR_SOURCES.index(m.source))
 
-    def combine(picks: list[tuple[str, BoardRow]]) -> OutcomeOverlay:
-        if not picks:
-            return OutcomeOverlay(None, [], None, "unsupported", True)
-        if len(picks) == 1:
-            value, rule, used = picks[0][1].probability, "single_source", picks
-        else:
-            value, divergence, rule = blend_with_verdict(
-                [{"source": s, "probability": r.probability} for s, r in picks]
-            )
-            # The divergence gate prints ONE venue's own number; only that
-            # venue contributed to what the reader sees.
-            used = (
-                [p for p in picks if p[0] == divergence.primary_source]
-                if divergence is not None
-                else picks
-            )
-        sources = [s for s, _ in used]
-        return OutcomeOverlay(
-            probability=value,
-            contributing_sources=sources,
-            observed_at=min(r.observed_at for _, r in used).isoformat(),
-            aggregation_rule=rule,
-            changed=sources != [requested.source],
-            source_inputs=tuple((source, float(row.probability)) for source, row in used),
-        )
-
     team_ids = {tid for board in team_maps.values() for tid in board}
     team_values = {
-        tid: combine([
-            (m.source, team_maps[m.market_id][tid])
-            for m in voices
-            if tid in team_maps[m.market_id]
-            and _usable(team_maps[m.market_id][tid], m, now)
-        ])
+        tid: combine_title_quotes(
+            [
+                (m.source, team_maps[m.market_id][tid])
+                for m in voices
+                if tid in team_maps[m.market_id]
+                and _usable(team_maps[m.market_id][tid], m, now)
+            ],
+            requested.source,
+        )
         for tid in team_ids
     }
     # The dated, first venue in the fixed order supplies the title field's
@@ -665,8 +678,9 @@ def compose_outcomes(
     multi = False
     for row in boards.get(requested.market_id, []):
         tid = own_team.get(row.outcome_id)
-        value = team_values[tid] if tid is not None else combine(
-            [(requested.source, row)] if _usable(row, requested, now) else []
+        value = team_values[tid] if tid is not None else combine_title_quotes(
+            [(requested.source, row)] if _usable(row, requested, now) else [],
+            requested.source,
         )
         overlay[row.outcome_id] = value
         multi |= len(value.contributing_sources) > 1
