@@ -9,14 +9,18 @@ members snapshot.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
+
+logger = logging.getLogger(__name__)
 
 MACHINERY_PROPOSAL_SURFACE = "machinery_proposal"
 MACHINERY_PROPOSAL_ITEM_TYPE = "roundup"
 MACHINERY_PROPOSAL_PREFIX = "roundup:machinery-"
 MACHINERY_KILLED_SLUGS_KEY = "roundup:machinery:killed_slugs"
-MACHINERY_KILLED_SLUGS_TTL_S = 600
+MACHINERY_KILLED_SLUGS_TTL_S = 86_400
+_KILLED_LOADER_FAIL_COUNTS: dict[str, int] = {"db": 0, "redis": 0}
 VALID_PROPOSAL_LABELS: tuple[str, ...] = ("keep", "kill")
 PT_TZ = ZoneInfo("America/Los_Angeles")
 
@@ -216,34 +220,72 @@ def killed_machinery_grouping_slugs_from_rows(rows: Sequence[Mapping[str, Any]])
     return frozenset(killed)
 
 
-async def load_killed_machinery_grouping_slugs(db: Any) -> frozenset[str]:
-    """Load latest ``kill``ed grouping slugs from ``ranking_judgments`` (fail-open on non-DB/errors)."""
+def _coerce_killed_loader_row(row: Any) -> dict[str, Any] | None:
+    """Normalize a 4-column DB tuple/Row or ORM mock into ``compute_keep_rate_by_day`` shape."""
+    if isinstance(row, tuple) and not hasattr(row, "_mapping"):
+        if len(row) < 4:
+            return None
+        market_name, label, label_metadata, created_at = row[0], row[1], row[2], row[3]
+    else:
+        market_name = getattr(row, "market_name", None)
+        label = getattr(row, "label", None)
+        label_metadata = getattr(row, "label_metadata", None)
+        created_at = getattr(row, "created_at", None)
+    meta = label_metadata if isinstance(label_metadata, dict) else {}
+    return {
+        "grouping_id": meta.get("grouping_id") or market_name or "",
+        "label": label or "",
+        "review_day": meta.get("review_day"),
+        "created_at": created_at,
+    }
+
+
+async def _query_killed_machinery_grouping_slugs(db: Any) -> tuple[frozenset[str], bool]:
+    """Read latest ``kill``ed grouping slugs from ``ranking_judgments``, returning ``(slugs, ok)``."""
     if db is None or not callable(getattr(db, "execute", None)):
-        return frozenset()
+        return frozenset(), False
     try:
-        from sqlalchemy import select
+        from sqlalchemy import func, select
         from app.models.models import RankingJudgment
 
-        result = await db.execute(
-            select(RankingJudgment)
+        latest_ids = (
+            select(func.max(RankingJudgment.id).label("max_id"))
             .where(RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE)
-            .order_by(RankingJudgment.created_at.asc(), RankingJudgment.id.asc())
+            .group_by(RankingJudgment.market_name)
+            .subquery()
         )
-        rows = result.scalars().all()
-    except Exception:  # noqa: BLE001 — fail open so a transient read error never empties Discover
-        return frozenset()
+        stmt = select(
+            RankingJudgment.market_name,
+            RankingJudgment.label,
+            RankingJudgment.label_metadata,
+            RankingJudgment.created_at,
+        ).join(latest_ids, RankingJudgment.id == latest_ids.c.max_id)
+        db_res = await db.execute(stmt)
+        if callable(getattr(db_res, "all", None)):
+            rows = db_res.all()
+        else:
+            rows = db_res.scalars().all()
+    except Exception as exc:  # noqa: BLE001 — fail open so a transient read error never empties Discover
+        _KILLED_LOADER_FAIL_COUNTS["db"] += 1
+        logger.warning(
+            "load_killed_machinery_grouping_slugs failed open to empty set (fail_count=%d): %s",
+            _KILLED_LOADER_FAIL_COUNTS["db"],
+            exc,
+            exc_info=True,
+        )
+        return frozenset(), False
     raw_rows: list[dict[str, Any]] = []
     for row in rows:
-        meta = row.label_metadata if isinstance(getattr(row, "label_metadata", None), dict) else {}
-        raw_rows.append(
-            {
-                "grouping_id": meta.get("grouping_id") or getattr(row, "market_name", ""),
-                "label": getattr(row, "label", ""),
-                "review_day": meta.get("review_day"),
-                "created_at": getattr(row, "created_at", None),
-            }
-        )
-    return killed_machinery_grouping_slugs_from_rows(raw_rows)
+        coerced = _coerce_killed_loader_row(row)
+        if coerced is not None:
+            raw_rows.append(coerced)
+    return killed_machinery_grouping_slugs_from_rows(raw_rows), True
+
+
+async def load_killed_machinery_grouping_slugs(db: Any) -> frozenset[str]:
+    """Load latest ``kill``ed grouping slugs from ``ranking_judgments`` (fail-open on non-DB/errors)."""
+    killed, _ = await _query_killed_machinery_grouping_slugs(db)
+    return killed
 
 
 def machinery_feed_item_has_percentage_title(item: Mapping[str, Any]) -> bool:
@@ -273,9 +315,23 @@ def load_killed_machinery_grouping_slugs_sync(rc: Any) -> frozenset[str]:
             raw = raw.decode("utf-8", errors="ignore")
         parsed = json.loads(raw) if isinstance(raw, str) else raw
         if not isinstance(parsed, list):
+            _KILLED_LOADER_FAIL_COUNTS["redis"] += 1
+            logger.warning(
+                "load_killed_machinery_grouping_slugs_sync saw unexpected payload type=%s; "
+                "failing open to empty set (fail_count=%d)",
+                type(parsed).__name__,
+                _KILLED_LOADER_FAIL_COUNTS["redis"],
+            )
             return frozenset()
         return frozenset(str(s).strip() for s in parsed if str(s).strip())
-    except Exception:  # noqa: BLE001 — fail open
+    except Exception as exc:  # noqa: BLE001 — fail open
+        _KILLED_LOADER_FAIL_COUNTS["redis"] += 1
+        logger.warning(
+            "load_killed_machinery_grouping_slugs_sync failed open to empty set (fail_count=%d): %s",
+            _KILLED_LOADER_FAIL_COUNTS["redis"],
+            exc,
+            exc_info=True,
+        )
         return frozenset()
 
 
@@ -293,14 +349,26 @@ def store_killed_machinery_grouping_slugs_sync(rc: Any, killed_slugs: frozenset[
         return False
 
 
-async def sync_killed_machinery_grouping_slugs_cache(db: Any) -> frozenset[str]:
-    """Refresh Redis cache of killed grouping slugs from Postgres ``ranking_judgments``."""
-    killed = await load_killed_machinery_grouping_slugs(db)
-    try:
-        from app.tasks.redis_state import get_redis_client
+async def sync_killed_machinery_grouping_slugs_cache(
+    db: Any,
+    *,
+    rc: Any | None = None,
+) -> frozenset[str] | None:
+    """Refresh Redis cache of killed grouping slugs from Postgres ``ranking_judgments``.
 
-        rc = get_redis_client()
-        store_killed_machinery_grouping_slugs_sync(rc, killed)
+    Returns the refreshed slug set when the DB read succeeded, or ``None`` if the DB read
+    failed (without overwriting any still-valid cached kill list in Redis).
+    """
+    killed, ok = await _query_killed_machinery_grouping_slugs(db)
+    if not ok:
+        return None
+    try:
+        sync_rc = rc
+        if sync_rc is None:
+            from app.tasks.redis_state import get_redis_client
+
+            sync_rc = get_redis_client()
+        store_killed_machinery_grouping_slugs_sync(sync_rc, killed)
     except Exception:  # noqa: BLE001 — tests/local without Redis
         pass
     return killed
