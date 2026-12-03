@@ -1137,6 +1137,214 @@ class TestSnapshotFastPathForBigCategories12492:
         assert ("kalshi", "KXWTIH") in canon["complete_series"]
         assert canon["partial"] is False
 
+    def test_run_calibration_sentinel_uses_snapshot_to_scope_series_reads_to_own_chunks(
+        self, monkeypatch
+    ):
+        import json
+        from app.tasks.precompute_calibration import VM_ROSTER_MARKET_IDS_PARAM
+
+        # Snapshot holds calibrated futures history for `economics` well above
+        # publish_bar=1000 so category/source/source+category resolve in memory
+        # while only `kalshi × KXWTIH` enters `_evaluate_canonical_published_futures`.
+        snapshot_payload = {
+            "buckets": [
+                {
+                    "bucket_idx": 5,
+                    "source": "polymarket",
+                    "category": "economics",
+                    "price_moved": False,
+                    "n": 37742,
+                    "winners": 18871,
+                    "sum_prob": 18871.0,
+                }
+            ]
+        }
+
+        class _StubRedis:
+            def get(self, key: str):
+                if key == "bainluck:calibration:main":
+                    return json.dumps(snapshot_payload)
+                return None
+
+        # Split KXWTIH across two structures (500 each < SENTINEL_N_FLOOR=1000) so
+        # no structure cohort flags alongside the `kalshi × KXWTIH` series cohort.
+        raw_economics = [
+            _futures_row(
+                source="kalshi",
+                category="economics",
+                series_family="KXWTIH",
+                structure_class="binary",
+                bucket=8,
+                n=500,
+                winners=250,
+                cp=0.80,
+                pub_n=0,
+                pub_winners=0,
+            ),
+            _futures_row(
+                source="kalshi",
+                category="economics",
+                series_family="KXWTIH",
+                structure_class="mex_multi",
+                bucket=8,
+                n=500,
+                winners=250,
+                cp=0.80,
+                pub_n=0,
+                pub_winners=0,
+            ),
+        ]
+
+        # Canonical roster has 1 KXWTIH market (101) surrounded by unrelated
+        # `economics` rows representing a category far larger than the wall.
+        roster_rows = [
+            {
+                "market_id": 101,
+                "source": "kalshi",
+                "vm_id": "vm-kxwtih",
+                "is_grouped": False,
+                "category": "economics",
+                "ext_prefix": "KXWTIH",
+            },
+            *[
+                {
+                    "market_id": 2000 + i,
+                    "source": "polymarket" if i % 2 == 0 else "kalshi",
+                    "vm_id": f"vm-econ-other-{i}",
+                    "is_grouped": False,
+                    "category": "economics",
+                    "ext_prefix": "economics" if i % 2 == 0 else "KXCPI",
+                }
+                for i in range(500)
+            ],
+        ]
+
+        executed_chunk_market_ids: list[list[int]] = []
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def mappings(self):
+                return iter(self._rows)
+
+        class _Session:
+            async def execute(self, stmt, params=None):
+                sql = str(stmt)
+                params = params or {}
+                if sql == cs._FUTURES_MINING_SQL:
+                    return _Result([dict(r) for r in raw_economics])
+                if sql == cs._EVENTS_MINING_SQL:
+                    return _Result([])
+                if VM_ROSTER_MARKET_IDS_PARAM in params:
+                    chunk_ids = list(params[VM_ROSTER_MARKET_IDS_PARAM])
+                    executed_chunk_market_ids.append(chunk_ids)
+                    # Unscoped reads touching the huge non-series `economics` chunks
+                    # hit the canonical deadline wall -> partial run.
+                    if any(mid != 101 for mid in chunk_ids):
+                        raise cs.CanonicalDeadlineError(
+                            "unscoped economics category chunks exceeded wall"
+                        )
+                    return _Result([])
+                return _Result(roster_rows)
+
+            async def rollback(self):
+                return None
+
+        @contextlib.asynccontextmanager
+        async def _session():
+            yield _Session()
+
+        async def _placeholder(_session, _dims):
+            return None
+
+        async def _samples(_session, _dims, limit=12):
+            return []
+
+        async def _capture(_session, _prev):
+            return {"findings": [], "_findings_objs": [], "snapshot": {}}
+
+        async def _publish_noop(**kwargs):
+            return {"durable": "ok", "volatile": "ok"}
+
+        monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: _StubRedis())
+        monkeypatch.setattr(cs, "get_task_session", _session)
+        monkeypatch.setattr(cs, "_placeholder_fraction", _placeholder)
+        monkeypatch.setattr(cs, "_sample_rows", _samples)
+        monkeypatch.setattr(cs, "_mine_capture_cohorts", _capture)
+        monkeypatch.setattr(cs, "_read_capture_baseline", lambda: None)
+        monkeypatch.setattr(cs, "_write_capture_baseline", lambda snap: None)
+        monkeypatch.setattr(
+            cs, "file_cohort_issue", lambda c, e, cov: {"status": "created", "number": 1}
+        )
+        monkeypatch.setattr(cs, "_load_overrides", lambda: None)
+        monkeypatch.setattr(durable_snapshots, "publish_sentinel_evidence", _publish_noop)
+        monkeypatch.setattr(
+            durable_state,
+            "evaluate_publication",
+            lambda **_kw: SimpleNamespace(raise_if_failed=lambda _w: None),
+        )
+
+        stats = asyncio.run(cs._run_calibration_sentinel(publish_bar=1000))
+        assert executed_chunk_market_ids == [[101]]
+        assert stats["terminal"] == "complete"
+        kxwtih_findings = [
+            f
+            for f in stats["findings"]
+            if f["dims"] == {"provenance": "futures", "source": "kalshi", "series": "KXWTIH"}
+        ]
+        assert len(kxwtih_findings) == 1
+        assert kxwtih_findings[0]["disposition"] == DISP_UNPUBLISHED
+
+    def test_fold_snapshot_published_futures_ignores_game_source_buckets_in_same_category(
+        self,
+    ):
+        futures_bucket = {
+            "bucket_idx": 5,
+            "source": "kalshi",
+            "category": "sports",
+            "price_moved": False,
+            "n": 1000,
+            "winners": 500,
+            "sum_prob": 500.0,
+        }
+        mixed_snapshot = {
+            "buckets": [
+                futures_bucket,
+                {
+                    "bucket_idx": 5,
+                    "source": "betting",
+                    "category": "sports",
+                    "price_moved": True,
+                    "n": 5000,
+                    "winners": 4900,
+                    "sum_prob": 2500.0,
+                },
+                {
+                    "bucket_idx": 5,
+                    "source": "espn",
+                    "category": "sports",
+                    "price_moved": True,
+                    "n": 2000,
+                    "winners": 100,
+                    "sum_prob": 1000.0,
+                },
+            ]
+        }
+
+        baseline = cs.fold_snapshot_published_futures({"buckets": [futures_bucket]})
+        mixed = cs.fold_snapshot_published_futures(mixed_snapshot)
+
+        sports_cat_key = (("provenance", "futures"), ("category", "sports"))
+        assert mixed["by_cohort_key"][sports_cat_key] == baseline["by_cohort_key"][sports_cat_key]
+        entry = mixed["by_cohort_key"][sports_cat_key]
+        assert entry["pub_n"] == 1000
+        assert entry["buckets"][5]["n"] == 1000
+        assert entry["buckets"][5]["winners"] == 500
+        assert entry["buckets"][5]["winners"] / entry["buckets"][5]["n"] == 0.5
+        assert (("provenance", "futures"), ("source", "betting")) not in mixed["by_cohort_key"]
+        assert (("provenance", "futures"), ("source", "espn")) not in mixed["by_cohort_key"]
+
 
 def cs_source_without_comments() -> str:
     import inspect
