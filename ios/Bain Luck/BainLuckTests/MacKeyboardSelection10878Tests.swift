@@ -224,20 +224,33 @@ final class MacKeyboardSelection10878Tests: XCTestCase {
     /// the highlighted row and the row Return opens are the same destination.
     func testEveryResultRowIsMarkedWithTheRouteItOpens() throws {
         let source = try Self.appSource("Views/SearchView.swift")
+        let helper = try XCTUnwrap(
+            Self.slice(source, from: "private func searchNavRow<", to: "private func searchResults("),
+            "searchNavRow moved"
+        )
+        XCTAssertTrue(helper.contains("path.append(route)"), "searchNavRow must push the passed route")
         let results = try XCTUnwrap(
             Self.slice(source, from: "private func searchResults(", to: "// MARK: - Tournament Row"),
             "searchResults moved"
         )
         var opens: [String] = []
         var marks: [String] = []
+        var awaitingSearchNavRowRoute = false
         for line in results.components(separatedBy: "\n") {
             let text = line.trimmingCharacters(in: .whitespaces)
-            if let route = Self.argument(of: "NavigationLink(value: ", in: text, closingBefore: ") {") {
+            if awaitingSearchNavRowRoute,
+               let route = Self.argument(of: "route: ", in: text, closingBefore: ",") {
                 opens.append(Self.normalized(route))
-            } else if let route = Self.argument(of: "path.append(", in: text, closingBefore: ")") {
-                opens.append(Self.normalized(route))
-            } else if let route = Self.argument(of: ".macKeyboardRow(", in: text, closingBefore: ", in: keyboardSelection)") {
-                marks.append(Self.normalized(route))
+                awaitingSearchNavRowRoute = false
+            } else {
+                awaitingSearchNavRowRoute = (text == "searchNavRow(")
+                if let route = Self.argument(of: "NavigationLink(value: ", in: text, closingBefore: ") {") {
+                    opens.append(Self.normalized(route))
+                } else if let route = Self.argument(of: "path.append(", in: text, closingBefore: ")") {
+                    opens.append(Self.normalized(route))
+                } else if let route = Self.argument(of: ".macKeyboardRow(", in: text, closingBefore: ", in: keyboardSelection)") {
+                    marks.append(Self.normalized(route))
+                }
             }
         }
         XCTAssertEqual(opens.count, 10, "result row count changed — mark any new row")
