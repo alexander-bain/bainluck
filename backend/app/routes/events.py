@@ -17837,6 +17837,7 @@ async def typeahead_search(
     ta_futures_ranked = await _route_super_bowl_search(
         db, ta_futures_ranked, q, _ta_deadline
     )
+    ta_futures_ranked = _dedup_verified_title_markets(ta_futures_ranked, {})
     for market in ta_futures_ranked:
         if len(futures_pool) >= 5:
             break
