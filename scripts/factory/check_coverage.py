@@ -9,11 +9,12 @@ import unittest
 
 
 def executable_lines(code):
-    lines = {
-        instruction.starts_line
-        for instruction in dis.get_instructions(code)
-        if instruction.starts_line and instruction.opname not in {"RESUME", "RETURN_GENERATOR"}
-    }
+    lines = set()
+    for instruction in dis.get_instructions(code):
+        if instruction.starts_line and instruction.opname not in {"RESUME", "RETURN_GENERATOR"}:
+            line = getattr(instruction, "line_number", instruction.starts_line)
+            if line is not None:
+                lines.add(line)
     for value in code.co_consts:
         if isinstance(value, CodeType):
             lines.update(executable_lines(value))
