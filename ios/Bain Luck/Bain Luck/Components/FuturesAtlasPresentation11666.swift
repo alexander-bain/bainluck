@@ -1001,11 +1001,11 @@ enum FuturesAtlasPresentation11666 {
         }
         switch shape {
         case .participationField:
-            return "Independent chances · time range in full chart"
+            return "Independent chances · Tap Full chart for more"
         case .quantityLadder:
             return "Each threshold has its own probability"
         case .twoWayDuel, .mutuallyExclusiveField, .numericalScale, .singleLegPredicate:
-            return "Past 7 days · time range in full chart"
+            return "Past 7 days · Tap Full chart for more"
         }
     }
 
