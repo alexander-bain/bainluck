@@ -509,25 +509,39 @@ async def load_pregame_bookmaker_counts(
             """
             WITH RECURSIVE bounds AS (
                 SELECT eid, ct FROM unnest(:event_ids, :commence_times) AS t(eid, ct)
-            ), bk AS (
-                SELECT b.eid, b.ct,
-                       (SELECT o.bookmaker FROM odds_snapshots o
-                        WHERE o.event_id = b.eid AND o.bookmaker IS NOT NULL
-                        ORDER BY o.bookmaker LIMIT 1) AS bookmaker
-                FROM bounds b
+            ),
+            bk AS (
+                (
+                    SELECT b.eid, b.ct, o.bookmaker
+                    FROM bounds b
+                    JOIN LATERAL (
+                        SELECT os.bookmaker
+                        FROM odds_snapshots os
+                        WHERE os.event_id = b.eid
+                          AND os.bookmaker IS NOT NULL
+                          AND os.captured_at <= b.ct
+                        ORDER BY os.bookmaker
+                        LIMIT 1
+                    ) o ON TRUE
+                )
                 UNION ALL
-                SELECT bk.eid, bk.ct,
-                       (SELECT o.bookmaker FROM odds_snapshots o
-                        WHERE o.event_id = bk.eid AND o.bookmaker > bk.bookmaker
-                        ORDER BY o.bookmaker LIMIT 1)
-                FROM bk WHERE bk.bookmaker IS NOT NULL
+                (
+                    SELECT bk.eid, bk.ct, o.bookmaker
+                    FROM bk
+                    JOIN LATERAL (
+                        SELECT os.bookmaker
+                        FROM odds_snapshots os
+                        WHERE os.event_id = bk.eid
+                          AND os.bookmaker > bk.bookmaker
+                          AND os.bookmaker IS NOT NULL
+                          AND os.captured_at <= bk.ct
+                        ORDER BY os.bookmaker
+                        LIMIT 1
+                    ) o ON TRUE
+                )
             )
             SELECT bk.eid, COUNT(*)::int
             FROM bk
-            WHERE bk.bookmaker IS NOT NULL
-              AND (SELECT o.captured_at FROM odds_snapshots o
-                   WHERE o.event_id = bk.eid AND o.bookmaker = bk.bookmaker
-                   ORDER BY o.captured_at LIMIT 1) <= bk.ct
             GROUP BY bk.eid
             """
         ).bindparams(

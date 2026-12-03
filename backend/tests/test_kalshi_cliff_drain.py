@@ -56,9 +56,10 @@ class _FakeResult:
 class _AtRiskCount:
     """The row shape ``_count_at_risk`` reads."""
 
-    def __init__(self, ahead=0, expiring_soon=0):
+    def __init__(self, ahead=0, expiring_soon=0, historical_only=0):
         self.ahead = ahead
         self.expiring_soon = expiring_soon
+        self.historical_only = historical_only
 
 
 class _Crossed7dCount:
@@ -82,7 +83,7 @@ class _Crossed7dCount:
 #: Bound parameters that land on a ``timestamptz`` column, and therefore must
 #: arrive as a ``datetime``. asyncpg does not cast at this boundary — psycopg2
 #: would have, which is why the habit is easy to keep and the failure is not.
-_TIMESTAMPTZ_PARAMS = ("cursor_date",)
+_TIMESTAMPTZ_PARAMS = ("cursor_date", "live_cutoff", "live_upper", "live_expiry_edge")
 
 
 class _AsyncpgDataError(TypeError):
@@ -158,6 +159,8 @@ class _FakeSession:
                 raise exc
         if "/* at_risk_expiring_count */" in sql:
             return _FakeResult(scalar=self._at_risk_count.expiring_soon)
+        if "/* at_risk_historical_count */" in sql:
+            return _FakeResult(scalar=self._at_risk_count.historical_only)
         if "/* at_risk_ahead_count */" in sql:
             return _FakeResult(scalar=self._at_risk_count.ahead)
         if "/* age_band_count */" in sql:
@@ -184,16 +187,55 @@ class _FakeSession:
 
 
 class _FakeService:
-    def __init__(self, candles_by_ticker, markets):
+    def __init__(
+        self,
+        candles_by_ticker,
+        markets,
+        *,
+        historical_cutoff=None,
+        historical_candles_by_ticker=None,
+        historical_errors=None,
+        cutoff_error=None,
+    ):
         self._candles = candles_by_ticker
         self._markets = markets
+        self._historical_cutoff = (
+            historical_cutoff
+            if historical_cutoff is not None
+            else datetime.now(timezone.utc) - timedelta(days=PROVABLY_PURGED_AGE_DAYS)
+        )
+        self._historical_candles = dict(historical_candles_by_ticker or {})
+        self._historical_errors = dict(historical_errors or {})
+        self._cutoff_error = cutoff_error
         self.candle_calls = []
+        self.historical_candle_calls = []
         self.market_calls = []
+        self.cutoff_calls = 0
+
+    async def get_historical_cutoff(self):
+        self.cutoff_calls += 1
+        if self._cutoff_error is not None:
+            raise self._cutoff_error
+        return {"market_settled_ts": self._historical_cutoff.isoformat()}
 
     async def get_market_candlesticks(self, ticker, period_interval=60,
                                       start_ts=None, end_ts=None):
         self.candle_calls.append((ticker, start_ts, end_ts))
         return self._candles.get(ticker, [])
+
+    async def get_historical_market_candlesticks_raw(
+        self, ticker, *, period_interval=60, start_ts=None, end_ts=None
+    ):
+        self.historical_candle_calls.append((ticker, period_interval, start_ts, end_ts))
+        err = self._historical_errors.get(ticker)
+        if isinstance(err, list):
+            if err:
+                nxt = err.pop(0)
+                if nxt is not None:
+                    raise nxt
+        elif err is not None:
+            raise err
+        return self._historical_candles.get(ticker, [])
 
     async def get_market(self, ticker):
         self.market_calls.append(ticker)
@@ -207,6 +249,8 @@ def _install_fakes(
     monkeypatch, *, rows, candles_by_ticker, markets,
     at_risk_rows=None, at_risk_count=None, state=None, remaining_count=0,
     age_band_counts=None, crossed_7d=None, fail_markers=None,
+    historical_cutoff=None, historical_candles_by_ticker=None,
+    historical_errors=None, cutoff_error=None,
 ):
     """Wire the drain to in-memory doubles and capture what it persists."""
     import contextlib
@@ -220,7 +264,14 @@ def _install_fakes(
         crossed_7d=crossed_7d,
         fail_markers=fail_markers,
     )
-    service = _FakeService(candles_by_ticker, markets)
+    service = _FakeService(
+        candles_by_ticker,
+        markets,
+        historical_cutoff=historical_cutoff,
+        historical_candles_by_ticker=historical_candles_by_ticker,
+        historical_errors=historical_errors,
+        cutoff_error=cutoff_error,
+    )
     captured = {"state": drain._default_state(), "service": service,
                 "session": session}
 
@@ -728,10 +779,11 @@ class TestAtRiskPass:
 
     def test_the_band_is_bounded_on_both_sides(self):
         # Gotcha #41 in both directions at once: a floor so the sweep never
-        # spends itself on the provably-dead, and a ceiling so it is the band
-        # and not the whole window. Plus cursor lower-bound pushdown on all 4 queries.
+        # spends itself competition-wide on provably gone rows, and cutoff-aware
+        # live bounds so Pass 1 targets live outcomes nearest the live cutoff.
         assert ">= now() - make_interval(days => :purge_days)" in drain._AT_RISK_SQL
-        assert "<  now() - make_interval(days => :at_risk_days)" in drain._AT_RISK_SQL
+        assert "AND fm.resolution_date >= :live_cutoff" in drain._AT_RISK_SQL
+        assert "AND fm.resolution_date <  :live_upper" in drain._AT_RISK_SQL
         assert "fm.resolution_date >= :cursor_date" in drain._COHORT_SQL
         assert "fm.resolution_date >= :cursor_date" in drain._REMAINING_SQL
         assert "fm.resolution_date >= :cursor_date" in drain._AT_RISK_SQL
@@ -814,25 +866,25 @@ class TestAtRiskPass:
     async def test_the_at_risk_budget_is_a_fraction_of_the_run_not_the_whole(
         self, monkeypatch
     ):
-        """It must never be able to starve the main drain."""
+        """Live-cutoff share beats inflow (300/hr at limit=400) without starving main."""
         fakes = _install_fakes(
             monkeypatch, rows=[], candles_by_ticker={}, markets={},
         )
         result = await drain.run_cliff_drain(limit=400)
-        assert result["saturation"]["at_risk_limit"] == 100
+        assert result["saturation"]["at_risk_limit"] == 300
         assert result["saturation"]["at_risk_limit"] < 400
         # And the query was actually issued with that bound.
         band = [
             p for p in fakes["session"].bound_params
-            if p.get("at_risk_days") is not None and "limit" in p
+            if p.get("live_upper") is not None and "limit" in p
         ]
-        assert band and band[0]["limit"] == 100
+        assert band and band[0]["limit"] == 300
 
     @pytest.mark.asyncio
-    async def test_expiring_rows_left_by_a_capped_pass_are_a_FAILED_run(
+    async def test_expiring_rows_left_by_a_capped_pass_are_partial_backlog(
         self, monkeypatch
     ):
-        """The one condition here that is a LOSS and not a backlog."""
+        """A capped at-risk pass leaving rows near the live cutoff is a backlog, not a loss."""
         at_risk = _at_risk_cohort(
             [(200 + i, f"KX-{i}") for i in range(25)], age_days=84
         )
@@ -846,8 +898,12 @@ class TestAtRiskPass:
 
         assert result["saturation"]["at_risk_cap_bound"] is True
         assert result["at_risk"]["expiring_soon"] == 120
-        assert result["terminal"] == "failed"
-        assert any("IMMINENT LOSS" in n for n in result["notes"])
+        assert result["terminal"] == "partial"
+        backlog = [n for n in result["notes"] if "LIVE-TIER BACKLOG" in n]
+        assert len(backlog) == 1
+        assert "120 uncovered outcome(s)" in backlog[0]
+        assert "/historical/*" in backlog[0]
+        assert all("LOSS" not in n for n in result["notes"])
 
     @pytest.mark.asyncio
     async def test_a_backlog_the_pass_worked_through_is_not_a_failure(
@@ -943,12 +999,11 @@ class TestCeleryAlertingOnFailedVerdict:
 
         assert kalshi_cliff_drain(limit=10) == summary
 
-    def test_at_risk_imminent_loss_routes_through_run_cliff_drain_and_raises(
+    def test_at_risk_backlog_routes_through_run_cliff_drain_as_partial_without_raising(
         self, monkeypatch
     ):
-        """Real ``run_cliff_drain`` returning ``terminal='failed'`` on capped expiring rows."""
+        """Real ``run_cliff_drain`` returning ``terminal='partial'`` on capped live-tier backlog."""
         from app.tasks import kalshi_cliff_drain, redis_state
-        from app.utils.task_verdict import TaskFailedVerdictError
 
         recorded = []
         at_risk = _at_risk_cohort([(900 + i, f"KX-EXP-{i}") for i in range(25)], age_days=84)
@@ -966,18 +1021,23 @@ class TestCeleryAlertingOnFailedVerdict:
             redis_state,
             "record_task_failure",
             lambda task_name, duration_ms, error, verdict="thrown", verdict_reason="", result_summary=None: recorded.append(
-                (task_name, verdict, result_summary)
+                ("failure", task_name, verdict, result_summary)
+            ),
+        )
+        monkeypatch.setattr(
+            redis_state,
+            "record_task_incomplete",
+            lambda task_name, duration_ms, verdict, verdict_reason, result_summary=None: recorded.append(
+                ("incomplete", task_name, verdict, result_summary)
             ),
         )
 
-        with pytest.raises(TaskFailedVerdictError):
-            kalshi_cliff_drain(limit=25)
+        result = kalshi_cliff_drain(limit=25)
 
-        assert len(recorded) == 1
-        assert recorded[0][0] == "kalshi_cliff_drain"
-        assert recorded[0][1] == "failed"
-        assert recorded[0][2]["terminal"] == "failed"
-        assert recorded[0][2]["at_risk"]["expiring_soon"] == 120
+        assert result["terminal"] == "partial"
+        assert result["at_risk"]["expiring_soon"] == 120
+        assert not any(entry[0] == "failure" for entry in recorded)
+        assert recorded == [("incomplete", "kalshi_cliff_drain", "partial", result)]
 
 
 class TestSaturation:
@@ -1182,6 +1242,7 @@ class TestSplitAtRiskAndDiagnosticProbes:
             drain._AT_RISK_COUNT_SQL,
             drain._AT_RISK_EXPIRING_COUNT_SQL,
             drain._AT_RISK_AHEAD_COUNT_SQL,
+            drain._AT_RISK_HISTORICAL_COUNT_SQL,
             drain._AGE_BAND_COUNT_SQL,
             drain._CROSSED_LINE_7D_SQL,
             drain._CENSUS_SQL,
@@ -1189,15 +1250,14 @@ class TestSplitAtRiskAndDiagnosticProbes:
         for sql in queries:
             assert "matched_markets AS MATERIALIZED" in sql
             assert "CROSS JOIN LATERAL" in sql
-            for literal in ("47", "74", "86", "93"):
+            for literal in ("47", "61", "68", "74", "86", "93"):
                 assert literal not in sql
 
-    def test_ahead_timeout_preserves_expiring_count_and_raises_alert(
+    def test_ahead_timeout_preserves_expiring_count_and_records_partial_backlog(
         self, monkeypatch
     ):
-        """A slow full-band ahead scan must not blind the <= 2d expiry alarm."""
+        """A slow full-band ahead scan must not blank the <= 2d expiring backlog count."""
         from app.tasks import kalshi_cliff_drain, redis_state
-        from app.utils.task_verdict import TaskFailedVerdictError
 
         at_risk = _at_risk_cohort(
             [(950 + i, f"KX-ISO-{i}") for i in range(25)], age_days=84
@@ -1218,18 +1278,16 @@ class TestSplitAtRiskAndDiagnosticProbes:
         monkeypatch.setattr(redis_state, "record_task_label", lambda *a, **k: None)
         monkeypatch.setattr(
             redis_state,
-            "record_task_failure",
-            lambda task_name, duration_ms, error, verdict="thrown", verdict_reason="", result_summary=None: recorded.append(
+            "record_task_incomplete",
+            lambda task_name, duration_ms, verdict, verdict_reason, result_summary=None: recorded.append(
                 (task_name, verdict, result_summary)
             ),
         )
 
-        with pytest.raises(TaskFailedVerdictError):
-            kalshi_cliff_drain(limit=25)
+        summary = kalshi_cliff_drain(limit=25)
 
         assert len(recorded) == 1
-        summary = recorded[0][2]
-        assert summary["terminal"] == "failed"
+        assert summary["terminal"] == "partial"
         assert summary["at_risk"]["expiring_soon"] == 120
         assert summary["at_risk"]["ahead"] is None
         assert "ahead_error" in summary["at_risk"]
@@ -1317,14 +1375,17 @@ class TestSplitAtRiskAndDiagnosticProbes:
             age_band_counts={(0, 33): 11, (33, 47): 22, (47, 84): 33, (84, 86): 44},
             crossed_7d=_Crossed7dCount(total_crossed=55),
         )
-        # time.monotonic calls:
+        # time.monotonic calls (when include_diagnostics=True):
         # 1: started; 2: loop check (drains 1 row before deadline);
         # 3: count_deadline now_m (=790 -> deadline+90=870 caps remaining window to 80s);
-        # 4: expiring rem; 5: ahead rem; 6: remaining rem; 7: band1 rem; 8+: band2 exhausted
-        clock_a = iter([0.0, 779.0, 790.0, 790.0, 810.0, 840.0, 865.0, 880.0])
+        # 4: expiring rem; 5: ahead rem; 6: historical rem; 7: remaining rem;
+        # 8: band1 rem; 9+: band2 exhausted
+        clock_a = iter([0.0, 779.0, 790.0, 790.0, 810.0, 825.0, 840.0, 865.0, 880.0])
         monkeypatch.setattr(drain, "_monotonic", lambda: next(clock_a, 880.0))
 
-        res_a = await drain.run_cliff_drain(limit=10, at_risk_limit=0, deadline=780.0)
+        res_a = await drain.run_cliff_drain(
+            limit=10, at_risk_limit=0, deadline=780.0, include_diagnostics=True
+        )
         assert res_a["terminal"] == "partial"
         assert res_a["at_risk"]["expiring_soon"] == 0
         assert res_a["at_risk"]["ahead"] == 4
@@ -1336,9 +1397,10 @@ class TestSplitAtRiskAndDiagnosticProbes:
         assert res_a["crossed_7d"]["total_crossed"] is None
         assert "error" in res_a["crossed_7d"]
         # Probe statement budgets recorded after main drain loop:
-        # Main loop (60000), expiring (min(30, 80)=30s), ahead (30s), remaining (30s), band1 (min(30, 5)=5s).
+        # Main loop (60000), expiring (min(30, 80)=30s), ahead (30s), historical (30s),
+        # remaining (30s), band1 (min(30, 5)=5s).
         probe_budgets_ms = [b["statement_timeout_ms"] for b in captured_a["budgets"][1:]]
-        assert probe_budgets_ms == [30_000, 30_000, 30_000, 5_000]
+        assert probe_budgets_ms == [30_000, 30_000, 30_000, 30_000, 5_000]
 
         # Scenario B: first age band fails on timeout -> bands 2..4 & crossed_7d skipped (0 DB queries).
         captured_b = _install_fakes(
@@ -1348,7 +1410,9 @@ class TestSplitAtRiskAndDiagnosticProbes:
             markets={},
             fail_markers={"/* age_band_count */": TimeoutError("band timeout")},
         )
-        res_b = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        res_b = await drain.run_cliff_drain(
+            limit=10, at_risk_limit=0, include_diagnostics=True
+        )
         assert res_b["terminal"] == "partial"
         assert res_b["age_bands"].get("stopped_early") is True
         assert all(
@@ -1373,9 +1437,8 @@ class TestSplitAtRiskAndDiagnosticProbes:
     async def test_count_at_risk_binds_expiry_edge_and_reports_exact_cap(
         self, monkeypatch
     ):
-        """Expiry probe uses expiry_edge_days (not at_risk_days) and flags count == cap."""
-        from app.utils.kalshi_retention import AT_RISK_AGE_DAYS, PROVABLY_PURGED_AGE_DAYS
-
+        """Expiry probe binds ``live_expiry_edge = live_cutoff + grace`` and flags cap."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=61)
         monkeypatch.setattr(drain, "_AT_RISK_COUNT_CAP", 5)
         monkeypatch.setattr(drain, "_REMAINING_CAP", 5)
         captured = _install_fakes(
@@ -1383,37 +1446,44 @@ class TestSplitAtRiskAndDiagnosticProbes:
             rows=[],
             candles_by_ticker={},
             markets={},
-            at_risk_count=_AtRiskCount(ahead=5, expiring_soon=5),
+            at_risk_count=_AtRiskCount(ahead=5, expiring_soon=5, historical_only=5),
             remaining_count=5,
         )
 
-        at_risk = await drain._count_at_risk(drain._default_state())
+        at_risk = await drain._count_at_risk(
+            drain._default_state(), live_cutoff=cutoff
+        )
         rem = await drain._count_remaining(drain._default_state())
         assert at_risk["expiring_capped"] is True
         assert at_risk["ahead_capped"] is True
+        assert at_risk["historical_capped"] is True
         assert rem["capped"] is True
 
         exp_binds = [
             p for p in captured["session"].bound_params
-            if "expiry_edge_days" in p
+            if "live_expiry_edge" in p
         ]
-        assert exp_binds and exp_binds[0]["expiry_edge_days"] == (
-            PROVABLY_PURGED_AGE_DAYS - drain.AT_RISK_GRACE_DAYS
+        assert exp_binds
+        assert exp_binds[0]["live_cutoff"] == cutoff
+        assert exp_binds[0]["live_expiry_edge"] == cutoff + timedelta(
+            days=drain.AT_RISK_GRACE_DAYS
         )
-        assert exp_binds[0]["expiry_edge_days"] != AT_RISK_AGE_DAYS
 
         _install_fakes(
             monkeypatch,
             rows=[],
             candles_by_ticker={},
             markets={},
-            at_risk_count=_AtRiskCount(ahead=4, expiring_soon=4),
+            at_risk_count=_AtRiskCount(ahead=4, expiring_soon=4, historical_only=4),
             remaining_count=4,
         )
-        at_risk_under = await drain._count_at_risk(drain._default_state())
+        at_risk_under = await drain._count_at_risk(
+            drain._default_state(), live_cutoff=cutoff
+        )
         rem_under = await drain._count_remaining(drain._default_state())
         assert at_risk_under["expiring_capped"] is False
         assert at_risk_under["ahead_capped"] is False
+        assert at_risk_under["historical_capped"] is False
         assert rem_under["capped"] is False
 
     @pytest.mark.asyncio
@@ -1441,7 +1511,9 @@ class TestSplitAtRiskAndDiagnosticProbes:
             ),
         )
 
-        ok = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        ok = await drain.run_cliff_drain(
+            limit=10, at_risk_limit=0, include_diagnostics=True
+        )
         assert ok["terminal"] == "partial"
         assert ok["age_bands"]["bands"]["young"]["count"] == 4000
         assert ok["age_bands"]["bands"]["early_look"]["count"] == 1200
@@ -1465,7 +1537,246 @@ class TestSplitAtRiskAndDiagnosticProbes:
                 "/* crossed_line_7d */": TimeoutError("7d timeout"),
             },
         )
-        degraded = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+        degraded = await drain.run_cliff_drain(
+            limit=10, at_risk_limit=0, include_diagnostics=True
+        )
         assert degraded["terminal"] == "partial"
         assert degraded["crossed_7d"]["total_crossed"] is None
         assert "error" in degraded["crossed_7d"]
+
+
+class TestHistoricalCutoffRouting14296:
+    """#14296: cutoff-aware live vs historical tier routing & truthful reporting."""
+
+    @pytest.mark.asyncio
+    async def test_cutoff_routing_live_before_cutoff_historical_after_cutoff(
+        self, monkeypatch
+    ):
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        old_row = _Row(2001, "KX-OLD-85D", now - timedelta(days=85))
+        young_row = _Row(2002, "KX-NEW-30D", now - timedelta(days=30))
+
+        # Raw archive candle format (no `_dollars` suffix); includes a previous-only row to drop.
+        archive_candles = [
+            {
+                "end_period_ts": 1_757_260_800,
+                "price": {"previous": "0.5500", "close": None},
+                "yes_bid": {},
+                "yes_ask": {},
+            },
+            {
+                "end_period_ts": 1_757_264_400,
+                "price": {"close": "0.4200"},
+                "yes_bid": {"close": "0.4100"},
+                "yes_ask": {"close": "0.4300"},
+            },
+        ]
+        fakes = _install_fakes(
+            monkeypatch,
+            rows=[old_row, young_row],
+            candles_by_ticker={
+                "KX-NEW-30D": [{"t": 1_762_000_000, "yes_price": 0.65}],
+            },
+            markets={},
+            historical_cutoff=cutoff,
+            historical_candles_by_ticker={"KX-OLD-85D": archive_candles},
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["window"]["cutoff_source"] == "kalshi_api"
+        assert res["run"]["historical_tier_outcomes"] == 1
+        assert res["run"]["historical_tier_with_history"] == 1
+        assert res["run"]["live_tier_outcomes"] == 1
+        assert res["run"]["live_tier_with_history"] == 1
+        assert res["run"]["snapshots_created"] == 2
+        assert [c[0] for c in fakes["service"].historical_candle_calls] == [
+            "KX-OLD-85D"
+        ]
+        assert [c[0] for c in fakes["service"].candle_calls] == ["KX-NEW-30D"]
+
+    @pytest.mark.asyncio
+    async def test_live_404_falls_back_to_historical_tier(self, monkeypatch):
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        row = _Row(2010, "KX-EARLY-ARCHIVED-55D", now - timedelta(days=55))
+        _install_fakes(
+            monkeypatch,
+            rows=[row],
+            candles_by_ticker={},
+            markets={},  # get_market -> None (404 on live)
+            historical_cutoff=cutoff,
+            historical_candles_by_ticker={
+                "KX-EARLY-ARCHIVED-55D": [
+                    {"end_period_ts": 1_760_000_000, "price": {"close": "0.3700"}}
+                ]
+            },
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["run"]["live_fallback_to_historical"] == 1
+        assert res["run"]["snapshots_created"] == 1
+        assert res["run"]["empty_purged"] == 0
+
+    @pytest.mark.asyncio
+    async def test_historical_404_marks_empty_purged_and_429_retries_then_errors(
+        self, monkeypatch
+    ):
+        import httpx
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        req = httpx.Request("GET", "https://api.elections.kalshi.com/trade-api/v2/historical")
+        err_404 = httpx.HTTPStatusError(
+            "not found", request=req, response=httpx.Response(404, request=req)
+        )
+        err_429 = httpx.HTTPStatusError(
+            "rate limit", request=req, response=httpx.Response(429, request=req)
+        )
+
+        monkeypatch.setattr(drain, "HISTORICAL_429_RETRY_S", 0.0)
+        rows = [
+            _Row(2020, "KX-H404", now - timedelta(days=80)),
+            _Row(2021, "KX-H429-FAIL", now - timedelta(days=79)),
+        ]
+        fakes = _install_fakes(
+            monkeypatch,
+            rows=rows,
+            candles_by_ticker={},
+            markets={},
+            historical_cutoff=cutoff,
+            historical_errors={
+                "KX-H404": err_404,
+                "KX-H429-FAIL": [err_429, err_429],
+            },
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["run"]["empty_purged"] == 1
+        assert res["run"]["fetch_errors"] == 1
+        assert len(
+            [c for c in fakes["service"].historical_candle_calls if c[0] == "KX-H429-FAIL"]
+        ) == 2
+
+    @pytest.mark.asyncio
+    async def test_cutoff_fetch_failure_falls_back_to_measured_constant(
+        self, monkeypatch
+    ):
+        from app.utils.kalshi_retention import OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS
+
+        now = datetime.now(timezone.utc)
+        old_row = _Row(
+            2030,
+            "KX-OLD-FALLBACK",
+            now - timedelta(days=OBSERVED_HISTORICAL_CUTOFF_AGE_DAYS + 5),
+        )
+        young_row = _Row(
+            2031,
+            "KX-YOUNG-30D-FALLBACK",
+            now - timedelta(days=30),
+        )
+        fakes = _install_fakes(
+            monkeypatch,
+            rows=[old_row, young_row],
+            candles_by_ticker={
+                "KX-YOUNG-30D-FALLBACK": [
+                    {"t": 1_762_000_000, "yes_price": 0.45}
+                ]
+            },
+            markets={},
+            cutoff_error=RuntimeError("cutoff endpoint unavailable"),
+            historical_candles_by_ticker={
+                "KX-OLD-FALLBACK": [
+                    {"end_period_ts": 1_757_264_400, "price": {"close": "0.5200"}}
+                ]
+            },
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["window"]["cutoff_source"] == "fallback_constant"
+        assert res["run"]["historical_tier_outcomes"] == 1
+        assert res["run"]["live_tier_outcomes"] == 1
+        assert res["run"]["snapshots_created"] == 2
+        assert [c[0] for c in fakes["service"].historical_candle_calls] == [
+            "KX-OLD-FALLBACK"
+        ]
+        assert [c[0] for c in fakes["service"].candle_calls] == [
+            "KX-YOUNG-30D-FALLBACK"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_at_risk_pass_targets_live_cutoff_not_already_historical(
+        self, monkeypatch
+    ):
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        fakes = _install_fakes(
+            monkeypatch,
+            rows=[],
+            candles_by_ticker={},
+            markets={},
+            historical_cutoff=cutoff,
+        )
+
+        await drain.run_cliff_drain(limit=100)
+
+        pass_binds = [
+            p for p in fakes["session"].bound_params
+            if "live_upper" in p and "limit" in p
+        ]
+        assert pass_binds
+        assert pass_binds[0]["live_cutoff"] == cutoff
+        assert pass_binds[0]["live_upper"] > cutoff
+
+    @pytest.mark.asyncio
+    async def test_live_tier_backlog_note_splits_live_expiring_and_historical_only(
+        self, monkeypatch
+    ):
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        at_risk = [_Row(2040 + i, f"KX-L-{i}", cutoff + timedelta(hours=12)) for i in range(10)]
+        _install_fakes(
+            monkeypatch,
+            rows=[],
+            at_risk_rows=at_risk,
+            candles_by_ticker={},
+            markets={},
+            historical_cutoff=cutoff,
+            at_risk_count=_AtRiskCount(ahead=300, expiring_soon=120, historical_only=6486),
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=10)
+
+        assert res["terminal"] == "partial"
+        backlog = [n for n in res["notes"] if "LIVE-TIER BACKLOG" in n]
+        assert len(backlog) == 1
+        assert "120 uncovered outcome(s)" in backlog[0]
+        assert "/historical/*" in backlog[0]
+        assert "6486 uncovered outcome(s)" in backlog[0]
+        assert "historical-only" in backlog[0]
+        assert all("LOSS" not in n for n in res["notes"])
+        assert "nothing recovers them afterwards" not in backlog[0]
+
+    @pytest.mark.asyncio
+    async def test_default_hourly_run_skips_heavy_age_bands_and_crossed_7d(
+        self, monkeypatch
+    ):
+        rows = _cohort([(2060, "KX-SKIP-DIAG")])
+        captured = _install_fakes(
+            monkeypatch, rows=rows, candles_by_ticker={}, markets={},
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["age_bands"]["skipped"] is True
+        assert res["crossed_7d"]["skipped"] is True
+        age_calls = [p for p in captured["session"].bound_params if "min_age_days" in p]
+        crossed_calls = [
+            p for p in captured["session"].bound_params if "window_start_days" in p
+        ]
+        assert age_calls == []
+        assert crossed_calls == []

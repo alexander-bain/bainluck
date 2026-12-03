@@ -1263,9 +1263,19 @@ enum MyStuffTeamTextColour {
     /// it is standing in for.
     static let fallbackHex = "#6b7280"
 
+    /// `DS.cardBg` dark (`#1A1D24`) sits slightly above `darkSurfaceLuminance` (`0.012`),
+    /// so we pass `0.0125` luminance alongside WCAG AA (`4.5:1`).
+    private static let darkCardSurfaceLuminance: Double = 0.0125
+
     /// The team's colour when it is readable against the active card surface.
     static func probabilityHex(_ primaryColor: String?, colorScheme: ColorScheme = .light) -> String {
-        TeamTextContrast.textHexOnSurface(primaryColor, fallback: fallbackHex, colorScheme: colorScheme)
+        TeamTextContrast.textHexOnSurface(
+            primaryColor,
+            fallback: fallbackHex,
+            colorScheme: colorScheme,
+            darkSurfaceLuminance: darkCardSurfaceLuminance,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
+        )
     }
 
     /// #7036, fourth arm — the crest circle beside those same rows, and on the
@@ -1286,7 +1296,13 @@ enum MyStuffTeamTextColour {
     /// Same rule and same default as `probabilityHex`, named separately so the
     /// wiring test can anchor on the site rather than on the rule.
     static func logoTintHex(_ primaryColor: String?, colorScheme: ColorScheme = .light) -> String {
-        TeamTextContrast.textHexOnSurface(primaryColor, fallback: fallbackHex, colorScheme: colorScheme)
+        TeamTextContrast.textHexOnSurface(
+            primaryColor,
+            fallback: fallbackHex,
+            colorScheme: colorScheme,
+            darkSurfaceLuminance: darkCardSurfaceLuminance,
+            darkMinimumRatio: TeamTextContrast.darkTextMinimumRatio
+        )
     }
 
     /// #7036, sixth arm — the playoff-journey card's probability CAPSULE.

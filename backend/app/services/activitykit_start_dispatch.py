@@ -33,6 +33,7 @@ from app.services.push_audience import (
 from app.utils.activitykit_delivery_state import DeliveryCommand
 from app.utils.activitykit_payload import ActivityKitPayloadError
 from app.utils.activitykit_projection import project_activitykit_snapshot
+from app.utils.game_alert_title import alert_team_locations
 from app.utils.activitykit_start_payload import build_activitykit_start
 
 logger = logging.getLogger(__name__)
@@ -134,6 +135,7 @@ class StartDispatchSummary:
     token_forgotten: int = 0
     retryable: int = 0
     rejected: int = 0
+    title_not_fitted: int = 0
 
     @property
     def events_truncated(self) -> int:
@@ -159,13 +161,14 @@ class StartDispatchSummary:
             "token_forgotten": self.token_forgotten,
             "retryable": self.retryable,
             "rejected": self.rejected,
+            "title_not_fitted": self.title_not_fitted,
         }
 
 
 async def _canonical_detail_reader(db: AsyncSession, event_id: int) -> dict:
     from app.routes.events import build_event_detail_uncoalesced
 
-    return await build_event_detail_uncoalesced(db, event_id)
+    return await build_event_detail_uncoalesced(db, event_id, include_alert_locations=True)
 
 
 def build_kickoff_event_ids_query(*, now: datetime, limit: int = MAX_EVENTS_PER_BEAT):
@@ -294,7 +297,7 @@ async def dispatch_kickoff_starts(
         return StartDispatchSummary(events_scanned=0, events_matched=events_matched)
 
     attempted = accepted = skipped_dedup = skipped_active = 0
-    token_forgotten = retryable = rejected = 0
+    token_forgotten = retryable = rejected = title_not_fitted = 0
 
     for event_id in event_ids:
         async with sessions() as db:
@@ -322,6 +325,7 @@ async def dispatch_kickoff_starts(
             )
             detail = await reader(db, event_id)
             snapshot = project_activitykit_snapshot(detail)
+            locations = alert_team_locations(detail)
             if snapshot.lifecycle != "live":
                 continue
 
@@ -344,6 +348,7 @@ async def dispatch_kickoff_starts(
                     sent_at=send_at,
                     input_push_token=target.input_push_token,
                     priority="10",
+                    locations=locations,
                 )
             except ActivityKitPayloadError as exc:
                 logger.warning(
@@ -367,6 +372,7 @@ async def dispatch_kickoff_starts(
                 push=push,
             )
             attempted += 1
+            title_not_fitted += int(push.title_not_fitted)
             try:
                 result: APNsResult = await transports.for_env(target.apns_env).send(
                     command,
@@ -420,4 +426,5 @@ async def dispatch_kickoff_starts(
         token_forgotten=token_forgotten,
         retryable=retryable,
         rejected=rejected,
+        title_not_fitted=title_not_fitted,
     )

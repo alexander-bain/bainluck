@@ -25,6 +25,11 @@ struct DiscoverRoundupCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.discoverCardLikeAction420D) private var likeAction
     @Environment(\.discoverSwipeTapGuard13668) private var tapGuard
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
+
+    private var differentiateWithoutColor: Bool {
+        DifferentiateWithoutColorSupport.isEnabled(accessibilityDifferentiateWithoutColor)
+    }
 
     private var isDark: Bool {
         colorScheme == .dark
@@ -273,16 +278,22 @@ struct DiscoverRoundupCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            proportionalBar(fill: row.fill, barHeight: 6, barColor: barColor)
+            proportionalBar(fill: row.fill, barHeight: 6, barColor: barColor, role: mutedLabel ? .draw : .home)
 
             if let secondary = row.secondary {
                 VStack(alignment: .leading, spacing: 4) {
-                    proportionalBar(fill: secondary.fill, barHeight: 5, barColor: DS.textMuted)
-                    Text("\(secondary.secondaryLabel) \(secondary.formattedPercentText) · \(secondary.primaryLabel) \(row.formattedPercentText)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(secondaryReadableInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("\(secondary.secondaryLabel) \(spokenProbabilityText(secondary.formattedPercentText)), \(secondary.primaryLabel) \(spokenProbabilityText(row.formattedPercentText))")
+                    proportionalBar(fill: secondary.fill, barHeight: 5, barColor: DS.textMuted, role: .away)
+                    HStack(spacing: 5) {
+                        if differentiateWithoutColor {
+                            DifferentiateWithoutColorSupport.RoleShapeMark(role: .away, color: secondaryReadableInk, size: 7)
+                        }
+                        Text("\(secondary.secondaryLabel) \(secondary.formattedPercentText) · \(secondary.primaryLabel) \(row.formattedPercentText)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(secondaryReadableInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(secondary.secondaryLabel) \(spokenProbabilityText(secondary.formattedPercentText)), \(secondary.primaryLabel) \(spokenProbabilityText(row.formattedPercentText))")
                 }
                 .padding(.top, 2)
             }
@@ -416,7 +427,12 @@ struct DiscoverRoundupCardView: View {
         .accessibilityLabel(spokenProbabilityText(printed))
     }
 
-    private func proportionalBar(fill: Double, barHeight: CGFloat, barColor: Color) -> some View {
+    private func proportionalBar(
+        fill: Double,
+        barHeight: CGFloat,
+        barColor: Color,
+        role: DifferentiateWithoutColorSupport.TeamRole = .home
+    ) -> some View {
         GeometryReader { geo in
             let clamped = CGFloat(min(1.0, max(0.0, fill)))
             ZStack(alignment: .leading) {
@@ -426,6 +442,18 @@ struct DiscoverRoundupCardView: View {
                     let fillWidth = max(3, geo.size.width * clamped)
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(barColor)
+                        .overlay {
+                            if differentiateWithoutColor && role != .home {
+                                DifferentiateWithoutColorSupport.SegmentPatternOverlay(role: role)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .overlay {
+                            if differentiateWithoutColor {
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .stroke(primaryInk.opacity(role == .home ? 0.40 : 0.60), lineWidth: 1)
+                            }
+                        }
                         .frame(width: min(geo.size.width, fillWidth))
                 }
             }
