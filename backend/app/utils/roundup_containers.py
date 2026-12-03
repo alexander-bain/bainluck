@@ -3158,8 +3158,6 @@ def ensure_optional_roundup_candidates() -> None:
     """Register machinery candidate roundup producers (always ON in code, #14353 / 572: C)."""
     import importlib
 
-    if ROUNDUP_PRODUCERS is not _DEFAULT_ROUNDUP_PRODUCERS:
-        return
     mod = importlib.import_module("app.utils.container_machinery")
     mod.register_machinery_slice1_candidates()
 
@@ -6379,7 +6377,6 @@ def _splice_machinery_in_place(
 
 
 ROUNDUP_PRODUCERS: dict[str, RoundupProducer] = {}
-_DEFAULT_ROUNDUP_PRODUCERS = ROUNDUP_PRODUCERS
 
 
 def register_roundup_producer(producer: RoundupProducer) -> RoundupProducer:
