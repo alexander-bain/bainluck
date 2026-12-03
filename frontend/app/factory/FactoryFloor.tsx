@@ -41,12 +41,13 @@ import {
 } from "./builderNames";
 import CrateJourney from "./CrateJourney";
 import ChecksQueue from "./ChecksQueue";
+import BuilderDay, { buildBuilderDay, builderLeaderLine, useLastBuilderLeader } from "./BuilderDay";
 import LiveToday from "./LiveToday";
 import ServerDock from "./ServerDock";
 import FactoryMascot, { MascotMove, mascotAction } from "./FactoryMascot";
 import InjurySign from "./InjurySign";
 import { explainedCheck, hasFailedCheck, lessonForFloor, testDefinition } from "./lesson";
-import { builderOfDay, clipboard, median } from "./signs";
+import { clipboard, median } from "./signs";
 import { useDayReplay } from "./useDayReplay";
 import { useFactoryDisplay } from "./useFactoryDisplay";
 import type { FactoryDisplayReading } from "./displayReading";
@@ -271,6 +272,11 @@ export default function FactoryFloor(initial: {
   const appBuildWait = data ? appBuildWaitText(data) : undefined;
   const tabTitle = factoryTabTitle(verdict);
   const today = pacificDay(now);
+  const builderDay = useMemo(() => data ? buildBuilderDay(data.changes, data.generated_at) : undefined, [data]);
+  const completeLeader = data?.coverage.length === 0 ? builderDay?.leader : undefined;
+  const lastBuilderLeader = useLastBuilderLeader(completeLeader);
+  const canRankDeliveries = readingState === "current" && Boolean(completeLeader && pacificDay(completeLeader.at) === today);
+  const dayLeader = canRankDeliveries ? completeLeader : lastBuilderLeader;
   const light = workshopLight(now);
   const journal = useReplayJournal(data, today);
   const replay = useDayReplay(motion);
@@ -432,6 +438,7 @@ export default function FactoryFloor(initial: {
               ? `Last good copy from ${new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric" }).format(new Date(knownGoodAt))} at ${time(knownGoodAt)} PT.`
               : "No successful copy has been read yet."}
           </p>
+          {dayLeader?.count ? <p>Builder of the day · {builderLeaderLine(dayLeader, names, false)}</p> : null}
           <p>This page will try again on its next update.</p>
         </section>
       </article>
@@ -450,11 +457,6 @@ export default function FactoryFloor(initial: {
     "last-known": "Last published floor",
     current: shownReadAt ? `Read at ${time(shownReadAt)} PT` : "Read from GitHub",
   }[readingState ?? "current"];
-  const canRankDeliveries = !behind && pacificDay(data.generated_at) === today && data.coverage.length === 0;
-  const dayLeader = canRankDeliveries ? builderOfDay(shipped) : null;
-  const dayLeaders = dayLeader ? new Intl.ListFormat("en-US").format(
-    builders.filter(key => dayLeader.builders.includes(key)).map(key => names[key]),
-  ) : null;
   const onFloor = data.changes.filter(onActiveFloor);
   const lesson = lessonForFloor(data, now);
   const checkLesson = explainedCheck(data);
@@ -1102,10 +1104,10 @@ export default function FactoryFloor(initial: {
             <Trophy size={14} aria-hidden="true" />
             <div>
               <strong>Builder of the day</strong>{" "}
-              {dayLeader ? (
-                <span>{dayLeaders} · {dayLeader.count} {dayLeader.count === 1 ? "change" : "changes"} live{dayLeader.builders.length > 1 ? " each" : ""}</span>
+              {dayLeader?.count ? (
+                <span>{builderLeaderLine(dayLeader, names, canRankDeliveries)}</span>
               ) : (
-                <span>{canRankDeliveries ? "No deliveries by a named lane yet" : "Delivery records are incomplete"}</span>
+                <span>{canRankDeliveries ? "No deliveries by a named lane yet" : "No complete delivery reading yet"}</span>
               )}
             </div>
           </aside>
@@ -1209,6 +1211,7 @@ export default function FactoryFloor(initial: {
         <span>{lesson.count}</span>
         {checkLesson && <p className={styles.checkLesson} data-check-lesson>{testDefinition} {checkLesson}</p>}
       </aside>
+      {builderDay && <BuilderDay day={builderDay} names={names} current={canRankDeliveries} leader={dayLeader} />}
       <LiveToday shipped={shipped} names={names} />
       <div className={styles.records}>
         <div className={styles.shelfGroup}>

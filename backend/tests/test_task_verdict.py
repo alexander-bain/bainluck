@@ -331,6 +331,8 @@ class TestEnforcementScope:
             # False, so enrolment alone would have left both green. Terminals
             # come from `gamma_terminal` / `clob_terminal` in
             # `app/utils/pm_market_ownership.py` and ship in the same change.
+            # #14183: half-hourly Kalshi fresh settlement fast lane.
+            "kalshi_fresh_grades",
             "polymarket_winners",
             "clob_resolve_drain",
             # #1866 (LAT-P067): Option D's typeahead index builder and its D4

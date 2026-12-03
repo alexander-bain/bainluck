@@ -362,7 +362,62 @@ enum EvolutionOutcomeColour {
 /// chart's arrival (#2911) after sitting with zero call sites: a dead chart in
 /// a tree whose next job is "every chart becomes a primitive" is a thing
 /// somebody eventually ports.
+/// Prefetches the full-range history behind the 7-day Market Details chart without
+/// mutating or redrawing the small chart (#14465). Kept non-ObservableObject deliberately
+/// so background completion triggers zero SwiftUI updates on the parent view.
+@MainActor
+final class EvolutionFullHistoryPrefetcher14465 {
+    struct Payload: Sendable {
+        let timeline: ProbabilityTimelineResponse
+        let settlementResults: [SettlementResult]
+    }
+
+    private(set) var hasStarted = false
+    private(set) var cachedPayload: Payload?
+    private var inFlightTask: Task<Payload?, Never>?
+
+    func startIfNeeded(_ operation: @escaping @Sendable () async -> Payload?) {
+        guard !hasStarted else { return }
+        hasStarted = true
+        inFlightTask = Task { @MainActor [weak self] in
+            let result = await operation()
+            guard !Task.isCancelled, let result else { return nil }
+            self?.cachedPayload = result
+            return result
+        }
+    }
+
+    func awaitResult() async -> Payload? {
+        if let cachedPayload {
+            return cachedPayload
+        }
+        return await inFlightTask?.value
+    }
+
+    func cancel() {
+        inFlightTask?.cancel()
+        inFlightTask = nil
+    }
+}
+
 struct EvolutionChartView: View {
+    typealias TimelineFetcher = @Sendable (
+        _ marketId: Int,
+        _ top: Int,
+        _ hours: Int,
+        _ representation: FuturesRepresentation,
+        _ fullRange: Bool,
+        _ fresh: Bool
+    ) async throws -> ProbabilityTimelineResponse
+
+    typealias HistoryFetcher = @Sendable (
+        _ marketId: Int,
+        _ hours: Int,
+        _ topN: Int,
+        _ fullRange: Bool,
+        _ fresh: Bool
+    ) async throws -> FuturesHistoryResponse
+
     static let defaultFirstScreenHeight192A: CGFloat = 296
     static let fullscreenChartHeight192A: CGFloat = 340
 
@@ -394,6 +449,10 @@ struct EvolutionChartView: View {
     var referenceNow: Date? = nil
     var onTimelineOutcomesLoaded: (([TimelineOutcomeMeta]) -> Void)? = nil
     var firstScreenOutcomeLimit192A: Int = 50
+    var initialSelectedRange: EvolutionTimeRange = .week
+    var prefetchedFullHistory14465: EvolutionFullHistoryPrefetcher14465? = nil
+    var timelineFetcher: TimelineFetcher? = nil
+    var historyFetcher: HistoryFetcher? = nil
 
     @State private var data: ProbabilityTimelineResponse?
     /// #10955 — the settled lines' results, set aside from `data`'s timeline.
@@ -415,6 +474,7 @@ struct EvolutionChartView: View {
     @State private var selectedRange: EvolutionTimeRange = .week
     @State private var crosshair: CrosshairData?
     @State private var showFullscreenChartSheet192A = false
+    @State private var inlineFullHistoryPrefetcher14465 = EvolutionFullHistoryPrefetcher14465()
 
     /// The window the loaded payload was ASKED for, kept so the coverage note can
     /// compare it against the coverage that came back. Written by `loadData` on
@@ -467,7 +527,11 @@ struct EvolutionChartView: View {
         preloadedTimeline: ProbabilityTimelineResponse? = nil,
         referenceNow: Date? = nil,
         onTimelineOutcomesLoaded: (([TimelineOutcomeMeta]) -> Void)? = nil,
-        firstScreenOutcomeLimit192A: Int = 50
+        firstScreenOutcomeLimit192A: Int = 50,
+        initialSelectedRange: EvolutionTimeRange = .week,
+        prefetchedFullHistory14465: EvolutionFullHistoryPrefetcher14465? = nil,
+        timelineFetcher: TimelineFetcher? = nil,
+        historyFetcher: HistoryFetcher? = nil
     ) {
         self.marketId = marketId
         self.hours = hours
@@ -489,13 +553,41 @@ struct EvolutionChartView: View {
         self.referenceNow = referenceNow
         self.onTimelineOutcomesLoaded = onTimelineOutcomesLoaded
         self.firstScreenOutcomeLimit192A = firstScreenOutcomeLimit192A
-        _data = State(initialValue: preloadedTimeline)
-        _loading = State(initialValue: preloadedTimeline == nil)
-        _requestedHours = State(initialValue: preloadedTimeline?.hours ?? 0)
-        if let names = headlineContenderNames, !names.isEmpty {
-            _selectedNames = State(initialValue: Set(names))
-        } else if let preloadedTimeline {
-            _selectedNames = State(initialValue: Set(preloadedTimeline.outcomes.prefix(4).map(\.name)))
+        self.initialSelectedRange = initialSelectedRange
+        self.prefetchedFullHistory14465 = prefetchedFullHistory14465
+        self.timelineFetcher = timelineFetcher
+        self.historyFetcher = historyFetcher
+        _selectedRange = State(initialValue: initialSelectedRange)
+        if let preloadedTimeline {
+            _data = State(initialValue: preloadedTimeline)
+            _settlementResults = State(initialValue: [])
+            _loading = State(initialValue: false)
+            _requestedHours = State(initialValue: preloadedTimeline.hours ?? 0)
+            if let names = headlineContenderNames, !names.isEmpty {
+                _selectedNames = State(initialValue: Set(names))
+            } else {
+                _selectedNames = State(initialValue: Set(preloadedTimeline.outcomes.prefix(4).map(\.name)))
+            }
+        } else if isPresentedFullscreen192A,
+                  initialSelectedRange == .season,
+                  let cached = prefetchedFullHistory14465?.cachedPayload {
+            _data = State(initialValue: cached.timeline)
+            _settlementResults = State(initialValue: cached.settlementResults)
+            _loading = State(initialValue: false)
+            _requestedHours = State(initialValue: 4320)
+            if let names = headlineContenderNames, !names.isEmpty {
+                _selectedNames = State(initialValue: Set(names))
+            } else {
+                _selectedNames = State(initialValue: Set(cached.timeline.outcomes.prefix(4).map(\.name)))
+            }
+        } else {
+            _data = State(initialValue: nil)
+            _settlementResults = State(initialValue: [])
+            _loading = State(initialValue: true)
+            _requestedHours = State(initialValue: 0)
+            if let names = headlineContenderNames, !names.isEmpty {
+                _selectedNames = State(initialValue: Set(names))
+            }
         }
     }
 
@@ -662,13 +754,43 @@ struct EvolutionChartView: View {
             refreshToken: Self.loadKeyRefreshToken(hasLoadedData: data != nil, refreshToken: refreshToken),
             expectation: expectation
         )) {
-            guard preloadedTimeline == nil else { return }
+            if preloadedTimeline != nil {
+                startBackgroundFullHistoryPrefetchIfNeeded()
+                return
+            }
+            if isPresentedFullscreen192A,
+               data != nil,
+               initialSelectedRange == .season,
+               prefetchedFullHistory14465?.cachedPayload != nil {
+                return
+            }
             if data == nil, hasTournamentDates, let start = parsedTournamentStart, start <= Date() {
                 selectedRange = .tournament
             }
+            if isPresentedFullscreen192A,
+               data == nil,
+               selectedRange == .season,
+               let prefetcher = prefetchedFullHistory14465,
+               let prefetched = await prefetcher.awaitResult() {
+                guard !Task.isCancelled else { return }
+                data = prefetched.timeline
+                settlementResults = prefetched.settlementResults
+                requestedHours = 4320
+                if selectedNames.isEmpty {
+                    selectedNames = Set(prefetched.timeline.outcomes.prefix(3).map(\.name))
+                }
+                error = nil
+                loading = false
+                return
+            }
             await loadData()
         }
-        .onDisappear { requestGeneration += 1 }
+        .onDisappear {
+            requestGeneration += 1
+            if !showFullscreenChartSheet192A {
+                (prefetchedFullHistory14465 ?? inlineFullHistoryPrefetcher14465).cancel()
+            }
+        }
         .sheet(isPresented: $showFullscreenChartSheet192A) {
             NavigationStack {
                 ScrollView {
@@ -689,9 +811,13 @@ struct EvolutionChartView: View {
                         footerCaption192A: footerCaption192A,
                         allFieldButtonLabel: allFieldButtonLabel,
                         onOpenAllField: onOpenAllField,
-                        preloadedTimeline: preloadedTimeline != nil ? data : nil,
+                        preloadedTimeline: hasTournamentDates ? (preloadedTimeline != nil ? data : nil) : nil,
                         referenceNow: referenceNow,
-                        firstScreenOutcomeLimit192A: 50
+                        firstScreenOutcomeLimit192A: 50,
+                        initialSelectedRange: hasTournamentDates ? .tournament : .season,
+                        prefetchedFullHistory14465: hasTournamentDates ? nil : (prefetchedFullHistory14465 ?? inlineFullHistoryPrefetcher14465),
+                        timelineFetcher: timelineFetcher,
+                        historyFetcher: historyFetcher
                     )
                     .padding(16)
                 }
@@ -710,24 +836,39 @@ struct EvolutionChartView: View {
     }
 
     private var firstScreenHeaderBar192A: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(chartTitle192A)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button {
-                showFullscreenChartSheet192A = true
-            } label: {
-                Text("Full chart ↗")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.groupedBackground, in: Capsule())
+        let fullChartButton = Button {
+            showFullscreenChartSheet192A = true
+        } label: {
+            Text("Full chart ↗")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.groupedBackground, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("evolution-full-chart-button-192a")
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(chartTitle192A)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                fullChartButton
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("evolution-full-chart-button-192a")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(chartTitle192A)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                fullChartButton
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 14)
         .padding(.top, 12)
@@ -735,25 +876,47 @@ struct EvolutionChartView: View {
     }
 
     private var firstScreenFooterBar192A: some View {
-        VStack(spacing: 0) {
+        let captionText = footerCaption192A ?? "Past 7 days · Tap Full chart for more"
+        return VStack(spacing: 0) {
             Divider()
                 .padding(.horizontal, 14)
-            HStack(spacing: 8) {
-                Text(footerCaption192A ?? "Past 7 days · time range in full chart")
-                    .font(.caption2)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if let label = allFieldButtonLabel, let onOpenAllField {
-                    Button(action: onOpenAllField) {
-                        Text(label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.blue)
-                            .fixedSize(horizontal: true, vertical: false)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(captionText)
+                        .font(.caption2)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    if let label = allFieldButtonLabel, let onOpenAllField {
+                        Button(action: onOpenAllField) {
+                            Text(label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.blue)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("evolution-all-field-footer-button-192a")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("evolution-all-field-footer-button-192a")
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(captionText)
+                        .font(.caption2)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                    if let label = allFieldButtonLabel, let onOpenAllField {
+                        Button(action: onOpenAllField) {
+                            Text(label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.blue)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("evolution-all-field-footer-button-192a")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -841,9 +1004,20 @@ struct EvolutionChartView: View {
         )
         let needsVerifiedUpfront = VerifiedTitleHistory.drawsSourceHistory(
             detail: expectation?.representation, response: nil)
+        let resolvedTimelineFetcher: TimelineFetcher = timelineFetcher ?? { marketId, top, hours, representation, fullRange, fresh in
+            try await APIClient.shared.fetchProbabilityTimeline(
+                marketId: marketId, top: top, hours: hours, representation: representation,
+                fullRange: fullRange, fresh: fresh
+            )
+        }
+        let resolvedHistoryFetcher: HistoryFetcher = historyFetcher ?? { marketId, hours, topN, fullRange, fresh in
+            try await APIClient.shared.fetchFuturesHistory(
+                marketId: marketId, hours: hours, topN: topN, fullRange: fullRange, fresh: fresh
+            )
+        }
         let speculativeHistoryTask: Task<Result<FuturesHistoryResponse, Error>, Never>? =
             (!needsVerifiedUpfront && isFirstScreenInline192A)
-            ? Task { [marketId, selectedRange, hours, parsedTournamentStart, requestedTop, useFresh] in
+            ? Task { [marketId, selectedRange, hours, parsedTournamentStart, requestedTop, useFresh, resolvedHistoryFetcher] in
                 let specHours: Int = {
                     switch selectedRange {
                     case .season: return 4320
@@ -858,12 +1032,12 @@ struct EvolutionChartView: View {
                 }()
                 let specFullRange = EvolutionFullRange.asksForFullHistory(selectedRange)
                 do {
-                    let fetched = try await APIClient.shared.fetchFuturesHistory(
-                        marketId: marketId,
-                        hours: specHours,
-                        topN: requestedTop,
-                        fullRange: specFullRange,
-                        fresh: useFresh
+                    let fetched = try await resolvedHistoryFetcher(
+                        marketId,
+                        specHours,
+                        requestedTop,
+                        specFullRange,
+                        useFresh
                     )
                     return .success(fetched)
                 } catch {
@@ -899,10 +1073,10 @@ struct EvolutionChartView: View {
             async let detailHistory = Self.verifiedHistoryLines(
                 marketId: marketId, hours: fetchHours, fullRange: fullRange,
                 when: VerifiedTitleHistory.drawsSourceHistory(
-                    detail: expectation?.representation, response: nil))
-            let result = try await APIClient.shared.fetchProbabilityTimeline(
-                marketId: marketId, top: requestedTop, hours: fetchHours, representation: representation,
-                fullRange: fullRange, fresh: useFresh
+                    detail: expectation?.representation, response: nil),
+                fetcher: resolvedHistoryFetcher)
+            let result = try await resolvedTimelineFetcher(
+                marketId, requestedTop, fetchHours, representation, fullRange, useFresh
             )
             guard !Task.isCancelled, generation == requestGeneration else { return }
             let withholds: Bool
@@ -924,7 +1098,8 @@ struct EvolutionChartView: View {
                 } else {
                     // The response is verified, or served raw venue-yes points that need `/history`'s canonical basis (#12633).
                     lines = try await Self.verifiedHistoryLines(
-                        marketId: marketId, hours: fetchHours, fullRange: fullRange, when: true)
+                        marketId: marketId, hours: fetchHours, fullRange: fullRange, when: true,
+                        fetcher: resolvedHistoryFetcher)
                 }
             } else {
                 speculativeHistoryTask?.cancel()
@@ -942,6 +1117,7 @@ struct EvolutionChartView: View {
             if let outcomes = data?.outcomes {
                 onTimelineOutcomesLoaded?(outcomes)
             }
+            startBackgroundFullHistoryPrefetchIfNeeded()
         } catch let apiError as APIError {
             guard !Task.isCancelled, generation == requestGeneration else { return }
             if apiError.isCancellation {
@@ -992,11 +1168,98 @@ struct EvolutionChartView: View {
     /// #10244 — the verified chart's lines; nil (draw the timeline as served) for
     /// every source-mode chart.
     private static func verifiedHistoryLines(
-        marketId: Int, hours: Int, fullRange: Bool, when verified: Bool
+        marketId: Int,
+        hours: Int,
+        fullRange: Bool,
+        when verified: Bool,
+        fetcher: HistoryFetcher? = nil
     ) async throws -> FuturesHistoryResponse? {
         guard verified else { return nil }
+        if let fetcher {
+            return try await fetcher(marketId, hours, 50, fullRange, false)
+        }
         return try await APIClient.shared.fetchFuturesHistory(
             marketId: marketId, hours: hours, fullRange: fullRange)
+    }
+
+    /// Starts one background full-range read after the 7-day Market Details chart has painted (#14465).
+    /// Results are stored in `inlineFullHistoryPrefetcher14465` without mutating the small chart's state.
+    @MainActor
+    private func startBackgroundFullHistoryPrefetchIfNeeded() {
+        guard isFirstScreenInline192A,
+              !hasTournamentDates,
+              EvolutionFullRange.served(data?.historyRange) == nil else {
+            return
+        }
+        let marketId = marketId
+        let representation = representation
+        let expectation = expectation
+        let resolvedTimelineFetcher: TimelineFetcher = timelineFetcher ?? { marketId, top, hours, representation, fullRange, fresh in
+            try await APIClient.shared.fetchProbabilityTimeline(
+                marketId: marketId, top: top, hours: hours, representation: representation,
+                fullRange: fullRange, fresh: fresh
+            )
+        }
+        let resolvedHistoryFetcher: HistoryFetcher = historyFetcher ?? { marketId, hours, topN, fullRange, fresh in
+            try await APIClient.shared.fetchFuturesHistory(
+                marketId: marketId, hours: hours, topN: topN, fullRange: fullRange, fresh: fresh
+            )
+        }
+        (prefetchedFullHistory14465 ?? inlineFullHistoryPrefetcher14465).startIfNeeded {
+            await Self.fetchFullHistoryPayload14465(
+                marketId: marketId,
+                representation: representation,
+                expectation: expectation,
+                timelineFetcher: resolvedTimelineFetcher,
+                historyFetcher: resolvedHistoryFetcher
+            )
+        }
+    }
+
+    private nonisolated static func fetchFullHistoryPayload14465(
+        marketId: Int,
+        representation: FuturesRepresentation,
+        expectation: VerifiedTitleChartExpectation?,
+        timelineFetcher: @escaping TimelineFetcher,
+        historyFetcher: @escaping HistoryFetcher
+    ) async -> EvolutionFullHistoryPrefetcher14465.Payload? {
+        let fullHours = 4320
+        do {
+            async let detailHistory = verifiedHistoryLines(
+                marketId: marketId,
+                hours: fullHours,
+                fullRange: true,
+                when: VerifiedTitleHistory.drawsSourceHistory(
+                    detail: expectation?.representation,
+                    response: nil
+                ),
+                fetcher: historyFetcher
+            )
+            let result = try await timelineFetcher(marketId, 50, fullHours, representation, true, false)
+            guard !Task.isCancelled else { return nil }
+            var lines = try await detailHistory
+            if lines == nil, VerifiedTitleHistory.drawsSourceHistory(
+                detail: expectation?.representation,
+                response: result.effectiveRepresentation
+            ) || VerifiedTitleHistory.needsCanonicalHistory(for: result) {
+                lines = try await verifiedHistoryLines(
+                    marketId: marketId,
+                    hours: fullHours,
+                    fullRange: true,
+                    when: true,
+                    fetcher: historyFetcher
+                )
+            }
+            guard !Task.isCancelled else { return nil }
+            let resolvedTimeline = lines.map { VerifiedTitleHistory.drawing($0, over: result) } ?? result
+            let resolvedSettlements = lines.map { VerifiedTitleHistory.settlementResults($0, over: result) } ?? []
+            return EvolutionFullHistoryPrefetcher14465.Payload(
+                timeline: resolvedTimeline,
+                settlementResults: resolvedSettlements
+            )
+        } catch {
+            return nil
+        }
     }
 
     // MARK: - Computed

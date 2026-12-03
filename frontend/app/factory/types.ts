@@ -58,6 +58,7 @@ export interface Change {
   number: number;
   title: string;
   live_today?: { text: string; result?: { issue: number; comment: number } };
+  reader_summary?: string;
   builder: Builder;
   line: Line;
   station: Station;
@@ -135,6 +136,7 @@ export interface Injury {
 export interface InjuryClock {
   from: string;
   available: boolean;
+  open_reports?: number;
   events: Injury[];
 }
 

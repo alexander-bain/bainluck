@@ -259,12 +259,13 @@ final class MyStuffLandingViewModel295A: ObservableObject {
     func lockInitialPresentationIfNeeded(
         savedPins: [SavedPin],
         hasTopStrip: Bool,
-        hasChecklistBanner: Bool = false
+        hasChecklistBanner: Bool = false,
+        pinsConfirmed: Bool = true
     ) {
         guard !isPreloaded else { return }
         hasTopStripForNextRebuild = hasTopStrip
         hasChecklistBannerForNextRebuild = hasChecklistBanner
-        if committedPinnedPins == nil {
+        if committedPinnedPins == nil, pinsConfirmed {
             if sectionStabilityGuard.canDisplayAtNaturalPosition(.pinned) {
                 committedPinnedPins = savedPins
             } else {
@@ -283,6 +284,32 @@ final class MyStuffLandingViewModel295A: ObservableObject {
             initialSlots.insert(.pinned)
         }
         sectionStabilityGuard.reserveInitialSlots(initialSlots)
+    }
+
+    /// Reconciles committed pins after server confirmation or unpins without inserting
+    /// newly arrived pins above already-rendered sections (#14460, #14337).
+    func reconcilePinnedPins14460(
+        savedPins: [SavedPin],
+        pinsConfirmed: Bool,
+        hasTopStrip: Bool,
+        hasChecklistBanner: Bool = false
+    ) {
+        guard !isPreloaded else { return }
+        hasTopStripForNextRebuild = hasTopStrip
+        hasChecklistBannerForNextRebuild = hasChecklistBanner
+        guard committedPinnedPins != nil else {
+            if pinsConfirmed {
+                lockInitialPresentationIfNeeded(
+                    savedPins: savedPins,
+                    hasTopStrip: hasTopStrip,
+                    hasChecklistBanner: hasChecklistBanner,
+                    pinsConfirmed: true
+                )
+            }
+            return
+        }
+        let allowed = Set(savedPins)
+        committedPinnedPins?.removeAll { !allowed.contains($0) }
     }
 
     /// Prepares the returning/refreshing screen's frame-1 `Pinned` slot reservation before

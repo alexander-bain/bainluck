@@ -850,7 +850,7 @@ it("ranks named builders by distinct delivered changes and keeps ties", () => {
   expect(builderOfDay([delivery("Other", 13026)])).toBeNull();
 });
 
-it("only displays a daily leader for deliveries recorded today with complete coverage", async () => {
+it("keeps the last verified daily leader when the next snapshot is incomplete", async () => {
   watchMotion();
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -862,14 +862,18 @@ it("only displays a daily leader for deliveries recorded today with complete cov
     }],
   };
   const sign = () => container.querySelector('[aria-label="Builder of the day"]')?.textContent;
+  const key = "factory-builder-day-leader-v1";
+  localStorage.removeItem(key);
   try {
     await act(async () => root.render(<FactoryFloor data={data} lastGoodAt={now} renderedAt={now} />));
     expect(sign()).toContain("Builder F · 1 change live");
-    const incomplete = { ...data, coverage: ["Server deployment could not be confirmed."] };
+    const incomplete = { ...data, changes: [], coverage: ["Server deployment could not be confirmed."] };
     await act(async () => root.render(<FactoryFloor data={incomplete} lastGoodAt={now} renderedAt={now} />));
-    expect(sign()).toContain("Delivery records are incomplete");
+    expect(sign()).toMatch(/Builder F · 1 change live · last known Nov 18 at .* PT/);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ at: data.generated_at, lanes: ["F"], count: 1 });
   } finally {
     await act(async () => root.unmount());
+    localStorage.removeItem(key);
   }
 });
 

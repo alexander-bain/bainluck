@@ -220,6 +220,8 @@ export function validateSnapshot(payload: FactoryData): FactoryData {
       (!payload.injury_clock ||
         !Number.isFinite(Date.parse(payload.injury_clock.from)) ||
         typeof payload.injury_clock.available !== "boolean" ||
+        (payload.injury_clock.open_reports !== undefined &&
+          (!Number.isSafeInteger(payload.injury_clock.open_reports) || payload.injury_clock.open_reports < 0)) ||
         !Array.isArray(payload.injury_clock.events) ||
         !payload.injury_clock.events.every((event) =>
           event &&

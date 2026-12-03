@@ -143,6 +143,7 @@ struct MyStuffView: View {
 
     private var isWaitingForInitialSessionOrFeed295A: Bool {
         if authManager.isLoading { return true }
+        if !pinsConfirmed14460 && !landingVM.hasSettledInitialLoad { return true }
         if authManager.isAuthenticated && vm.loading && vm.items.isEmpty && vm.error == nil {
             return true
         }
@@ -151,6 +152,14 @@ struct MyStuffView: View {
 
     private var supportedFollowSubjects14337: [FollowedSubject295A] {
         followManager.subjects.filter(FollowSupportPolicy14244.isSupportedForMyStuff)
+    }
+
+    private var pinsConfirmed14460: Bool {
+        pinManager.boundUserID == nil || pinManager.loadState != .loading
+    }
+
+    private var hasTopStripForInitialLock14460: Bool {
+        !supportedFollowSubjects14337.isEmpty || (pinsConfirmed14460 && !pinManager.savedPins.isEmpty)
     }
 
     private var landingRefreshKey295A: String {
@@ -162,15 +171,16 @@ struct MyStuffView: View {
             if landingVM.hasSettledInitialLoad { return "settled" }
             return "\(vm.loading)|\(vm.items.count)|\(vm.error != nil)"
         }()
+        let pinConfirmKey = landingVM.hasSettledInitialLoad ? "confirmed" : (pinsConfirmed14460 ? "ready" : "loading")
         let followKey = "\(followManager.userActionRevision)|\(followManager.subjects.isEmpty)"
-        return "\(followKey)|\(authKey)|\(feedReadyKey)"
+        return "\(followKey)|\(authKey)|\(feedReadyKey)|\(pinConfirmKey)"
     }
 
     private func handleExplicitReturnToMyStuffTab14337() {
         liveFeedRefreshTask14363?.cancel()
         liveFeedRefreshTask14363 = nil
-        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
-        let pinsToReload = pinManager.savedPins
+        let hasStrip = hasTopStripForInitialLock14460
+        let pinsToReload = pinsConfirmed14460 ? pinManager.savedPins : []
         landingVM.prepareForExplicitReturn14337(
             savedPins: pinsToReload,
             hasTopStrip: hasStrip,
@@ -327,7 +337,7 @@ struct MyStuffView: View {
                         }
                     )
                     .onAppear {
-                        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+                        let hasStrip = hasTopStripForInitialLock14460
                         if hasLeftMyStuffTab14337 {
                             hasLeftMyStuffTab14337 = false
                             handleExplicitReturnToMyStuffTab14337()
@@ -335,9 +345,26 @@ struct MyStuffView: View {
                             landingVM.lockInitialPresentationIfNeeded(
                                 savedPins: pinManager.savedPins,
                                 hasTopStrip: hasStrip,
-                                hasChecklistBanner: checklistStore.state.showsInMyStuff
+                                hasChecklistBanner: checklistStore.state.showsInMyStuff,
+                                pinsConfirmed: pinsConfirmed14460
                             )
                         }
+                    }
+                    .onChange(of: pinManager.savedPins) { _, newPins in
+                        landingVM.reconcilePinnedPins14460(
+                            savedPins: newPins,
+                            pinsConfirmed: pinsConfirmed14460,
+                            hasTopStrip: hasTopStripForInitialLock14460,
+                            hasChecklistBanner: checklistStore.state.showsInMyStuff
+                        )
+                    }
+                    .onChange(of: pinManager.loadState) { _, _ in
+                        landingVM.reconcilePinnedPins14460(
+                            savedPins: pinManager.savedPins,
+                            pinsConfirmed: pinsConfirmed14460,
+                            hasTopStrip: hasTopStripForInitialLock14460,
+                            hasChecklistBanner: checklistStore.state.showsInMyStuff
+                        )
                     }
                     .onDisappear {
                         hasLeftMyStuffTab14337 = true
@@ -362,11 +389,12 @@ struct MyStuffView: View {
                         await vm.startLoad()
                     }
                     .task(id: landingRefreshKey295A) {
-                        let hasStrip = !supportedFollowSubjects14337.isEmpty || !pinManager.savedPins.isEmpty
+                        let hasStrip = hasTopStripForInitialLock14460
                         landingVM.lockInitialPresentationIfNeeded(
                             savedPins: pinManager.savedPins,
                             hasTopStrip: hasStrip,
-                            hasChecklistBanner: checklistStore.state.showsInMyStuff
+                            hasChecklistBanner: checklistStore.state.showsInMyStuff,
+                            pinsConfirmed: pinsConfirmed14460
                         )
                         guard !isWaitingForInitialSessionOrFeed295A else { return }
                         lastConsumedFeedPublishRevision14363 = vm.feedPublishRevision
@@ -928,7 +956,7 @@ struct MyStuffView: View {
     /// frame 1 so loading, slow, and failed transitions never move rows below (#14337).
     @ViewBuilder
     private func pinnedListSections(twoColumns: Bool) -> some View {
-        let pins = pinManager.savedPins
+        let pins = pinsConfirmed14460 ? pinManager.savedPins : []
         if !pins.isEmpty {
             Section {
                 if twoColumns {
@@ -980,12 +1008,13 @@ struct MyStuffView: View {
     /// which are scroll views rather than lists.
     @ViewBuilder
     private var pinnedStack: some View {
-        if hasPins {
+        let pins = pinsConfirmed14460 ? pinManager.savedPins : []
+        if !pins.isEmpty {
             VStack(alignment: .leading, spacing: MyStuffPinnedSlotLayout14337.slotSpacing) {
                 Label("Pinned", systemImage: "bookmark.fill")
                     .foregroundStyle(.orange)
                     .font(.subheadline.weight(.semibold))
-                ForEach(pinManager.savedPins) { pin in
+                ForEach(pins) { pin in
                     pinnedSlotCard14337(for: pin)
                 }
             }
