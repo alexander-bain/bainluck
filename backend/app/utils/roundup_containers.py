@@ -3158,6 +3158,8 @@ def ensure_optional_roundup_candidates() -> None:
     """Register machinery candidate roundup producers (always ON in code, #14353 / 572: C)."""
     import importlib
 
+    if ROUNDUP_PRODUCERS is not _DEFAULT_ROUNDUP_PRODUCERS:
+        return
     mod = importlib.import_module("app.utils.container_machinery")
     mod.register_machinery_slice1_candidates()
 
@@ -3664,10 +3666,13 @@ async def roundup_feed_items(
     db: Any,
     *,
     now: Optional[float | datetime] = None,
+    include_machinery: bool = False,
 ) -> list[dict[str, Any]]:
-    """Evaluate every registered producer and return feed cards whose containers would be served."""
+    """Evaluate registered standing (and optional machinery) producers and return feed cards."""
     items: list[dict[str, Any]] = []
     for producer in list(ROUNDUP_PRODUCERS.values()):
+        if not include_machinery and _is_machinery_producer_slug(producer.slug):
+            continue
         feed_item, container_payload = await evaluate_roundup_producer(
             producer, db, now=now
         )
@@ -6374,6 +6379,7 @@ def _splice_machinery_in_place(
 
 
 ROUNDUP_PRODUCERS: dict[str, RoundupProducer] = {}
+_DEFAULT_ROUNDUP_PRODUCERS = ROUNDUP_PRODUCERS
 
 
 def register_roundup_producer(producer: RoundupProducer) -> RoundupProducer:

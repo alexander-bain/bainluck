@@ -19,7 +19,6 @@ import inspect
 import json
 import logging
 import math
-import os
 import re
 import time
 import unicodedata
@@ -30,6 +29,9 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.plain_rate_outcome import (
+    plain_rate_outcome_label as _plain_rate_outcome_label,
+)
 from app.utils.container_presentation import (
     MEMBER_EVENT,
     MEMBER_MARKET,
@@ -290,11 +292,6 @@ _PLAIN_MAGNITUDE_BPS: dict[str, float] = {
     "three-quarter": 75.0,
     "full": 100.0,
 }
-
-
-from app.utils.plain_rate_outcome import (
-    plain_rate_outcome_label as _plain_rate_outcome_label,
-)
 
 
 def _prose_rate_outcome(label: str, *, capitalize_first: bool = False) -> str:
@@ -6423,12 +6420,18 @@ def build_container_machinery_producer(
 
 def register_machinery_slice1_candidates(*, enabled: Optional[Any] = None) -> list[str]:
     """Register all ``machinery-*.json`` candidate definitions into ``ROUNDUP_PRODUCERS``."""
-    from app.utils.roundup_containers import register_roundup_producer
+    from app.utils.roundup_containers import ROUNDUP_PRODUCERS, register_roundup_producer
 
     slugs: list[str] = []
     for path in discover_machinery_candidate_paths():
+        if enabled is None and path.stem in ROUNDUP_PRODUCERS:
+            slugs.append(path.stem)
+            continue
         defn = load_machinery_definition(path)
         prod = build_container_machinery_producer(defn, enabled=enabled)
+        if enabled is None and prod.slug in ROUNDUP_PRODUCERS:
+            slugs.append(prod.slug)
+            continue
         register_roundup_producer(prod)
         slugs.append(prod.slug)
     return slugs

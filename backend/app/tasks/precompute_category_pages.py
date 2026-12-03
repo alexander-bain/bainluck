@@ -42,37 +42,6 @@ _PREWARM_DERIVED_SIBLINGS_VAR: contextvars.ContextVar[
 _PREWARM_MACHINERY_SKIP_TRICKLE_VAR: contextvars.ContextVar[bool] = (
     contextvars.ContextVar("_PREWARM_MACHINERY_SKIP_TRICKLE_VAR", default=False)
 )
-_PREWARM_KILLED_MACHINERY_SLUGS_VAR: contextvars.ContextVar[frozenset[str] | None] = (
-    contextvars.ContextVar("_PREWARM_KILLED_MACHINERY_SLUGS_VAR", default=None)
-)
-
-
-async def _refresh_prewarm_killed_machinery_slugs(rc: Any) -> frozenset[str] | None:
-    """Refresh killed grouping slugs from Postgres into Redis for a standalone caller (#14353)."""
-    try:
-        import inspect as _inspect
-
-        from app.tasks.base import get_task_session
-        from app.utils.machinery_proposal_feedback import sync_killed_machinery_grouping_slugs_cache
-
-        session_kwargs: dict[str, Any] = {}
-        try:
-            sig = _inspect.signature(get_task_session)
-            if "statement_timeout_ms" in sig.parameters or any(
-                p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                session_kwargs["statement_timeout_ms"] = 2000
-        except (TypeError, ValueError):
-            pass
-        async with get_task_session(**session_kwargs) as db:
-            return await sync_killed_machinery_grouping_slugs_cache(db, rc=rc)
-    except Exception as exc:  # noqa: BLE001 — fallback to cached Redis list
-        logger.warning(
-            "Prewarm killed-slug DB refresh failed; falling back to Redis cache: %s",
-            exc,
-            exc_info=True,
-        )
-        return None
 
 #: Redis cooldown for non-live machinery slugs that timed out in the 30s trickle
 #: (#13445 Option 1): sits out ~6 realtime passes (180s > 120s main pass) so a
@@ -1548,13 +1517,8 @@ def _publish_derived_siblings_from_parent(
                 include_futures=bool(child_cache_shape.get("include_futures", True)),
             ):
                 _child_pub_kwargs: dict[str, Any] = {}
-                _eff_killed = (
-                    killed_slugs
-                    if killed_slugs is not None
-                    else _PREWARM_KILLED_MACHINERY_SLUGS_VAR.get()
-                )
-                if _eff_killed is not None:
-                    _child_pub_kwargs["killed_slugs"] = _eff_killed
+                if killed_slugs is not None:
+                    _child_pub_kwargs["killed_slugs"] = killed_slugs
                 mach_res = _publish_machinery_feed_from_prewarm_base(
                     rc,
                     mach_base=child_mach_base,
@@ -1573,7 +1537,7 @@ def _publish_derived_siblings_from_parent(
                 if pending_mach is not None:
                     pending_mach[child_label] = {
                         "mach_base": child_mach_base,
-                        "killed_slugs": _eff_killed,
+                        "killed_slugs": killed_slugs,
                         "force_retry": bool(
                             isinstance(mach_res, dict) and mach_res.get("incomplete")
                         ),
@@ -1840,7 +1804,7 @@ async def _prewarm_feed_shape(
             session_kwargs["statement_timeout_ms"] = max(1000, int(deadline_s * 1000))
     except (TypeError, ValueError):
         pass
-    _shape_killed_slugs: frozenset[str] | None = _PREWARM_KILLED_MACHINERY_SLUGS_VAR.get()
+    _shape_killed_slugs: frozenset[str] | None = None
     _is_machinery_shape = bool(
         shape.get("mode") is None
         and shape.get("include_events")
@@ -1886,13 +1850,11 @@ async def _prewarm_feed_shape(
                 timeout=deadline_s,
             )
             if _is_machinery_shape:
-                from app.utils.machinery_proposal_feedback import (
-                    sync_killed_machinery_grouping_slugs_cache,
-                )
+                from app.utils.machinery_proposal_feedback import _query_killed_machinery_grouping_slugs
 
-                refreshed = await sync_killed_machinery_grouping_slugs_cache(db, rc=rc)
-                if refreshed is not None:
-                    _shape_killed_slugs = refreshed
+                killed_set, killed_ok = await _query_killed_machinery_grouping_slugs(db)
+                if killed_ok:
+                    _shape_killed_slugs = killed_set
     except asyncio.TimeoutError:
         logger.error(
             "Feed pre-warm TIMEOUT for %s after %.1fs — the request path will "
@@ -2168,6 +2130,11 @@ async def _prewarm_feed_shape(
             try:
                 _pub_kwargs: dict[str, Any] = {}
                 if _shape_killed_slugs is not None:
+                    from app.utils.machinery_proposal_feedback import (
+                        store_killed_machinery_grouping_slugs_sync,
+                    )
+
+                    store_killed_machinery_grouping_slugs_sync(rc, _shape_killed_slugs)
                     _pub_kwargs["killed_slugs"] = _shape_killed_slugs
                 _mach_pub_res = _publish_machinery_feed_from_prewarm_base(
                     rc,
@@ -2782,22 +2749,29 @@ def _live_machinery_slugs(rc) -> set[str]:
     return out
 
 
-def _load_machinery_snapshots(rc, producers) -> dict[str, dict | None]:
-    """Read and parse all public machinery Redis snapshots once per pass (#13445)."""
+def _load_machinery_snapshots(
+    rc,
+    producers,
+    *,
+    extra_keys: tuple[str, ...] = (),
+) -> tuple[dict[str, dict | None], dict[str, Any]]:
+    """Read and parse all public machinery Redis snapshots (+ optional extra keys) in one mget (#13445)."""
     from app.utils.roundup_containers import _redis_cache_key
 
     snap_cache = _PREWARM_MACHINERY_SNAPSHOT_CACHE_VAR.get()
-    cache_key = (id(rc), tuple(p.slug for p in producers))
+    cache_key = (id(rc), tuple(p.slug for p in producers), tuple(extra_keys))
     if snap_cache is not None and cache_key in snap_cache:
         return snap_cache[cache_key]
 
-    keys = [_redis_cache_key(p.slug) for p in producers]
+    prod_keys = [_redis_cache_key(p.slug) for p in producers]
+    keys = [*prod_keys, *extra_keys]
     raws = _redis_mget_safe(rc, keys)
     if raws is None:
         raws = [rc.get(k) if hasattr(rc, "get") else None for k in keys]
 
+    n_prods = len(producers)
     parsed_by_slug: dict[str, dict | None] = {}
-    for prod, raw in zip(producers, raws):
+    for prod, raw in zip(producers, raws[:n_prods]):
         if not raw:
             parsed_by_slug[prod.slug] = None
             continue
@@ -2813,9 +2787,11 @@ def _load_machinery_snapshots(rc, producers) -> dict[str, dict | None]:
             continue
         parsed_by_slug[prod.slug] = parsed if isinstance(parsed, dict) else None
 
+    extras_raw = {k: v for k, v in zip(extra_keys, raws[n_prods:])}
+    result = (parsed_by_slug, extras_raw)
     if snap_cache is not None:
-        snap_cache[cache_key] = parsed_by_slug
-    return parsed_by_slug
+        snap_cache[cache_key] = result
+    return result
 
 
 def _publish_machinery_feed_from_prewarm_base(
@@ -2838,8 +2814,9 @@ def _publish_machinery_feed_from_prewarm_base(
     from app.routes.containers import containers_read_enabled
     from app.utils.container_machinery import container_machinery_enabled
     from app.utils.machinery_proposal_feedback import (
-        load_killed_machinery_grouping_slugs_sync,
+        MACHINERY_KILLED_SLUGS_KEY,
         machinery_feed_item_has_percentage_title,
+        parse_killed_machinery_grouping_slugs_raw,
     )
     from app.utils.roundup_containers import (
         ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S,
@@ -2854,19 +2831,28 @@ def _publish_machinery_feed_from_prewarm_base(
     if not container_machinery_enabled() or not containers_read_enabled():
         return {"outcome": "disabled"}
 
-    resolved_killed = (
-        frozenset(str(s) for s in killed_slugs if s)
-        if killed_slugs is not None
-        else load_killed_machinery_grouping_slugs_sync(rc)
-    )
     ensure_optional_roundup_candidates()
-    all_machinery = [
+    candidate_machinery = [
         p
         for p in ROUNDUP_PRODUCERS.values()
         if _is_machinery_producer_slug(p.slug)
         and (p.enabled is None or p.enabled())
-        and p.slug not in resolved_killed
     ]
+    if not candidate_machinery:
+        return {"outcome": "empty"}
+
+    extra_keys = () if killed_slugs is not None else (MACHINERY_KILLED_SLUGS_KEY,)
+    parsed_by_slug, extras_raw = _load_machinery_snapshots(
+        rc,
+        candidate_machinery,
+        extra_keys=extra_keys,
+    )
+    resolved_killed = (
+        frozenset(str(s) for s in killed_slugs if s)
+        if killed_slugs is not None
+        else parse_killed_machinery_grouping_slugs_raw(extras_raw.get(MACHINERY_KILLED_SLUGS_KEY))
+    )
+    all_machinery = [p for p in candidate_machinery if p.slug not in resolved_killed]
     producers = [
         p for p in all_machinery if getattr(p, "stage", "public") != "preview"
     ]
@@ -2875,8 +2861,6 @@ def _publish_machinery_feed_from_prewarm_base(
     ]
     if not producers and not preview_producers:
         return {"outcome": "empty"}
-
-    parsed_by_slug = _load_machinery_snapshots(rc, [*producers, *preview_producers])
     produced: list[dict] = []
     clean_empty_slugs: list[str] = []
     clean_empty_reasons: dict[str, str] = {}
@@ -4006,11 +3990,7 @@ async def _prewarm_live_feed_shapes():
                     continue
                 try:
                     _retry_pub_kwargs: dict[str, Any] = {}
-                    _retry_killed = (
-                        pending_entry.get("killed_slugs")
-                        if pending_entry.get("killed_slugs") is not None
-                        else _PREWARM_KILLED_MACHINERY_SLUGS_VAR.get()
-                    )
+                    _retry_killed = pending_entry.get("killed_slugs")
                     if _retry_killed is not None:
                         _retry_pub_kwargs["killed_slugs"] = _retry_killed
                     retry_res = _publish_machinery_feed_from_prewarm_base(

@@ -12,8 +12,8 @@ import pytest
 
 from app.models.models import RankingJudgment
 from app.tasks.precompute_category_pages import (
+    _prewarm_feed_shape,
     _publish_machinery_feed_from_prewarm_base,
-    _refresh_prewarm_killed_machinery_slugs,
 )
 from app.utils.container_machinery import container_machinery_enabled
 from app.utils.machinery_proposal_feedback import (
@@ -282,8 +282,18 @@ def test_prewarm_publish_includes_warm_preview_best_effort_excludes_killed_and_h
 async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fable 572: C bugfix: 11 minutes past last Kill (no new grade), prewarm still drops it."""
+    """Fable 572: C bugfix: 11 minutes past last Kill (no new grade), `_prewarm_feed_shape` still drops it."""
     import time as _time
+
+    from app.routes.feed import (
+        FEED_PREWARM_KEY_SCOPE_KEY,
+        FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY,
+    )
+    from app.utils.feed_cache import (
+        feed_machinery_page_base_key,
+        feed_page_base_cache_key,
+        feed_response_cache_key,
+    )
 
     monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
     monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "true")
@@ -294,6 +304,7 @@ async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
     class _ClockedSyncRedis:
         def __init__(self) -> None:
             self.store: dict[str, tuple[str, float | None]] = {}
+            self.hashes: dict[str, dict[str, str]] = {}
 
         def get(self, k: str):
             entry = self.store.get(k)
@@ -317,11 +328,40 @@ async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
             self.store[k] = (v, exp)
             return True
 
+        def hset(self, k: str, field: str, v: str):
+            self.hashes.setdefault(k, {})[field] = v
+            return 1
+
+        def hdel(self, k: str, *fields: str):
+            bucket = self.hashes.get(k) or {}
+            for field in fields:
+                bucket.pop(field, None)
+            return 1
+
+        def expire(self, _k: str, _ttl: int):
+            return True
+
+        def pipeline(self, transaction: bool = False):
+            rc = self
+
+            class _Pipe:
+                def __init__(self) -> None:
+                    self._ops: list[tuple[str, int, str]] = []
+
+                def setex(self, k: str, ttl: int, v: str):
+                    self._ops.append((k, ttl, v))
+                    return self
+
+                def execute(self):
+                    return [rc.setex(k, ttl, v) for k, ttl, v in self._ops]
+
+            return _Pipe()
+
     fake_rc = _ClockedSyncRedis()
     store_killed_machinery_grouping_slugs_sync(fake_rc, frozenset({"machinery-killed-warm"}))
 
-    # 11 minutes after last grade, cached TTL is still intact AND prewarm DB refresh
-    # also restores the kill list even if the Redis key had been evicted.
+    # 11 minutes after last grade: 24h TTL is still intact AND even if Redis evicted
+    # the key, driving `_prewarm_feed_shape` directly must refresh it from DB and keep Kill out.
     clock["now"] += 660.0
     assert load_killed_machinery_grouping_slugs_sync(fake_rc) == frozenset({"machinery-killed-warm"})
     fake_rc.store.pop(MACHINERY_KILLED_SLUGS_KEY, None)
@@ -342,102 +382,117 @@ async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
     async def _fake_session(*_args, **_kwargs):
         yield _TupleExecDB()
 
-    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
-    refreshed_killed = await _refresh_prewarm_killed_machinery_slugs(fake_rc)
-    assert refreshed_killed == frozenset({"machinery-killed-warm"})
-    assert load_killed_machinery_grouping_slugs_sync(fake_rc) == frozenset({"machinery-killed-warm"})
-
-    snap = json.dumps(
-        {
-            "built_at": clock["now"],
-            "feed_item": {
-                "type": "bundle",
-                "score": 0.0,
-                "data": {
-                    "id": "roundup:machinery-killed-warm",
-                    "kind": "roundup",
-                    "title": "Killed After 11m",
-                    "collection_ref": {
-                        "slug": "machinery-killed-warm",
-                        "href": "/collections/machinery-killed-warm",
-                        "name": "Killed After 11m",
-                    },
-                    "roundup": {
-                        "machinery_card": {
-                            "slug": "machinery-killed-warm",
-                            "stage": "public",
-                            "title": "Killed After 11m",
-                            "rows": [],
-                        }
+    def _make_snap(slug: str, title: str) -> str:
+        return json.dumps(
+            {
+                "built_at": clock["now"],
+                "feed_item": {
+                    "type": "bundle",
+                    "score": 0.0,
+                    "data": {
+                        "id": f"roundup:{slug}",
+                        "kind": "roundup",
+                        "title": title,
+                        "collection_ref": {
+                            "slug": slug,
+                            "href": f"/collections/{slug}",
+                            "name": title,
+                        },
+                        "roundup": {
+                            "machinery_card": {
+                                "slug": slug,
+                                "stage": "public",
+                                "title": title,
+                                "rows": [],
+                            }
+                        },
                     },
                 },
-            },
-            "container_payload": {"slug": "machinery-killed-warm", "sections": []},
-        }
-    )
-    ok_snap = json.dumps(
-        {
-            "built_at": clock["now"],
-            "feed_item": {
-                "type": "bundle",
-                "score": 0.0,
-                "data": {
-                    "id": "roundup:machinery-public-ok",
-                    "kind": "roundup",
-                    "title": "Public Ok",
-                    "collection_ref": {
-                        "slug": "machinery-public-ok",
-                        "href": "/collections/machinery-public-ok",
-                        "name": "Public Ok",
-                    },
-                    "roundup": {
-                        "machinery_card": {
-                            "slug": "machinery-public-ok",
-                            "stage": "public",
-                            "title": "Public Ok",
-                            "rows": [],
-                        }
-                    },
-                },
-            },
-            "container_payload": {"slug": "machinery-public-ok", "sections": []},
-        }
-    )
-    fake_rc.setex(_redis_cache_key("machinery-killed-warm"), 3600, snap)
-    fake_rc.setex(_redis_cache_key("machinery-public-ok"), 3600, ok_snap)
+                "container_payload": {"slug": slug, "sections": []},
+            }
+        )
 
-    with patch.dict(ROUNDUP_PRODUCERS, {}, clear=True):
+    fake_rc.setex(_redis_cache_key("machinery-killed-warm"), 3600, _make_snap("machinery-killed-warm", "Killed After 11m"))
+    fake_rc.setex(_redis_cache_key("machinery-public-ok"), 3600, _make_snap("machinery-public-ok", "Public Ok"))
+
+    plain_items = [
+        {"type": "futures", "score": 80.0 - i, "data": {"id": 6000 + i, "name": f"M{i}", "status": "open"}}
+        for i in range(10)
+    ]
+    pb_params = {
+        "sport": None,
+        "limit": 50,
+        "include_events": True,
+        "include_futures": True,
+        "tags": None,
+        "event_pct": 0.15,
+        "my_teams_only": False,
+        "mode": None,
+        "category": None,
+        "collections": None,
+        "opening_seating": False,
+        "fun_admission": False,
+    }
+    pb_key = feed_page_base_cache_key(**pb_params)
+    cache_shape = {**pb_params, "offset": 0, "edition": None, "machinery": False}
+    ckey = feed_response_cache_key(user_id=None, session_id=None, **cache_shape)
+
+    async def _fake_get_feed(**kwargs):
+        req = kwargs["request"]
+        req.scope[FEED_PREWARM_KEY_SCOPE_KEY] = ckey
+        req.scope[FEED_PREWARM_MACHINERY_BASE_SCOPE_KEY] = {
+            "page_base_body": {"items": plain_items, "total": len(plain_items)},
+            "page_base_key": pb_key,
+            "age_origin": clock["now"],
+            "opening_seating": False,
+            "edition_policy": None,
+            "limit": 50,
+            "offset": 0,
+            "cache_shape": cache_shape,
+        }
+        return {
+            "items": plain_items,
+            "total": len(plain_items),
+            "limit": 50,
+            "offset": 0,
+            "has_more": False,
+            "cache": {"status": "miss", "built_at": clock["now"]},
+        }
+
+    shape = {
+        "label": "discover_native",
+        "limit": 50,
+        "offset": 0,
+        "include_events": True,
+        "include_futures": True,
+        "mode": None,
+        "event_pct": 0.15,
+    }
+
+    with (
+        patch.dict(ROUNDUP_PRODUCERS, {}, clear=True),
+        patch("app.tasks.base.get_task_session", _fake_session),
+        patch("app.routes.feed.get_feed", _fake_get_feed),
+        patch("app.utils.feed_served_markets.record_served_market_ids"),
+    ):
         monkeypatch.setattr("app.utils.roundup_containers.ensure_optional_roundup_candidates", lambda: None)
         ROUNDUP_PRODUCERS["machinery-public-ok"] = _dummy_prod("machinery-public-ok", "Public Ok", stage="public")
         ROUNDUP_PRODUCERS["machinery-killed-warm"] = _dummy_prod(
             "machinery-killed-warm", "Killed After 11m", stage="public"
         )
-        plain_items = [
-            {"type": "futures", "score": 80.0 - i, "data": {"id": 6000 + i, "name": f"M{i}", "status": "open"}}
-            for i in range(10)
-        ]
-        pub_res = _publish_machinery_feed_from_prewarm_base(
-            fake_rc,
-            mach_base={
-                "page_base_body": {"items": plain_items, "total": len(plain_items)},
-                "page_base_key": "feed:pagebase:v1:test11m",
-                "age_origin": clock["now"],
-                "opening_seating": False,
-                "limit": 20,
-                "offset": 0,
-                "cache_shape": {"limit": 20, "offset": 0, "event_pct": 0.15, "mode": "discover"},
-            },
-            label="test-11m",
-            killed_slugs=refreshed_killed,
-        )
-        assert pub_res["outcome"] == "ok"
-        published_slugs = {
-            ((it.get("data") or {}).get("collection_ref") or {}).get("slug")
-            for it in json.loads(fake_rc.get(pub_res["cache_key"]))["items"]
-            if it.get("type") == "bundle"
-        }
-        assert "machinery-public-ok" in published_slugs
-        assert "machinery-killed-warm" not in published_slugs
+        res = await _prewarm_feed_shape(shape, fake_rc, deadline_s=10.0)
+
+    assert res["outcome"] == "ok"
+    assert load_killed_machinery_grouping_slugs_sync(fake_rc) == frozenset({"machinery-killed-warm"})
+    mach_pb = fake_rc.get(feed_machinery_page_base_key(pb_key))
+    assert mach_pb is not None
+    published_slugs = {
+        ((it.get("data") or {}).get("collection_ref") or {}).get("slug")
+        for it in json.loads(mach_pb)["items"]
+        if it.get("type") == "bundle"
+    }
+    assert "machinery-public-ok" in published_slugs
+    assert "machinery-killed-warm" not in published_slugs
 
 
 @pytest.mark.asyncio
@@ -447,6 +502,13 @@ async def test_killed_loaders_log_warning_with_count_on_failure(
     class _BrokenDB:
         async def execute(self, _stmt):
             raise RuntimeError("db unavailable")
+
+    class _CoroutineAllDB:
+        async def execute(self, _stmt):
+            async def _coro():
+                return []
+
+            return SimpleNamespace(all=lambda: _coro())
 
     class _BrokenRedis:
         def get(self, _k: str):
@@ -468,13 +530,14 @@ async def test_killed_loaders_log_warning_with_count_on_failure(
 
     with caplog.at_level(logging.WARNING, logger="app.utils.machinery_proposal_feedback"):
         assert await load_killed_machinery_grouping_slugs(_BrokenDB()) == frozenset()
+        assert await load_killed_machinery_grouping_slugs(_CoroutineAllDB()) == frozenset()
         assert load_killed_machinery_grouping_slugs_sync(_BrokenRedis()) == frozenset()
         # DB error during sync refresh must not overwrite cached Redis kill list.
         assert await sync_killed_machinery_grouping_slugs_cache(_BrokenDB(), rc=keep_rc) is None
 
     assert load_killed_machinery_grouping_slugs_sync(keep_rc) == frozenset({"machinery-still-killed"})
     warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
-    assert any("load_killed_machinery_grouping_slugs failed open" in m and "fail_count=" in m for m in warnings)
+    assert sum("load_killed_machinery_grouping_slugs failed open" in m and "fail_count=" in m for m in warnings) >= 2
     assert any(
         "load_killed_machinery_grouping_slugs_sync failed open" in m and "fail_count=" in m for m in warnings
     )

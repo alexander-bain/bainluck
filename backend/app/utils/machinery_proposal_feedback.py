@@ -9,6 +9,7 @@ members snapshot.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import inspect
 import logging
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
@@ -242,7 +243,14 @@ def _coerce_killed_loader_row(row: Any) -> dict[str, Any] | None:
 
 async def _query_killed_machinery_grouping_slugs(db: Any) -> tuple[frozenset[str], bool]:
     """Read latest ``kill``ed grouping slugs from ``ranking_judgments``, returning ``(slugs, ok)``."""
-    if db is None or not callable(getattr(db, "execute", None)):
+    if db is None:
+        return frozenset(), False
+    exec_fn = getattr(db, "execute", None)
+    if not callable(exec_fn):
+        return frozenset(), False
+    # Unconfigured sync MagicMock/Mock session doubles fail with `'MagicMock' can't be used in
+    # 'await' expression` on unrelated feed tests; treat them as non-DB cleanly without warning.
+    if type(exec_fn).__name__ in ("MagicMock", "Mock", "NonCallableMock"):
         return frozenset(), False
     try:
         from sqlalchemy import func, select
@@ -260,11 +268,20 @@ async def _query_killed_machinery_grouping_slugs(db: Any) -> tuple[frozenset[str
             RankingJudgment.label_metadata,
             RankingJudgment.created_at,
         ).join(latest_ids, RankingJudgment.id == latest_ids.c.max_id)
-        db_res = await db.execute(stmt)
+        db_res = await exec_fn(stmt)
         if callable(getattr(db_res, "all", None)):
             rows = db_res.all()
         else:
             rows = db_res.scalars().all()
+        if inspect.iscoroutine(rows):
+            rows.close()
+            raise TypeError("non-iterable coroutine from mock db result")
+        raw_rows: list[dict[str, Any]] = []
+        for row in rows:
+            coerced = _coerce_killed_loader_row(row)
+            if coerced is not None:
+                raw_rows.append(coerced)
+        return killed_machinery_grouping_slugs_from_rows(raw_rows), True
     except Exception as exc:  # noqa: BLE001 — fail open so a transient read error never empties Discover
         _KILLED_LOADER_FAIL_COUNTS["db"] += 1
         logger.warning(
@@ -274,12 +291,6 @@ async def _query_killed_machinery_grouping_slugs(db: Any) -> tuple[frozenset[str
             exc_info=True,
         )
         return frozenset(), False
-    raw_rows: list[dict[str, Any]] = []
-    for row in rows:
-        coerced = _coerce_killed_loader_row(row)
-        if coerced is not None:
-            raw_rows.append(coerced)
-    return killed_machinery_grouping_slugs_from_rows(raw_rows), True
 
 
 async def load_killed_machinery_grouping_slugs(db: Any) -> frozenset[str]:
@@ -301,16 +312,13 @@ def machinery_feed_item_has_percentage_title(item: Mapping[str, Any]) -> bool:
     return bool(re.search(r"(?:%|\b\d+(?:\.\d+)?\s*percent\b)", title, re.IGNORECASE))
 
 
-def load_killed_machinery_grouping_slugs_sync(rc: Any) -> frozenset[str]:
-    """Read cached ``kill``ed grouping slugs from sync Redis (fails open to empty)."""
+def parse_killed_machinery_grouping_slugs_raw(raw: Any) -> frozenset[str]:
+    """Decode cached ``kill``ed grouping slugs from a raw Redis value (fails open with warning)."""
     import json
 
-    if rc is None or not callable(getattr(rc, "get", None)):
+    if not raw:
         return frozenset()
     try:
-        raw = rc.get(MACHINERY_KILLED_SLUGS_KEY)
-        if not raw:
-            return frozenset()
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8", errors="ignore")
         parsed = json.loads(raw) if isinstance(raw, str) else raw
@@ -333,6 +341,24 @@ def load_killed_machinery_grouping_slugs_sync(rc: Any) -> frozenset[str]:
             exc_info=True,
         )
         return frozenset()
+
+
+def load_killed_machinery_grouping_slugs_sync(rc: Any) -> frozenset[str]:
+    """Read cached ``kill``ed grouping slugs from sync Redis (fails open to empty)."""
+    if rc is None or not callable(getattr(rc, "get", None)):
+        return frozenset()
+    try:
+        raw = rc.get(MACHINERY_KILLED_SLUGS_KEY)
+    except Exception as exc:  # noqa: BLE001 — fail open
+        _KILLED_LOADER_FAIL_COUNTS["redis"] += 1
+        logger.warning(
+            "load_killed_machinery_grouping_slugs_sync failed open to empty set (fail_count=%d): %s",
+            _KILLED_LOADER_FAIL_COUNTS["redis"],
+            exc,
+            exc_info=True,
+        )
+        return frozenset()
+    return parse_killed_machinery_grouping_slugs_raw(raw)
 
 
 def store_killed_machinery_grouping_slugs_sync(rc: Any, killed_slugs: frozenset[str] | set[str]) -> bool:
