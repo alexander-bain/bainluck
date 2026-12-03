@@ -139,7 +139,8 @@ struct PreferencesView: View {
     @State private var telemetryPersistence = TelemetryConsent.shared.persistence
     @State private var groupingMachineryEnabled = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-    @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
+    @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
+    @State private var wasBackgroundedForNotificationRefresh = false
     #if DEBUG
     @State private var pinGameAlertsStateForTest = false
     #endif
@@ -172,11 +173,19 @@ struct PreferencesView: View {
             #if DEBUG
             if !pinGameAlertsStateForTest {
                 gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-                notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+                let freshStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+                // Hold the on-screen row height steady on this visit; return/background
+                // refresh or transitions that preserve banner visibility update immediately (#14341).
+                if !gameAlertsEnabled || (notificationAuthStatus != .denied && freshStatus != .denied) || freshStatus == notificationAuthStatus {
+                    notificationAuthStatus = freshStatus
+                }
             }
             #else
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
-            notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+            let freshStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+            if !gameAlertsEnabled || (notificationAuthStatus != .denied && freshStatus != .denied) || freshStatus == notificationAuthStatus {
+                notificationAuthStatus = freshStatus
+            }
             #endif
             if authManager.isAuthenticated {
                 await viewModel.load()
@@ -187,12 +196,20 @@ struct PreferencesView: View {
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            #if DEBUG
-            guard !pinGameAlertsStateForTest else { return }
-            #endif
-            Task {
-                notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+            switch phase {
+            case .background:
+                wasBackgroundedForNotificationRefresh = true
+            case .active:
+                guard wasBackgroundedForNotificationRefresh else { return }
+                wasBackgroundedForNotificationRefresh = false
+                #if DEBUG
+                guard !pinGameAlertsStateForTest else { return }
+                #endif
+                Task {
+                    notificationAuthStatus = await NotificationManager.shared.notificationAuthorizationStatus()
+                }
+            default:
+                break
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .gameAlertsPreferenceDidChange13083)) { _ in

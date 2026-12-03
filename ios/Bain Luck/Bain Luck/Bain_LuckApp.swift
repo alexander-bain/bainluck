@@ -358,6 +358,7 @@ struct Bain_LuckApp: App {
                 authManager.checkCredentialState()
                 authManager.retrySessionIfNeeded()
                 AnonymousLifecycleCounts424A.shared.markSessionBecameActive()
+                Task { _ = await NotificationManager.shared.notificationAuthorizationStatus() }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 SessionOpenTracker13261.shared.persistPendingToHeldQueueIfUnanswered()
