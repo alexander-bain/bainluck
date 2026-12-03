@@ -2565,8 +2565,8 @@ async def post_machinery_proposal_feedback(
         )
     try:
         clean_label = normalize_proposal_label(body.label)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
 
     reviewer = await _resolve_admin_email(request, db) or "alex"
     pt_day = review_day_pt(body.review_day)

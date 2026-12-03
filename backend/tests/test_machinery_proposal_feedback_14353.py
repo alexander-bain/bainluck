@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.models.models import RankingJudgment
 from app.services import get_db, get_db_rw
+import app.utils.machinery_proposal_feedback as mpf_module
 from app.utils.machinery_proposal_feedback import (
     MACHINERY_PROPOSAL_ITEM_TYPE,
     MACHINERY_PROPOSAL_SURFACE,
@@ -19,6 +20,13 @@ from app.utils.machinery_proposal_feedback import (
     format_keep_rate_table,
 )
 from scripts.machinery_proposal_keep_rate import main as keep_rate_cli_main
+
+
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        fixed = datetime(2026, 12, 2, 20, 0, 0, tzinfo=timezone.utc)
+        return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
 
 
 class _FakeAsyncDB:
@@ -137,6 +145,7 @@ def test_compute_keep_rate_by_day_uses_latest_verdict_per_day_and_group():
 
 def test_machinery_proposal_routes_auth_validation_and_persistence(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "test-admin-secret-14353")
+    monkeypatch.setattr(mpf_module, "datetime", _FrozenDateTime)
     fake_db = _FakeAsyncDB()
 
     async def _override_db():
