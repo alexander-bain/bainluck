@@ -664,7 +664,7 @@ async def get_guess_admin_eval_summary(
     editions_by_day = {
         ed.day_pt: ed.pack_json
         for ed in editions
-        if isinstance(ed.pack_json, dict)
+        if isinstance(ed.pack_json, dict) and ed.pack_json.get("status") != "draft"
     }
 
     entries = (

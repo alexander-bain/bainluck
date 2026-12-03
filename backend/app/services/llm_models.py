@@ -176,6 +176,8 @@ TASKS: dict[str, str] = {
     # utils/discover_fun_scout.py (#13102, Ruling 276: B)
     "fun_scout_tag": "Nightly fun scout tagging pass over open non-sports titles",
     "fun_scout_sets": "Nightly fun scout set-writing pass (Claude)",
+    # utils/guess_daily_writer.py (#14482, Ruling 574: A)
+    "guess_daily_writer": "Nightly /guess daily card writing pass (#14482)",
 }
 
 #: Tasks whose default model differs from ``LEGACY_MODEL`` (e.g., Anthropic tasks).

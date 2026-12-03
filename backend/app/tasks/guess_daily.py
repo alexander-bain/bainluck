@@ -1,25 +1,109 @@
-"""Scheduled maintenance for the daily /guess challenge (#12619, 443: A, 470: A).
+"""Scheduled maintenance and nightly card writer for the daily /guess challenge (#12619, #14482).
 
-Keeps finished group entries and frozen daily packs permanently (470: A) and
-best-effort pre-freezes today's PT daily pack shortly after midnight PT
-(08:05 UTC).
+- `run_write_guess_daily_cards`: evening PT task (`write_guess_daily_cards`,
+  03:00 UTC) writes tomorrow's 15-card set + spares using a model under hard
+  call/token/USD ceilings and stages the draft in `GuessDailyEdition`.
+- `run_guess_daily_maintenance`: morning PT task (08:05 UTC) keeps historical
+  /guess rows permanently (470: A) and freezes today's PT pack. If Call 116
+  emergency bank fallback was needed, returns `terminal="failed"` loudly.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.tasks.base import get_task_session
 from app.utils.guess_daily import (
     GuessEditionUnavailableError,
+    extract_edition_writer_meta,
     get_or_freeze_daily_edition,
+    stage_written_daily_draft,
     sweep_expired_guess_data,
     today_pt,
 )
+from app.utils.guess_daily_writer import (
+    collect_all_played_fingerprints,
+    load_candidate_markets_for_writer,
+    write_guess_daily_day,
+)
 
 logger = logging.getLogger(__name__)
+
+
+async def run_write_guess_daily_cards(
+    *,
+    now_utc: Optional[datetime] = None,
+    target_day: Optional[date] = None,
+    client: Any = None,
+) -> dict[str, Any]:
+    """Write and stage tomorrow's PT /guess card draft under #14482 (574: A)."""
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    day = target_day or (today_pt(now) + timedelta(days=1))
+
+    if client is None:
+        from app.services.llm import _get_client
+
+        client = _get_client()
+    if client is None:
+        return {
+            "terminal": "failed",
+            "reason": "llm_client_unavailable",
+            "target_day": day.isoformat(),
+            "cards_written": 0,
+            "spares_written": 0,
+            "plain_restatement_share": 1.0,
+            "llm_calls": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
+        }
+
+    async with get_task_session() as db:
+        played_fps = await collect_all_played_fingerprints(db, day)
+        candidates, market_details = await load_candidate_markets_for_writer(
+            db, reference_time=now
+        )
+        day_entry, metrics = await write_guess_daily_day(
+            target_day=day,
+            candidates=candidates,
+            market_details=market_details,
+            played_fps=played_fps,
+            reference_time=now,
+            client=client,
+            today=now.date(),
+        )
+        if day_entry is None:
+            reason = metrics.get("stopped_reason") or "insufficient_valid_cards"
+            logger.error(
+                "write_guess_daily_cards FAILED for %s PT: reason=%s metrics=%s",
+                day.isoformat(),
+                reason,
+                metrics,
+            )
+            return {
+                "terminal": "failed",
+                "reason": reason,
+                "target_day": day.isoformat(),
+                **metrics,
+            }
+
+        await stage_written_daily_draft(
+            db,
+            day,
+            day_entry,
+            written_at=now,
+            writer_metrics=metrics,
+        )
+
+    return {
+        "terminal": "complete",
+        "reason": "draft_staged",
+        "target_day": day.isoformat(),
+        **metrics,
+    }
 
 
 async def run_guess_daily_maintenance(
@@ -36,9 +120,14 @@ async def run_guess_daily_maintenance(
         swept = await sweep_expired_guess_data(db, today=today)
         edition_frozen = False
         edition_error: Optional[str] = None
+        fallback_used = False
+        fallback_reason: Optional[str] = None
         try:
-            await get_or_freeze_daily_edition(db, today, now_utc=now)
+            edition = await get_or_freeze_daily_edition(db, today, now_utc=now)
             edition_frozen = True
+            meta = extract_edition_writer_meta(edition)
+            fallback_used = bool(meta.get("fallback_used"))
+            fallback_reason = meta.get("fallback_reason")
         except GuessEditionUnavailableError as exc:
             edition_error = str(exc)
             logger.warning("guess_daily_maintenance could not freeze %s: %s", today, exc)
@@ -48,9 +137,15 @@ async def run_guess_daily_maintenance(
 
         await ping_heartbeat_async("HEARTBEAT_URL_GUESS_DAILY")
 
+    terminal = "failed" if (not edition_frozen or fallback_used) else "complete"
+    reason = edition_error or fallback_reason or "frozen"
     return {
+        "terminal": terminal,
+        "reason": reason,
         "day_pt": today.isoformat(),
         "edition_frozen": edition_frozen,
         "edition_error": edition_error,
+        "fallback_used": fallback_used,
+        "fallback_reason": fallback_reason,
         **swept,
     }
