@@ -136,12 +136,21 @@ class _RecordingSession:
         self.commits = 0
 
     async def execute(self, stmt, params=None):
+        import re
+
         try:
             sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
         except Exception:
             sql = str(stmt)
         self.statements.append(sql)
-        return _Result(1 if "UPDATE" in sql.upper() else 0)
+        rowcount = 0
+        if "UPDATE" in sql.upper():
+            match = re.search(r"futures_outcomes\.external_id IN \(([^)]+)\)", sql)
+            if match:
+                rowcount = len([x for x in match.group(1).split(",") if x.strip()])
+            else:
+                rowcount = 1
+        return _Result(rowcount)
 
     async def commit(self):
         self.commits += 1
