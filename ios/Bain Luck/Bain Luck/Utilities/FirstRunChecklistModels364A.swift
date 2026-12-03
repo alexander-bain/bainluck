@@ -387,6 +387,24 @@ nonisolated struct FirstRunSetChoice364A: Identifiable, Sendable {
     let leadPercent: Int
 
     var id: String { slug }
+
+    /// Converts a first-run selected set into a My Stuff `FollowedSubject295A` so chosen sets
+    /// appear on My Stuff's first screen beside followed teams (`#14488`).
+    var followedSubject295A: FollowedSubject295A {
+        let discoverCat = FirstRunSetCategoryMapper364A.discoverCategory(for: category, title: bundleTitle)
+        let trimmedCategory = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let resolvedCategory = discoverCat.isEmpty ? trimmedCategory : discoverCat
+        let leadMarketId = machineryCard.outcomeRows.compactMap(\.marketId).first(where: { $0 > 0 })
+            ?? pairedMetricSet?.entries.compactMap { $0.stage2MarketId ?? $0.stage1MarketId }.first(where: { $0 > 0 })
+        return FollowedSubject295A.subject(
+            slug: "\(FollowManager295A.firstRunSetSlugPrefix14488)\(slug)",
+            name: bundleTitle,
+            affinityCategory: resolvedCategory.isEmpty ? nil : resolvedCategory,
+            marketId: leadMarketId,
+            logoUrl: imageUrl,
+            searchQuery: bundleTitle
+        )
+    }
 }
 
 /// Complete immutable live-backed dataset powering the `364: A` checklist sheet & steps.

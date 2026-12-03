@@ -401,6 +401,8 @@ private struct FirstRunChecklistRootBody364A: View {
                 onBack: popTopStep,
                 onDone: {
                     checklistStore.setSelectedSetSlugs(draftSetSlugs, from: coordinatorVM.content.discoverSets)
+                    followManager.syncFirstRunSelectedSets14488(draftSetSlugs, from: coordinatorVM.content.discoverSets)
+                    telemetryTracker.syncFollowedSubjects(followManager.subjects)
                     popTopStep()
                 }
             )
@@ -456,7 +458,7 @@ private struct FirstRunChecklistRootBody364A: View {
     }
 
     private func commitFollowChangesAndPop() {
-        let count = followManager.subjects.count
+        let count = followManager.nonFirstRunSetFollowCount14488
         checklistStore.syncFollowCount(count, markFollowCompleted: count > 0 || !followVM.pickedItems.isEmpty)
         telemetryTracker.syncFollowedSubjects(followManager.subjects)
         telemetryTracker.syncCompletedRows(checklistStore.state.completedRows)
@@ -467,7 +469,12 @@ private struct FirstRunChecklistRootBody364A: View {
     private func finishAndDismiss() {
         let wasAlreadyOnboarded = UserDefaults.standard.bool(forKey: FirstRunStorageKeys212A.onboardedKey)
         UserDefaults.standard.set(true, forKey: FirstRunStorageKeys212A.onboardedKey)
-        checklistStore.syncFollowCount(followManager.subjects.count, markFollowCompleted: !followManager.subjects.isEmpty)
+        followManager.syncFirstRunSelectedSets14488(
+            checklistStore.state.selectedSetSlugs,
+            from: coordinatorVM.content.discoverSets
+        )
+        let nonSetCount = followManager.nonFirstRunSetFollowCount14488
+        checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
         persistMergedDiscoverPreferences()
         AnonymousLifecycleCounts424A.shared.recordFirstRunFinished(wasAlreadyOnboarded: wasAlreadyOnboarded)
         followVM.finish(
@@ -512,7 +519,8 @@ private struct FirstRunChecklistRootBody364A: View {
     }
 
     private func syncStoreExternalSignals() {
-        checklistStore.syncFollowCount(followManager.subjects.count, markFollowCompleted: !followManager.subjects.isEmpty)
+        let nonSetCount = followManager.nonFirstRunSetFollowCount14488
+        checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
         checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
         checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
     }
