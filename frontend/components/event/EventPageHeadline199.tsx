@@ -651,6 +651,7 @@ export default function EventPageHeadline199({
                         <TeamNameLink
                           name={row.fullName}
                           sportKey={event.sport}
+                          teamSlug={row.role === "home" ? event.home_team_data?.slug : event.away_team_data?.slug}
                           className={`${isLoser ? "font-semibold" : "font-bold"} leading-tight truncate hover:underline`}
                         >
                           <span

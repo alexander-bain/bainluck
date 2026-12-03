@@ -41436,6 +41436,16 @@ def _team_for_event(
     # `if not team_lookup` discards it.
     if team_lookup is None:
         return None
+    from app.utils.tennis_player_identity import is_tennis_player_slug
+
+    if sport_key and sport_key.startswith("tennis_") and team_id is not None:
+        bound_player = (getattr(team_lookup, "by_id", None) or {}).get(team_id)
+        if (
+            getattr(bound_player, "id", None) == team_id
+            and is_tennis_player_slug(getattr(bound_player, "slug", None))
+        ):
+            return bound_player
+
     identity = league_identity(sport_key)
     resolved = _team_for_event_by_name(team_lookup, name, sport_key)
     if resolved is None and team_id is not None:
@@ -41833,10 +41843,15 @@ def _dedupe_team_name_lookup(teams) -> dict:
     # (for `team.name`), so even after `.subset()` strips `by_league` to the
     # event's raw spelling, falling back to `team_id` still picks the fresher
     # standings row (e.g. Ottawa Senators row 13381 over stale row 56).
+    from app.utils.tennis_player_identity import is_tennis_player_slug
+
     by_id: dict = {}
     for team in sanitized_teams:
         tid = getattr(team, "id", None)
         if tid is None:
+            continue
+        if is_tennis_player_slug(getattr(team, "slug", None)):
+            by_id[tid] = team
             continue
         identity = _team_league_identity(team)
         preferred = (by_league.get(team.name) or {}).get(identity)
@@ -42872,10 +42887,18 @@ def _format_event(
             event_sport_key,
             team_id=getattr(event, "away_team_id", None),
         )
-        if home_team and (home_team.primary_color or home_team.logo_url_small):
-            response["home_team_data"] = _format_team_data(home_team)
-        if away_team and (away_team.primary_color or away_team.logo_url_small):
-            response["away_team_data"] = _format_team_data(away_team)
+        from app.utils.tennis_player_identity import is_tennis_player_slug
+
+        for side, team in (("home", home_team), ("away", away_team)):
+            if not team:
+                continue
+            tennis_player = is_tennis_player_slug(getattr(team, "slug", None))
+            bound_player = tennis_player and getattr(event, f"{side}_team_id", None) == team.id
+            if team.primary_color or team.logo_url_small or bound_player:
+                data = _format_team_data(team)
+                if tennis_player and not bound_player:
+                    data["slug"] = None
+                response[f"{side}_team_data"] = data
 
     # Add LLM metadata if available
     try:

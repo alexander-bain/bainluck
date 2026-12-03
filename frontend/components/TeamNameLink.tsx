@@ -7,6 +7,7 @@ import { buildTeamPageUrl } from "@/lib/teamUrls";
 interface TeamNameLinkProps {
   name: string;
   sportKey: string | null | undefined;
+  teamSlug?: string | null;
   className?: string;
   style?: React.CSSProperties;
   children?: React.ReactNode;
@@ -15,11 +16,15 @@ interface TeamNameLinkProps {
 export default function TeamNameLink({
   name,
   sportKey,
+  teamSlug,
   className,
   style,
   children,
 }: TeamNameLinkProps) {
-  const url = buildTeamPageUrl(name, sportKey);
+  const player = /^(atp|wta)-player-[1-9][0-9]*$/.exec(teamSlug ?? "");
+  const url = sportKey?.startsWith("tennis_")
+    ? (player ? buildTeamPageUrl(player[0], `tennis_${player[1]}`) : null)
+    : buildTeamPageUrl(name, sportKey);
   const label = children ?? (isCollegeSport(sportKey) ? collegeSchoolName(name) : name);
 
   if (!url) {

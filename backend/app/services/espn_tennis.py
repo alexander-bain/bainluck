@@ -652,12 +652,17 @@ def competition_sides(competition: dict[str, Any]) -> list[dict[str, Any]]:
             except (TypeError, ValueError):
                 continue
         won = competitor.get("winner")
-        sides.append({
+        side = {
             "name": name,
             "sets_won": sets_won,
             "games": games,
             "winner": None if won is None else bool(won),
-        })
+        }
+        if athlete and competitor.get("type") != PAIR_COMPETITOR_TYPE:
+            identity = _competitor_view(competitor).get("espn_athlete_id")
+            if identity is not None:
+                side["espn_athlete_id"] = identity
+        sides.append(side)
     return sides
 
 
