@@ -28,10 +28,6 @@ const FALLBACK_SOURCES: Record<string, WinProbSourceMeta> = {
     display_name: "Betting Odds",
     type: "market",
     color: sourceHex("betting"),
-    description:
-      "Consensus win probability derived from sportsbook moneyline odds, aggregated across multiple sportsbooks.",
-    methodology:
-      "Moneyline odds from each sportsbook are converted to implied probabilities, then the vig (overround) is removed. The median probability across all reporting sportsbooks is used as the consensus.",
     attribution_url: "https://the-odds-api.com",
     attribution_name: "The Odds API",
     snapshot_count: 0,
@@ -41,10 +37,6 @@ const FALLBACK_SOURCES: Record<string, WinProbSourceMeta> = {
     type: "model",
     color: sourceHex("espn"),
     dash_pattern: "6 3",
-    description:
-      "ESPN's proprietary predictive model that updates on every play during live games.",
-    methodology:
-      "ESPN's internal win probability model, same data shown on ESPN.com game pages. Methodology is not publicly documented.",
     attribution_url: "https://www.espn.com",
     attribution_name: "ESPN",
     snapshot_count: 0,
@@ -54,10 +46,6 @@ const FALLBACK_SOURCES: Record<string, WinProbSourceMeta> = {
     type: "model",
     color: sourceHex("stat_model"),
     dash_pattern: "4 4",
-    description:
-      "An open win probability model inspired by nflfastR and Pro-Football-Reference. Uses current score, time remaining, and the pregame Vegas spread.",
-    methodology:
-      "Based on the methodology from Hal Stern's research and Wayne Winston's Mathletics. The final margin of victory is modeled as a normal distribution where: (1) the mean equals the current score differential plus the pregame spread scaled by remaining game fraction, and (2) the standard deviation equals a sport-specific base value (NFL: 13.45 points) multiplied by the square root of the remaining game fraction. Win probability is then P(final margin > 0) using the normal CDF.",
     attribution_url:
       "https://www.pro-football-reference.com/about/win_prob.htm",
     attribution_name: "nflfastR / PFR methodology",
@@ -306,28 +294,16 @@ export default function ModelsPage({ params }: ModelsPageProps) {
             )}
           </div>
 
-          {/* Description + methodology */}
-          <div className="px-5 py-4 space-y-3">
-            {meta.description && (
-              <p className="text-sm text-text-secondary">{meta.description}</p>
-            )}
-            {meta.methodology && (
-              <div>
-                <h3 className="text-xs font-semibold text-text-muted uppercase tracking-wide mb-1">
-                  Methodology
-                </h3>
-                <p className="text-sm text-text-secondary">{meta.methodology}</p>
-              </div>
-            )}
-            {meta.snapshot_count > 0 && (
+          {meta.snapshot_count > 0 && (
+            <div className="px-5 py-4">
               <p className="text-xs text-text-muted" data-testid="model-source-count">
                 {/* #8182: the count is rendered, so it agrees with itself —
                     "1 data points" was printing on the specimen. */}
                 {meta.snapshot_count} data point
                 {meta.snapshot_count === 1 ? "" : "s"} captured for this event
               </p>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Chart line preview — #8182: only for a source the chart draws.
               This strip is not decoration, it is an assertion: it names a line,
@@ -362,18 +338,6 @@ export default function ModelsPage({ params }: ModelsPageProps) {
         </div>
         );
       })}
-
-      {/* Explanation footer */}
-      <div className="bg-blue-50 rounded-lg p-4 text-sm text-blue-800">
-        <p className="font-medium mb-1">Why show multiple sources?</p>
-        <p className="text-blue-600">
-          Market-implied probabilities (betting odds) reflect where real money
-          is positioned. Model-based probabilities compute win chances from game
-          state alone. When these diverge, it often means the market is pricing
-          in information the model doesn&apos;t have (like injuries or momentum),
-          or the model is reacting faster to score changes.
-        </p>
-      </div>
     </div>
   );
 }

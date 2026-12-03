@@ -30,6 +30,10 @@ from app.utils.feed_quality_debug import (  # noqa: E402
     served_window_quality,
     why_now_coverage,
 )
+from app.utils.served_six_topic_mix import (  # noqa: E402
+    ALEX_SIX_TOPICS,
+    served_six_topic_mix,
+)
 from app.utils.polymarket_email_ground_truth import (  # noqa: E402
     load_polymarket_email_ground_truth_report_from_env,
     summarize_polymarket_email_ground_truth,
@@ -131,6 +135,7 @@ def main() -> int:
     served = served_window_quality(
         payload.get("items", []), ground_truth_items=ground_truth_items, top_n=20
     )
+    six_topic = served_six_topic_mix(payload.get("items", []), top_n=20)
     # D1 (#4066). Printed with the SERVED block because it grades the same
     # window a reader sees, and because a page can be 20/20 on explanation
     # coverage and 0/10 here — which is what it was on 2026-09-08.
@@ -151,6 +156,14 @@ def main() -> int:
         f"{served['boring_count']}/{served['slots']} slots"
         f"  ({served['non_futures_in_window']} non-futures cards in the window:"
         f" {served['types']})"
+    )
+    mix_parts = ", ".join(
+        f"{topic}={six_topic['counts'][topic]}/{six_topic['target_counts'][topic]:g}"
+        for topic in ALEX_SIX_TOPICS
+    )
+    print(
+        f"six-topic-mix@20 [SERVED — Alex's 6 topics, grouped cards included]: "
+        f"{mix_parts} | L1={six_topic['l1_distance']:g} | pwm_total={six_topic['pwm_total']}"
     )
     print(f"variety [SERVED — #13551]: {served['variety_summary']['summary_line']}")
     split_findings = served.get("split_set_audit_report") or []

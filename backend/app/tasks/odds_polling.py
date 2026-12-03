@@ -46,6 +46,7 @@ from app.tasks.config import (
     LATER_POLL_INTERVAL,
     ODDS_STALE_MINUTES,
     MIN_HOURS_BEFORE_STALENESS_CHECK,
+    MULTIDAY_SPORT_MAX_DURATIONS,
     SPORT_MAX_DURATIONS,
     SPORT_POLLING_TIERS,
     SPORT_POLLING_DEFAULT_TIER,
@@ -141,12 +142,13 @@ def get_max_duration_for_sport(sport_key: str) -> float:
     throughout, because they prove the lookup returns 5.0 for ``baseball_mlb``
     and nothing proved anyone asked. A guard is not wired by being correct.
     """
-    # Check for exact match first
-    for sport_prefix, duration in SPORT_MAX_DURATIONS.items():
-        if sport_prefix == "default":
-            continue
-        if sport_key.startswith(sport_prefix):
-            return duration
+    # Check multi-day formats first, then single-day sport prefixes
+    for table in (MULTIDAY_SPORT_MAX_DURATIONS, SPORT_MAX_DURATIONS):
+        for sport_prefix, duration in table.items():
+            if sport_prefix == "default":
+                continue
+            if sport_key.startswith(sport_prefix):
+                return duration
 
     return SPORT_MAX_DURATIONS["default"]
 

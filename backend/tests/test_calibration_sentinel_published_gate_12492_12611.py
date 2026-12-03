@@ -425,6 +425,10 @@ class TestSentinelEndToEndPublishFiltering:
                 return iter(self._rows)
 
         chunk_calls = 0
+        now = [0.0]
+
+        def _clock() -> float:
+            return now[0]
 
         class _SlowSession:
             async def execute(self, stmt, params=None):
@@ -436,8 +440,9 @@ class TestSentinelEndToEndPublishFiltering:
                     return _MapResult([])
                 if VM_ROSTER_MARKET_IDS_PARAM in (params or {}):
                     chunk_calls += 1
-                    await asyncio.sleep(0.05)
                     return _MapResult([])
+                # Exhaust canonical budget deterministically before chunk 1 executes.
+                now[0] += 11.0
                 return _MapResult(roster_rows)
 
             async def rollback(self):
@@ -485,9 +490,12 @@ class TestSentinelEndToEndPublishFiltering:
         )
 
         stats = asyncio.run(
-            cs._run_calibration_sentinel(canonical_deadline_seconds=0.02)
+            cs._run_calibration_sentinel(
+                canonical_deadline_seconds=10.0,
+                monotonic=_clock,
+            )
         )
-        assert chunk_calls <= 1
+        assert chunk_calls == 0
         assert filed == []
         assert stats["terminal"] == "failed"
         assert any(
@@ -500,7 +508,9 @@ class TestSentinelEndToEndPublishFiltering:
 
         assert verdict_for("calibration_sentinel", stats).verdict == FAILED
 
-    def test_large_flagged_population_hits_wall_cleanly_as_partial(self, monkeypatch):
+    def _run_partial_stop_scenario(
+        self, monkeypatch, *, in_flight_timeout: bool
+    ):
         from app.tasks.precompute_calibration import VM_ROSTER_MARKET_IDS_PARAM
 
         raw_rows = [
@@ -582,6 +592,10 @@ class TestSentinelEndToEndPublishFiltering:
                 return iter(self._rows)
 
         chunk_calls = 0
+        now = [0.0]
+
+        def _clock() -> float:
+            return now[0]
 
         class _PartialSlowSession:
             async def execute(self, stmt, params=None):
@@ -595,8 +609,12 @@ class TestSentinelEndToEndPublishFiltering:
                     chunk_calls += 1
                     mids = list(params[VM_ROSTER_MARKET_IDS_PARAM])
                     if mids == [101]:
+                        if not in_flight_timeout:
+                            # Step the controlled clock past canonical_deadline after chunk 1 completes.
+                            now[0] += 11.0
                         return _MapResult(energy_chunk_rows)
-                    await asyncio.sleep(0.08)
+                    if in_flight_timeout:
+                        raise asyncio.TimeoutError()
                     return _MapResult([])
                 return _MapResult(roster_rows)
 
@@ -644,10 +662,12 @@ class TestSentinelEndToEndPublishFiltering:
             lambda **kw: SimpleNamespace(raise_if_failed=lambda label: None),
         )
 
-        stats = asyncio.run(
-            cs._run_calibration_sentinel(canonical_deadline_seconds=0.05)
-        )
-        assert chunk_calls == 2
+        run_kwargs: dict[str, object] = {}
+        if not in_flight_timeout:
+            run_kwargs["canonical_deadline_seconds"] = 10.0
+            run_kwargs["monotonic"] = _clock
+
+        stats = asyncio.run(cs._run_calibration_sentinel(**run_kwargs))
         assert filed == []
         assert stats["terminal"] == "partial"
         assert stats["canonical_unread_markets"] == 3
@@ -671,6 +691,21 @@ class TestSentinelEndToEndPublishFiltering:
         from app.utils.task_verdict import PARTIAL, verdict_for
 
         assert verdict_for("calibration_sentinel", stats).verdict == PARTIAL
+        return chunk_calls
+
+    def test_large_flagged_population_hits_wall_cleanly_as_partial(self, monkeypatch):
+        chunk_calls = self._run_partial_stop_scenario(
+            monkeypatch, in_flight_timeout=False
+        )
+        assert chunk_calls == 1
+
+    def test_in_flight_canonical_chunk_timeout_stops_cleanly_as_partial(
+        self, monkeypatch
+    ):
+        chunk_calls = self._run_partial_stop_scenario(
+            monkeypatch, in_flight_timeout=True
+        )
+        assert chunk_calls == 2
 
     def test_cross_source_category_counts_toward_publish_bar_when_one_source_flagged(
         self, monkeypatch

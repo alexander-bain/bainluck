@@ -21,7 +21,7 @@ final class ProbabilityRoundingJourneyTests: XCTestCase {
         first.tap()
         let probability = app.descendants(matching: .any)["watch.home-probability"].firstMatch
         XCTAssertTrue(probability.waitForExistence(timeout: 15))
-        try assertProbability(probability, team: "Tampa Bay Rays", percent: "45%", in: app)
+        try assertProbability(probability, team: "Tampa Bay Rays", percent: "45 percent", in: app)
         capture(app, name: "Paired baseball home reading 45 percent")
 
         app.terminate()
@@ -32,7 +32,7 @@ final class ProbabilityRoundingJourneyTests: XCTestCase {
         XCTAssertTrue(state.waitForExistence(timeout: 15))
         expectation(for: NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Saved reading", "Offline"), evaluatedWith: state)
         waitForExpectations(timeout: 15)
-        try assertProbability(probability, team: "Tampa Bay Rays", percent: "45%", in: app)
+        try assertProbability(probability, team: "Tampa Bay Rays", percent: "45 percent", in: app)
         capture(app, name: "Saved offline paired baseball reading remains 45 percent")
         print("WATCH_UI_ROUNDING_PAIR=45")
 
@@ -47,9 +47,9 @@ final class ProbabilityRoundingJourneyTests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout: 15))
         try reveal(second, in: app)
         second.tap()
-        expectation(for: NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Chelsea", "46%"), evaluatedWith: probability)
+        expectation(for: NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Chelsea", "46 percent"), evaluatedWith: probability)
         waitForExpectations(timeout: 15)
-        try assertProbability(probability, team: "Chelsea", percent: "46%", in: app)
+        try assertProbability(probability, team: "Chelsea", percent: "46 percent", in: app)
         capture(app, name: "Draw-priced soccer home reading remains scalar 46 percent")
         print("WATCH_UI_ROUNDING_DRAW=46")
     }

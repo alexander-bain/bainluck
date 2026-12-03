@@ -11,6 +11,7 @@ import { GAP_TARGETS } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { recordedDate, type Scoreboard } from "@/lib/evals/scoreboard";
+import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { compactOutcomeCount } from "@/lib/calibrationProofFigures";
 import { pacificDayLabel } from "@/lib/evals/truth";
 import { watcherHealth, type WatcherList } from "@/lib/evals/watchers";
@@ -486,22 +487,34 @@ function buildCalibrationRow(
   };
 }
 
-function buildSourceCoverageRow(
-  spec: ProgramRowSpec,
-  dashboard: AdminDashboardCoverageInput | null | undefined,
-  explicitStatus?: "loading" | "ready" | "unavailable"
-): AdminEvalRowView {
-  const readStatus = resolveReadStatus(explicitStatus, dashboard);
-  if (readStatus === "loading") {
-    return unmeasuredRow(spec, "loading");
-  }
-  if (readStatus === "unavailable") {
-    return unmeasuredRow(spec, "unavailable");
-  }
-  // #14070's approved measure ("listed, held, and shown") has no automated
-  // reading yet, so never mark Met/Missed from non-zero source counts; keep the
-  // existing #source-coverage table linked below with no verdict.
-  return unmeasuredRow(spec, "unmeasured");
+function buildSourceCoverageRow(spec: ProgramRowSpec): AdminEvalRowView {
+  const { games, held, listed, shown, pregameMarks, missingFromPlayerRows, stats, truth } =
+    KALSHI_NBA_COVERAGE;
+  return {
+    ...unmeasuredRow(spec),
+    todayText: `${shown.toLocaleString("en-US")} of ${listed.toLocaleString("en-US")} shown before tip-off`,
+    status: "no_bar",
+    statusLabel: "No bar set",
+    lastMeasured: formatMeasuredStamp(truth.asOf),
+    breakdown: {
+      summary: `NBA player lines across ${games} games`,
+      items: [
+        { label: "Listed", value: listed.toLocaleString("en-US"), note: truth.source.label },
+        { label: "Held and linked", value: held.toLocaleString("en-US") },
+        { label: "Shown", value: shown.toLocaleString("en-US") },
+        { label: "With a pregame mark", value: pregameMarks.toLocaleString("en-US") },
+        ...stats.map((stat) => ({
+          label: stat.label,
+          value: `${stat.shown} shown of ${stat.listed} listed`,
+          note: `${stat.held} held and linked`,
+        })),
+        ...missingFromPlayerRows.map(({ label, count }) => ({
+          label,
+          value: count.toLocaleString("en-US"),
+        })),
+      ],
+    },
+  };
 }
 
 function buildCodeChecksRow(
@@ -693,7 +706,7 @@ export function buildAdminEvalRows(input: BuildAdminEvalsInput): AdminEvalRowVie
       case "comes-true":
         return buildCalibrationRow(spec, input.forward);
       case "at-least-once":
-        return buildSourceCoverageRow(spec, input.dashboard, input.dashboardStatus);
+        return buildSourceCoverageRow(spec);
       case "code-checks":
         return buildCodeChecksRow(
           spec,
