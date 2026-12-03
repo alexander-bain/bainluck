@@ -20,6 +20,18 @@ VANCE = (1625920, 1591723)
 OSSOFF = (1625929, 1591729)
 
 
+@pytest.fixture(autouse=True)
+def freeze_futures_clock(monkeypatch):
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return NOW.replace(tzinfo=None)
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(futures, "datetime", FrozenDateTime)
+
+
 def _board_row(oid, name, chance, *, won=False, grade=None):
     return BoardRow(oid, name, str(oid), chance, NOW, won if grade else None, grade)
 
