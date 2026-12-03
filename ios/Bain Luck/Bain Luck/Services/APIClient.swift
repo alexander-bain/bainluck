@@ -1842,4 +1842,35 @@ actor APIClient {
             includeSessionHeader: true
         )
     }
+
+    // MARK: - Daily Game (`#12619`)
+
+    /// Fetches today's (or a specific Pacific date's) frozen 15-card edition from `GET /api/guess/today`.
+    /// Uses default coding keys because the outer envelope mixes snake_case (`today_day`) while
+    /// `pack` carries camelCase web keys (`perRound`, `coinTaps`, `roastHigh`).
+    func fetchDailyGameToday12619(day: String? = nil) async throws -> DailyGameEdition12619 {
+        var components = URLComponents(string: baseURL + "/api/guess/today")
+        if let day, !day.isEmpty {
+            components?.queryItems = [URLQueryItem(name: "day", value: day)]
+        }
+        guard let url = components?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        do {
+            return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
 }
