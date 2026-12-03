@@ -46,13 +46,18 @@ final class DiscoverGroupsSelectedA9642Tests: XCTestCase {
     }
 
     func testDateRowUsesTheCardsEarliestOverEvenRungNotMaximumPrice() throws {
+        let futureYear = Calendar(identifier: .gregorian).component(.year, from: Date()) + 2
+        let oct31 = "October 31, \(futureYear)"
+        let nov30 = "November 30, \(futureYear)"
+        let dec31 = "December 31, \(futureYear)"
+        let base = Double(futureYear * 10_000)
         let data = try market(points: [
-            point("December 31", value: 20261231, probability: 0.83, source: "date_bucket"),
-            point("October 31", value: 20261031, probability: 0.08, source: "date_bucket"),
-            point("November 30", value: 20261130, probability: 0.60, source: "date_bucket")
-        ], outcomes: [["id": 1, "name": "December 31", "probability": 0.83, "movement": 0.12]])
+            point(dec31, value: base + 1231, probability: 0.83, source: "date_bucket"),
+            point(oct31, value: base + 1031, probability: 0.08, source: "date_bucket"),
+            point(nov30, value: base + 1130, probability: 0.60, source: "date_bucket")
+        ], outcomes: [["id": 1, "name": dec31, "probability": 0.83, "movement": 0.12]])
         let summary = DiscoverGroupRows.compactSummary(for: data)
-        XCTAssertEqual(summary.label, "November 30")
+        XCTAssertEqual(summary.label, nov30)
         XCTAssertEqual(summary.probability, 0.60)
         XCTAssertNil(summary.movement, "The December movement must not label a November probability.")
         XCTAssertEqual(summary.label, DiscoverGroupRows.markedRung(in: data.discoverCard?.thresholdPoints ?? [])?.label)
