@@ -2044,11 +2044,12 @@ def summarize_guess_eval_window(
     end_day: date,
     days: int = 7,
     ratings: Optional[Sequence[Any]] = None,
+    signed_in_level_counts: Optional[Mapping[str, int]] = None,
 ) -> dict[str, Any]:
     """Aggregate read-only /guess eval counts across stored tables (#14082, #12619, #14482).
 
     Privacy invariant: NEVER returns nicknames, group codes, raw answers, or
-    individual entry scores — aggregate counts, shares, and step medians only.
+    individual entry/rating rows — aggregate counts, shares, and step medians only.
     """
     safe_days = max(1, min(30, int(days)))
     start_day = end_day - timedelta(days=safe_days - 1)
@@ -2057,7 +2058,7 @@ def summarize_guess_eval_window(
     entries_by_day: dict[date, list[Any]] = {d: [] for d in day_list}
     boards_by_day: dict[date, dict[str, int]] = {d: {} for d in day_list}
     day_pairs: dict[date, set[tuple[str, str]]] = {d: set() for d in day_list}
-    ratings_by_day_card: dict[date, dict[str, dict[str, Any]]] = {d: {} for d in day_list}
+    ratings_by_day: dict[date, list[dict[str, Any]]] = {d: [] for d in day_list}
 
     for r_row in ratings or ():
         r_day = _row_field(r_row, "day_pt", None)
@@ -2066,25 +2067,17 @@ def summarize_guess_eval_window(
         cid = str(_row_field(r_row, "card_id", "") or "").strip()
         if not cid:
             continue
-        bucket = ratings_by_day_card[r_day].setdefault(
-            cid,
+        ratings_by_day[r_day].append(
             {
                 "card_id": cid,
-                "card_up": 0,
-                "card_down": 0,
-                "roast_up": 0,
-                "roast_down": 0,
-            },
+                "card_up": max(0, int(_row_field(r_row, "card_up", 0) or 0)),
+                "card_down": max(0, int(_row_field(r_row, "card_down", 0) or 0)),
+                "roast_up": max(0, int(_row_field(r_row, "roast_up", 0) or 0)),
+                "roast_down": max(0, int(_row_field(r_row, "roast_down", 0) or 0)),
+            }
         )
-        target = str(_row_field(r_row, "target", "") or "").strip().lower()
-        vote = str(_row_field(r_row, "vote", "") or "").strip().lower()
-        key = f"{target}_{vote}"
-        if key in ("card_up", "card_down", "roast_up", "roast_down"):
-            bucket[key] += 1
-    ratings_by_day: dict[date, list[dict[str, Any]]] = {
-        d: sorted(ratings_by_day_card[d].values(), key=lambda item: item["card_id"])
-        for d in day_list
-    }
+    for d in day_list:
+        ratings_by_day[d].sort(key=lambda item: item["card_id"])
 
     for row in entries:
         if _row_field(row, "hidden_at", None) is not None:
@@ -2234,6 +2227,18 @@ def summarize_guess_eval_window(
         round(repeat_count / prior_day_pairs, 4) if prior_day_pairs > 0 else None
     )
 
+    total_ratings_in_window = (
+        total_card_up + total_card_down + total_roast_up + total_roast_down
+    )
+    level_counts = signed_in_level_counts or {}
+    owner_ratings = max(0, int(level_counts.get("owner", 0) or 0))
+    helper_ratings = max(0, int(level_counts.get("helper", 0) or 0))
+    other_signed_in_ratings = max(0, int(level_counts.get("other", 0) or 0))
+    signed_out_ratings = max(
+        0,
+        total_ratings_in_window - (owner_ratings + helper_ratings + other_signed_in_ratings),
+    )
+
     return {
         "window_days": safe_days,
         "start_day": start_day.isoformat(),
@@ -2272,6 +2277,12 @@ def summarize_guess_eval_window(
             "total_roast_up": total_roast_up,
             "total_roast_down": total_roast_down,
             "rated_cards": rated_cards_in_window,
+            "by_account_level": {
+                "owner": owner_ratings,
+                "helper": helper_ratings,
+                "other": other_signed_in_ratings,
+                "signed_out": signed_out_ratings,
+            },
         },
         "cannot_count_note": (
             "Server tables hold finished games that joined a board only; starts, "

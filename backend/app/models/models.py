@@ -3990,40 +3990,57 @@ class GuessGroupEntry(Base):
 
 
 class GuessCardRating(Base):
-    """Per-card and per-roast player rating rows (#14482 Part 2, #14495, Ruling 581: C).
+    """Aggregate per-card and per-roast player rating counters (#14482 Part 2, #14495).
 
-    Stores one vote per `(day_pt, card_id, target)` with optional `user_id`
-    (`users.id`, nullable) when signed in (`581: C`) and `user_id IS NULL` for
-    signed-out guests. Zero device/IP/email columns stored.
+    Stores ONLY `(day_pt, card_id)` and integer counters `card_up`, `card_down`,
+    `roast_up`, `roast_down` counting every rating (signed-in and anonymous guest) —
+    zero user/account/device/IP/session columns.
     """
 
     __tablename__ = "guess_card_ratings"
 
+    day_pt: Mapped[date] = mapped_column(Date, primary_key=True)
+    card_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    card_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    card_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    roast_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class GuessCardUserRating(Base):
+    """Per-account card/roast rating rows for signed-in helpers/players (#14482 Part 2, Ruling 581: C).
+
+    Enforces one vote per `(user_id, day_pt, card_id, target)` so the first stands,
+    and feeds account-level summary counts (`owner` / `helper` / `other`) on `/admin/eval-summary`.
+    """
+
+    __tablename__ = "guess_card_user_ratings"
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
     day_pt: Mapped[date] = mapped_column(Date, nullable=False)
     card_id: Mapped[str] = mapped_column(String(80), nullable=False)
     target: Mapped[str] = mapped_column(String(16), nullable=False)
     vote: Mapped[str] = mapped_column(String(8), nullable=False)
-    user_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     __table_args__ = (
-        Index("ix_guess_card_ratings_day_card", "day_pt", "card_id"),
-        Index("ix_guess_card_ratings_user_day", "user_id", "day_pt"),
-        Index(
-            "uq_guess_card_ratings_user_card_target",
+        UniqueConstraint(
+            "user_id",
             "day_pt",
             "card_id",
             "target",
-            "user_id",
-            unique=True,
-            postgresql_where=text("user_id IS NOT NULL"),
-            sqlite_where=text("user_id IS NOT NULL"),
+            name="uq_guess_card_user_ratings_user_day_card_target",
         ),
+        Index("ix_guess_card_user_ratings_day_card", "day_pt", "card_id"),
+        Index("ix_guess_card_user_ratings_user_day", "user_id", "day_pt"),
     )
 
 
