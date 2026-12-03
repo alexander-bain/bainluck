@@ -16,6 +16,7 @@ import { GAP_TARGETS } from "@/lib/evals/gaps";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
 import type { ReviewerStudy } from "@/lib/evals/reviewerStudy";
 import { biteTruth, type Scoreboard } from "@/lib/evals/scoreboard";
+import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import {
   TRUTH_PLOT,
   caseMarks,
@@ -366,7 +367,6 @@ function WatchersCard({ list }: { list: WatcherList }) {
 }
 
 export const PROGRAM_TOP_PLANNED_KEYS = [
-  "at-least-once",
   "pages-open-fast",
   "search-finds-it",
 ] as const;
@@ -460,6 +460,7 @@ function ProgramTopSection({
   const ready = forward.status === "ready" ? forward : null;
   const proof = ready?.view.proof ?? null;
   const biteMeta = board ? biteTruth(board) : null;
+  const coverage = KALSHI_NBA_COVERAGE;
   const watchMeta: FigureTruth | null = watchers
     ? { kind: "reviewed", asOf: watchers.reviewedAt, source: watchers.scheduleSource }
     : null;
@@ -511,13 +512,29 @@ function ProgramTopSection({
         </li>
 
         {/* 2. Everything our sources list */}
-        <PlannedProgramRow
-          id="at-least-once"
-          title={PROGRAM_TOP_COPY.coverageTitle}
-          plan={PROGRAM_TOP_COPY.coveragePlan}
-          issue={GAP_TARGETS.gaps["at-least-once"].issue}
-          target={GAP_TARGETS.gaps["at-least-once"].target}
-        />
+        <li
+          data-evals-program-row="at-least-once"
+          data-truth-scope={coverage.truth.kind}
+          className="rounded-lg border border-surface-border bg-surface-card px-3 py-2 space-y-1"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-body-strong text-text-primary">{PROGRAM_TOP_COPY.coverageTitle}</span>
+            <TruthChip truth={coverage.truth} />
+          </div>
+          <p className="text-caption text-text-secondary">{PROGRAM_TOP_COPY.coveragePlan}.</p>
+          <p className="text-caption text-text-secondary">
+            NBA points, rebounds and assists ·{" "}
+            <Figure truth={coverage.truth} value={String(coverage.shown)}>{coverage.shown.toLocaleString("en-US")}</Figure>
+            {" "}of{" "}
+            <Figure truth={coverage.truth} value={String(coverage.listed)}>{coverage.listed.toLocaleString("en-US")}</Figure>
+            {" "}shown before tip-off.{" "}
+            <Figure truth={coverage.truth} value={String(coverage.held)}>{coverage.held.toLocaleString("en-US")}</Figure>
+            {" "}held and linked across{" "}
+            <Figure truth={coverage.truth} value={String(coverage.games)}>{String(coverage.games)}</Figure>
+            {" "}games.{" "}
+            <span className="whitespace-nowrap">Source {coverage.truth.source.label}.</span>
+          </p>
+        </li>
 
         {/* 3. Code is checked before it reaches you */}
         <li

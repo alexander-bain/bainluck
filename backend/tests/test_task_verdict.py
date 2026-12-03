@@ -590,6 +590,8 @@ class TestEnforcementScope:
             # #14002 Order #3 (517: A): stored-chart maintenance & scope fill.
             "maintain_futures_chart_cache",
             "fill_futures_chart_cache_scope",
+            # #12492/#12611: Calibration Sentinel.
+            "calibration_sentinel",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

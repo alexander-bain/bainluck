@@ -191,7 +191,7 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(sampleHtml).not.toContain("Missed");
   });
 
-  it("enforces honest bars: partial coverage and partial 60m speed stay unmeasured, /guess has no bar verdict, and calibration/code checks keep working", () => {
+  it("shows the coverage sample without a bar verdict and keeps the other row rules", () => {
     const study = loadReviewerStudy();
     const rows = buildAdminEvalRows({
       forward: { status: "ready", view: forwardRecordView(calibrationFixture()) },
@@ -265,13 +265,19 @@ describe("AdminEvalsStrip (#14082)", () => {
     expect(cal?.status).toBe("met");
     expect(cal?.breakdown?.items.length).toBeGreaterThan(0);
 
-    // Point 1: 1 of 258 covered and missing prediction sources MUST NOT read Met
+    // The dated Kalshi sample supplies the count independently of the dashboard.
     const cov = rows.find((r) => r.id === "at-least-once");
-    expect(cov?.status).toBe("unmeasured");
-    expect(cov?.statusLabel).toBe("Not measured yet");
-    expect(cov?.todayText).toBe("not measured yet");
+    expect(cov?.status).toBe("no_bar");
+    expect(cov?.statusLabel).toBe("No bar set");
+    expect(cov?.todayText).toBe("1,309 of 1,411 shown before tip-off");
     expect(cov?.adminSectionHref).toBe("#source-coverage");
-    expect(cov?.breakdown).toBeUndefined();
+    expect(cov?.breakdown?.items).toContainEqual({ label: "Held and linked", value: "1,411" });
+    expect(cov?.breakdown?.items).toContainEqual({ label: "With a pregame mark", value: "1,199" });
+    expect(cov?.breakdown?.items).toEqual(expect.arrayContaining([
+      { label: "Unshown with no chance on the market page", value: "17" },
+      { label: "Unshown with a chance outside the display band", value: "66" },
+      { label: "Unshown with a chance inside the display band", value: "19" },
+    ]));
 
     // Point 1: 60m sample (even with fast key endpoints and slow /api/futures/181/history) MUST NOT read Met
     const speed = rows.find((r) => r.id === "pages-open-fast");
@@ -294,7 +300,6 @@ describe("AdminEvalsStrip (#14082)", () => {
 
     // Unmeasured rows MUST NOT have breakdowns (Done when #4)
     for (const unmeasuredId of [
-      "at-least-once",
       "pages-open-fast",
       "search-finds-it",
       "only-once",
@@ -321,13 +326,15 @@ describe("AdminEvalsStrip (#14082)", () => {
       reviewerStudy: null,
       watchers: null,
     });
-    for (const liveId of ["comes-true", "at-least-once", "pages-open-fast", "guessing-game"]) {
+    for (const liveId of ["comes-true", "pages-open-fast", "guessing-game"]) {
       const row = failedRows.find((r) => r.id === liveId);
       expect(row?.status).toBe("unmeasured");
       expect(row?.statusLabel).toBe("Could not be read");
       expect(row?.todayText).toBe("could not be read");
       expect(row?.breakdown).toBeUndefined();
     }
+    expect(failedRows.find((r) => r.id === "at-least-once")?.todayText)
+      .toBe("1,309 of 1,411 shown before tip-off");
     expect(failedRows.find((r) => r.id === "search-finds-it")?.todayText).toBe("not measured yet");
 
     // Rendered <AdminEvalsStrip> under SWR error state
