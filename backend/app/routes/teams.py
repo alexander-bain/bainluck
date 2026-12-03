@@ -17,7 +17,7 @@ from app.utils.event_rails import (
 from app.utils.event_twin_fold import fold_twin_events, team_name_fold_key
 from app.utils.aggregation import compute_aggregate_probability_tiered
 from app.utils.draw_priced_winner import sport_prices_a_draw
-from app.utils.game_state import authority_stoppage_label, served_stoppage_label  # noqa: F401
+from app.utils.game_state import served_stoppage_label
 from app.utils.lifecycle import served_event_status
 from app.utils.market_team_sport import (
     link_crosses_league,

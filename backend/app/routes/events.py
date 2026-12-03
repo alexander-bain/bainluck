@@ -582,7 +582,6 @@ from app.utils.kalshi_occurrence_start import (
 )
 from app.utils.event_taxonomy import compute_event_tags, validate_tag
 from app.utils.game_state import (
-    authority_stoppage_label,  # noqa: F401
     normalize_live_game_state,
     served_stoppage_label,
 )
