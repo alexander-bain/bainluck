@@ -560,6 +560,24 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             }
         }
 
+        // #14365 — Compact redundant linking phrases when over budget so numbers
+        // and dates remain intact.
+        let compactLinkers: [(String, String)] = [
+            (" be above ", " above "),
+            (" be below ", " below "),
+            (" be over ", " over "),
+            (" be under ", " under "),
+            (" be at least ", " at least "),
+            (" be by ", " by "),
+            (" be in ", " in "),
+            (" be on ", " on "),
+        ]
+        for (target, replacement) in compactLinkers {
+            if text.count <= limit { break }
+            text = text.replacingOccurrences(of: target, with: replacement)
+        }
+        if text.count <= limit { return text }
+
         let words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         var kept: [String] = []
         var total = 0
@@ -572,14 +590,45 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
                 break
             }
         }
+        let containsDigit: (String) -> Bool = { $0.contains(where: \.isNumber) }
+        if !kept.contains(where: containsDigit),
+           let numIdx = words.firstIndex(where: containsDigit),
+           let subject = words.first,
+           numIdx > 0 {
+            let numberToken = words[numIdx]
+            let prevWord = numIdx >= 2 ? words[numIdx - 1] : nil
+            if let prevWord {
+                let withConnector = "\(subject) \(prevWord) \(numberToken)"
+                if withConnector.count <= limit {
+                    kept = [subject, prevWord, numberToken]
+                } else if "\(subject) \(numberToken)".count <= limit {
+                    kept = [subject, numberToken]
+                }
+            } else if "\(subject) \(numberToken)".count <= limit {
+                kept = [subject, numberToken]
+            }
+        }
+        let hangingWords: Set<String> = [
+            "above", "below", "over", "under", "before", "after", "by", "be",
+            "the", "a", "an", "of", "to", "win", "for", "in", "on", "at",
+            "with", "from", "is", "are", "and", "or", "will", "as",
+        ]
+        while kept.count > 1 {
+            let tail = kept.last!.trimmingCharacters(in: .punctuationCharacters).lowercased()
+            if hangingWords.contains(tail) {
+                kept.removeLast()
+            } else {
+                break
+            }
+        }
         if !kept.isEmpty {
             return kept.joined(separator: " ")
         }
         return String(text.prefix(limit))
     }
 
-    /// #14339 — Shortens long futures outcome names using registered `TeamShortName`
-    /// rules before word-boundary trimming, never shrinking complication text below game size.
+    /// #14339 / #14365 — Shortens long futures outcome names using registered
+    /// `TeamShortName` rules and keeps surnames rather than first names for people.
     static func compactFutureOutcome(
         _ rawOutcome: String,
         percentText: String,
@@ -597,6 +646,26 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             return candidate
         }
         let words = candidate.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        if words.count > 1,
+           let lastWord = words.last,
+           !TeamShortName.isNonDistinctiveToken(lastWord),
+           !TeamShortName.isTwoWordPlaceName(candidate) {
+            var keptReversed: [String] = []
+            var total = 0
+            for word in words.reversed() {
+                let added = keptReversed.isEmpty ? word.count : word.count + 1
+                if total + added <= maxName {
+                    keptReversed.append(word)
+                    total += added
+                } else {
+                    break
+                }
+            }
+            if !keptReversed.isEmpty {
+                return keptReversed.reversed().joined(separator: " ")
+            }
+            return String(lastWord.prefix(maxName))
+        }
         var kept: [String] = []
         var total = 0
         for word in words {

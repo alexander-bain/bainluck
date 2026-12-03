@@ -93,6 +93,59 @@ final class WatchFuturesRectangle14339Tests: XCTestCase {
         XCTAssertEqual(question.primaryLine(preferCompact: true, at: now), "Yes 68%")
     }
 
+    func testWatchShorteningFollowUp14365PeopleSurnamesAndNoHangingHeaderWords() {
+        let sindarov = WatchRectangularReading(
+            version: 1,
+            eventID: 143651,
+            kind: .futureForecast,
+            homeName: "Will Bitcoin be above $100k on Dec 31?",
+            awayName: "Javokhir Sindarov",
+            home: nil,
+            away: nil,
+            homePercent: 95,
+            homeScore: nil,
+            awayScore: nil,
+            commenceTime: nil,
+            stateLabel: "Market",
+            observedAt: obs,
+            scoreObservedAt: nil
+        )
+        let btcHeader = sindarov.headerLine(preferCompact: true)
+        XCTAssertLessThanOrEqual(btcHeader.count, WatchRectangularReading.maxCompactFutureHeaderCharacters)
+        XCTAssertTrue(btcHeader.contains("$100k"), "Expected threshold kept in \(btcHeader)")
+        XCTAssertFalse(btcHeader.hasSuffix(" above"), "Must not end on hanging word: \(btcHeader)")
+        XCTAssertEqual(sindarov.primaryLine(preferCompact: true, at: now), "Sindarov 95%")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Javokhir Sindarov", percentText: "95%", limit: 12), "Sindarov")
+
+        let smith = WatchRectangularReading(
+            version: 1,
+            eventID: 143652,
+            kind: .futureForecast,
+            homeName: "2026 Heisman Trophy Winner",
+            awayName: "Jeremiah Smith",
+            home: nil,
+            away: nil,
+            homePercent: 95,
+            homeScore: nil,
+            awayScore: nil,
+            commenceTime: nil,
+            stateLabel: "Market",
+            observedAt: obs,
+            scoreObservedAt: nil
+        )
+        XCTAssertEqual(smith.primaryLine(preferCompact: true, at: now), "Smith 95%")
+        XCTAssertEqual(WatchRectangularReading.compactFutureOutcome("Jeremiah Smith", percentText: "95%", limit: 10), "Smith")
+
+        // Never end a shortened header on a hanging preposition, article, or infinitive.
+        for suffix in [" above", " before", " by", " be", " the", " of", " to", " win"] {
+            let trimmed = WatchRectangularReading.compactFutureHeader("Will Bitcoin be above $1,000,000 before Dec 31?", limit: 15)
+            XCTAssertFalse(trimmed.lowercased().hasSuffix(suffix), "Ended on hanging word \(suffix): \(trimmed)")
+        }
+        let noTrailingOf = WatchRectangularReading.compactFutureHeader("President of the United States before 2030", limit: 18)
+        XCTAssertFalse(noTrailingOf.lowercased().hasSuffix(" of"))
+        XCTAssertFalse(noTrailingOf.lowercased().hasSuffix(" the"))
+    }
+
     func testFuturesRectangleSourceNeverEntersWrappingFallbackCard() throws {
         let watchSource = try String(
             contentsOf: URL(fileURLWithPath: #filePath)
