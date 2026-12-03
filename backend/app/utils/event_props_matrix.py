@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Optional
 
 from app.utils.latest_observation import blended_observed_at
+from app.utils.odds_filtering import LIVE_BOOKMAKER_RECENCY
 from app.utils.source_mark import no_source_mark, quote_source_mark, settled_source_mark
 
 CONTRACT = "10236.v1"
@@ -186,6 +187,19 @@ def _parse_stamp(value: Any) -> Optional[datetime]:
     else:
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def recent_live_prop_readings(first: dict, second: dict) -> tuple[dict, ...]:
+    """Apply the live-odds lag window to two confirmed player-line readings."""
+    first_at = _parse_stamp(first.get("observed_at"))
+    second_at = _parse_stamp(second.get("observed_at"))
+    if (
+        first_at is not None
+        and second_at is not None
+        and abs(first_at - second_at) > LIVE_BOOKMAKER_RECENCY
+    ):
+        return (first if first_at > second_at else second,)
+    return first, second
 
 
 def _finite_probability(value: Any) -> Optional[float]:
@@ -390,6 +404,7 @@ def build_during_player_props(
     commence_time: Any,
     home_team: Optional[str],
     away_team: Optional[str],
+    sport_key: Optional[str] = None,
 ) -> Optional[dict]:
     """The ``during_player_props`` object, or ``None`` when no row types.
 
@@ -450,6 +465,7 @@ def build_during_player_props(
             l["outcome_id"] if isinstance(l["outcome_id"], int) else float("inf"),
         ))
         typed = typed_by_question[qkey]
+        subject_label = legs[0]["typed"]["subject_label"]
         contributors = [
             {
                 "source": l["source"],
@@ -463,6 +479,7 @@ def build_during_player_props(
             }
             for l in legs
         ]
+        market_ids = sorted({l["market_id"] for l in legs if l["market_id"] is not None})
         graded_legs = [l for l in legs if l["graded"]]
         if graded_legs:
             # A graded row never gets a live chance (§4.2); its existing
@@ -474,6 +491,15 @@ def build_during_player_props(
             current = {"state": "unavailable", "probability": None, "basis": None, "observed_at": None}
             result = None
         else:
+            if (
+                sport_key == "basketball_nba"
+                and len(contributors) == 2
+                and {leg["source"] for leg in contributors} == {"kalshi", "polymarket"}
+            ):
+                recent = recent_live_prop_readings(*contributors)
+                if len(recent) == 1:
+                    legs = [legs[0] if recent[0] is contributors[0] else legs[1]]
+                    contributors = list(recent)
             current = {
                 "state": "quoted",
                 "probability": blend_mean(l["own"] for l in legs),
@@ -484,9 +510,6 @@ def build_during_player_props(
                 "observed_at": blended_observed_at(c["observed_at"] for c in contributors),
             }
             result = None
-        market_ids = sorted({
-            i for l in legs for i in ([l["market_id"]] if l["market_id"] is not None else [])
-        })
         if current["state"] == "quoted":
             source_mark = quote_source_mark({
                 "key": contributor["source"],
@@ -505,7 +528,7 @@ def build_during_player_props(
                 "key": typed["subject_key"],
                 # A2: original case from the first contributor (Kalshi, then
                 # Polymarket, then ascending outcome id).
-                "label": legs[0]["typed"]["subject_label"],
+                "label": subject_label,
                 "kind": "player",
             },
             "stat_key": typed["stat_key"],

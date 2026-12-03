@@ -2739,11 +2739,16 @@ def compute_game_moments(self, limit: int = 60):
 
 # --- Team Linking (Futures → Teams) ---
 
-@celery_app.task(bind=True, name="app.tasks.backfill_team_links")
+@celery_app.task(
+    bind=True,
+    soft_time_limit=240,
+    time_limit=270,
+    name="app.tasks.backfill_team_links",
+)
 def backfill_team_links(self, limit: int = 200, use_llm: bool = True):
     """Backfill team_id on futures outcomes and market_tier on futures markets."""
     from app.tasks.team_linking import _backfill_team_links
-    return run_async(_backfill_team_links(limit, use_llm))
+    return _tracked_run("backfill_team_links", _backfill_team_links(limit, use_llm))
 
 
 @celery_app.task(bind=True, name="app.tasks.backfill_canonical_keys")

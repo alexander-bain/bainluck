@@ -142,11 +142,22 @@ def _toplevel_module_names(root: Path) -> set[str]:
     }
 
 
+@lru_cache(maxsize=1)
+def _cached_local_import_names() -> frozenset[str]:
+    return frozenset(
+        _local_module_names(*SIBLING_IMPORT_ROOTS)
+        | _toplevel_module_names(BACKEND_TOPLEVEL_ROOT)
+    )
+
+
 def local_import_names() -> set[str]:
     """Every name a test can import without it being a third-party dependency."""
-    return _local_module_names(*SIBLING_IMPORT_ROOTS) | _toplevel_module_names(
-        BACKEND_TOPLEVEL_ROOT
-    )
+    return set(_cached_local_import_names())
+
+
+@lru_cache(maxsize=1)
+def _packages_distributions():
+    return importlib_metadata.packages_distributions()
 
 
 def _top_level_imports(tree: ast.AST) -> set[str]:
@@ -208,7 +219,7 @@ def _scan_undeclared_imports_uncached(
     allowed: dict[str, str],
 ) -> tuple[dict[str, list[str]], list[str], int]:
     declared = declared_distributions(requirements_path)
-    package_map = importlib_metadata.packages_distributions()
+    package_map = _packages_distributions()
     stdlib = set(sys.stdlib_module_names)
 
     violations: dict[str, list[str]] = {}
@@ -243,11 +254,15 @@ def _scan_undeclared_imports_uncached(
 # --------------------------------------------------------------------------------------
 
 
-def test_every_third_party_module_the_tests_import_is_declared_in_requirements():
-    local_names = local_import_names()
-    violations, unparsable, scanned = scan_undeclared_imports(
-        TESTS_ROOT, REQUIREMENTS, local_names, ALLOWED_UNDECLARED
+@lru_cache(maxsize=1)
+def _cached_real_suite_scan() -> tuple[dict[str, list[str]], list[str], int]:
+    return scan_undeclared_imports(
+        TESTS_ROOT, REQUIREMENTS, local_import_names(), ALLOWED_UNDECLARED
     )
+
+
+def test_every_third_party_module_the_tests_import_is_declared_in_requirements():
+    violations, unparsable, _ = _cached_real_suite_scan()
 
     assert not unparsable, (
         "The scanner could not parse these files, so its sweep is INCOMPLETE and its "
@@ -269,10 +284,7 @@ def test_every_third_party_module_the_tests_import_is_declared_in_requirements()
 
 def test_the_scan_actually_covered_the_suite():
     """Non-vacuity: a scan that silently walked an empty tree would pass the guard."""
-    local_names = local_import_names()
-    _, _, scanned = scan_undeclared_imports(
-        TESTS_ROOT, REQUIREMENTS, local_names, ALLOWED_UNDECLARED
-    )
+    _, _, scanned = _cached_real_suite_scan()
     assert scanned > 500, (
         f"Only {scanned} test files scanned. The suite is far larger than that, so the "
         "scanner is looking at the wrong place and its clean result is meaningless."
