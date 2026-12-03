@@ -40,6 +40,14 @@ from app.utils.futures_single_outcome_history import (
     fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
     session_is_postgres as _session_is_postgres,
 )
+from app.utils.whole_market_history import (
+    fetch_whole_market_strided_snapshots as _fetch_whole_market_strided_snapshots,
+    filter_time_indexed_by_instants,
+    select_whole_market_kept_instants,
+    thin_outcome_time_groups_to_instants,
+    whole_market_long_bucket_seconds,
+    whole_market_target_instants,
+)
 from app.utils.folded_futures_snapshots import (
     expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
     fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
@@ -129,6 +137,7 @@ from app.utils.kalshi_archive_reader import (
     timeline_mark as archive_timeline_mark,
     wants_full_range,
 )
+from app.utils import full_range_live as _full_range_live
 from app.utils.full_range_live import (
     BASIS_LIVE as FULL_RANGE_BASIS_LIVE,
     SEAT_HELD,
@@ -10105,26 +10114,54 @@ async def get_futures_history(
                         cutoff = _first_hist
                         actual_hours = full_range_hours_since(cutoff)
                         _live_basis = FULL_RANGE_BASIS_LIVE
+        _long_target_instants = whole_market_target_instants(
+            len(_all_field_outcome_ids)
+        )
         if not _hist_from_cache:
-            snapshot_query = (
-                select(FuturesOddsSnapshot)
-                .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-                .where(
-                    FuturesOutcome.market_id == market.id,
-                    FuturesOddsSnapshot.captured_at >= cutoff,
+            if (
+                outcome_id is None
+                and not full_range
+                and hours > 168
+                and _session_is_postgres(db)
+            ):
+                field_rows, _ = await _fetch_whole_market_strided_snapshots(
+                    db,
+                    outcome_ids=_all_field_outcome_ids,
+                    cutoff=cutoff,
+                    upper_bound=datetime.now(timezone.utc),
+                    cap=_long_target_instants,
                 )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
-            result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-            field_rows = list(result.scalars().all())
+            else:
+                snapshot_query = (
+                    select(FuturesOddsSnapshot)
+                    .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
+                    .where(
+                        FuturesOutcome.market_id == market.id,
+                        FuturesOddsSnapshot.captured_at >= cutoff,
+                    )
+                    .order_by(FuturesOddsSnapshot.captured_at)
+                )
+                result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
+                field_rows = list(result.scalars().all())
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
     # starts at the first capture drawn. No extend tier runs under full: nothing
     # older than the first capture exists for one to find.
     if full_range and not _hist_from_cache:
+        _older_live_cap = (
+            min(
+                _full_range_live.OLDER_LIVE_INSTANT_CAP,
+                max(
+                    whole_market_target_instants(len(_all_field_outcome_ids)),
+                    15000 // len(_all_field_outcome_ids),
+                ),
+            )
+            if outcome_id is None and len(_all_field_outcome_ids) > 8
+            else None
+        )
         older_live = await read_older_live(
-            db, [o.id for o in market.outcomes], before=cutoff
+            db, [o.id for o in market.outcomes], before=cutoff, cap=_older_live_cap
         )
         if older_live.rows:
             field_rows = older_live.rows + field_rows
@@ -10142,11 +10179,24 @@ async def get_futures_history(
             if _hist_straddling:
                 field_rows = list(_hist_straddling) + field_rows
         if field_rows:
+            _is_whole_long = outcome_id is None and (full_range or actual_hours > 168)
+            _expand_cap = whole_market_target_instants(len(_all_field_outcome_ids))
             field_rows = _expand_folded_snapshot_rows(
                 field_rows,
                 cutoff=cutoff,
                 upper_bound=datetime.now(timezone.utc),
-                max_points_per_run=min(max(360, int(actual_hours) // 2), 2160),
+                step_floor_seconds=(
+                    whole_market_long_bucket_seconds(
+                        actual_hours, max_instants=_expand_cap
+                    )
+                    if _is_whole_long
+                    else None
+                ),
+                max_points_per_run=(
+                    _expand_cap
+                    if _is_whole_long
+                    else min(max(360, int(actual_hours) // 2), 2160)
+                ),
             )
     # #5898 — filtered BEFORE the sparse-window decision below, never after. The
     # tiers ask "does this outcome have enough points to draw", and a refused
@@ -10684,6 +10734,42 @@ async def get_futures_history(
     _carried_quotes = carry_forward_quotes(
         raw_by_time, do_not_carry=_never_carried, carry_until=_cleared_until
     )
+    _carried_kalshi_no_bid = carry_forward_quotes(
+        raw_kalshi_no_bid_by_time,
+        do_not_carry=_never_carried,
+        carry_until=_cleared_until,
+    )
+    _long_target_cap = whole_market_target_instants(len(_all_field_outcome_ids))
+    _max_outcome_instants = max(
+        (len(tg) for tg in outcome_time_groups.values()), default=0
+    )
+    if (
+        outcome_id is None
+        and (full_range or actual_hours > 168)
+        and len(_carried_quotes) > _long_target_cap
+        and _max_outcome_instants > _long_target_cap
+    ):
+        _long_bucket_sec = whole_market_long_bucket_seconds(
+            actual_hours, max_instants=_long_target_cap
+        )
+        _kept_long_instants = select_whole_market_kept_instants(
+            _carried_quotes.keys(),
+            max_instants=_long_target_cap,
+            bucket_seconds=_long_bucket_sec,
+        )
+        outcome_time_groups = thin_outcome_time_groups_to_instants(
+            outcome_time_groups,
+            _kept_long_instants,
+            _carried_quotes,
+            max_instants=_long_target_cap,
+            bucket_seconds=_long_bucket_sec,
+        )
+        _carried_quotes = filter_time_indexed_by_instants(
+            _carried_quotes, _kept_long_instants
+        )
+        _carried_kalshi_no_bid = filter_time_indexed_by_instants(
+            _carried_kalshi_no_bid, _kept_long_instants
+        )
     if _so_timings is not None:
         _so_t_devig0 = perf_counter()
         _so_carry_ms = round((_so_t_devig0 - _so_t_carry0) * 1000)
@@ -10699,11 +10785,7 @@ async def get_futures_history(
         graded_outcome_ids=_settled_grades,
         outcome_names={o.id: o.name for o in charted_outcomes},
         question=market.name,
-        kalshi_no_bid_by_time=carry_forward_quotes(
-            raw_kalshi_no_bid_by_time,
-            do_not_carry=_never_carried,
-            carry_until=_cleared_until,
-        ),
+        kalshi_no_bid_by_time=_carried_kalshi_no_bid,
         no_bid_outcome_ids=_no_bid_ids,
         omit_over_sum_cap=_board_uses_scaled,
     )
