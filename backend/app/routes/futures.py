@@ -122,6 +122,7 @@ from app.utils.registered_futures_pairs import (
     RegisteredFuturesPair,
     compose_registered_futures_pair,
     get_registered_futures_pair,
+    merge_registered_pair_history,
 )
 from app.utils.generic_market_history import captures_are_coarse, captures_cover_cell
 from app.utils.grid_out_division_legs import drop_out_division_legs, out_legs_by_market
@@ -5805,17 +5806,27 @@ async def _compose_registered_pair(
     loaded = {market.id: market, peer.id: peer}
     canonical = loaded[pair.canonical.market_id]
     alias = loaded[pair.alias.market_id]
-    if canonical.status not in {"open", "active"} or alias.status not in {"open", "active"}:
-        return Refusal("registered_pair_has_settled")
     canonical_rows = await _verified_title_source_rows(db, canonical)
     alias_rows = await _verified_title_source_rows(db, alias)
-    return compose_registered_futures_pair(
+    verdict = compose_registered_futures_pair(
         pair,
         _title_quote_rows(canonical, canonical_rows),
         _title_quote_rows(alias, alias_rows),
         {row["id"]: row for row in [*canonical_rows, *alias_rows]},
         now,
+        canonical_status=canonical.status,
+        alias_status=alias.status,
     )
+    from dataclasses import replace
+
+    # The reader has one date only when both venue schedules agree.
+    card_fields = dict(verdict.canonical_card_fields)
+    canonical_date = parse_aware(canonical.resolution_date)
+    alias_date = parse_aware(alias.resolution_date)
+    if canonical_date is not None and alias_date == canonical_date:
+        card_fields["resolution_date"] = canonical_date.isoformat()
+    verdict = replace(verdict, canonical_card_fields=card_fields)
+    return replace(verdict, peer_verdicts={peer.id: verdict})
 
 
 async def _compose_verified_title(db: AsyncSession, market: FuturesMarket):
@@ -6104,6 +6115,11 @@ def _apply_verified_title_to_detail(
         detail["name"] = verdict.canonical_market_name
         detail["canonical_market_id"] = verdict.canonical_market_id
         detail["bookmakers"] = list(verdict.contributing_sources)
+        detail["settlement_note"] = verdict.settlement_note
+        detail["status"] = verdict.canonical_card_fields["status"]
+        detail["resolution_date"] = verdict.canonical_card_fields.get("resolution_date")
+        if detail["status"] != "resolved":
+            detail["settled_at"] = None
     field_complete = not detail.get("prices_withheld") or (
         any(row.get("kalshi_no_bid") for row in detail["outcomes"])
         and all(
@@ -8310,6 +8326,40 @@ async def get_probability_timeline_cached(
     fresh: bool = False,
 ):
     """Cached HTTP entry for ``GET /api/futures/{market_id}/probability-timeline``."""
+    pair = get_registered_futures_pair(market_id)
+    if pair is not None and representation == REPRESENTATION_VERIFIED_TITLE:
+        history = await get_futures_history_cached(
+            market_id=pair.canonical.market_id,
+            outcome_id=None,
+            hours=hours,
+            top_n=top,
+            champion=None,
+            db=db,
+            history_range=history_range,
+            fresh=fresh,
+        )
+        by_timestamp: dict[str, dict[str, float]] = defaultdict(dict)
+        for line in history["outcomes"]:
+            for point in line["history"]:
+                by_timestamp[point["timestamp"]][line["name"]] = point["probability"]
+        return {
+            **history,
+            "top": top,
+            "timeline": [
+                {"timestamp": stamp, "outcomes": values}
+                for stamp, values in sorted(by_timestamp.items())
+            ],
+            "outcomes": [
+                {
+                    "id": line["outcome_id"],
+                    "name": line["name"],
+                    "current_probability": line["current_probability"],
+                    "contributing_sources": line["contributing_sources"],
+                    "rank": line["rank"],
+                }
+                for line in history["outcomes"]
+            ],
+        }
     cache_meta: dict[str, bool] = {}
     return await _futures_page_cache.serve_cached_or_build(
         key=_futures_page_cache.probability_timeline_key(
@@ -9720,8 +9770,22 @@ async def get_futures_history_cached(
     db: AsyncSession = Depends(get_db),
     history_range: Optional[str] = Query(None, alias="range", description=_FULL_RANGE_DOC),
     fresh: bool = False,
+    representation: Optional[str] = None,
 ):
     """Cached HTTP entry for ``GET /api/futures/{market_id}/history`` (<= 60 s)."""
+    pair = get_registered_futures_pair(market_id)
+    if pair is not None and representation != REPRESENTATION_SOURCE:
+        key = _futures_page_cache.history_key(
+            pair.canonical.market_id, outcome_id, hours, top_n, champion, history_range
+        )
+        return await _futures_page_cache.serve_cached_or_build(
+            key=f"registered:{key}",
+            fresh=fresh,
+            build=lambda: _registered_history_response(
+                db, pair, outcome_id, hours, top_n, history_range
+            ),
+            ttl_for=_futures_page_cache.history_ttl,
+        )
     return await _futures_page_cache.serve_cached_or_build(
         key=_futures_page_cache.history_key(
             market_id,
@@ -9743,6 +9807,108 @@ async def get_futures_history_cached(
         ),
         ttl_for=_futures_page_cache.history_ttl,
     )
+
+
+async def _registered_history_response(
+    db: AsyncSession,
+    pair: RegisteredFuturesPair,
+    outcome_id: int | None,
+    hours: int,
+    top_n: int,
+    history_range: str | None,
+) -> dict:
+    result = await db.execute(
+        _verified_title_market_stmt().where(
+            FuturesMarket.id == pair.canonical.market_id
+        )
+    )
+    market = result.unique().scalar_one_or_none()
+    if market is None:
+        raise HTTPException(status_code=404, detail="Market not found")
+    verdict = await _resolve_verified_title(db, market)
+    if not isinstance(verdict, Composition) or verdict.registered_outcomes is None:
+        raise HTTPException(status_code=503, detail="Combined history is unavailable")
+
+    alias_by_canonical = dict(pair.outcomes)
+    canonical_by_alias = {alias: canonical for canonical, alias in pair.outcomes}
+    ranked = sorted(
+        verdict.registered_outcomes,
+        key=lambda row: (-(verdict.overlay[row["id"]].probability or 0), row["id"]),
+    )
+    if outcome_id is None:
+        selected = ranked[: max(1, min(top_n, 50))]
+    else:
+        canonical_id = canonical_by_alias.get(outcome_id, outcome_id)
+        selected = [row for row in ranked if row["id"] in {outcome_id, canonical_id}]
+
+    histories: dict[str, list[dict]] = {}
+    ranges: list[dict] = []
+    actual_hours = hours
+    if selected:
+        requested_ids = {row["id"] for row in selected}
+        for identity in (pair.canonical, pair.alias):
+            side_ids = (
+                {alias_by_canonical.get(oid, oid) for oid in requested_ids}
+                if identity == pair.alias
+                else requested_ids
+            )
+            source = await get_futures_history(
+                market_id=identity.market_id,
+                outcome_id=next(iter(side_ids)) if outcome_id is not None else None,
+                hours=hours,
+                top_n=top_n,
+                champion=None,
+                db=db,
+                history_range=history_range,
+                selected_outcome_ids=side_ids,
+            )
+            histories[identity.source] = source["outcomes"]
+            actual_hours = max(actual_hours, source.get("actual_hours", hours))
+            if detail_range := source.get("history_range"):
+                ranges.append(detail_range)
+
+    lines = merge_registered_pair_history(pair, histories, selected)
+    for rank, line in enumerate(lines, 1):
+        overlay = verdict.overlay[line["outcome_id"]]
+        line["current_probability"] = overlay.probability
+        line["contributing_sources"] = overlay.contributing_sources
+        line["rank"] = rank
+    history_sources = {
+        source
+        for line in lines
+        for point in line["history"]
+        for source in point["contributing_sources"]
+    }
+    response = {
+        "market_id": pair.canonical.market_id,
+        "market_name": pair.title,
+        "hours": hours,
+        "actual_hours": actual_hours,
+        "question_identity": verdict.question_identity,
+        "representation": REPRESENTATION_VERIFIED_TITLE,
+        "contributing_sources": verdict.contributing_sources,
+        "outcomes": lines,
+        "total_data_points": sum(len(line["history"]) for line in lines),
+        **_measure_history_coverage({line["outcome_id"]: line for line in lines}),
+    }
+    if len(history_sources) == 2:
+        response["history_basis"] = {"kind": "combined", "market_id": pair.canonical.market_id}
+    elif history_sources:
+        source = next(iter(history_sources))
+        identity = pair.canonical if source == pair.canonical.source else pair.alias
+        response["history_basis"] = {
+            "kind": "single_source", "market_id": identity.market_id, "source": source,
+        }
+    if ranges:
+        earliest = min(ranges, key=lambda value: value.get("window_start") or "~")
+        partial = any(value.get("served_history") == "partial" for value in ranges)
+        response["history_range"] = {
+            "requested": "full",
+            "window_start": earliest.get("window_start"),
+            "window_start_basis": earliest.get("window_start_basis"),
+            "served_history": "partial" if partial else "complete",
+        }
+    return response
 
 
 _SINGLE_OUTCOME_HISTORY_SLOW_LOG_MS = 1500
@@ -9925,6 +10091,8 @@ async def get_futures_history(
     ),
     db: AsyncSession = Depends(get_db),
     history_range: Optional[str] = None,
+    *,
+    selected_outcome_ids: set[int] | None = None,
 ):
     """
     Get historical odds movement for a futures market.
@@ -10267,7 +10435,9 @@ async def get_futures_history(
         ]
 
     # Get outcome IDs to chart
-    if outcome_id:
+    if selected_outcome_ids is not None:
+        outcome_ids = [o.id for o in drawable_outcomes if o.id in selected_outcome_ids]
+    elif outcome_id:
         outcome_ids = [outcome_id]
     else:
         outcome_ids = _select_charted_outcome_ids(

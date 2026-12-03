@@ -629,7 +629,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     setHistory: next => refreshHistory(next, { revalidate: false }),
     representation: VERIFIED_TITLE,
   });
-  const historyLabel = verifiedHistoryLabel(market);
+  const historyLabel = verifiedHistoryLabel(market, historyData?.history_basis);
   const historyOutcomes = Array.isArray(historyData?.outcomes)
     ? historyData.outcomes
     : [];
@@ -1372,7 +1372,17 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
         </p>
       )}
 
-      {atlasEnabled && (
+      {market.settlement_note && !atlasEnabled && (
+        <button
+          type="button"
+          onClick={() => setDetailsSheetOpen(true)}
+          className="self-start text-sm font-medium text-accent-brand underline underline-offset-2"
+        >
+          {isResolved ? "Where this result comes from" : "Where this number comes from"}
+        </button>
+      )}
+
+      {(atlasEnabled || market.settlement_note) && (
         <AtlasDetailsSheet
           open={detailsSheetOpen}
           onClose={() => setDetailsSheetOpen(false)}
@@ -1407,7 +1417,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           sourceCount={market.source_count ?? null}
           sourceLabels={heroContributorList}
           externalId={market.external_id}
-          rulesText={market.description}
+          rulesText={market.settlement_note ?? market.description}
         />
       )}
 
@@ -1562,8 +1572,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
                   <span>📈</span>
                   Probability Trend
                 </h2>
-                {/* #10224 — whose history the lines are. The current number above
-                    may blend venues; this history is one source's and says so. */}
+                {/* The label follows the history this response actually drew. */}
                 {historyLabel && (
                   <p data-testid="futures-trend-history-basis" className="text-[12px] text-text-muted mt-1">
                     {historyLabel}

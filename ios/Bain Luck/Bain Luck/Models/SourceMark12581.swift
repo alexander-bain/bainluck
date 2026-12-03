@@ -82,6 +82,7 @@ nonisolated struct SourceMark: Decodable, Equatable, Sendable {
     let sources: [Source]
     let settled: Settled?
     let method: String?
+    let settlementNote: String?
     var dev: Dev? = nil
 
     init(
@@ -89,16 +90,21 @@ nonisolated struct SourceMark: Decodable, Equatable, Sendable {
         sources: [Source],
         settled: Settled? = nil,
         method: String? = nil,
+        settlementNote: String? = nil,
         dev: Dev? = nil
     ) {
         self.state = state
         self.sources = sources
         self.settled = settled
         self.method = method
+        self.settlementNote = settlementNote
         self.dev = dev
     }
 
-    private enum CodingKeys: String, CodingKey { case state, sources, settled, method, dev }
+    private enum CodingKeys: String, CodingKey {
+        case state, sources, settled, method, settlementNote, dev
+        case rawSettlementNote = "settlement_note"
+    }
 
     /// Decodes `[Source]` element by element so one bad entry drops alone.
     private nonisolated struct Lenient<T: Decodable>: Decodable {
@@ -109,7 +115,7 @@ nonisolated struct SourceMark: Decodable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         // Not an object at all: no mark, and the row it rides on still decodes.
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
-            state = .unknown; sources = []; settled = nil; method = nil; dev = nil
+            state = .unknown; sources = []; settled = nil; method = nil; settlementNote = nil; dev = nil
             return
         }
         switch (try? c.decodeIfPresent(String.self, forKey: .state)) ?? nil {
@@ -123,6 +129,8 @@ nonisolated struct SourceMark: Decodable, Equatable, Sendable {
             .compactMap(\.value) ?? []
         settled = (try? c.decodeIfPresent(Settled.self, forKey: .settled)) ?? nil
         method = (try? c.decodeIfPresent(String.self, forKey: .method)) ?? nil
+        settlementNote = (try? c.decodeIfPresent(String.self, forKey: .settlementNote))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .rawSettlementNote))
         dev = (try? c.decodeIfPresent(Dev.self, forKey: .dev)) ?? nil
     }
 
