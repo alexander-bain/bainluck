@@ -79,6 +79,8 @@ nonisolated struct SavedWidgetReading10875: Equatable, Sendable {
     /// #698: a settled row whose result is unknown keeps its last price
     /// ("50%"), printed only as "Last recorded", never as a value or a result.
     var lastRecordedFigure: String? = nil
+    /// Canonical game-vs-market flag across all widget & Lock Screen surfaces (#14342).
+    var isGame: Bool = true
 
     var unavailableProbabilityText: String {
         ExternalSurfaceProbabilityFormat.missingProbabilityText(hasStarted: !hasNotStartedWithoutNumber)
@@ -376,7 +378,7 @@ enum SavedWidgetReadingRules10875 {
             .init(phase: phase, subject: market.name, shortSubject: market.name, status: status, rows: rows,
                   headline: headline, priceCaption: caption, observedAt: observedAt,
                   becomesLastRecordedAt: flipsAt, spoken: spoken, lastRecordedFigure: lastRecorded,
-                  shares: shares)
+                  isGame: false, shares: shares)
         }
 
         let chosen: SavedWidgetMarketOutcome10875?

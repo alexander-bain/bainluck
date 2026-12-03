@@ -150,7 +150,7 @@ struct WatchSavedCircularComplicationContent: View {
                     ZStack {
                         AccessoryWidgetBackground()
                         VStack(spacing: 0) {
-                            Text(model.subjectLabel)
+                            Text(LockScreenSmallSlotFit13430.circularSubjectLabel(model.subjectLabel, isGame: model.isGame))
                                 .font(.system(size: 9, weight: .semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.6)
