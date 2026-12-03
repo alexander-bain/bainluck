@@ -3355,3 +3355,102 @@ async def test_a_query_naming_a_college_leads_with_the_colleges_game(
     payload = await search_with_many_eagles_and_games("american eagles")
     assert _team_names(payload)[0] == "American Eagles"
     assert _game_pairs(payload)[0] == "American Eagles v Navy Midshipmen", _game_pairs(payload)
+
+
+# --------------------------------------------------------------------------
+# #14459 — searching any open market by its own displayed name finds it
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def search_own_name_corpus(seeded_db, search):
+    """Seed a sample of open markets including display-renamed 108326 and
+    punctuation/year-colon titles (`UEFA EURO 2028: Winner`, `U.S.` titles)."""
+    from app.models.models import FuturesMarket, FuturesOutcome
+
+    _engine, maker = seeded_db
+    future_date = datetime.now(timezone.utc) + timedelta(days=365)
+    async with maker() as session:
+        specs = [
+            (108326, "kalshi", "KXPRESPERSON-28", "2028 U.S. Presidential Election winner?", 1, 5_000_000.0, "Jon Ossoff"),
+            (None, "kalshi", "KXPRESPRIOROFFICE-29FEB01", "Prior offices of the President inaugurated in 2029?", 2, 50_000.0, "Senator"),
+            (None, "kalshi", "kalshi-pres-winner-2028", "Presidential Election Winner 2028", 1, 10_000_000.0, "Candidate A"),
+            (None, "polymarket", "poly-euro-2028", "UEFA EURO 2028: Winner", 1, 200_000.0, "Spain"),
+            (None, "polymarket", "poly-pgl-2026", "PGL Major Singapore 2026: Winner", 1, 150_000.0, "Vitality"),
+            (None, "kalshi", "kalshi-us-senate-2028", "2028 U.S. Senate winner?", 1, 400_000.0, "Democratic"),
+            (None, "kalshi", "kalshi-aliens-confirm", "Will the U.S. confirm that aliens exist?", 2, 300_000.0, "Yes"),
+        ]
+        for mid, src, ext_id, raw_name, tier, vol, out_name in specs:
+            kwargs = dict(
+                source=src,
+                external_id=ext_id,
+                name=raw_name,
+                status="open",
+                market_tier=tier,
+                volume=vol,
+                category="politics",
+                llm_sport_category="politics",
+                resolution_date=future_date,
+            )
+            if mid is not None:
+                kwargs["id"] = mid
+            m = FuturesMarket(**kwargs)
+            session.add(m)
+            await session.flush()
+            session.add(
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id=f"{ext_id}:{out_name}",
+                    name=out_name,
+                    current_probability=_SEED_PRICE,
+                )
+            )
+        await session.commit()
+    return search
+
+
+async def test_open_markets_are_found_first_three_by_own_displayed_name(
+    search_own_name_corpus,
+):
+    """Class guard (#14459): typing a market's own displayed name returns it
+    within the top 3 futures (and 1st for exact displayed title)."""
+    samples = [
+        ("Who will be inaugurated U.S. president in 2029?", 108326, True),
+        ("Who will be inaugurated U.S. president in 2029", 108326, True),
+        ("Prior offices of the President inaugurated in 2029?", None, True),
+        ("UEFA EURO 2028: Winner", None, True),
+        ("PGL Major Singapore 2026: Winner", None, True),
+        ("2028 U.S. Senate winner?", None, True),
+        ("Will the U.S. confirm that aliens exist?", None, True),
+    ]
+    for query, expected_id, must_be_first in samples:
+        payload = await search_own_name_corpus(query)
+        futs = payload.get("futures") or []
+        if expected_id is not None:
+            ids = [f["id"] for f in futs]
+            assert expected_id in ids[:3], (query, ids)
+            if must_be_first:
+                assert ids[0] == expected_id, (query, ids)
+        else:
+            names = [f["name"] for f in futs]
+            assert query in names[:3], (query, names)
+            if must_be_first:
+                assert names[0] == query, (query, names)
+
+
+async def test_14459_table_queries_return_inauguration_market(search_own_name_corpus):
+    """Every query in #14459 returns market 108326 (first when naming it)."""
+    for q in (
+        "Who will be inaugurated U.S. president in 2029",
+        "inaugurated U.S. president",
+        "who will be inaugurated president",
+        "inaugurated",
+    ):
+        payload = await search_own_name_corpus(q)
+        ids = [f["id"] for f in (payload.get("futures") or [])]
+        assert ids and ids[0] == 108326, (q, ids)
+
+    for q in ("president 2029", "president", "2028 presidential election"):
+        payload = await search_own_name_corpus(q)
+        ids = [f["id"] for f in (payload.get("futures") or [])]
+        assert 108326 in ids[:3], (q, ids)
