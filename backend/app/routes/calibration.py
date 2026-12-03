@@ -1,6 +1,7 @@
 """Public calibration endpoint — no auth required, cached for 1 hour."""
 
 import asyncio
+from contextvars import ContextVar
 import hashlib as _hashlib
 import json
 import logging
@@ -1936,6 +1937,9 @@ async def public_calibration(
 _examples_cache: dict = {}
 _EXAMPLES_TTL = 3600
 _EXAMPLES_REDIS_TTL = 50 * 3600
+_EXAMPLES_EMPTY_REDIS_TTL = 3600
+_EXAMPLES_BYPASS_CACHE: ContextVar[bool] = ContextVar("_EXAMPLES_BYPASS_CACHE", default=False)
+_PREWARM_LAST_FAILED: set[tuple[str, bool, int]] = set()
 _FUTURES_EXAMPLE_SOURCES = {"kalshi", "polymarket", "datagolf"}
 
 # #994: sources sampled from the canonical chain SCOPED to the source's own
@@ -2132,15 +2136,25 @@ async def _read_examples_redis(redis_key: str) -> dict | None:
     return parsed
 
 
-async def _write_examples_redis(redis_key: str, payload: dict) -> None:
+async def _write_examples_redis(
+    redis_key: str,
+    payload: dict,
+    *,
+    ttl_seconds: int | None = None,
+) -> None:
     """Persist a 200 examples payload in shared async Redis; fail open."""
     from app.utils import request_cache as _rc
 
+    ttl = (
+        ttl_seconds
+        if ttl_seconds is not None
+        else (_EXAMPLES_REDIS_TTL if payload.get("examples") else _EXAMPLES_EMPTY_REDIS_TTL)
+    )
     try:
         client = await _rc.get_shared_async_redis()
         encoded = json.dumps(payload)
         await _rc.bounded_redis_call(
-            lambda: client.set(redis_key, encoded, ex=_EXAMPLES_REDIS_TTL)
+            lambda: client.set(redis_key, encoded, ex=ttl)
         )
     except Exception:  # noqa: BLE001 — cache write never fails a served response
         return
@@ -2390,13 +2404,15 @@ async def calibration_examples(
     wt = str(well_traded) not in ("0", "false", "False", "")
     cache_key = f"{source}|{bucket}|{int(wt)}|{limit}"
     now = time.time()
-    hit = _examples_cache.get(cache_key)
-    if hit and (now - hit[1]) < _EXAMPLES_TTL:
-        return hit[0]
+    bypass_cache = _EXAMPLES_BYPASS_CACHE.get()
+    if not bypass_cache:
+        hit = _examples_cache.get(cache_key)
+        if hit and (now - hit[1]) < _EXAMPLES_TTL:
+            return hit[0]
 
     redis_enabled = _examples_redis_enabled(db)
     redis_key = _examples_redis_key(CALIBRATION_POPULATION_VERSION, source, bucket, wt)
-    if redis_enabled:
+    if redis_enabled and not bypass_cache:
         redis_hit = await _read_examples_redis(redis_key)
         if redis_hit is not None:
             cached_examples = redis_hit.get("examples") or []
@@ -2922,46 +2938,56 @@ async def prewarm_calibration_examples(
     failed = 0
     budget_exhausted = False
 
-    for source in target_sources:
-        for wt in well_traded_values:
-            for bucket in buckets:
-                if (time.monotonic() - started) >= budget_seconds:
-                    budget_exhausted = True
-                    break
-                redis_key = _examples_redis_key(
-                    CALIBRATION_POPULATION_VERSION, source, bucket, bool(wt)
-                )
-                if skip_warm and await _read_examples_redis(redis_key) is not None:
-                    skipped += 1
-                    continue
-                cache_key = f"{source}|{bucket}|{int(bool(wt))}|{limit}"
-                if not skip_warm:
-                    _examples_cache.pop(cache_key, None)
-                try:
-                    async with factory() as session:
-                        res = await calibration_examples(
-                            db=session,
-                            source=source,
-                            bucket=bucket,
-                            well_traded=int(bool(wt)),
-                            limit=limit,
-                        )
-                    if isinstance(res, dict):
-                        warmed += 1
-                    else:
-                        failed += 1
-                except Exception as exc:  # noqa: BLE001 — per-bucket errors must not abort prewarm
-                    failed += 1
-                    logger.warning(
-                        "calibration examples prewarm failed (%s/%s): %s",
-                        source,
-                        bucket,
-                        exc,
-                    )
-            if budget_exhausted:
-                break
-        if budget_exhausted:
+    target_keys = [
+        (source, bool(wt), bucket)
+        for source in target_sources
+        for wt in well_traded_values
+        for bucket in buckets
+    ]
+    ordered_keys = [k for k in target_keys if k not in _PREWARM_LAST_FAILED] + [
+        k for k in target_keys if k in _PREWARM_LAST_FAILED
+    ]
+
+    for source, wt_bool, bucket in ordered_keys:
+        if (time.monotonic() - started) >= budget_seconds:
+            budget_exhausted = True
             break
+        redis_key = _examples_redis_key(
+            CALIBRATION_POPULATION_VERSION, source, bucket, wt_bool
+        )
+        if skip_warm and await _read_examples_redis(redis_key) is not None:
+            skipped += 1
+            continue
+        cache_key = f"{source}|{bucket}|{int(wt_bool)}|{limit}"
+        if not skip_warm:
+            _examples_cache.pop(cache_key, None)
+        token = _EXAMPLES_BYPASS_CACHE.set(not skip_warm)
+        try:
+            async with factory() as session:
+                res = await calibration_examples(
+                    db=session,
+                    source=source,
+                    bucket=bucket,
+                    well_traded=int(wt_bool),
+                    limit=limit,
+                )
+            if isinstance(res, dict) and getattr(res, "status_code", 200) < 400:
+                _PREWARM_LAST_FAILED.discard((source, wt_bool, bucket))
+                warmed += 1
+            else:
+                _PREWARM_LAST_FAILED.add((source, wt_bool, bucket))
+                failed += 1
+        except Exception as exc:  # noqa: BLE001 — per-bucket errors must not abort prewarm
+            _PREWARM_LAST_FAILED.add((source, wt_bool, bucket))
+            failed += 1
+            logger.warning(
+                "calibration examples prewarm failed (%s/%s): %s",
+                source,
+                bucket,
+                exc,
+            )
+        finally:
+            _EXAMPLES_BYPASS_CACHE.reset(token)
 
     return {
         "warmed": warmed,
