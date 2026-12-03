@@ -57,6 +57,10 @@ struct MyStuffLandingView295A: View {
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
     var onOpenChecklistRow364A: (FirstRunChecklistRowID364A) -> Void = { _ in }
+    var pinContent: SavedPinContentViewModel? = nil
+    var signedInItemsForPins14337: [FeedItem] = []
+    var onRetryPins14337: (() async -> Void)? = nil
+    var onRemovePin14337: ((SavedPin) -> Void)? = nil
 
     @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var pinManager: PinManager
@@ -125,7 +129,11 @@ struct MyStuffLandingView295A: View {
             onAppleSignIn212A: onAppleSignIn212A,
             onGoogleSignIn212A: onGoogleSignIn212A,
             showsChecklistBanner364A: showsChecklistBanner364A,
-            onOpenChecklistRow364A: onOpenChecklistRow364A
+            onOpenChecklistRow364A: onOpenChecklistRow364A,
+            pinContent: pinContent,
+            signedInItemsForPins14337: signedInItemsForPins14337,
+            onRetryPins14337: onRetryPins14337,
+            onRemovePin14337: onRemovePin14337
         )
     }
 }
@@ -145,6 +153,10 @@ private struct MyStuffLandingBody295A: View {
     var onGoogleSignIn212A: () -> Void = {}
     var showsChecklistBanner364A: Bool = false
     var onOpenChecklistRow364A: (FirstRunChecklistRowID364A) -> Void = { _ in }
+    var pinContent: SavedPinContentViewModel? = nil
+    var signedInItemsForPins14337: [FeedItem] = []
+    var onRetryPins14337: (() async -> Void)? = nil
+    var onRemovePin14337: ((SavedPin) -> Void)? = nil
 
     @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
     @State private var measuredWidth: CGFloat = 0
@@ -158,8 +170,20 @@ private struct MyStuffLandingBody295A: View {
         return horizontalSizeClass == .regular ? 834 : 390
     }
 
+    private var displayedPinnedPins: [SavedPin] {
+        if landingVM.isPreloadedSnapshot {
+            return landingVM.committedPinnedPins ?? []
+        }
+        return landingVM.committedPinnedPins ?? pinManager.savedPins
+    }
+
+    private var stripPinnedCount: Int {
+        landingVM.isPreloadedSnapshot ? pinManager.savedPins.count : displayedPinnedPins.count
+    }
+
     private var hasAnyMultiItemSection: Bool {
-        landingVM.liveEvents.count >= 2
+        displayedPinnedPins.count >= 2
+            || landingVM.liveEvents.count >= 2
             || (landingVM.nextEvents.count + landingVM.nextMarkets.count) >= 2
             || landingVM.movedEntries.count >= 2
             || landingVM.discoverItems.count >= 2
@@ -194,6 +218,14 @@ private struct MyStuffLandingBody295A: View {
             && landingVM.discoverItems.isEmpty
     }
 
+    private var showsLoadErrorBanner: Bool {
+        landingVM.loadFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107
+    }
+
+    private var showsTeamFuturesErrorBanner: Bool {
+        !landingVM.loadFailed && landingVM.teamFuturesFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107
+    }
+
     @ScaledMetric(relativeTo: .caption) private var sectionIconSize12312: CGFloat = 11
 
     var body: some View {
@@ -204,7 +236,9 @@ private struct MyStuffLandingBody295A: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 SiriProbabilityTip12315(horizontalPadding: 0)
-                if showsChecklistBanner364A && checklistStore.state.showsInMyStuff {
+                if showsChecklistBanner364A
+                    && checklistStore.state.showsInMyStuff
+                    && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.checklistBanner) {
                     MyStuffChecklistBanner364A(
                         state: checklistBinding,
                         onOpenRow: onOpenChecklistRow364A,
@@ -213,110 +247,27 @@ private struct MyStuffLandingBody295A: View {
                 }
                 followingAndPinsStrip
 
+                // 0. Pinned (reserved on frame 1 from on-device savedPins; fixed slot height -> 0 pt shift)
+                if !displayedPinnedPins.isEmpty
+                    && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.pinned) {
+                    pinnedSectionBlock
+                }
+
                 if isShowingInitialLoadingPlaceholder {
                     reservedInitialLoadingPlaceholder
-                } else if landingVM.hydratingRemainingCount > 0 {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Updating your stuff")
-                            .font(.caption)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                        Spacer(minLength: 0)
-                    }
-                    .accessibilityIdentifier("myStuff295A.hydratingInline")
                 }
 
-                if landingVM.loadFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107 {
-                    HStack(spacing: 12) {
-                        Image(systemName: "wifi.exclamationmark")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                        Text("Couldn't load your stuff.")
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button {
-                            Task { await onRefresh() }
-                        } label: {
-                            Text("Try again")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(
-                                    Capsule()
-                                        .fill((colorScheme == .dark ? DS.emerald : DS.greenReadable).opacity(0.12))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("myStuff295A.retryLoad")
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(cardBorder, lineWidth: 1)
-                    )
-                    .accessibilityIdentifier("myStuff295A.loadErrorBanner")
-                    .noteReviewPromptTrouble12304()
+                if showsLoadErrorBanner && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.loadErrorBanner) {
+                    loadErrorBannerView
                 }
 
-                if !landingVM.loadFailed && landingVM.teamFuturesFailed && !landingVM.loading && !isWaitingForSessionOrFeed14107 {
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Couldn't load your teams' futures")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("Your teams are still saved. This part didn't load.")
-                                .font(.caption)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        Button {
-                            Task { await (onRetryTeamFutures ?? onRefresh)() }
-                        } label: {
-                            Group {
-                                if landingVM.teamFuturesRetrying {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                } else {
-                                    Text("Try again")
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                            }
-                            .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .background(
-                                Capsule()
-                                    .fill((colorScheme == .dark ? DS.emerald : DS.greenReadable).opacity(0.12))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(landingVM.teamFuturesRetrying)
-                        .accessibilityIdentifier("myStuff295A.retryTeamFutures")
-                    }
-                    .noteReviewPromptTrouble12304()
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(cardBorder, lineWidth: 1)
-                    )
-                    .accessibilityIdentifier("myStuff295A.teamFuturesErrorBanner")
+                if showsTeamFuturesErrorBanner && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.teamFuturesBanner) {
+                    teamFuturesErrorBannerView
                 }
 
                 // 1. Live now
-                if !landingVM.liveEvents.isEmpty {
+                if !landingVM.liveEvents.isEmpty
+                    && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.liveNow) {
                     sectionMasonryBlock(
                         title: liveSectionTitle,
                         systemImage: "circle.fill",
@@ -333,7 +284,8 @@ private struct MyStuffLandingBody295A: View {
                 let nextEntries: [NextSectionEntry13770] =
                     landingVM.nextEvents.map { .event($0.event, awayVerified: $0.awayVerified) }
                     + landingVM.nextMarkets.map { .market($0) }
-                if !nextEntries.isEmpty {
+                if !nextEntries.isEmpty
+                    && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.nextForYou) {
                     sectionMasonryBlock(
                         title: "Next for you",
                         systemImage: "calendar",
@@ -352,7 +304,8 @@ private struct MyStuffLandingBody295A: View {
                 }
 
                 // 3. Moved since your last visit
-                if !landingVM.movedEntries.isEmpty {
+                if !landingVM.movedEntries.isEmpty
+                    && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.moved) {
                     sectionMasonryBlock(
                         title: "Moved since your last visit",
                         systemImage: "arrow.up.right.circle.fill",
@@ -366,7 +319,8 @@ private struct MyStuffLandingBody295A: View {
                 }
 
                 // 4. From Discover (2–3 cards + link to all of it)
-                if !landingVM.discoverItems.isEmpty {
+                if !landingVM.discoverItems.isEmpty
+                    && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.fromDiscover) {
                     sectionBlock(
                         title: "From Discover",
                         systemImage: "safari",
@@ -460,12 +414,21 @@ private struct MyStuffLandingBody295A: View {
                     .accessibilityIdentifier("myStuff295A.openAllDiscover")
                 }
 
+                // Post-draw failures render below already-visible sections so cards never jump downward (#14337).
+                if showsLoadErrorBanner && !landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.loadErrorBanner) {
+                    loadErrorBannerView
+                }
+
+                if showsTeamFuturesErrorBanner && !landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.teamFuturesBanner) {
+                    teamFuturesErrorBannerView
+                }
+
                 if showsEarnedSignIn212A
                     && !earnedSignInDismissed
                     && !isShowingInitialLoadingPlaceholder
                     && !isWaitingForSessionOrFeed14107
                     && !landingVM.loading
-                    && (!displayedFollowedSubjects.isEmpty || !pinManager.savedPins.isEmpty) {
+                    && (!displayedFollowedSubjects.isEmpty || stripPinnedCount > 0) {
                     EarnedSignInCard212A(
                         onAppleSignIn: onAppleSignIn212A,
                         onGoogleSignIn: onGoogleSignIn212A,
@@ -511,6 +474,145 @@ private struct MyStuffLandingBody295A: View {
         }
     }
 
+    // MARK: - Error Banners & Pinned Section (#14337)
+
+    @ViewBuilder
+    private var loadErrorBannerView: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textSecondaryReadable)
+            Text("Couldn't load your stuff.")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button {
+                Task { await onRefresh() }
+            } label: {
+                Text("Try again")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(
+                        Capsule()
+                            .fill((colorScheme == .dark ? DS.emerald : DS.greenReadable).opacity(0.12))
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("myStuff295A.retryLoad")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(cardBorder, lineWidth: 1)
+        )
+        .accessibilityIdentifier("myStuff295A.loadErrorBanner")
+        .noteReviewPromptTrouble12304()
+    }
+
+    @ViewBuilder
+    private var teamFuturesErrorBannerView: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Couldn't load your teams' futures")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Your teams are still saved. This part didn't load.")
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await (onRetryTeamFutures ?? onRefresh)() }
+            } label: {
+                Group {
+                    if landingVM.teamFuturesRetrying {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text("Try again")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(
+                    Capsule()
+                        .fill((colorScheme == .dark ? DS.emerald : DS.greenReadable).opacity(0.12))
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(landingVM.teamFuturesRetrying)
+            .accessibilityIdentifier("myStuff295A.retryTeamFutures")
+        }
+        .noteReviewPromptTrouble12304()
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardSurface))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(cardBorder, lineWidth: 1)
+        )
+        .accessibilityIdentifier("myStuff295A.teamFuturesErrorBanner")
+    }
+
+    @ViewBuilder
+    private var pinnedSectionBlock: some View {
+        sectionBlock(
+            title: "Pinned",
+            systemImage: "bookmark.fill",
+            tint: .orange,
+            count: displayedPinnedPins.count,
+            identifier: "myStuff295A.section.pinned"
+        ) {
+            if let pinContent {
+                MyStuffPinnedLiveObserver14337(pinContent: pinContent) { content in
+                    pinnedCardsGrid(content: content)
+                }
+            } else {
+                pinnedCardsGrid(content: [:])
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pinnedCardsGrid(content: [SavedPin: SavedPinContent]) -> some View {
+        masonryCards(items: displayedPinnedPins) { pin in
+            let state = MyStuffPinnedSlotState14337.resolve(
+                pin: pin,
+                feed: signedInItemsForPins14337,
+                content: content
+            )
+            MyStuffPinnedSlotCard14337(
+                pin: pin,
+                state: state,
+                cardSurface: cardSurface,
+                cardBorder: cardBorder,
+                onOpenEvent: { id in path.append(Route.eventDetail(id: id)) },
+                onOpenMarket: { id in path.append(Route.futuresDetail(id: id)) },
+                onRetry: { Task { await (onRetryPins14337 ?? onRefresh)() } },
+                onRemove: {
+                    if let onRemovePin14337 {
+                        onRemovePin14337(pin)
+                    } else {
+                        pinManager.togglePin(type: pin.type, id: pin.value)
+                    }
+                    landingVM.removeCommittedPin14337(pin)
+                }
+            )
+        }
+    }
+
     // MARK: - Top Following + Pins Strip
 
     private var displayedFollowedSubjects: [FollowedSubject295A] {
@@ -519,7 +621,8 @@ private struct MyStuffLandingBody295A: View {
 
     @ViewBuilder
     private var followingAndPinsStrip: some View {
-        if !displayedFollowedSubjects.isEmpty || !pinManager.savedPins.isEmpty {
+        if (!displayedFollowedSubjects.isEmpty || stripPinnedCount > 0)
+            && landingVM.sectionStabilityGuard.canDisplayAtNaturalPosition(.topStrip) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     followingAndPinsStripItems(fullWidthWrapping: true)
@@ -585,13 +688,13 @@ private struct MyStuffLandingBody295A: View {
             .buttonStyle(.plain)
         }
 
-        if !pinManager.savedPins.isEmpty {
+        if stripPinnedCount > 0 {
             Button(action: onManagePins) {
                 HStack(spacing: 5) {
                     Image(systemName: "bookmark.fill")
                         .font(.system(size: sectionIconSize12312, weight: .semibold))
                         .foregroundStyle(.orange)
-                    Text("\(pinManager.savedPins.count) pinned")
+                    Text("\(stripPinnedCount) pinned")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(fullWidthWrapping ? nil : 1)

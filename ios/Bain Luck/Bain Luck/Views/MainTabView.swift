@@ -217,6 +217,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                     Task {
                         if let prefs = try? await APIClient.shared.fetchPreferences() {
                             followManager.mergeServerFavorites(prefs.favorites)
+                            SportsInterestsCache14338.shared.saveFromServedPreferences(prefs.sportAffinities)
                         }
                     }
                 }

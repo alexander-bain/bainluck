@@ -1057,7 +1057,9 @@ struct SearchView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
+        #if !os(iOS)
         .buttonStyle(.plain)
+        #endif
         .foregroundStyle(.primary)
     }
 
