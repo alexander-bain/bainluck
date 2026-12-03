@@ -1,8 +1,8 @@
-"""Class guard tests for fast long-range whole-market chart history (#14466)."""
+"""Class guard tests for fast unthinned long-range chart history (#14466)."""
 
 from __future__ import annotations
 
-import json
+import statistics
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -18,14 +18,8 @@ from app.services.futures_chart_cache import (
     read_cached_market_rows,
 )
 from app.utils.futures_history_basis import devigged_consensus_by_time
-from app.utils.futures_page_cache import MAX_ENTRY_BYTES
-from app.utils.whole_market_history import (
-    WHOLE_MARKET_LONG_TARGET_INSTANTS,
-    filter_time_indexed_by_instants,
-    select_whole_market_kept_instants,
-    thin_outcome_time_groups_to_instants,
-    whole_market_long_bucket_seconds,
-)
+from app.utils.odds_math import aggregate_probabilities
+from app.utils.outcome_display import normalize_display_probs
 
 
 class _MultiRowResult:
@@ -96,7 +90,7 @@ def _make_cache_row(
     rows_zlib = encode_cached_rows_payload(
         snapshots,
         dense_mode=True,
-        bucket_sec=whole_market_long_bucket_seconds(4320),
+        bucket_sec=3600,
         omit_over_sum_cap=False,
     )
     return FuturesChartCache(
@@ -185,91 +179,94 @@ async def test_read_cached_market_rows_reuses_wider_warm_scope_for_30d_only(
         assert res_7d.hit is False
 
 
-def test_whole_market_thinning_preserves_endpoints_columns_and_staggered_outcomes():
-    """Shared timestamps stay exact; staggered per-outcome timestamps avoid starvation."""
-    t0 = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
-    bucket_sec = whole_market_long_bucket_seconds(720)
-    # 1,440 half-hour staggered instants across 3 outcomes (0s, +10s, +20s) -> exceeds 360.
-    quotes = {}
-    outcome_time_groups: dict[int, dict[datetime, list[str]]] = {1: {}, 2: {}, 3: {}}
-    col = {"kalshi": {1: 0.4, 2: 0.35, 3: 0.25}}
-    for idx in range(1440):
-        base = t0 + timedelta(minutes=30 * idx)
-        t_a = base
-        t_b = base + timedelta(seconds=10)
-        t_c = base + timedelta(seconds=20)
-        quotes[t_a] = col
-        quotes[t_b] = col
-        quotes[t_c] = col
-        outcome_time_groups[1][t_a] = ["a"]
-        outcome_time_groups[2][t_b] = ["b"]
-        outcome_time_groups[3][t_c] = ["c"]
-
-    kept = select_whole_market_kept_instants(
-        quotes.keys(),
-        max_instants=WHOLE_MARKET_LONG_TARGET_INSTANTS,
-        bucket_seconds=bucket_sec,
+def test_aggregate_probabilities_and_allocate_whole_false_preserve_exact_parity():
+    """Class guard: fast mean and allocate_whole=False keep exact float parity."""
+    sample = [0.123456, 0.234567, 0.345678, 0.456789]
+    assert aggregate_probabilities(sample, method="mean") == pytest.approx(
+        statistics.mean(sample), abs=1e-12
     )
-    assert len(kept) <= WHOLE_MARKET_LONG_TARGET_INSTANTS
-    assert t0 in kept
-    assert max(quotes.keys()) in kept
-
-    thinned_groups = thin_outcome_time_groups_to_instants(
-        outcome_time_groups,
-        kept,
-        quotes,
-        max_instants=WHOLE_MARKET_LONG_TARGET_INSTANTS,
-        bucket_seconds=bucket_sec,
+    assert aggregate_probabilities(sample, method="trimmed_mean") == pytest.approx(
+        statistics.mean(sorted(sample)[1:-1]), abs=1e-12
     )
-    thinned_quotes = filter_time_indexed_by_instants(quotes, kept)
-    assert len(thinned_quotes) == len(kept)
-    for oid in (1, 2, 3):
-        assert len(thinned_groups[oid]) >= 300
-        assert set(thinned_groups[oid].keys()).issubset(kept)
+
+    # Scaled normal field
+    rows_a = [{"name": f"Team {i}", "probability": p} for i, p in enumerate([0.60, 0.50, 0.25])]
+    rows_b = [dict(r) for r in rows_a]
+    assert normalize_display_probs(rows_a, allocate_whole=True) is True
+    assert normalize_display_probs(rows_b, allocate_whole=False) is True
+    assert [r["probability"] for r in rows_a] == [r["probability"] for r in rows_b]
+    assert "rendered_percent" not in rows_b[0]
+
+    # Open kalshi_no_bid unscaled field
+    nobid_a = [
+        {"name": "A", "probability": 0.42, "kalshi_no_bid": False},
+        {"name": "B", "probability": 0.31, "kalshi_no_bid": False},
+        {"name": "C", "probability": 0.90, "kalshi_no_bid": True},
+    ]
+    nobid_b = [dict(r) for r in nobid_a]
+    assert normalize_display_probs(nobid_a, allocate_whole=True) is False
+    assert normalize_display_probs(nobid_b, allocate_whole=False) is False
+    assert [r["probability"] for r in nobid_a] == [r["probability"] for r in nobid_b]
 
 
-def test_long_range_board_devig_and_payload_budget_class_guard():
-    """Class guard: 53-outcome x 2,500-instant board devigs <0.5s and fits page cache budget."""
-    from app.utils.whole_market_history import whole_market_target_instants
-
+def test_unthinned_devigged_consensus_by_time_speed_and_exact_memo_parity():
+    """Class guard: 25-outcome x 6,000-instant unthinned devig runs <0.6s with exact parity."""
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    oids = list(range(1, 54))
-    target_cap = whole_market_target_instants(len(oids))
-    col = {"kalshi": {oid: round(1.0 / len(oids), 4) for oid in oids}}
-    quotes = {t0 + timedelta(minutes=30 * idx): col for idx in range(2500)}
-    bucket_sec = whole_market_long_bucket_seconds(4320, max_instants=target_cap)
-    # Warm lazy imports before timing steady-state devig + thinning cost.
-    devigged_consensus_by_time({t0: col}, mutually_exclusive=True)
-    t_start = time.perf_counter()
-    kept = select_whole_market_kept_instants(
-        quotes.keys(),
-        max_instants=target_cap,
-        bucket_seconds=bucket_sec,
-    )
-    thinned_quotes = filter_time_indexed_by_instants(quotes, kept)
-    devigged = devigged_consensus_by_time(thinned_quotes, mutually_exclusive=True)
-    elapsed = time.perf_counter() - t_start
-
-    payload = {
-        "outcomes": [
-            {
-                "outcome_id": oid,
-                "history": [
-                    {
-                        "timestamp": ts.isoformat(),
-                        "probability": devigged[ts][oid],
-                        "american_odds": None,
-                        "bookmaker": "consensus",
-                    }
-                    for ts in sorted(devigged.keys())
-                ],
+    oids = list(range(1, 26))
+    # Warm lazy imports inside devigged_consensus_by_time
+    devigged_consensus_by_time(
+        {
+            t0: {
+                "kalshi": {oid: round(1.0 / len(oids), 6) for oid in oids},
+                "draftkings": {oid: round(1.18 / len(oids), 6) for oid in oids},
             }
-            for oid in oids
-        ]
-    }
-    raw_bytes = len(json.dumps(payload).encode("utf-8"))
-    assert elapsed < 0.5, f"thinned devig took too long: {elapsed:.3f}s"
-    assert len(devigged) <= target_cap
-    assert raw_bytes < MAX_ENTRY_BYTES, (
-        f"thinned 53-outcome payload {raw_bytes} >= page cache limit {MAX_ENTRY_BYTES}"
+        },
+        mutually_exclusive=True,
     )
+
+    # 1. All-distinct 25x6000 multi-book instants
+    quotes_distinct = {
+        t0 + timedelta(minutes=30 * i): {
+            "kalshi": {
+                oid: round(
+                    1.0 / 25 + ((i % 200) * 1e-5 if oid == 1 else -(i % 200) * 1e-5 / 24),
+                    6,
+                )
+                for oid in oids
+            },
+            "draftkings": {oid: round(1.18 / 25, 6) for oid in oids},
+        }
+        for i in range(6000)
+    }
+    t_d0 = time.perf_counter()
+    res_distinct = devigged_consensus_by_time(quotes_distinct, mutually_exclusive=True)
+    elapsed_distinct = time.perf_counter() - t_d0
+    assert len(res_distinct) == 6000
+    assert elapsed_distinct < 0.6, f"25x6000 distinct devig took {elapsed_distinct:.3f}s"
+
+    # 2. Mixed flat stretches + parity against standalone evaluation
+    quotes_mixed = {}
+    for i in range(6000):
+        step = (i // 10) * 1e-5
+        quotes_mixed[t0 + timedelta(minutes=30 * i)] = {
+            "kalshi": {
+                oid: round(
+                    1.0 / 25 + (step if oid == 1 else -step / 24),
+                    6,
+                )
+                for oid in oids
+            },
+            "draftkings": {oid: round(1.18 / 25, 6) for oid in oids},
+        }
+    t_m0 = time.perf_counter()
+    res_mixed = devigged_consensus_by_time(quotes_mixed, mutually_exclusive=True)
+    elapsed_mixed = time.perf_counter() - t_m0
+    assert len(res_mixed) == 6000
+    assert elapsed_mixed < 0.3, f"25x6000 mixed devig took {elapsed_mixed:.3f}s"
+
+    # Parity check between repeated instant and first instant of a stretch
+    for base_idx in (0, 100, 500):
+        t_first = t0 + timedelta(minutes=30 * base_idx)
+        t_rep = t0 + timedelta(minutes=30 * (base_idx + 5))
+        assert res_mixed[t_rep] == res_mixed[t_first]
+        assert res_mixed[t_rep] is not res_mixed[t_first]

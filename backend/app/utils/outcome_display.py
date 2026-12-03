@@ -629,6 +629,7 @@ def normalize_display_probs(
     *,
     field_complete: bool = True,
     question: str | None = None,
+    allocate_whole: bool = True,
 ) -> bool:
     """Serve a one-winner distribution and its whole percentages (#11995).
 
@@ -689,6 +690,8 @@ def normalize_display_probs(
         raw_mass = math.fsum(float(p) for p in before)
         if not 0 < raw_mass < 1:
             return False
+        if not allocate_whole:
+            return False
         exact = [float(p) * 100 for p in before]
         target_total = math.floor(raw_mass * 100 + 1e-10)
         whole = _allocate_whole_percents(
@@ -702,13 +705,17 @@ def normalize_display_probs(
             o["rendered_percent"] = percent
         return False
     floors = [not book_backed and is_venue_floor_price(p) for p in before]
-    exact = [0.0 if floor else float(p) / divisor * 100 for p, floor in zip(before, floors)]
-    whole = _allocate_whole_percents(priced_rows, exact, floors, 100)
     normalized = [round(float(p) / divisor, 8) for p in before]
     scaled = any(
         (_VENUE_FLOOR_PRICE if floor else p) != value
         for p, floor, value in zip(before, floors, normalized)
     )
+    if not allocate_whole:
+        for o, value, floor in zip(priced_rows, normalized, floors):
+            o[key] = min(value, math.nextafter(_VENUE_FLOOR_PRICE, 0.0)) if floor else value
+        return scaled
+    exact = [0.0 if floor else float(p) / divisor * 100 for p, floor in zip(before, floors)]
+    whole = _allocate_whole_percents(priced_rows, exact, floors, 100)
     for o, value, floor, percent in zip(priced_rows, normalized, floors, whole):
         o[key] = min(value, math.nextafter(_VENUE_FLOOR_PRICE, 0.0)) if floor else value
         o["rendered_percent"] = percent
