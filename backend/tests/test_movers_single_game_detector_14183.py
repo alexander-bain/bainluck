@@ -442,3 +442,118 @@ async def test_560a_upcoming_single_games_excluded_and_list_still_fills(monkeypa
             res = await build_and_cache_movers(24, 5, db, None)
             assert [r["market_id"] for r in res["movers"]] == list(range(92000, 92005))
             assert db.calls == 2
+
+
+@pytest.mark.parametrize(
+    "category,name",
+    [
+        ("economics", "Will Build-A-Bear (BBW) beat quarterly earnings?"),
+        ("economics", "Will Nike (NKE) beat quarterly earnings?"),
+        ("entertainment", "SYNTHETIC — Golden Reel Awards: Best Picture"),
+        ("politics", "OpenAI vs Anthropic: who gets regulatory clearance first?"),
+        ("tech", "Will Nvidia beat Q4 estimates?"),
+        ("weather", "Will NYC beat 70F before Denver?"),
+        ("geopolitics", "Will Country A beat Country B to a trade deal?"),
+        ("crypto", "Will Ethereum beat Solana in daily volume?"),
+        ("other", "Will Alpha beat Beta?"),
+    ],
+)
+def test_non_sport_categories_never_satisfy_movers_has_sport(category: str, name: str):
+    """Non-sport llm_sport_category values never count as a sport even if the name says 'X beat Y'."""
+    from app.routes.futures import _movers_has_sport
+
+    market, _ = _make_market(mid=72448889, name=name)
+    market.llm_sport_category = category
+    assert _movers_has_sport(market) is False
+    assert _movers_is_single_game(market) is False
+
+
+@pytest.mark.parametrize(
+    "mid,name,category,external_id",
+    [
+        (73840304, "UTR: Pol Masafret Hernandez vs. Timothe Barthes", None, "1497487"),
+        (73840304, "UTR: Pol Masafret Hernandez vs. Timothe Barthes", "tennis", "1497487"),
+        (73840305, "Pol Masafret Hernandez vs. Timothe Barthes", "tennis", "1497488"),
+        (73840306, "Arbitrary Challenger Stop: Player One vs. Player Two", "tennis", "poly-73840306"),
+        (73850458, "Komano / Villet vs Kozak / Srutwa", "tennis", "KXITFWDOUBLES-26DEC03KOMVILKOZSRU"),
+        (73799696, "W15 Melilla: Zi Ying Ruan vs Meritxell Teixido Garcia", "tennis", "1495919"),
+        (73787291, "W15 Gurugram: Aishwarya Jadhav vs Sonal Patil", None, "1494001"),
+        (73808557, "W15 Antalya: Cristiana Nicoleta Todoni vs Masa Jankovic", None, "1495001"),
+        (73850001, "M15 Antalya: Matei Todoran vs Gabriele Pennaforti", None, "1496001"),
+        (73810001, "Twisted Minds vs ZETA DIVISION (BO5)", "esports", "1496002"),
+        (73810003, "Counter-Strike: Revenge vs Passion Academy (BO3) - United21 Group B", "esports", "1496003"),
+        (73810005, "Dota 2: Team Spirit vs Team Liquid (BO3)", "esports", "1496004"),
+    ],
+)
+def test_morning_single_matches_and_tennis_esports_vs_shapes_drop(
+    mid: int, name: str, category: str | None, external_id: str
+):
+    """UTR, bare/prefixed tennis/esports A vs B, doubles, and morning's single matches all drop."""
+    market, _ = _make_market(mid=mid, name=name, external_id=external_id)
+    market.llm_sport_category = category
+    assert _movers_is_single_game(market) is True
+
+
+def test_bidirectional_earnings_stay_while_utr_and_tennis_esports_matches_leave_payload():
+    """Fable review guard: BBW/NKE earnings and non-game esports futures stay; UTR + single matches drop."""
+    now = datetime.now(timezone.utc)
+    future = now + timedelta(days=3)
+
+    bbw, bbw_rows = _make_market(
+        mid=72448889,
+        name="Will Build-A-Bear (BBW) beat quarterly earnings?",
+        resolution_date=future,
+        outcomes_specs=[
+            (724488891, "Yes", 0.78, 0.25, 0.53),
+            (724488892, "No", 0.22, -0.25, 0.47),
+        ],
+    )
+    bbw.llm_sport_category = "economics"
+
+    nke, nke_rows = _make_market(
+        mid=72448890,
+        name="Will Nike (NKE) beat quarterly earnings?",
+        resolution_date=future,
+        outcomes_specs=[
+            (724488901, "Yes", 0.64, 0.20, 0.44),
+            (724488902, "No", 0.36, -0.20, 0.56),
+        ],
+    )
+    nke.llm_sport_category = "economics"
+
+    pgl_map, pgl_map_rows = _make_market(
+        mid=72286816,
+        name="PGL Major Singapore 2026: Most Played Map",
+        resolution_date=future,
+        outcomes_specs=[
+            (722868161, "Mirage", 0.55, 0.15, 0.40),
+            (722868162, "Inferno", 0.45, -0.15, 0.60),
+        ],
+    )
+    pgl_map.llm_sport_category = "esports"
+
+    utr, utr_rows = _make_market(
+        mid=73840304,
+        name="UTR: Pol Masafret Hernandez vs. Timothe Barthes",
+        resolution_date=future,
+        outcomes_specs=[
+            (738403041, "Pol Masafret Hernandez", 0.85, 0.35, 0.50),
+            (738403042, "Timothe Barthes", 0.15, -0.35, 0.50),
+        ],
+    )
+    utr.llm_sport_category = "tennis"
+
+    doubles, doubles_rows = _make_market(
+        mid=73850458,
+        name="Komano / Villet vs Kozak / Srutwa",
+        external_id="KXITFWDOUBLES-26DEC03KOMVILKOZSRU",
+        resolution_date=future,
+        outcomes_specs=[
+            (738504581, "Komano / Villet", 0.70, 0.28, 0.42),
+            (738504582, "Kozak / Srutwa", 0.30, -0.28, 0.58),
+        ],
+    )
+    doubles.llm_sport_category = "tennis"
+
+    payload = _movers_payload(bbw_rows + nke_rows + pgl_map_rows + utr_rows + doubles_rows, 24)
+    assert [r["market_id"] for r in payload["movers"]] == [72448889, 72448890, 72286816]
