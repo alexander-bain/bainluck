@@ -1,7 +1,7 @@
 {
   "base_url": "https://api.bainluck.com",
-  "date": "2026-12-02",
-  "generated_at": "2026-12-02T06:52:42.675946+00:00",
+  "date": "2026-12-03",
+  "generated_at": "2026-12-03T11:29:30.603850+00:00",
   "http_errors": [],
   "http_errors_count": 0,
   "list_vs_page": {
@@ -11,300 +11,300 @@
           "cache_status": "fresh",
           "copy_age_seconds": 0.0,
           "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:54:34.388078+00:00",
-          "reading_age_seconds": 0.8,
+          "fetched_at": "2026-12-03T11:31:43.867791+00:00",
+          "reading_age_seconds": 0.0,
           "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:33.219224+00:00",
-          "summary": "copy 0s (fresh), read 1s"
+          "reading_observed_at": "2026-12-03T11:31:42.505848+00:00",
+          "summary": "copy 0s (fresh), read 0s"
         },
-        "detail_value": 84,
-        "event_id": 15356888,
+        "detail_value": 58,
+        "event_id": 15357695,
+        "fetch_gap_seconds": 1.4,
+        "field": "headline_percent",
+        "matchup": "Vrbensky @ Paroulek",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:31:42.458639+00:00",
+          "reading_age_seconds": 61.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:30:35.767436+00:00",
+          "summary": "copy ? (hit), read 61s"
+        },
+        "surface_value": 62
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:31:43.867791+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:31:42.505848+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 59,
+        "event_id": 15357695,
+        "fetch_gap_seconds": 1.4,
+        "field": "source.kalshi",
+        "matchup": "Vrbensky @ Paroulek",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:31:42.458639+00:00",
+          "reading_age_seconds": 61.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:30:35.767436+00:00",
+          "summary": "copy ? (hit), read 61s"
+        },
+        "surface_value": 62
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:31:43.867791+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:31:42.505848+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 58,
+        "event_id": 15357695,
+        "fetch_gap_seconds": 1.4,
+        "field": "source.polymarket",
+        "matchup": "Vrbensky @ Paroulek",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:31:42.458639+00:00",
+          "reading_age_seconds": 61.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:30:35.767436+00:00",
+          "summary": "copy ? (hit), read 61s"
+        },
+        "surface_value": 62
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:32:15.487735+00:00",
+          "reading_age_seconds": 0.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:32:14.869025+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 63,
+        "event_id": 15357692,
         "fetch_gap_seconds": 3.6,
         "field": "headline_percent",
-        "matchup": "DRX @ VARREL",
-        "sport_key": "esports_other",
+        "matchup": "Falkowska @ Podrez",
+        "sport_key": "tennis_wta",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:32:11.900879+00:00",
+          "reading_age_seconds": 0.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:32:10.556025+00:00",
+          "summary": "copy ? (hit), read 0s"
+        },
+        "surface_value": 64
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:32:15.487735+00:00",
+          "reading_age_seconds": 0.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:32:14.869025+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 63,
+        "event_id": 15357692,
+        "fetch_gap_seconds": 3.6,
+        "field": "source.kalshi",
+        "matchup": "Falkowska @ Podrez",
+        "sport_key": "tennis_wta",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:32:11.900879+00:00",
+          "reading_age_seconds": 0.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:32:10.556025+00:00",
+          "summary": "copy ? (hit), read 0s"
+        },
+        "surface_value": 64
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.8,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:32:58.646568+00:00",
+          "reading_age_seconds": 68.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:31:50.029902+00:00",
+          "summary": "copy 14s (cached), read 68s"
+        },
+        "detail_value": 47,
+        "event_id": 15354977,
+        "fetch_gap_seconds": 3.6,
+        "field": "source.betting",
+        "matchup": "Valencia Basket @ Anadolu Efes",
+        "sport_key": "basketball_euroleague",
+        "surface": "GET /api/leagues/basketball_euroleague",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 180.1,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-03T11:32:55.093382+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 3.0m, read ?"
+        },
+        "surface_value": 55
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:35:15.644697+00:00",
+          "reading_age_seconds": 0.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:35:14.671685+00:00",
+          "summary": "copy 0s (fresh), read 0s"
+        },
+        "detail_value": 27,
+        "event_id": 15357555,
+        "fetch_gap_seconds": 3.6,
+        "field": "headline_percent",
+        "matchup": "Vitality @ Astralis",
+        "sport_key": "esports",
         "surface": "GET /api/events?status=live",
         "surface_copy_age": {
           "cache_status": null,
           "copy_age_seconds": null,
           "copy_age_source": null,
-          "fetched_at": "2026-12-02T06:54:30.794809+00:00",
-          "reading_age_seconds": 9.1,
+          "fetched_at": "2026-12-03T11:35:12.086863+00:00",
+          "reading_age_seconds": 0.0,
           "reading_age_source": "newest_source_updated_at",
-          "reading_observed_at": "2026-12-02T06:54:20.896113+00:00",
-          "summary": "copy ?, read 9s"
+          "reading_observed_at": "2026-12-03T11:35:10.001015+00:00",
+          "summary": "copy ?, read 0s"
         },
-        "surface_value": 83
+        "surface_value": 26
       },
       {
         "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 6.6,
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
           "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:54:41.564890+00:00",
-          "reading_age_seconds": 7.8,
+          "fetched_at": "2026-12-03T11:35:15.644697+00:00",
+          "reading_age_seconds": 0.3,
           "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:33.219224+00:00",
-          "summary": "copy 7s (cached), read 8s"
+          "reading_observed_at": "2026-12-03T11:35:14.671685+00:00",
+          "summary": "copy 0s (fresh), read 0s"
         },
-        "detail_value": 84,
-        "event_id": 15356888,
-        "fetch_gap_seconds": 3.6,
-        "field": "headline_percent",
-        "matchup": "DRX @ VARREL",
-        "sport_key": "esports_other",
-        "surface": "GET /api/leagues/esports_other",
-        "surface_copy_age": {
-          "cache_status": null,
-          "copy_age_seconds": 71.1,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:54:37.964319+00:00",
-          "reading_age_seconds": null,
-          "reading_age_source": null,
-          "reading_observed_at": null,
-          "summary": "copy 71s, read ?"
-        },
-        "surface_value": 82
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 6.6,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:54:41.564890+00:00",
-          "reading_age_seconds": 7.8,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:33.219224+00:00",
-          "summary": "copy 7s (cached), read 8s"
-        },
-        "detail_value": 83,
-        "event_id": 15356888,
+        "detail_value": 28,
+        "event_id": 15357555,
         "fetch_gap_seconds": 3.6,
         "field": "source.kalshi",
-        "matchup": "DRX @ VARREL",
-        "sport_key": "esports_other",
-        "surface": "GET /api/leagues/esports_other",
-        "surface_copy_age": {
-          "cache_status": null,
-          "copy_age_seconds": 71.1,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:54:37.964319+00:00",
-          "reading_age_seconds": null,
-          "reading_age_source": null,
-          "reading_observed_at": null,
-          "summary": "copy 71s, read ?"
-        },
-        "surface_value": 82
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 6.6,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:54:41.564890+00:00",
-          "reading_age_seconds": 7.8,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:33.219224+00:00",
-          "summary": "copy 7s (cached), read 8s"
-        },
-        "detail_value": 84,
-        "event_id": 15356888,
-        "fetch_gap_seconds": 3.6,
-        "field": "source.polymarket",
-        "matchup": "DRX @ VARREL",
-        "sport_key": "esports_other",
-        "surface": "GET /api/leagues/esports_other",
-        "surface_copy_age": {
-          "cache_status": null,
-          "copy_age_seconds": 71.1,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:54:37.964319+00:00",
-          "reading_age_seconds": null,
-          "reading_age_source": null,
-          "reading_observed_at": null,
-          "summary": "copy 71s, read ?"
-        },
-        "surface_value": 83
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 6.6,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:55:17.563716+00:00",
-          "reading_age_seconds": 19.5,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:57.467817+00:00",
-          "summary": "copy 7s (cached), read 20s"
-        },
-        "detail_value": 68,
-        "event_id": 15357221,
-        "fetch_gap_seconds": 3.5,
-        "field": "source.kalshi",
-        "matchup": "Memphis Grizzlies @ Detroit Pistons",
-        "sport_key": "basketball_nba",
-        "surface": "GET /api/events?status=scheduled",
+        "matchup": "Vitality @ Astralis",
+        "sport_key": "esports",
+        "surface": "GET /api/events?status=live",
         "surface_copy_age": {
           "cache_status": null,
           "copy_age_seconds": null,
           "copy_age_source": null,
-          "fetched_at": "2026-12-02T06:55:14.066667+00:00",
-          "reading_age_seconds": 0.4,
+          "fetched_at": "2026-12-03T11:35:12.086863+00:00",
+          "reading_age_seconds": 0.0,
           "reading_age_source": "newest_source_updated_at",
-          "reading_observed_at": "2026-12-02T06:55:12.583736+00:00",
+          "reading_observed_at": "2026-12-03T11:35:10.001015+00:00",
           "summary": "copy ?, read 0s"
         },
-        "surface_value": 69
+        "surface_value": 27
       },
       {
         "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 13.6,
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
           "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:55:24.762974+00:00",
-          "reading_age_seconds": 26.5,
+          "fetched_at": "2026-12-03T11:35:15.644697+00:00",
+          "reading_age_seconds": 0.3,
           "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:57.467817+00:00",
-          "summary": "copy 14s (cached), read 26s"
+          "reading_observed_at": "2026-12-03T11:35:14.671685+00:00",
+          "summary": "copy 0s (fresh), read 0s"
         },
-        "detail_value": 68,
-        "event_id": 15357221,
-        "fetch_gap_seconds": 3.5,
-        "field": "source.kalshi",
-        "matchup": "Memphis Grizzlies @ Detroit Pistons",
-        "sport_key": "basketball_nba",
-        "surface": "GET /api/feed?mode=sports",
-        "surface_copy_age": {
-          "cache_status": "stale_hit",
-          "copy_age_seconds": 145.7,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:55:21.262741+00:00",
-          "reading_age_seconds": 174.6,
-          "reading_age_source": "newest_source_updated_at",
-          "reading_observed_at": "2026-12-02T06:52:25.412837+00:00",
-          "summary": "copy 2.4m (stale_hit), read 2.9m"
-        },
-        "surface_value": 69
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 20.6,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:55:31.967423+00:00",
-          "reading_age_seconds": 33.5,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:57.467817+00:00",
-          "summary": "copy 21s (cached), read 34s"
-        },
-        "detail_value": 68,
-        "event_id": 15357221,
+        "detail_value": 27,
+        "event_id": 15357555,
         "fetch_gap_seconds": 3.6,
-        "field": "source.kalshi",
-        "matchup": "Memphis Grizzlies @ Detroit Pistons",
-        "sport_key": "basketball_nba",
-        "surface": "GET /api/leagues/basketball_nba",
-        "surface_copy_age": {
-          "cache_status": null,
-          "copy_age_seconds": 146.3,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:55:28.412953+00:00",
-          "reading_age_seconds": null,
-          "reading_age_source": null,
-          "reading_observed_at": null,
-          "summary": "copy 2.4m, read ?"
-        },
-        "surface_value": 69
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 13.4,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:58:31.968756+00:00",
-          "reading_age_seconds": 63.1,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:57:27.866909+00:00",
-          "summary": "copy 13s (cached), read 63s"
-        },
-        "detail_value": 80,
-        "event_id": 15356682,
-        "fetch_gap_seconds": 3.5,
-        "field": "headline_percent",
-        "matchup": "Yu nochiQing re @ REJECT",
+        "field": "source.polymarket",
+        "matchup": "Vitality @ Astralis",
         "sport_key": "esports",
-        "surface": "GET /api/leagues/esports",
+        "surface": "GET /api/events?status=live",
         "surface_copy_age": {
           "cache_status": null,
-          "copy_age_seconds": 304.7,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:58:28.426822+00:00",
-          "reading_age_seconds": null,
-          "reading_age_source": null,
-          "reading_observed_at": null,
-          "summary": "copy 5.1m, read ?"
-        },
-        "surface_value": 79
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 13.4,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:58:31.968756+00:00",
-          "reading_age_seconds": 63.1,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:57:27.866909+00:00",
-          "summary": "copy 13s (cached), read 63s"
-        },
-        "detail_value": 80,
-        "event_id": 15356682,
-        "fetch_gap_seconds": 3.5,
-        "field": "source.kalshi",
-        "matchup": "Yu nochiQing re @ REJECT",
-        "sport_key": "esports",
-        "surface": "GET /api/leagues/esports",
-        "surface_copy_age": {
-          "cache_status": null,
-          "copy_age_seconds": 304.7,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:58:28.426822+00:00",
-          "reading_age_seconds": null,
-          "reading_age_source": null,
-          "reading_observed_at": null,
-          "summary": "copy 5.1m, read ?"
-        },
-        "surface_value": 79
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 13.4,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:58:49.968621+00:00",
-          "reading_age_seconds": 33.4,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:58:15.591298+00:00",
-          "summary": "copy 13s (cached), read 33s"
-        },
-        "detail_value": 36,
-        "event_id": 15356528,
-        "fetch_gap_seconds": 3.6,
-        "field": "source.kalshi",
-        "matchup": "ToBe Gaming @ For You",
-        "sport_key": "esports_other",
-        "surface": "GET /api/leagues/esports_other",
-        "surface_copy_age": {
-          "cache_status": null,
-          "copy_age_seconds": 319.1,
-          "copy_age_source": "envelope_built_at",
-          "fetched_at": "2026-12-02T06:58:46.379267+00:00",
-          "reading_age_seconds": 424.5,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:35:12.086863+00:00",
+          "reading_age_seconds": 0.0,
           "reading_age_source": "newest_source_updated_at",
-          "reading_observed_at": "2026-12-02T06:51:40.521415+00:00",
-          "summary": "copy 5.3m, read 7.1m"
+          "reading_observed_at": "2026-12-03T11:35:10.001015+00:00",
+          "summary": "copy ?, read 0s"
         },
-        "surface_value": 37
+        "surface_value": 26
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:35:26.341960+00:00",
+          "reading_age_seconds": 0.7,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:35:24.323946+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 23,
+        "event_id": 15357431,
+        "fetch_gap_seconds": 2.9,
+        "field": "source.polymarket",
+        "matchup": "BG Tampines Rovers @ Machida Zelvia",
+        "sport_key": "soccer_other",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:35:23.408924+00:00",
+          "reading_age_seconds": 2.7,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:35:19.322793+00:00",
+          "summary": "copy ?, read 3s"
+        },
+        "surface_value": 24
       }
     ],
     "disagreements_count": 10,
@@ -313,16 +313,16 @@
     "live_tick_drifts": [
       {
         "detail_copy_age": {
-          "cache_status": "fresh",
-          "copy_age_seconds": 0.0,
+          "cache_status": "cached",
+          "copy_age_seconds": 5.7,
           "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:54:27.196872+00:00",
-          "reading_age_seconds": 5.1,
+          "fetched_at": "2026-12-03T11:31:21.453166+00:00",
+          "reading_age_seconds": 6.8,
           "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:54:20.896113+00:00",
-          "summary": "copy 0s (fresh), read 5s"
+          "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+          "summary": "copy 6s (cached), read 7s"
         },
-        "event_id": 15356888,
+        "event_id": 15356483,
         "fetch_gap_seconds": 3.6,
         "initial_diffs": [
           {
@@ -330,209 +330,89 @@
               "cache_status": "fresh",
               "copy_age_seconds": 0.0,
               "copy_age_source": "state_read",
-              "fetched_at": "2026-12-02T06:54:20.495952+00:00",
-              "reading_age_seconds": 6.4,
+              "fetched_at": "2026-12-03T11:31:14.439281+00:00",
+              "reading_age_seconds": 0.0,
               "reading_age_source": "hero_probability_observed_at",
-              "reading_observed_at": "2026-12-02T06:54:12.569138+00:00",
-              "summary": "copy 0s (fresh), read 6s"
+              "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+              "summary": "copy 0s (fresh), read 0s"
             },
-            "detail_value": 83,
-            "event_id": 15356888,
-            "fetch_gap_seconds": 36.3,
+            "detail_value": 65,
+            "event_id": 15356483,
+            "fetch_gap_seconds": 35.9,
             "field": "headline_percent",
-            "matchup": "DRX @ VARREL",
-            "sport_key": "esports_other",
+            "matchup": "Anyang @ LG Sakers",
+            "sport_key": "basketball_other",
             "surface": "GET /api/events/search",
             "surface_copy_age": {
               "cache_status": "miss",
               "copy_age_seconds": null,
               "copy_age_source": null,
-              "fetched_at": "2026-12-02T06:53:44.202505+00:00",
-              "reading_age_seconds": 0.0,
+              "fetched_at": "2026-12-03T11:30:38.588754+00:00",
+              "reading_age_seconds": 0.1,
               "reading_age_source": "newest_source_updated_at",
-              "reading_observed_at": "2026-12-02T06:53:43.882755+00:00",
+              "reading_observed_at": "2026-12-03T11:30:36.859369+00:00",
               "summary": "copy ? (miss), read 0s"
             },
-            "surface_value": 84
+            "surface_value": 71
           },
           {
             "detail_copy_age": {
               "cache_status": "fresh",
               "copy_age_seconds": 0.0,
               "copy_age_source": "state_read",
-              "fetched_at": "2026-12-02T06:54:20.495952+00:00",
-              "reading_age_seconds": 6.4,
-              "reading_age_source": "hero_probability_observed_at",
-              "reading_observed_at": "2026-12-02T06:54:12.569138+00:00",
-              "summary": "copy 0s (fresh), read 6s"
-            },
-            "detail_value": 83,
-            "event_id": 15356888,
-            "fetch_gap_seconds": 36.3,
-            "field": "source.kalshi",
-            "matchup": "DRX @ VARREL",
-            "sport_key": "esports_other",
-            "surface": "GET /api/events/search",
-            "surface_copy_age": {
-              "cache_status": "miss",
-              "copy_age_seconds": null,
-              "copy_age_source": null,
-              "fetched_at": "2026-12-02T06:53:44.202505+00:00",
+              "fetched_at": "2026-12-03T11:31:14.439281+00:00",
               "reading_age_seconds": 0.0,
-              "reading_age_source": "newest_source_updated_at",
-              "reading_observed_at": "2026-12-02T06:53:43.882755+00:00",
-              "summary": "copy ? (miss), read 0s"
-            },
-            "surface_value": 84
-          },
-          {
-            "detail_copy_age": {
-              "cache_status": "fresh",
-              "copy_age_seconds": 0.0,
-              "copy_age_source": "state_read",
-              "fetched_at": "2026-12-02T06:54:20.495952+00:00",
-              "reading_age_seconds": 6.4,
               "reading_age_source": "hero_probability_observed_at",
-              "reading_observed_at": "2026-12-02T06:54:12.569138+00:00",
-              "summary": "copy 0s (fresh), read 6s"
+              "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+              "summary": "copy 0s (fresh), read 0s"
             },
-            "detail_value": 84,
-            "event_id": 15356888,
-            "fetch_gap_seconds": 36.3,
+            "detail_value": 65,
+            "event_id": 15356483,
+            "fetch_gap_seconds": 35.9,
             "field": "source.polymarket",
-            "matchup": "DRX @ VARREL",
-            "sport_key": "esports_other",
+            "matchup": "Anyang @ LG Sakers",
+            "sport_key": "basketball_other",
             "surface": "GET /api/events/search",
             "surface_copy_age": {
               "cache_status": "miss",
               "copy_age_seconds": null,
               "copy_age_source": null,
-              "fetched_at": "2026-12-02T06:53:44.202505+00:00",
-              "reading_age_seconds": 0.0,
+              "fetched_at": "2026-12-03T11:30:38.588754+00:00",
+              "reading_age_seconds": 0.1,
               "reading_age_source": "newest_source_updated_at",
-              "reading_observed_at": "2026-12-02T06:53:43.882755+00:00",
+              "reading_observed_at": "2026-12-03T11:30:36.859369+00:00",
               "summary": "copy ? (miss), read 0s"
             },
-            "surface_value": 83
+            "surface_value": 71
           }
         ],
         "is_live": true,
-        "matchup": "DRX @ VARREL",
-        "sport_key": "esports_other",
+        "matchup": "Anyang @ LG Sakers",
+        "sport_key": "basketball_other",
         "surface": "GET /api/events/search",
         "surface_copy_age": {
           "cache_status": "hit",
           "copy_age_seconds": null,
           "copy_age_source": null,
-          "fetched_at": "2026-12-02T06:54:23.600471+00:00",
-          "reading_age_seconds": 2.1,
+          "fetched_at": "2026-12-03T11:31:17.902699+00:00",
+          "reading_age_seconds": 3.8,
           "reading_age_source": "newest_source_updated_at",
-          "reading_observed_at": "2026-12-02T06:54:20.896113+00:00",
-          "summary": "copy ? (hit), read 2s"
+          "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+          "summary": "copy ? (hit), read 4s"
         }
       },
       {
         "detail_copy_age": {
           "cache_status": "cached",
-          "copy_age_seconds": 6.4,
+          "copy_age_seconds": 13.7,
           "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:58:24.766427+00:00",
-          "reading_age_seconds": 56.1,
+          "fetched_at": "2026-12-03T11:31:28.649499+00:00",
+          "reading_age_seconds": 14.8,
           "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:57:27.866909+00:00",
-          "summary": "copy 6s (cached), read 56s"
+          "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+          "summary": "copy 14s (cached), read 15s"
         },
-        "event_id": 15356682,
-        "fetch_gap_seconds": 3.4,
-        "initial_diffs": [
-          {
-            "detail_copy_age": {
-              "cache_status": "fresh",
-              "copy_age_seconds": 0.0,
-              "copy_age_source": "state_read",
-              "fetched_at": "2026-12-02T06:58:17.595833+00:00",
-              "reading_age_seconds": 48.1,
-              "reading_age_source": "hero_probability_observed_at",
-              "reading_observed_at": "2026-12-02T06:57:27.866909+00:00",
-              "summary": "copy 0s (fresh), read 48s"
-            },
-            "detail_value": 80,
-            "event_id": 15356682,
-            "fetch_gap_seconds": 328.7,
-            "field": "headline_percent",
-            "matchup": "Yu nochiQing re @ REJECT",
-            "sport_key": "esports",
-            "surface": "GET /api/events?status=scheduled",
-            "surface_copy_age": {
-              "cache_status": null,
-              "copy_age_seconds": null,
-              "copy_age_source": null,
-              "fetched_at": "2026-12-02T06:52:48.925755+00:00",
-              "reading_age_seconds": 4.5,
-              "reading_age_source": "newest_source_updated_at",
-              "reading_observed_at": "2026-12-02T06:52:40.455717+00:00",
-              "summary": "copy ?, read 4s"
-            },
-            "surface_value": 79
-          },
-          {
-            "detail_copy_age": {
-              "cache_status": "fresh",
-              "copy_age_seconds": 0.0,
-              "copy_age_source": "state_read",
-              "fetched_at": "2026-12-02T06:58:17.595833+00:00",
-              "reading_age_seconds": 48.1,
-              "reading_age_source": "hero_probability_observed_at",
-              "reading_observed_at": "2026-12-02T06:57:27.866909+00:00",
-              "summary": "copy 0s (fresh), read 48s"
-            },
-            "detail_value": 80,
-            "event_id": 15356682,
-            "fetch_gap_seconds": 328.7,
-            "field": "source.kalshi",
-            "matchup": "Yu nochiQing re @ REJECT",
-            "sport_key": "esports",
-            "surface": "GET /api/events?status=scheduled",
-            "surface_copy_age": {
-              "cache_status": null,
-              "copy_age_seconds": null,
-              "copy_age_source": null,
-              "fetched_at": "2026-12-02T06:52:48.925755+00:00",
-              "reading_age_seconds": 4.5,
-              "reading_age_source": "newest_source_updated_at",
-              "reading_observed_at": "2026-12-02T06:52:40.455717+00:00",
-              "summary": "copy ?, read 4s"
-            },
-            "surface_value": 79
-          }
-        ],
-        "is_live": false,
-        "matchup": "Yu nochiQing re @ REJECT",
-        "sport_key": "esports",
-        "surface": "GET /api/events?status=scheduled",
-        "surface_copy_age": {
-          "cache_status": null,
-          "copy_age_seconds": null,
-          "copy_age_source": null,
-          "fetched_at": "2026-12-02T06:58:21.317731+00:00",
-          "reading_age_seconds": 46.2,
-          "reading_age_source": "newest_source_updated_at",
-          "reading_observed_at": "2026-12-02T06:57:33.806276+00:00",
-          "summary": "copy ?, read 46s"
-        }
-      },
-      {
-        "detail_copy_age": {
-          "cache_status": "cached",
-          "copy_age_seconds": 5.4,
-          "copy_age_source": "state_read",
-          "fetched_at": "2026-12-02T06:58:42.766919+00:00",
-          "reading_age_seconds": 25.4,
-          "reading_age_source": "hero_probability_observed_at",
-          "reading_observed_at": "2026-12-02T06:58:15.591298+00:00",
-          "summary": "copy 5s (cached), read 25s"
-        },
-        "event_id": 15356528,
+        "event_id": 15356483,
         "fetch_gap_seconds": 3.5,
         "initial_diffs": [
           {
@@ -540,94 +420,862 @@
               "cache_status": "fresh",
               "copy_age_seconds": 0.0,
               "copy_age_source": "state_read",
-              "fetched_at": "2026-12-02T06:58:35.593931+00:00",
-              "reading_age_seconds": 18.4,
+              "fetched_at": "2026-12-03T11:31:14.439281+00:00",
+              "reading_age_seconds": 0.0,
               "reading_age_source": "hero_probability_observed_at",
-              "reading_observed_at": "2026-12-02T06:58:15.591298+00:00",
-              "summary": "copy 0s (fresh), read 18s"
+              "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+              "summary": "copy 0s (fresh), read 0s"
             },
-            "detail_value": 36,
-            "event_id": 15356528,
-            "fetch_gap_seconds": 346.7,
+            "detail_value": 65,
+            "event_id": 15356483,
+            "fetch_gap_seconds": 91.7,
+            "field": "headline_percent",
+            "matchup": "Anyang @ LG Sakers",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:35.120916+00:00",
+              "summary": "copy ?, read 1s"
+            },
+            "surface_value": 74
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:31:14.439281+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 65,
+            "event_id": 15356483,
+            "fetch_gap_seconds": 91.7,
+            "field": "source.polymarket",
+            "matchup": "Anyang @ LG Sakers",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:35.120916+00:00",
+              "summary": "copy ?, read 1s"
+            },
+            "surface_value": 74
+          }
+        ],
+        "is_live": true,
+        "matchup": "Anyang @ LG Sakers",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:31:25.128386+00:00",
+          "reading_age_seconds": 10.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:31:13.196097+00:00",
+          "summary": "copy ?, read 11s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:31:50.313528+00:00",
+          "reading_age_seconds": 5.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:31:44.624374+00:00",
+          "summary": "copy 0s (fresh), read 5s"
+        },
+        "event_id": 15357695,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:31:36.036855+00:00",
+              "reading_age_seconds": 0.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:31:34.624629+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 55,
+            "event_id": 15357695,
+            "fetch_gap_seconds": 113.3,
+            "field": "headline_percent",
+            "matchup": "Vrbensky @ Paroulek",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 20.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:15.108575+00:00",
+              "summary": "copy ?, read 21s"
+            },
+            "surface_value": 67
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:31:36.036855+00:00",
+              "reading_age_seconds": 0.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:31:34.624629+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 55,
+            "event_id": 15357695,
+            "fetch_gap_seconds": 113.3,
             "field": "source.kalshi",
-            "matchup": "ToBe Gaming @ For You",
+            "matchup": "Vrbensky @ Paroulek",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 20.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:15.108575+00:00",
+              "summary": "copy ?, read 21s"
+            },
+            "surface_value": 67
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:31:36.036855+00:00",
+              "reading_age_seconds": 0.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:31:34.624629+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 56,
+            "event_id": 15357695,
+            "fetch_gap_seconds": 113.3,
+            "field": "source.polymarket",
+            "matchup": "Vrbensky @ Paroulek",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 20.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:15.108575+00:00",
+              "summary": "copy ?, read 21s"
+            },
+            "surface_value": 67
+          }
+        ],
+        "is_live": true,
+        "matchup": "Vrbensky @ Paroulek",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:31:46.705789+00:00",
+          "reading_age_seconds": 1.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:31:44.624374+00:00",
+          "summary": "copy ?, read 1s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.2,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:32:01.051013+00:00",
+          "reading_age_seconds": 22.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:31:37.586686+00:00",
+          "summary": "copy 6s (cached), read 22s"
+        },
+        "event_id": 15356566,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:31:55.695760+00:00",
+              "reading_age_seconds": 15.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:31:37.586686+00:00",
+              "summary": "copy 0s (fresh), read 15s"
+            },
+            "detail_value": 80,
+            "event_id": 15356566,
+            "fetch_gap_seconds": 66.3,
+            "field": "headline_percent",
+            "matchup": "SCARZ @ Fennel",
             "sport_key": "esports_other",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:30:49.420043+00:00",
+              "reading_age_seconds": 7.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:30:40.631863+00:00",
+              "summary": "copy ? (miss), read 7s"
+            },
+            "surface_value": 79
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:31:55.695760+00:00",
+              "reading_age_seconds": 15.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:31:37.586686+00:00",
+              "summary": "copy 0s (fresh), read 15s"
+            },
+            "detail_value": 80,
+            "event_id": 15356566,
+            "fetch_gap_seconds": 66.3,
+            "field": "source.kalshi",
+            "matchup": "SCARZ @ Fennel",
+            "sport_key": "esports_other",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:30:49.420043+00:00",
+              "reading_age_seconds": 7.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:30:40.631863+00:00",
+              "summary": "copy ? (miss), read 7s"
+            },
+            "surface_value": 79
+          }
+        ],
+        "is_live": true,
+        "matchup": "SCARZ @ Fennel",
+        "sport_key": "esports_other",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:31:57.540127+00:00",
+          "reading_age_seconds": 19.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:31:37.586686+00:00",
+          "summary": "copy ? (hit), read 19s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.5,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:32:22.655528+00:00",
+          "reading_age_seconds": 7.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:32:14.869025+00:00",
+          "summary": "copy 6s (cached), read 7s"
+        },
+        "event_id": 15357692,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:32:08.303744+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:32:08.208102+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 64,
+            "event_id": 15357692,
+            "fetch_gap_seconds": 145.6,
+            "field": "headline_percent",
+            "matchup": "Falkowska @ Podrez",
+            "sport_key": "tennis_wta",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:36.010318+00:00",
+              "summary": "copy ?, read 0s"
+            },
+            "surface_value": 65
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:32:08.303744+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:32:08.208102+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 64,
+            "event_id": 15357692,
+            "fetch_gap_seconds": 145.6,
+            "field": "source.kalshi",
+            "matchup": "Falkowska @ Podrez",
+            "sport_key": "tennis_wta",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:36.010318+00:00",
+              "summary": "copy ?, read 0s"
+            },
+            "surface_value": 65
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:32:08.303744+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:32:08.208102+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 64,
+            "event_id": 15357692,
+            "fetch_gap_seconds": 145.6,
+            "field": "source.polymarket",
+            "matchup": "Falkowska @ Podrez",
+            "sport_key": "tennis_wta",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:36.010318+00:00",
+              "summary": "copy ?, read 0s"
+            },
+            "surface_value": 65
+          }
+        ],
+        "is_live": true,
+        "matchup": "Falkowska @ Podrez",
+        "sport_key": "tennis_wta",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:32:19.087414+00:00",
+          "reading_age_seconds": 3.1,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:32:14.869025+00:00",
+          "summary": "copy ?, read 3s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.8,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:32:51.448839+00:00",
+          "reading_age_seconds": 61.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:31:50.029902+00:00",
+          "summary": "copy 7s (cached), read 61s"
+        },
+        "event_id": 15354977,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:32:44.312432+00:00",
+              "reading_age_seconds": 53.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:31:50.029902+00:00",
+              "summary": "copy 0s (fresh), read 53s"
+            },
+            "detail_value": 47,
+            "event_id": 15354977,
+            "fetch_gap_seconds": 184.9,
+            "field": "source.betting",
+            "matchup": "Valencia Basket @ Anadolu Efes",
+            "sport_key": "basketball_euroleague",
             "surface": "GET /api/events?status=scheduled",
             "surface_copy_age": {
               "cache_status": null,
               "copy_age_seconds": null,
               "copy_age_source": null,
-              "fetched_at": "2026-12-02T06:52:48.925755+00:00",
-              "reading_age_seconds": 40.5,
+              "fetched_at": "2026-12-03T11:29:39.432251+00:00",
+              "reading_age_seconds": 89.3,
               "reading_age_source": "newest_source_updated_at",
-              "reading_observed_at": "2026-12-02T06:52:04.530567+00:00",
-              "summary": "copy ?, read 40s"
+              "reading_observed_at": "2026-12-03T11:28:03.718059+00:00",
+              "summary": "copy ?, read 89s"
             },
-            "surface_value": 37
+            "surface_value": 55
           }
         ],
         "is_live": false,
-        "matchup": "ToBe Gaming @ For You",
-        "sport_key": "esports_other",
+        "matchup": "Valencia Basket @ Anadolu Efes",
+        "sport_key": "basketball_euroleague",
         "surface": "GET /api/events?status=scheduled",
         "surface_copy_age": {
           "cache_status": null,
           "copy_age_seconds": null,
           "copy_age_source": null,
-          "fetched_at": "2026-12-02T06:58:39.243105+00:00",
-          "reading_age_seconds": 22.4,
+          "fetched_at": "2026-12-03T11:32:47.947302+00:00",
+          "reading_age_seconds": 57.0,
           "reading_age_source": "newest_source_updated_at",
-          "reading_observed_at": "2026-12-02T06:58:15.591298+00:00",
-          "summary": "copy ?, read 22s"
+          "reading_observed_at": "2026-12-03T11:31:50.029902+00:00",
+          "summary": "copy ?, read 57s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.1,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:35:37.061423+00:00",
+          "reading_age_seconds": 36.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:34:59.504931+00:00",
+          "summary": "copy 6s (cached), read 36s"
+        },
+        "event_id": 15356484,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:29.983123+00:00",
+              "reading_age_seconds": 29.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:34:59.504931+00:00",
+              "summary": "copy 0s (fresh), read 30s"
+            },
+            "detail_value": 20,
+            "event_id": 15356484,
+            "fetch_gap_seconds": 347.2,
+            "field": "headline_percent",
+            "matchup": "Seoul Knights @ Goyang",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 26.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:09.560047+00:00",
+              "summary": "copy ?, read 26s"
+            },
+            "surface_value": 10
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:29.983123+00:00",
+              "reading_age_seconds": 29.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:34:59.504931+00:00",
+              "summary": "copy 0s (fresh), read 30s"
+            },
+            "detail_value": 21,
+            "event_id": 15356484,
+            "fetch_gap_seconds": 347.2,
+            "field": "source.polymarket",
+            "matchup": "Seoul Knights @ Goyang",
+            "sport_key": "basketball_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 26.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:09.560047+00:00",
+              "summary": "copy ?, read 26s"
+            },
+            "surface_value": 10
+          }
+        ],
+        "is_live": true,
+        "matchup": "Seoul Knights @ Goyang",
+        "sport_key": "basketball_other",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:35:33.559308+00:00",
+          "reading_age_seconds": 33.5,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:34:59.504931+00:00",
+          "summary": "copy ?, read 34s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.3,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:35:47.854355+00:00",
+          "reading_age_seconds": 9.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:35:37.126306+00:00",
+          "summary": "copy 6s (cached), read 10s"
+        },
+        "event_id": 15357530,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:41.072054+00:00",
+              "reading_age_seconds": 1.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:35:37.126306+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 1,
+            "event_id": 15357530,
+            "fetch_gap_seconds": 358.3,
+            "field": "headline_percent",
+            "matchup": "Reguig/Ouakaa @ Manukyan/Radovanovic",
+            "sport_key": "tennis_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 7.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:28.358871+00:00",
+              "summary": "copy ?, read 8s"
+            },
+            "surface_value": 21
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:41.072054+00:00",
+              "reading_age_seconds": 1.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:35:37.126306+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 2,
+            "event_id": 15357530,
+            "fetch_gap_seconds": 358.3,
+            "field": "source.kalshi",
+            "matchup": "Reguig/Ouakaa @ Manukyan/Radovanovic",
+            "sport_key": "tennis_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 7.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:28.358871+00:00",
+              "summary": "copy ?, read 8s"
+            },
+            "surface_value": 21
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:41.072054+00:00",
+              "reading_age_seconds": 1.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:35:37.126306+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 1,
+            "event_id": 15357530,
+            "fetch_gap_seconds": 358.3,
+            "field": "source.polymarket",
+            "matchup": "Reguig/Ouakaa @ Manukyan/Radovanovic",
+            "sport_key": "tennis_other",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 7.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:28.358871+00:00",
+              "summary": "copy ?, read 8s"
+            },
+            "surface_value": 21
+          }
+        ],
+        "is_live": true,
+        "matchup": "Reguig/Ouakaa @ Manukyan/Radovanovic",
+        "sport_key": "tennis_other",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:35:44.569824+00:00",
+          "reading_age_seconds": 5.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:35:37.126306+00:00",
+          "summary": "copy ?, read 6s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-03T11:35:58.736269+00:00",
+          "reading_age_seconds": 4.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-03T11:35:53.465181+00:00",
+          "summary": "copy 0s (fresh), read 4s"
+        },
+        "event_id": 15357696,
+        "fetch_gap_seconds": 3.2,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:52.738711+00:00",
+              "reading_age_seconds": 1.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:35:49.473516+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 33,
+            "event_id": 15357696,
+            "fetch_gap_seconds": 370.0,
+            "field": "headline_percent",
+            "matchup": "Young @ Miyoshi",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:38.482692+00:00",
+              "summary": "copy ?, read 0s"
+            },
+            "surface_value": 25
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:52.738711+00:00",
+              "reading_age_seconds": 1.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:35:49.473516+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 33,
+            "event_id": 15357696,
+            "fetch_gap_seconds": 370.0,
+            "field": "source.kalshi",
+            "matchup": "Young @ Miyoshi",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:38.482692+00:00",
+              "summary": "copy ?, read 0s"
+            },
+            "surface_value": 25
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-03T11:35:52.738711+00:00",
+              "reading_age_seconds": 1.5,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-03T11:35:49.473516+00:00",
+              "summary": "copy 0s (fresh), read 2s"
+            },
+            "detail_value": 33,
+            "event_id": 15357696,
+            "fetch_gap_seconds": 370.0,
+            "field": "source.polymarket",
+            "matchup": "Young @ Miyoshi",
+            "sport_key": "tennis_atp",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-03T11:29:42.743181+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-03T11:29:38.482692+00:00",
+              "summary": "copy ?, read 0s"
+            },
+            "surface_value": 26
+          }
+        ],
+        "is_live": true,
+        "matchup": "Young @ Miyoshi",
+        "sport_key": "tennis_atp",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-03T11:35:55.542046+00:00",
+          "reading_age_seconds": 0.5,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-03T11:35:53.465181+00:00",
+          "summary": "copy ?, read 0s"
         }
       }
     ],
-    "live_tick_drifts_count": 3,
+    "live_tick_drifts_count": 9,
     "sports_covered": [
       "americanfootball_ncaaf",
+      "americanfootball_nfl",
+      "basketball_euroleague",
       "basketball_nba",
       "basketball_nbl",
       "basketball_ncaab",
       "basketball_other",
       "basketball_wncaab",
-      "cricket_international_t20",
+      "boxing_boxing",
+      "boxing_other",
+      "cricket_odi",
       "esports",
       "esports_other",
-      "icehockey_ahl",
+      "handball_germany_bundesliga",
       "icehockey_liiga",
       "icehockey_mestis",
       "icehockey_nhl",
-      "icehockey_other",
       "icehockey_sweden_allsvenskan",
-      "soccer_brazil_campeonato",
+      "icehockey_sweden_hockey_league",
+      "mma_mixed_martial_arts",
+      "rugby_other",
+      "soccer_austria_bundesliga",
+      "soccer_efl_champ",
       "soccer_epl",
-      "soccer_germany_dfb_pokal",
+      "soccer_fa_cup",
+      "soccer_france_ligue_one",
+      "soccer_france_ligue_two",
+      "soccer_germany_bundesliga",
+      "soccer_germany_bundesliga2",
+      "soccer_germany_liga3",
       "soccer_italy_coppa_italia",
+      "soccer_italy_serie_a",
+      "soccer_italy_serie_b",
+      "soccer_japan_j_league",
       "soccer_mexico_ligamx",
       "soccer_netherlands_eredivisie",
+      "soccer_norway_eliteserien",
       "soccer_other",
+      "soccer_poland_ekstraklasa",
+      "soccer_portugal_primeira_liga",
+      "soccer_russia_premier_league",
       "soccer_saudi_arabia_pro_league",
       "soccer_spain_copa_del_rey",
       "soccer_spain_la_liga",
-      "soccer_spl",
       "soccer_sweden_allsvenskan",
-      "soccer_usa_mls",
+      "soccer_turkey_super_league",
       "tennis_atp",
       "tennis_other",
       "tennis_wta"
     ],
-    "surface_comparisons": 99,
+    "surface_comparisons": 85,
     "unconfirmed_disagreements": [],
     "unconfirmed_disagreements_count": 0
   },
-  "live_commit": "41ec0bfc",
+  "live_commit": "4a84b2c2",
   "overall_status": "FAIL",
   "pace_seconds": 3.6,
-  "requests_made": 106,
+  "requests_made": 114,
   "schema_version": 1,
   "stale_sportsbook_census": {
-    "scheduled_total": 481,
-    "scheduled_with_betting": 106,
+    "scheduled_total": 463,
+    "scheduled_with_betting": 88,
     "stale_games": [],
     "stale_over_threshold_count": 0,
     "stale_threshold_hours": 72.0
