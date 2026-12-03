@@ -176,27 +176,54 @@ describe('Ruling 241: A — frontend timing_quarantine.json contract', () => {
     }
   });
 
-  it('keeps setPagesLiveReprice10090 behavioral assertions blocking while the timing bar entry is active', () => {
+  it('keeps setPagesLiveReprice10090 behavioral assertions blocking even when an active quarantine entry forgives timing', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fe-quarantine-active-'));
+    const qFile = path.join(tmpDir, 'timing_quarantine.json');
     const warnings: string[] = [];
-    // Shipped entry is active today and forgives an overrun on the timing bar alone in blocking mode.
-    expect(() =>
-      assertTimingBudgetMs(SET_PAGES_FILE, SET_PAGES_TEST, 780, 500, {
-        mode: '',
-        warn: (msg) => warnings.push(msg),
-      }),
-    ).not.toThrow();
-    expect(warnings).toHaveLength(1);
 
-    // The test itself remains an ordinary `test(...)` calling assertTimingBudgetMs only at the timing bars,
-    // so a broken number in that test still fails normally with the entry active.
-    const src = fs.readFileSync(path.join(REPO_ROOT, SET_PAGES_FILE), 'utf8');
-    expect(src).toContain(`test('${SET_PAGES_TEST}'`);
-    expect(src).toContain("expect(container.textContent).toContain('49%')");
-    expect(src).toContain('expect(pairedMetricsMock).toHaveBeenCalledTimes(2)');
-    expect(src).not.toContain('quarantinedTimingTest');
-    expect(() => {
-      assertTimingBudgetMs(SET_PAGES_FILE, SET_PAGES_TEST, 780, 500, { mode: '', warn: () => {} });
-      expect('48%').toContain('49%');
-    }).toThrow();
+    try {
+      fs.writeFileSync(
+        qFile,
+        JSON.stringify([
+          {
+            testFile: SET_PAGES_FILE,
+            testName: SET_PAGES_TEST,
+            issue: 13810,
+            added: '2026-11-25',
+            expires: '2026-12-02',
+            reason: 'Ruling 241: A fixture',
+          },
+        ]),
+        'utf8',
+      );
+
+      expect(() =>
+        assertTimingBudgetMs(SET_PAGES_FILE, SET_PAGES_TEST, 780, 500, {
+          filePath: qFile,
+          todayIso: '2026-11-26',
+          mode: '',
+          warn: (msg) => warnings.push(msg),
+        }),
+      ).not.toThrow();
+      expect(warnings).toHaveLength(1);
+
+      // The test itself remains an ordinary `test(...)` whose behavioral assertions stay blocking.
+      const src = fs.readFileSync(path.join(REPO_ROOT, SET_PAGES_FILE), 'utf8');
+      expect(src).toContain(`test('${SET_PAGES_TEST}'`);
+      expect(src).toContain("expect(container.textContent).toContain('49%')");
+      expect(src).toContain('expect(pairedMetricsMock).toHaveBeenCalledTimes(2)');
+      expect(src).not.toContain('quarantinedTimingTest');
+      expect(() => {
+        assertTimingBudgetMs(SET_PAGES_FILE, SET_PAGES_TEST, 780, 500, {
+          filePath: qFile,
+          todayIso: '2026-11-26',
+          mode: '',
+          warn: () => {},
+        });
+        expect('48%').toContain('49%');
+      }).toThrow();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
