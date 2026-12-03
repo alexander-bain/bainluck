@@ -1153,3 +1153,259 @@ def test_call102_one_market_one_row_flood_and_two_sided_tie_and_quiet_day():
     # 3. Quiet day guard: only 2 distinct markets still return both cleanly.
     quiet = _movers_payload(two_sided + others[:1], 24, limit=10)
     assert [r["market_id"] for r in quiet["movers"]] == [73447555, 80001]
+
+
+def _build_call111_sqlite_engine():
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.ext.compiler import compiles
+
+    @compiles(JSONB, "sqlite")
+    def _jsonb_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _array_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
+        return "JSON"
+
+    from app.models.models import Base, Event, FuturesMarket, FuturesOutcome, Sport
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(
+        eng,
+        tables=[
+            Sport.__table__,
+            Event.__table__,
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+        ],
+    )
+    return eng
+
+
+@pytest.mark.asyncio
+async def test_call111_forty_game_legs_ahead_of_ten_movers_returns_all_ten(monkeypatch):
+    """#14183 Call 111: 40 game-market legs (linked & unlinked) cannot starve 10 long-running movers."""
+    from sqlalchemy.orm import Session
+    from app.models.models import Event, FuturesMarket, FuturesOutcome, Sport
+    from app.routes import futures as futures_routes
+
+    eng = _build_call111_sqlite_engine()
+    now = datetime.now(timezone.utc)
+    stamp_iso = (now - timedelta(hours=18)).isoformat()
+
+    class _SyncAsyncDB:
+        def __init__(self, sess: Session) -> None:
+            self._sess = sess
+            self.calls = 0
+
+        async def execute(self, query):
+            self.calls += 1
+            return self._sess.execute(query)
+
+    with Session(eng) as s:
+        s.add(Sport(id=1, key="basketball_nba", name="NBA", group="Basketball", active=True))
+        s.add(
+            Event(
+                id=501,
+                sport_id=1,
+                external_id="EVT-501",
+                home_team_name="Celtics",
+                away_team_name="Knicks",
+                commence_time=now - timedelta(hours=2),
+                status="live",
+            )
+        )
+        # 20 linked game legs (`event_id=501`) with larger moves (0.90..0.71).
+        for idx in range(10):
+            mid = 5000 + idx
+            chg = Decimal(f"{0.90 - 0.01 * idx:.2f}")
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="polymarket",
+                    external_id=f"G-{mid}",
+                    name=f"Linked Game Market {idx}",
+                    status="open",
+                    event_id=501,
+                    max_movement_24h=chg,
+                    created_at=now - timedelta(hours=6),
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [float(Decimal('0.95') - chg), stamp_iso]}},
+                )
+            )
+            for leg in range(2):
+                oid = mid * 100 + leg + 1
+                s.add(
+                    FuturesOutcome(
+                        id=oid,
+                        market_id=mid,
+                        external_id=f"GO-{oid}",
+                        name=f"Leg {leg}",
+                        current_probability=0.95 - 0.05 * leg,
+                        probability_change_24h=chg if leg == 0 else -chg,
+                    )
+                )
+
+        # 20 unlinked name-detected game legs (`event_id=None`) with moves (0.65..0.56).
+        for idx in range(10):
+            mid = 6000 + idx
+            chg = Decimal(f"{0.65 - 0.01 * idx:.2f}")
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="polymarket",
+                    external_id=f"UG-{mid}",
+                    name=f"Grizzlies vs. Pistons Prop {idx}",
+                    status="open",
+                    sport_id=1,
+                    llm_sport_category="basketball",
+                    event_id=None,
+                    max_movement_24h=chg,
+                    created_at=now - timedelta(days=1),
+                    commence_time=now - timedelta(hours=3),
+                    resolution_date=now - timedelta(hours=1),
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.10, stamp_iso]}},
+                )
+            )
+            for leg in range(2):
+                oid = mid * 100 + leg + 1
+                s.add(
+                    FuturesOutcome(
+                        id=oid,
+                        market_id=mid,
+                        external_id=f"UGO-{oid}",
+                        name=f"Prop Leg {leg}",
+                        current_probability=0.50,
+                        probability_change_24h=chg if leg == 0 else -chg,
+                    )
+                )
+
+        # 10 valid long-running futures movers ranked below the 40 game legs (0.40..0.31).
+        for idx in range(10):
+            mid = 7000 + idx
+            chg = Decimal(f"{0.40 - 0.01 * idx:.2f}")
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=f"LR-{mid}",
+                    name=f"Long-Running Championship {idx}",
+                    status="open",
+                    created_at=now - timedelta(days=30),
+                    max_movement_24h=chg,
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.20, stamp_iso]}},
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    id=mid * 100 + 1,
+                    market_id=mid,
+                    external_id=f"LRO-{mid}",
+                    name="Contender",
+                    current_probability=float(Decimal("0.20") + chg),
+                    probability_change_24h=chg,
+                )
+            )
+        s.commit()
+
+        # Force small candidate batches so unlinked games in batch 1 don't starve batch 2+ long-runners.
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_FACTOR", 1)
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_MIN", 10)
+        monkeypatch.setattr(futures_routes, "_MOVERS_POOL_MIN", 50)
+        for pooled in (True, False):
+            monkeypatch.setattr(futures_routes, "_MOVERS_POOLED", pooled)
+            db = _SyncAsyncDB(s)
+            res = await build_and_cache_movers(24, 10, db, None)
+            assert [r["market_id"] for r in res["movers"]] == list(range(7000, 7010))
+            assert db.calls == 2  # Batch 1 hit 10 unlinked games, batch 2 filled all 10 long-runners
+
+
+@pytest.mark.asyncio
+async def test_call111_thirty_leg_market_takes_one_slot_and_quiet_day_unchanged(monkeypatch):
+    """#14183 Call 111: one 30-leg market takes 1 SQL slot; no-games list is unchanged in 1 query."""
+    from sqlalchemy.orm import Session
+    from app.models.models import FuturesMarket, FuturesOutcome
+    from app.routes import futures as futures_routes
+
+    eng = _build_call111_sqlite_engine()
+    now = datetime.now(timezone.utc)
+    stamp_iso = (now - timedelta(hours=18)).isoformat()
+
+    class _SyncAsyncDB:
+        def __init__(self, sess: Session) -> None:
+            self._sess = sess
+            self.calls = 0
+
+        async def execute(self, query):
+            self.calls += 1
+            return self._sess.execute(query)
+
+    with Session(eng) as s:
+        # One 30-leg allowed market with huge moves (0.85..0.56).
+        s.add(
+            FuturesMarket(
+                id=8000,
+                source="kalshi",
+                external_id="BIG-30",
+                name="2028 Election Winner",
+                status="open",
+                created_at=now - timedelta(days=60),
+                max_movement_24h=Decimal("0.85"),
+                market_metadata={
+                    DATED_BASIS_METADATA_KEY: {
+                        f"8000{i:02d}": [0.10, stamp_iso] for i in range(30)
+                    }
+                },
+            )
+        )
+        for i in range(30):
+            chg = Decimal(f"{0.85 - 0.01 * i:.2f}")
+            s.add(
+                FuturesOutcome(
+                    id=800000 + i,
+                    market_id=8000,
+                    external_id=f"B30-{i}",
+                    name=f"Candidate {i}",
+                    current_probability=float(Decimal("0.10") + chg),
+                    probability_change_24h=chg,
+                )
+            )
+        # 10 other non-game markets ranked after BIG-30 (0.45..0.36).
+        for idx in range(10):
+            mid = 8100 + idx
+            chg = Decimal(f"{0.45 - 0.01 * idx:.2f}")
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="polymarket",
+                    external_id=f"NG-{mid}",
+                    name=f"Long-Running Policy {idx}",
+                    status="open",
+                    created_at=now - timedelta(days=45),
+                    max_movement_24h=chg,
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.20, stamp_iso]}},
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    id=mid * 100 + 1,
+                    market_id=mid,
+                    external_id=f"NGO-{mid}",
+                    name="Yes",
+                    current_probability=float(Decimal("0.20") + chg),
+                    probability_change_24h=chg,
+                )
+            )
+        s.commit()
+
+        # Even with batch size 11 (`_MOVERS_CANDIDATE_MIN = 11`), BIG-30 uses only 1 slot so all 11 return in 1 query.
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_FACTOR", 1)
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_MIN", 11)
+        monkeypatch.setattr(futures_routes, "_MOVERS_POOL_MIN", 50)
+        for pooled in (True, False):
+            monkeypatch.setattr(futures_routes, "_MOVERS_POOLED", pooled)
+            db = _SyncAsyncDB(s)
+            res = await build_and_cache_movers(24, 11, db, None)
+            assert [r["market_id"] for r in res["movers"]] == [8000] + list(range(8100, 8110))
+            assert res["movers"][0]["outcome_id"] == 800000
+            assert db.calls == 1
