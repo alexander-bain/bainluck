@@ -33,7 +33,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import warnings
 from pathlib import Path
 
@@ -42,6 +41,12 @@ GLOBAL_HUBS = frozenset(
         "backend/app/main.py",
         "backend/app/database.py",
         "backend/app/celery_app.py",
+    }
+)
+FORCED_FULL_SCRIPTS = frozenset(
+    {
+        "backend/scripts/ci_shard.py",
+        "backend/scripts/ci_shard_parallel.py",
     }
 )
 MAX_APP_FANOUT = 35
@@ -221,7 +226,7 @@ def _forces_full_pr(repo_rel: str) -> bool:
         return True
     if name in ("conftest.py", "Procfile", "runtime.txt", "app.json"):
         return True
-    if repo_rel in GLOBAL_HUBS or repo_rel.startswith("backend/app/config/"):
+    if repo_rel in GLOBAL_HUBS or repo_rel in FORCED_FULL_SCRIPTS or repo_rel.startswith("backend/app/config/"):
         return True
     if repo_rel.startswith("backend/") and repo_rel.endswith("/__init__.py"):
         return True

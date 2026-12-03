@@ -265,3 +265,26 @@ def test_parallel_runner_fails_closed_on_empty_file_list():
     deploy_if = wf["jobs"]["deploy-after-full"]["if"]
     assert "needs.change-scope.outputs.superseded != 'true'" in deploy_if
     assert "needs.fast-gate.outputs.superseded != 'true'" in deploy_if
+
+
+def test_forced_full_rule_covers_every_class_on_real_repo():
+    """Every forced-full path class must fall back to full_pr on the real repo."""
+    forced_paths = (
+        ".github/workflows/ci.yml",
+        "backend/requirements.txt",
+        "backend/tests/conftest.py",
+        "Procfile",
+        "runtime.txt",
+        "app.json",
+        "backend/app/main.py",
+        "backend/app/database.py",
+        "backend/app/celery_app.py",
+        "backend/app/config/league_configs.py",
+        "backend/app/tasks/__init__.py",
+        "backend/scripts/ci_shard.py",
+        "backend/scripts/ci_shard_parallel.py",
+    )
+    for path in forced_paths:
+        out = pr_impact.analyze_pr_impact(REPO_ROOT, [path], scope="full")
+        assert out["pr_mode"] == "full_pr", (path, out)
+        assert out["pr_tests"] == [], (path, out)

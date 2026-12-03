@@ -530,6 +530,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 repo=repo, head_sha=head_sha, ci_runs=ci_runs
             )
         except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            # Best-effort commit history lookup; alarm line still posts without last-green context.
             pass
 
     line = compose(
