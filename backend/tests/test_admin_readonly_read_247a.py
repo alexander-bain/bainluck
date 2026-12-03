@@ -56,6 +56,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "ranking_label_batches",
         "ranking_label_summary",
         "calibration_sentinel_last",
+        "machinery_proposals",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -64,6 +65,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/admin/ranking/label/batches",
         "/api/admin/ranking/label/summary",
         "/api/admin/calibration-sentinel/last",
+        "/api/admin/ranking-judgments/machinery-proposals",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
 
