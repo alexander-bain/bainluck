@@ -170,11 +170,20 @@ private struct MyStuffLandingBody295A: View {
         return horizontalSizeClass == .regular ? 834 : 390
     }
 
+    private var pinsConfirmed14460: Bool {
+        pinManager.boundUserID == nil || pinManager.loadState != .loading
+    }
+
     private var displayedPinnedPins: [SavedPin] {
         if landingVM.isPreloadedSnapshot {
             return landingVM.committedPinnedPins ?? []
         }
-        return landingVM.committedPinnedPins ?? pinManager.savedPins
+        guard pinsConfirmed14460 else { return [] }
+        let current = Set(pinManager.savedPins)
+        if let committed = landingVM.committedPinnedPins {
+            return committed.filter { current.contains($0) }
+        }
+        return pinManager.savedPins
     }
 
     private var stripPinnedCount: Int {
@@ -587,7 +596,7 @@ private struct MyStuffLandingBody295A: View {
 
     @ViewBuilder
     private func pinnedCardsGrid(content: [SavedPin: SavedPinContent]) -> some View {
-        masonryCards(items: displayedPinnedPins) { pin in
+        masonryCards(items: displayedPinnedPins, id: \.id) { pin in
             let state = MyStuffPinnedSlotState14337.resolve(
                 pin: pin,
                 feed: signedInItemsForPins14337,
@@ -764,6 +773,41 @@ private struct MyStuffLandingBody295A: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    rowContent(item)
+                        .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func masonryCards<Item, ID: Hashable, RowContent: View>(
+        items: [Item],
+        id: KeyPath<Item, ID>,
+        @ViewBuilder rowContent: @escaping (Item) -> RowContent
+    ) -> some View {
+        let cols = MyStuffLandingLayout13770.columnCount(
+            availableWidth: effectiveCanvasWidth,
+            itemCount: items.count,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+        if cols >= 2 {
+            let columns = DiscoverMasonry.columns(cardCount: items.count, columnCount: cols)
+            HStack(alignment: .top, spacing: MyStuffLandingLayout13770.cardSpacing) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { _, indices in
+                    VStack(spacing: MyStuffLandingLayout13770.cardSpacing) {
+                        ForEach(indices, id: \.self) { idx in
+                            rowContent(items[idx])
+                                .id(items[idx][keyPath: id])
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(items, id: id) { item in
                     rowContent(item)
                         .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth, alignment: .leading)
                 }
