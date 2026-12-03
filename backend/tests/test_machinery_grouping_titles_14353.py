@@ -32,7 +32,7 @@ from app.utils.machinery_batch_gate import check_machinery_wording
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
 
-NOW = datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc)
+NOW = datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc)
 
 
 def test_all_49_candidate_definitions_follow_title_and_subtitle_rules() -> None:
