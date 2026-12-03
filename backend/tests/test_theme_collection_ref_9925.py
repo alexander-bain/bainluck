@@ -633,6 +633,10 @@ async def _timed(coro):
     return value, loop.time() - started
 
 
+def test_cleanup_step_timeout_constant_is_at_most_one_second():
+    assert tcr.THEME_REF_CLEANUP_STEP_SECONDS <= 1.0
+
+
 async def test_a_slow_rollback_after_a_timeout_does_not_extend_the_wait(short_cleanup):
     # The statement outlives the 50 ms budget, and its rollback would take 30 s:
     # the caller returns early without waiting out `delay`, and the read's own

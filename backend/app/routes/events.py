@@ -587,7 +587,10 @@ from app.utils.kalshi_occurrence_start import (
     recover_kalshi_occurrence_starts,
 )
 from app.utils.event_taxonomy import compute_event_tags, validate_tag
-from app.utils.game_state import authority_stoppage_label, normalize_live_game_state
+from app.utils.game_state import (
+    normalize_live_game_state,
+    served_stoppage_label,
+)
 from app.utils.sport_keys import (
     SPORT_PREFIX_TO_LLM_CATEGORY as _SPORT_PREFIX_TO_LLM_CATEGORY,
     get_sport_key_from_ticker as _get_sport_key_from_ticker,
@@ -4329,6 +4332,39 @@ def _insert_window_cut_contender(page, rows, expanded, dedup_key) -> list:
     return page
 
 
+def _unpriced_outcome_matches_last(
+    markets: list,
+    low: list[tuple[str, str | None]],
+) -> list:
+    """#11653: outcome-only boards where every matching option is unpriced yield
+    to boards where a matching option carries a probability (so a player search
+    does not lead with award cards that list five other players and omit him).
+    """
+    if not low or len(markets) < 2:
+        return markets
+    priced_or_non_outcome = []
+    unpriced_only = []
+    for m in markets:
+        outcomes = getattr(m, "outcomes", None) or []
+        matched = [
+            o
+            for o in outcomes
+            if all(
+                (t in (getattr(o, "name", None) or "").lower())
+                or (e and e in (getattr(o, "name", None) or "").lower())
+                for t, e in low
+            )
+        ]
+        has_priced_match = any(
+            getattr(o, "current_probability", None) is not None for o in matched
+        )
+        if matched and not has_priced_match:
+            unpriced_only.append(m)
+        else:
+            priced_or_non_outcome.append(m)
+    return priced_or_non_outcome + unpriced_only
+
+
 def _rerank_search_futures(
     markets: list,
     expanded: list[tuple[str, str | None]],
@@ -4388,6 +4424,9 @@ def _rerank_search_futures(
     # sat behind all of them. The contender rule is the headline lane's own
     # (whole-word outcome, >=5%, >=$10k) minus its tier clause, so `lebron` keeps
     # its name matches over the presidential fields that list him at 0.05%.
+    # #11653: an outcome-only board whose matched option has no price cannot show
+    # the searched entity on its card, so it yields to boards where he is priced.
+    outcome_only = _unpriced_outcome_matches_last(outcome_only, low)
     # #8726: a board with no open question left yields to one that has one,
     # inside each partition so a name match still leads every outcome-only row.
     ordered = _decided_boards_last(name_matches) + _decided_boards_last(outcome_only)
@@ -8555,10 +8594,8 @@ def _serve_stale_and_refresh(name: str, rebuild) -> bool:
     return True
 
 # In-memory cache for game-markets responses (roster queries are expensive).
-# Live/scheduled: 30s TTL. Completed: `game_markets_cache.payload_fresh_ttl` —
-# the hour, or 30s while the body still carries an open winner quote (#10610) —
-# the L2 tier's own decision, NOT "indefinitely", see #6355 and the note on
-# `_read_game_markets_memo`.
+# Live/scheduled: 30 s. Finals use the shared payload policy, including its
+# shorter TTL for a body that is still awaiting results.
 _game_markets_cache: dict[int, tuple[float, str, str, Any]] = {}
 # event_id → (timestamp, source_status, build_id, response | _CompressedGameMarketsMemo)
 _GAME_MARKETS_LIVE_TTL = 30
@@ -8573,7 +8610,7 @@ class _CompressedGameMarketsMemo:
     """Compact zlib-compressed UTF-8 JSON L1 entry for HTTP ``/game-markets`` (#14137)."""
 
     zbytes: bytes
-    has_open_winner_quote: bool
+    fresh_ttl: int
 
 
 def _current_build_id() -> str:
@@ -28202,11 +28239,7 @@ async def get_game_markets(
 
     Serve order, fastest first:
 
-      L1  in-memory dict  — same process. 30 s for a live game, and since #6355
-                            `gmc.FRESH_TTL_FINAL` for a finished one rather than
-                            forever. Kept because it is faster than a Redis round
-                            trip; it was not the #1587 defect, but its unbounded
-                            final entry was half of #6355's.
+      L1  in-memory dict  — same process, using the shared TTL for the payload.
       L2  Redis primary   — SHARED across every worker and dyno. This is the new
                             one, and it is what makes the second person to open
                             a game anywhere not pay for it.
@@ -28241,8 +28274,7 @@ async def get_game_markets(
             response.headers["Cache-Control"] = "no-store"
         return _game_markets_http_or_dict(request, response, body)
 
-    # L1 — in-memory. Live 30 s, completed `gmc.FRESH_TTL_FINAL` (#6355), and a
-    # miss whenever the entry was built by another release.
+    # L1 — in-memory, with the same freshness policy as Redis.
     if request is not None:
         cached_http_bytes = _read_game_markets_http_bytes(event_id)
         if cached_http_bytes is not None:
@@ -28261,12 +28293,13 @@ async def get_game_markets(
 
         if request is not None:
             raw_bytes = encode_json_bytes(body)
+            source_status = gmc.source_status_of(body)
             _write_game_markets_http_memo(
                 event_id,
-                gmc.source_status_of(body),
+                source_status,
                 raw_bytes,
                 stamped_ts=_memo_stamp(body),
-                has_open_winner_quote=gmc.holds_open_winner_quote(body),
+                fresh_ttl=gmc.payload_fresh_ttl(source_status, body),
             )
             return _game_markets_http_or_dict(request, response, body, raw_bytes)
         raw_bytes = None
@@ -28314,11 +28347,7 @@ def _game_markets_memo_ttl(cached_status: str, cached_response: Any, gmc_mod) ->
     if cached_status not in ("completed", "closed"):
         return _GAME_MARKETS_LIVE_TTL
     if isinstance(cached_response, _CompressedGameMarketsMemo):
-        return (
-            gmc_mod.FRESH_TTL_LIVE
-            if cached_response.has_open_winner_quote
-            else gmc_mod.fresh_ttl(cached_status)
-        )
+        return cached_response.fresh_ttl
     return gmc_mod.payload_fresh_ttl(cached_status, cached_response)
 
 
@@ -28360,18 +28389,9 @@ def _read_game_markets_memo(event_id: int):
     (`_GAME_MARKETS_MAX_SIZE = 30`, oldest-first) or the process dying, and
     neither of those is a clock: it could not be waited out.
 
-    That was never a decision — it is what a dict with no expiry does, and
-    `game_markets_cache.FRESH_TTL_FINAL` already records what the tier thinks a
-    finished game's payload is worth (an hour: a final game's markets stop
-    moving except for winner backfill, which runs every 6h). L1 now uses that
-    same number, so the two tiers agree instead of one of them pinning.
-
-    #10610: and a finished body whose `open_winner_quote` is still non-null has
-    NOT stopped moving — a venue contract is trading after the final. L1 asks
-    `gmc.payload_fresh_ttl` with the cached body itself, the one decision L2's
-    write, read and mirror use, so that body gets 30 s here too rather than the
-    hour a status-only rule would hand back. The age is still measured from the
-    original build (`_memo_stamp`, #6394), never from the L2→L1 promotion.
+    L1 uses the same payload TTL as Redis, including the short TTL while
+    results are pending (#10610, #14368). Age is measured from the original
+    build (`_memo_stamp`, #6394), including after L2-to-L1 promotion.
 
     The build check is here too. A per-process dict is usually emptied by the
     release anyway — this covers the case where a worker outlives the deploy
@@ -28468,7 +28488,7 @@ def _write_game_markets_http_memo(
     raw_bytes: bytes,
     *,
     stamped_ts: float,
-    has_open_winner_quote: bool,
+    fresh_ttl: int,
 ) -> None:
     """Store zlib-compressed JSON bytes in L1 for HTTP callers instead of full Python dicts."""
     from app.utils import game_markets_cache as gmc
@@ -28479,7 +28499,7 @@ def _write_game_markets_http_memo(
     zbytes = zlib.compress(raw_bytes, 1)
     memo = _CompressedGameMarketsMemo(
         zbytes=zbytes,
-        has_open_winner_quote=has_open_winner_quote,
+        fresh_ttl=fresh_ttl,
     )
     _game_markets_cache[event_id] = (
         stamped_ts,
@@ -28543,7 +28563,7 @@ async def _publish_game_markets(
                 source_status,
                 served_bytes,
                 stamped_ts=_memo_stamp(served),
-                has_open_winner_quote=gmc.holds_open_winner_quote(served),
+                fresh_ttl=gmc.payload_fresh_ttl(source_status, served),
             )
         else:
             _write_game_markets_memo(cache_id, source_status, served)
@@ -28878,6 +28898,7 @@ async def _build_game_markets(
     Everything below this line is the pre-LAT-P121 route body, moved unchanged.
     """
     from app.models import FuturesOddsSnapshot
+    from app.utils.game_markets_cache import mark_pending_results_refresh
     from app.utils.game_market_stream_envelope import game_market_stream_envelope
 
     # 1. Load event with sport
@@ -30937,7 +30958,10 @@ async def _build_game_markets(
     from app.utils.game_prop_sources import blend_nba_prop_rows
 
     player_props = blend_nba_prop_rows(
-        player_props, markets=market_map, sport_key=sport_key,
+        player_props,
+        markets=market_map,
+        sport_key=sport_key,
+        is_live=_during_prop_candidates is not None,
     )
 
     # 9. Filter out boring player props where neither side is interesting
@@ -31695,6 +31719,7 @@ async def _build_game_markets(
                 commence_time=event.commence_time,
                 home_team=event.home_team_name,
                 away_team=event.away_team_name,
+                sport_key=sport_key,
             )
             if _during_prop_candidates is not None
             else None
@@ -31728,6 +31753,10 @@ async def _build_game_markets(
         resolve_outcome_name=resolve_binary_matchup_outcome_name,
         normalize_probs=normalize_display_probs,
     ))
+    if event_is_finished:
+        mark_pending_results_refresh(
+            response, getattr(event, "completed_at", None), now=_gm_now
+        )
     _expunge_orm_rows(db, markets)
     _expunge_orm_rows(db, outcomes)
     return response, event.status or "", market_ids
@@ -45289,19 +45318,14 @@ def _typeahead_final_score(served_status: str | None, home_score, away_score) ->
 
 
 def _typeahead_stoppage(served_status: str | None, period) -> dict:
-    """#9208: ESPN's word for a game called off, on a suspended dropdown row only.
+    """#9208 / #14184: score source's stoppage word on a suspended dropdown row only.
 
-    The team brief already serves it (``routes/teams.py``, Orioles @ Yankees
-    15319530); this dropdown served ``status`` alone, so a suspended suggestion
-    could only print "No result reported" one tap before a page saying
-    "Canceled". Same exact allowlist, so a live period left on a row that went
-    dark can never print as a stoppage, and the same gate: only a row served as
-    ``suspended`` gets the key. A rain delay holds a period, not a stoppage
-    word, and carries nothing.
+    A live period left on a row that went dark can never print as a stoppage,
+    and only a row served as ``suspended`` gets the key.
     """
     if served_status != "suspended":
         return {}
-    word = authority_stoppage_label(period)
+    word = served_stoppage_label(period)
     return {"stoppage": word} if word else {}
 
 
