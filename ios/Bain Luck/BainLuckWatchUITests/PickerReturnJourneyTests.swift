@@ -112,7 +112,7 @@ final class PickerReturnJourneyTests: XCTestCase {
             _ = try revealRefresh(retained, in: app)
             retained.tap()
             XCTAssertTrue(probability.waitForExistence(timeout: 15))
-            expectation(for: NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Buffalo Bills", "55%"), evaluatedWith: probability)
+            expectation(for: NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Buffalo Bills", "55 percent"), evaluatedWith: probability)
             waitForExpectations(timeout: 15)
             try reveal(probability, in: app)
             capture(app, "Picker \(scenario) successful refresh selects named Bills reading")
