@@ -311,6 +311,8 @@ def _attach_outcomes(
     winner_oid: int | None = None,
     resolution_source: str | None = None,
     graded_oids: dict[int, tuple[bool, str | None]] | None = None,
+    group_id: str | None = None,
+    canonical_market_key: str | None = None,
 ):
     stamp = (datetime.now(timezone.utc) - timedelta(hours=18)).isoformat()
     basis_map = {
@@ -327,6 +329,8 @@ def _attach_outcomes(
         status=status,
         settled_at=settled_at,
         mutually_exclusive=mutually_exclusive,
+        group_id=group_id,
+        canonical_market_key=canonical_market_key,
         market_metadata={DATED_BASIS_METADATA_KEY: basis_map},
         outcomes=[],
     )
@@ -1409,3 +1413,187 @@ async def test_call111_thirty_leg_market_takes_one_slot_and_quiet_day_unchanged(
             assert [r["market_id"] for r in res["movers"]] == [8000] + list(range(8100, 8110))
             assert res["movers"][0]["outcome_id"] == 800000
             assert db.calls == 1
+
+
+def test_one_row_per_group_id_collapses_group_and_preserves_shared_canonical_key():
+    """#14183 LIVE 122 item 1: collapse same group_id only; preserve distinct group_ids sharing canonical_market_key."""
+    # Collapse direction: same group_id across distinct markets (weekly ladder + single-rung + magnitude tie).
+    spacex_ladder = _attach_outcomes(
+        mid=9101,
+        market_name="What will SpaceX hit Week of Dec 7?",
+        source="polymarket",
+        group_id="polymarket:spacex-week",
+        specs=[(910101, "Yes", 0.68, 0.18, 0.50)],
+    )
+    spacex_down_rung = _attach_outcomes(
+        mid=9102,
+        market_name="Will SpaceX hit (LOW) $135?",
+        source="polymarket",
+        group_id="polymarket:spacex-week",
+        specs=[(910201, "Yes", 0.28, -0.42, 0.70)],
+    )
+    spacex_up_tie = _attach_outcomes(
+        mid=9103,
+        market_name="Will SpaceX hit (HIGH) $195?",
+        source="polymarket",
+        group_id="polymarket:spacex-week",
+        specs=[(910301, "Yes", 0.72, 0.42, 0.30)],
+    )
+
+    # Keep direction (a): unrelated markets with distinct group_ids sharing one canonical_market_key BOTH stay.
+    tennis_a = _attach_outcomes(
+        mid=9201,
+        market_name="WTA Rome: Player One vs Player Two",
+        source="kalshi",
+        group_id="kalshi:KXWTAROME-1",
+        canonical_market_key="tennis:WTA:match:2026",
+        specs=[(920101, "Yes", 0.62, 0.35, 0.27)],
+    )
+    tennis_b = _attach_outcomes(
+        mid=9202,
+        market_name="WTA Madrid: Player Three vs Player Four",
+        source="polymarket",
+        group_id="polymarket:9901",
+        canonical_market_key="tennis:WTA:match:2026",
+        specs=[(920201, "Yes", 0.25, -0.22, 0.47)],
+    )
+
+    # Keep direction (b): distinct group_id + unkeyed/blank group_id markets are all preserved.
+    silver = _attach_outcomes(
+        mid=9301,
+        market_name="Will Silver hit $38?",
+        source="kalshi",
+        group_id="kalshi:KXSLV",
+        canonical_market_key="commodities:SILVER:price:2026",
+        specs=[(930101, "Yes", 0.55, 0.28, 0.27)],
+    )
+    unkeyed_a = _attach_outcomes(
+        mid=9401,
+        market_name="Unkeyed Politics Market A",
+        source="kalshi",
+        group_id=None,
+        canonical_market_key="politics::prediction:2026",
+        specs=[(940101, "Yes", 0.51, 0.15, 0.36)],
+    )
+    unkeyed_b = _attach_outcomes(
+        mid=9402,
+        market_name="Unkeyed Politics Market B",
+        source="polymarket",
+        group_id="   ",
+        canonical_market_key="politics::prediction:2026",
+        specs=[(940201, "Yes", 0.49, -0.12, 0.61)],
+    )
+
+    payload = _movers_payload(
+        spacex_ladder
+        + spacex_down_rung
+        + spacex_up_tie
+        + tennis_a
+        + tennis_b
+        + silver
+        + unkeyed_a
+        + unkeyed_b,
+        24,
+    )
+    # 9103 (+42pp beats -42pp tie inside polymarket:spacex-week);
+    # 9201 (+35pp), 9301 (+28pp), 9202 (-22pp), 9401 (+15pp), and 9402 (-12pp) all stay.
+    assert [row["market_id"] for row in payload["movers"]] == [9103, 9201, 9301, 9202, 9401, 9402]
+    assert [row["probability_change_24h"] for row in payload["movers"]] == pytest.approx(
+        [0.42, 0.35, 0.28, -0.22, 0.15, -0.12]
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_and_cache_movers_refills_when_underlying_dedup_collapses_batch(monkeypatch):
+    """If one underlying fills batch 1, build_and_cache_movers fetches batch 2 to reach limit."""
+    from sqlalchemy.orm import Session
+    from app.models.models import FuturesMarket, FuturesOutcome
+    from app.routes import futures as futures_routes
+
+    eng = _build_call111_sqlite_engine()
+    now = datetime.now(timezone.utc)
+    stamp_iso = (now - timedelta(hours=18)).isoformat()
+
+    class _SyncAsyncDB:
+        def __init__(self, sess: Session) -> None:
+            self._sess = sess
+            self.calls = 0
+
+        async def execute(self, query):
+            self.calls += 1
+            return self._sess.execute(query)
+
+    with Session(eng) as s:
+        # Three markets in batch 1 sharing the same group_id (0.70, 0.65, 0.60).
+        for idx, chg in enumerate((Decimal("0.70"), Decimal("-0.65"), Decimal("0.60"))):
+            mid = 9700 + idx
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="polymarket",
+                    external_id=f"SPX-{idx}",
+                    name=f"SpaceX rung {idx}",
+                    status="open",
+                    group_id="polymarket:spacex-shared",
+                    created_at=now - timedelta(days=30),
+                    max_movement_24h=abs(chg),
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.50, stamp_iso]}},
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    id=mid * 100 + 1,
+                    market_id=mid,
+                    external_id=f"SPXO-{idx}",
+                    name="Yes",
+                    current_probability=float(Decimal("0.50") + chg if chg > 0 else Decimal("0.80") + chg),
+                    probability_change_24h=chg,
+                )
+            )
+            if chg < 0:
+                s.get(FuturesMarket, mid).market_metadata = {
+                    DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.80, stamp_iso]}
+                }
+
+        # Distinct follow-up markets ranked after batch 1 (0.45, 0.40).
+        for idx, (mid, gid, chg) in enumerate(
+            (
+                (9710, "kalshi:KXNVDA", Decimal("0.45")),
+                (9711, "kalshi:KXAAPL", Decimal("0.40")),
+            )
+        ):
+            s.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=f"STK-{idx}",
+                    name=f"Distinct Stock {idx}",
+                    status="open",
+                    group_id=gid,
+                    canonical_market_key=f"finance:STK{idx}:price:2026",
+                    created_at=now - timedelta(days=30),
+                    max_movement_24h=chg,
+                    market_metadata={DATED_BASIS_METADATA_KEY: {f"{mid}01": [0.20, stamp_iso]}},
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    id=mid * 100 + 1,
+                    market_id=mid,
+                    external_id=f"STKO-{idx}",
+                    name="Yes",
+                    current_probability=float(Decimal("0.20") + chg),
+                    probability_change_24h=chg,
+                )
+            )
+        s.commit()
+
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_FACTOR", 1)
+        monkeypatch.setattr(futures_routes, "_MOVERS_CANDIDATE_MIN", 3)
+        monkeypatch.setattr(futures_routes, "_MOVERS_POOL_MIN", 50)
+        for pooled in (True, False):
+            monkeypatch.setattr(futures_routes, "_MOVERS_POOLED", pooled)
+            db = _SyncAsyncDB(s)
+            res = await build_and_cache_movers(24, 3, db, None)
+            assert [r["market_id"] for r in res["movers"]] == [9700, 9710, 9711]
+            assert db.calls == 2

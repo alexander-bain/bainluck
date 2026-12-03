@@ -77,7 +77,9 @@ def test_innings_still_serve_as_before(stored, clock, served):
     assert normalize_live_game_state("baseball_mlb", stored, clock) == (served, None)
 
 
-@pytest.mark.parametrize("stored", ["Rain Delay", "Delayed", "Scheduled", "Final", "2H", None])
+# #14184: resumable stoppages ("Rain Delay", "Delayed") now pass through on
+# baseball alongside called-off words; non-stoppage strings remain dropped.
+@pytest.mark.parametrize("stored", ["Scheduled", "Final", "2H", None])
 def test_a_word_outside_the_allowlist_still_serves_nothing(stored):
     """An exact allowlist, like the web's: an unlisted word keeps the old answer."""
     assert normalize_live_game_state("baseball_mlb", stored, "0:00") == (None, None)

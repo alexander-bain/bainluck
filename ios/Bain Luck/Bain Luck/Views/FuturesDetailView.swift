@@ -222,7 +222,8 @@ struct FuturesDetailView: View {
                                 representation: viewModel.representation,
                                 pairedMetricSet: viewModel.pairedMetricSet,
                                 preloadedPairedImages: pairedPreloadedImages,
-                                preloadedTimeline: chartPreloadedTimeline
+                                preloadedTimeline: chartPreloadedTimeline,
+                                lockedOutcomeOrder: viewModel.lockedOutcomeOrder
                             )
                             .padding(.bottom, Self.bottomClearance(horizontalSizeClass: horizontalSizeClass))
                         } else {
@@ -452,6 +453,10 @@ struct FuturesDetailView: View {
                         .padding(.vertical, 3)
                         .background(DS.emerald.opacity(0.6), in: Capsule())
                 }
+            } else if !isResolved && market.loneQuoteWithheldOutcomeId != nil {
+                Text(ExternalSurfaceProbabilityFormat.missingProbabilityText)
+                    .font(.headline)
+                    .foregroundStyle(.white)
             }
 
             // Market name — larger and bolder

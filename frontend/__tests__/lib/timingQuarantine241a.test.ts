@@ -23,7 +23,7 @@ import {
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const SET_PAGES_FILE = 'frontend/__tests__/lib/setPagesLiveReprice10090.test.tsx';
 const SET_PAGES_TEST =
-  'CollectionHub machinery section (market_preview) and AwardCategoryPairedCard (server invalidation) re-price in < 500 ms';
+  'CollectionHub machinery section (market_preview) and AwardCategoryPairedCard (server invalidation) re-price live';
 
 describe('Ruling 241: A — frontend timing_quarantine.json contract', () => {
   it('shipped quarantine entries are valid, unique, reference an issue, and sit within 7 days', () => {

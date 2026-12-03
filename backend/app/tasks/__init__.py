@@ -858,6 +858,9 @@ celery_app.conf.task_routes = {
     "app.tasks.prewarm_live_feed_shapes": {"queue": "realtime"},
     # #13606 Part 1: durable finished-game `/history` chart materialization.
     "app.tasks.materialize_finished_event_charts": {"queue": "background"},
+    # #14002 Order #3 (517: A): stored raw-snapshot prefix cache for futures charts.
+    "app.tasks.maintain_futures_chart_cache": {"queue": "background"},
+    "app.tasks.fill_futures_chart_cache_scope": {"queue": "background"},
     # --- Everything else routes to background (default queue) ---
     # --- 600s-class grinders route to `heavy` (applied below) ---
 }
@@ -927,6 +930,9 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.materialize_finished_event_charts",
     # #12619 / 443: A: daily /guess 30-day retention sweep + PT pack freeze.
     "app.tasks.guess_daily_maintenance",
+    # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
+    "app.tasks.maintain_futures_chart_cache",
+    "app.tasks.fill_futures_chart_cache_scope",
 }
 
 # The heavy lane = the calibration/precompute cache-warmer family PLUS the
@@ -1896,6 +1902,38 @@ def materialize_finished_event_charts(self, event_ids=None, limit=None):
     )
 
 
+@celery_app.task(
+    bind=True,
+    soft_time_limit=240,
+    time_limit=300,
+    name="app.tasks.maintain_futures_chart_cache",
+)
+def maintain_futures_chart_cache(self):
+    """#14002 Order #3 (517: A): refresh stale scopes, pre-warm top boards, and prune LRU."""
+    from app.tasks.futures_chart_cache import run_maintain_futures_chart_cache
+
+    return _tracked_run(
+        "maintain_futures_chart_cache",
+        run_maintain_futures_chart_cache(),
+    )
+
+
+@celery_app.task(
+    bind=True,
+    soft_time_limit=180,
+    time_limit=240,
+    name="app.tasks.fill_futures_chart_cache_scope",
+)
+def fill_futures_chart_cache_scope(self, market_id: int, scope_key: str):
+    """#14002 Order #3 (517: A): build/resume one `(market_id, scope_key)` chart prefix."""
+    from app.tasks.futures_chart_cache import run_fill_futures_chart_cache_scope
+
+    return _tracked_run(
+        "fill_futures_chart_cache_scope",
+        run_fill_futures_chart_cache_scope(market_id, scope_key),
+    )
+
+
 @celery_app.task(bind=True, soft_time_limit=900, time_limit=960, name="app.tasks.fill_futures_chart_series")
 def fill_futures_chart_series(self, market_ids=None, limit: int = 25, dry_run: bool = False):
     """live/059: draw an outright's race from the VENUES' minutes, not our glance.
@@ -2698,11 +2736,16 @@ def compute_game_moments(self, limit: int = 60):
 
 # --- Team Linking (Futures → Teams) ---
 
-@celery_app.task(bind=True, name="app.tasks.backfill_team_links")
+@celery_app.task(
+    bind=True,
+    soft_time_limit=240,
+    time_limit=270,
+    name="app.tasks.backfill_team_links",
+)
 def backfill_team_links(self, limit: int = 200, use_llm: bool = True):
     """Backfill team_id on futures outcomes and market_tier on futures markets."""
     from app.tasks.team_linking import _backfill_team_links
-    return run_async(_backfill_team_links(limit, use_llm))
+    return _tracked_run("backfill_team_links", _backfill_team_links(limit, use_llm))
 
 
 @celery_app.task(bind=True, name="app.tasks.backfill_canonical_keys")
@@ -2998,7 +3041,7 @@ def generate_discover_comparison_candidates(self, limit: int = 60):
 @celery_app.task(bind=True, name="app.tasks.evaluate_discover_with_llm")
 def evaluate_discover_with_llm(self, limit: int = 50):
     """Grade Discover cards daily and log LLM proposals for admin review."""
-    from app.tasks.enrich_markets import evaluate_discover_with_llm as _evaluate
+    from app.tasks.discover_llm_eval import evaluate_discover_with_llm as _evaluate
     return _tracked_run("discover_llm_eval", _evaluate(limit))
 
 
@@ -10354,6 +10397,12 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(minute="*/10"),
         "options": {"queue": "background"},
     },
+    # #14002 Order #3 (517: A): single 30-min beat coordinator for futures_chart_cache.
+    "maintain-futures-chart-cache": {
+        "task": "app.tasks.maintain_futures_chart_cache",
+        "schedule": crontab(minute="*/30"),
+        "options": {"queue": "background", "expires": 1500},
+    },
     # --- live/059: the outright chart's venue history --------------------------
     #
     # SIZED AGAINST ITS POPULATION, WHICH IS SIZED AGAINST WHAT A READER SCRUBS.
@@ -11344,6 +11393,7 @@ _EXPIRING_WARMER_BEATS = {
     # the warmer's new 600 s entry life and 60 s beat — 10 messages alive at
     # most, inside `MAX_LIVE_MESSAGES` 16.
     "warm-search-head": 600,
+    "maintain-futures-chart-cache": 1500,
 }
 
 for _warmer_beat, _expires_s in _EXPIRING_WARMER_BEATS.items():

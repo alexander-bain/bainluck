@@ -36,6 +36,7 @@ import app.utils.durable_state as durable_state
 from app.tasks.calibration_sentinel import (
     DISP_EXCLUSION_WORKING,
     DISP_PUBLISHED_UNKNOWN,
+    DISP_REAL_BREAK,
     PUBLISHED_BASIS_CANONICAL,
     PUBLISHED_BASIS_LIMITED_MASK,
 )
@@ -63,6 +64,7 @@ def _row(category, series, structure, n, winners, pub_n, pub_winners):
 _NHL = _row("hockey", "KXNHLGOAL", "binary", n=1000, winners=655, pub_n=770, pub_winners=655)
 # #1143's shape: the survivors are still badly calibrated (60% vs 85%).
 _MLB = _row("baseball", "KXMLBTB", "multi_nonmex", n=2000, winners=1080, pub_n=1800, pub_winners=1080)
+_NHL_PEER = _row("hockey", "KXNHLPUBLISHED", "binary", n=300, winners=255, pub_n=300, pub_winners=255)
 # The canonical arm: an events cohort, same numbers as the #1142 shape, whose
 # excluded rows are the soccer two-way ones — the curve's only events exclusion.
 _SOC = {
@@ -73,6 +75,16 @@ _SOC = {
     "void_n": 0, "heuristic_n": 0, "kalshi_prop_threshold_n": 0,
     "soccer_2way_n": 230, "any_known_n": 230,
     "pub_n": 770, "pub_winners": 655, "pub_sum_prob": 0.85 * 770,
+    "min_created_at": None,
+}
+_SOC_PEER = {
+    "provenance": "events", "source": "odds_api", "category": "soccer",
+    "series_family": "events_threeway", "structure_class": "three_way",
+    "bucket": 8, "n": 300, "winners": 255, "sum_prob": 0.85 * 300,
+    "malformed_binary_n": 0, "esports_bundle_n": 0, "mex_norm_n": 0,
+    "void_n": 0, "heuristic_n": 0, "kalshi_prop_threshold_n": 0,
+    "soccer_2way_n": 0, "any_known_n": 0,
+    "pub_n": 300, "pub_winners": 255, "pub_sum_prob": 0.85 * 300,
     "min_created_at": None,
 }
 
@@ -89,16 +101,16 @@ class _FakeSession:
     async def execute(self, stmt, params=None):
         sql = str(stmt)
         if sql == cs._FUTURES_MINING_SQL:
-            return _Result([dict(_NHL), dict(_MLB)])
+            return _Result([dict(_NHL), dict(_NHL_PEER), dict(_MLB)])
         if sql == cs._EVENTS_MINING_SQL:
-            return _Result([dict(_SOC)])
+            return _Result([dict(_SOC), dict(_SOC_PEER)])
         return _Result([])
 
     async def rollback(self):
         return None
 
 
-def _run(monkeypatch, deadline_seconds):
+def _run(monkeypatch, deadline_seconds, *, canonical_available: bool = True):
     evidence_calls: list[dict] = []
     filed: list[dict] = []
 
@@ -117,6 +129,11 @@ def _run(monkeypatch, deadline_seconds):
     async def _no_capture(session, prev):
         return {"findings": []}
 
+    async def _canon(session, flagged_futures):
+        if not canonical_available:
+            return None
+        return cs.fold_canonical_published_rows([dict(_NHL), dict(_NHL_PEER), dict(_MLB)])
+
     async def _publish(**kwargs):
         return {"durable": "ok", "volatile": "ok"}
 
@@ -126,6 +143,7 @@ def _run(monkeypatch, deadline_seconds):
 
     monkeypatch.setattr(cs, "_load_overrides", lambda: None)
     monkeypatch.setattr(cs, "get_task_session", _session)
+    monkeypatch.setattr(cs, "_evaluate_canonical_published_futures", _canon)
     monkeypatch.setattr(cs, "_placeholder_fraction", _placeholder)
     monkeypatch.setattr(cs, "_sample_rows", _samples)
     monkeypatch.setattr(cs, "_read_capture_baseline", lambda: None)
@@ -182,24 +200,40 @@ def test_a_canonical_published_curve_under_threshold_does_not_file(past_deadline
     assert all(f["explained_by"] is None for f in soc)
 
 
-def test_the_1142_shape_files_on_raw_with_published_unknown(past_deadline):
-    """The mask complement used to read 'published ~0pp' and suppress this. It
-    is a limited mask, so the raw alarm now stands and says so."""
+def test_the_1142_futures_shape_is_suppressed_with_canonical_published(past_deadline):
+    """#12492/#12611: with canonical evaluation, #1142's futures cohort sees
+    ~0pp published inside hockey (>= 1,000) and does NOT file."""
     stats, filed, _ = past_deadline
-    (nhl,) = _series(filed, "KXNHLGOAL")
-    assert nhl["disposition"] == DISP_PUBLISHED_UNKNOWN
-    assert nhl["published_basis"] == PUBLISHED_BASIS_LIMITED_MASK
-    assert nhl["published_mce"] is None and nhl["published_n"] is None
-    assert nhl["mask_survivor_n"] == 770 and nhl["mask_survivor_mce"] is not None
-    assert "not measured by this scan" in nhl["disposition_why"]
+    assert not _series(filed, "KXNHLGOAL")
+    (nhl,) = [f for f in stats["findings"] if f["dims"].get("series") == "KXNHLGOAL"]
+    assert nhl["disposition"] == DISP_EXCLUSION_WORKING
+    assert nhl["published_basis"] == PUBLISHED_BASIS_CANONICAL
+    assert nhl["published_n"] == 770
+    assert nhl["published_cell_n"] == 1070
 
 
-def test_the_1143_shape_files_with_raw_and_its_mask_named(past_deadline):
+def test_the_1143_futures_shape_files_as_real_break(past_deadline):
+    """Both directions (#12492/#12611): a published break over threshold still
+    files both before and after the evidence deadline."""
     _, filed, _ = past_deadline
     (mlb,) = _series(filed, "KXMLBTB")
-    assert mlb["disposition"] == DISP_PUBLISHED_UNKNOWN
-    assert mlb["published_mce"] is None
-    assert mlb["mask_survivor_n"] == 1800 and mlb["mask_survivor_mce"] is not None
+    assert mlb["disposition"] == DISP_REAL_BREAK
+    assert mlb["published_basis"] == PUBLISHED_BASIS_CANONICAL
+    assert mlb["published_n"] == 1800
+    assert mlb["published_cell_n"] == 1800
+
+
+def test_when_canonical_is_unavailable_published_unknown_does_not_file_past_deadline(monkeypatch):
+    """#12611: if canonical evaluation fails (`published_unknown`), even past the
+    evidence deadline nothing files because no published break is established."""
+    stats, filed, _ = _run(monkeypatch, deadline_seconds=-1.0, canonical_available=False)
+    assert filed == []
+    nhl_and_mlb = [
+        f for f in stats["findings"] if f["dims"].get("series") in {"KXNHLGOAL", "KXMLBTB"}
+    ]
+    assert len(nhl_and_mlb) == 2
+    assert all(f["disposition"] == DISP_PUBLISHED_UNKNOWN for f in nhl_and_mlb)
+    assert all(f["published_basis"] == PUBLISHED_BASIS_LIMITED_MASK for f in nhl_and_mlb)
 
 
 def test_no_cohort_reaches_filing_without_a_disposition(past_deadline):

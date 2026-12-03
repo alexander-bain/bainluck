@@ -9,8 +9,10 @@ filter out `hidden_at` rows while storing only
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import logging
 import math
 import re
 import statistics
@@ -33,6 +35,7 @@ from app.utils.market_staleness import is_title_implied_stale
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
 SCHEDULE_PATH = Path(__file__).resolve().parents[2] / "data" / "guess" / "daily_schedule.json"
+logger = logging.getLogger(__name__)
 
 FULL_POINTS = 20
 TWO_WAY_POINTS = 10
@@ -1338,6 +1341,383 @@ def group_lock_key(day_pt: date, group_code: str) -> int:
     return int.from_bytes(digest[:4], "big") & 0x7FFFFFFF
 
 
+_STEP_KEYS: tuple[str, str, str] = ("easy", "medium", "hard")
+_SYNTH_STEP_KINDS: dict[str, tuple[str, ...]] = {
+    "easy": ("side", "versus", "side", "versus", "side"),
+    "medium": ("four", "four", "four", "leader", "leader"),
+    "hard": ("chance", "chance", "chance", "chance", "chance"),
+}
+_BANK_NO_REPEAT_WINDOW_DAYS = 7
+
+
+def _template_fingerprint(template: Mapping[str, Any]) -> str:
+    """Stable content fingerprint ignoring the day-local slot ``id``."""
+    canonical = json.dumps(
+        {k: v for k, v in template.items() if k != "id"},
+        sort_keys=True,
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+def _extract_schedule_bank(
+    sched: Mapping[str, Any],
+) -> tuple[dict[str, list[tuple[str, dict[str, Any]]]], dict[str, dict[str, Any]]]:
+    """Collect deduplicated card templates across every day's ``step_cards`` and ``spares``."""
+    days = sched.get("days") or {}
+    by_step: dict[str, list[tuple[str, dict[str, Any]]]] = {k: [] for k in _STEP_KEYS}
+    seen_by_step: dict[str, set[str]] = {k: set() for k in _STEP_KEYS}
+    ref_meta: dict[str, Any] = {}
+
+    for day_key in sorted(days.keys()):
+        day_obj = days[day_key]
+        if not isinstance(day_obj, Mapping):
+            continue
+        if not ref_meta and day_obj.get("steps") and len(day_obj.get("topics") or ()) == 3:
+            ref_meta = {
+                "steps": copy.deepcopy(list(day_obj["steps"])),
+                "topics": list(day_obj["topics"]),
+            }
+        for bucket_name in ("step_cards", "spares"):
+            bucket = day_obj.get(bucket_name) or {}
+            for step_key in _STEP_KEYS:
+                for tmpl in bucket.get(step_key) or ():
+                    if not isinstance(tmpl, Mapping):
+                        continue
+                    fp = _template_fingerprint(tmpl)
+                    if fp in seen_by_step[step_key]:
+                        continue
+                    seen_by_step[step_key].add(fp)
+                    clone = copy.deepcopy(dict(tmpl))
+                    clone["id"] = f"b_{step_key[0]}_{fp}"
+                    # Let synthesized `four` cards pick an unused slot 0..3 instead of
+                    # colliding with another day's hardcoded primary `answer_slot`.
+                    if clone.get("kind") == "four":
+                        clone.pop("answer_slot", None)
+                    by_step[step_key].append((fp, clone))
+    return by_step, ref_meta
+
+
+def _scheduled_primary_fps(day_obj: Mapping[str, Any]) -> set[str]:
+    fps: set[str] = set()
+    step_cards = day_obj.get("step_cards") or {}
+    for step_key in _STEP_KEYS:
+        for tmpl in step_cards.get(step_key) or ():
+            if isinstance(tmpl, Mapping):
+                fps.add(_template_fingerprint(tmpl))
+    return fps
+
+
+def _deterministic_rank(day_str: str, fp: str) -> str:
+    return hashlib.sha256(f"{day_str}:{fp}".encode("utf-8")).hexdigest()
+
+
+def _pick_step_primaries(
+    day_str: str,
+    step_key: str,
+    pool: Sequence[tuple[str, dict[str, Any]]],
+    *,
+    desired_kinds: tuple[str, ...],
+    recent_fps: set[str],
+    topic_counts: dict[str, int],
+    topics: Sequence[str],
+) -> Optional[list[tuple[str, dict[str, Any]]]]:
+    """Select 5 primaries for ``step_key``, preferring non-recent cards and balanced topics."""
+    used_fps: set[str] = set()
+    chosen: list[tuple[str, dict[str, Any]]] = []
+    allowed_kinds = {
+        "easy": {"side", "versus"},
+        "medium": {"four", "leader"},
+        "hard": {"chance"},
+    }[step_key]
+
+    for target_kind in desired_kinds:
+        candidates = [
+            (fp, tmpl)
+            for fp, tmpl in pool
+            if fp not in used_fps and str(tmpl.get("kind") or "") == target_kind
+        ]
+        if not candidates:
+            candidates = [
+                (fp, tmpl)
+                for fp, tmpl in pool
+                if fp not in used_fps and str(tmpl.get("kind") or "") in allowed_kinds
+            ]
+        if not candidates:
+            return None
+
+        min_topic_count = min(topic_counts.get(t, 0) for t in topics)
+
+        def _sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, int, str]:
+            fp, tmpl = item
+            recent_penalty = 1 if fp in recent_fps else 0
+            topic = str(tmpl.get("topic") or "")
+            tc = topic_counts.get(topic, 0)
+            # Strongly favor topics below the 3-card floor, then keep topics balanced.
+            under_floor = 0 if tc < 3 else 1
+            spread_penalty = 0 if tc == min_topic_count else tc - min_topic_count
+            return (recent_penalty, under_floor, spread_penalty, _deterministic_rank(day_str, fp))
+
+        picked_fp, picked_tmpl = min(candidates, key=_sort_key)
+        used_fps.add(picked_fp)
+        chosen.append((picked_fp, picked_tmpl))
+        picked_topic = str(picked_tmpl.get("topic") or "")
+        if picked_topic in topic_counts:
+            topic_counts[picked_topic] += 1
+
+    return chosen
+
+
+def synthesize_daily_schedule_day(
+    day_pt: date,
+    sched: Mapping[str, Any],
+    *,
+    extra_recent_fps: Optional[set[str]] = None,
+) -> Optional[dict[str, Any]]:
+    """Deterministically build a day's 15-card + spare bank entry when unscheduled (#14358)."""
+    bank, ref_meta = _extract_schedule_bank(sched)
+    if not ref_meta or any(len(bank[step]) < 5 for step in _STEP_KEYS):
+        return None
+
+    days_map = sched.get("days") or {}
+    parsed_sched: dict[date, Mapping[str, Any]] = {}
+    for raw_k, raw_v in days_map.items():
+        if not isinstance(raw_v, Mapping):
+            continue
+        try:
+            parsed_sched[date.fromisoformat(str(raw_k))] = raw_v
+        except ValueError:
+            continue
+
+    topics: list[str] = list(ref_meta["topics"])
+    steps: list[dict[str, str]] = copy.deepcopy(ref_meta["steps"])
+    prior_sched_dates = [d for d in parsed_sched if d < day_pt]
+    if prior_sched_dates:
+        latest_prior = parsed_sched[max(prior_sched_dates)]
+        if latest_prior.get("steps") and len(latest_prior.get("topics") or ()) == 3:
+            steps = copy.deepcopy(list(latest_prior["steps"]))
+            topics = list(latest_prior["topics"])
+
+    lookback_start = day_pt - timedelta(days=49)
+    if prior_sched_dates:
+        first_after_sched = max(prior_sched_dates) + timedelta(days=1)
+        if first_after_sched > lookback_start:
+            lookback_start = first_after_sched
+    # Include the last scheduled week just before lookback_start so Day 1 unscheduled avoids it too.
+    history_fps: dict[date, set[str]] = {
+        d: _scheduled_primary_fps(v) for d, v in parsed_sched.items()
+    }
+
+    last_primaries: Optional[dict[str, list[tuple[str, dict[str, Any]]]]] = None
+    last_recent: set[str] = set()
+    cur = min(lookback_start, day_pt)
+    while cur <= day_pt:
+        if cur in parsed_sched:
+            cur += timedelta(days=1)
+            continue
+        recent_fps: set[str] = set()
+        for offset in range(1, _BANK_NO_REPEAT_WINDOW_DAYS):
+            recent_fps.update(history_fps.get(cur - timedelta(days=offset), ()))
+        if cur == day_pt and extra_recent_fps:
+            recent_fps.update(extra_recent_fps)
+        topic_counts = {t: 0 for t in topics}
+        cur_str = cur.isoformat()
+        picked_for_day: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        day_fps: set[str] = set()
+        for step_key in _STEP_KEYS:
+            chosen = _pick_step_primaries(
+                cur_str,
+                step_key,
+                bank[step_key],
+                desired_kinds=_SYNTH_STEP_KINDS[step_key],
+                recent_fps=recent_fps,
+                topic_counts=topic_counts,
+                topics=topics,
+            )
+            if chosen is None:
+                return None
+            picked_for_day[step_key] = chosen
+            day_fps.update(fp for fp, _ in chosen)
+        history_fps[cur] = day_fps
+        last_primaries = picked_for_day
+        last_recent = recent_fps
+        cur += timedelta(days=1)
+
+    if last_primaries is None:
+        return None
+
+    day_str = day_pt.isoformat()
+    step_cards_out: dict[str, list[dict[str, Any]]] = {}
+    spares_out: dict[str, list[dict[str, Any]]] = {}
+    for step_key in _STEP_KEYS:
+        chosen = last_primaries[step_key]
+        chosen_fps = {fp for fp, _ in chosen}
+        step_cards_out[step_key] = [copy.deepcopy(tmpl) for _, tmpl in chosen]
+        remaining = [(fp, tmpl) for fp, tmpl in bank[step_key] if fp not in chosen_fps]
+        remaining.sort(
+            key=lambda item: (
+                1 if item[0] in last_recent else 0,
+                _deterministic_rank(day_str, item[0]),
+            )
+        )
+        spares_out[step_key] = [copy.deepcopy(tmpl) for _, tmpl in remaining]
+
+    return {
+        "steps": steps,
+        "topics": topics,
+        "step_cards": step_cards_out,
+        "spares": spares_out,
+    }
+
+
+def _repair_auto_bank_entry(
+    day_pt: date,
+    schedule_day: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]],
+    frozen_at: datetime,
+) -> Optional[dict[str, Any]]:
+    """Replace conflicting primaries with playable spares so live invariants hold."""
+    day_str = day_pt.isoformat()
+    repaired = copy.deepcopy(dict(schedule_day))
+    step_cards = repaired["step_cards"]
+    spares = repaired["spares"]
+    topics: list[str] = list(repaired["topics"])
+
+    resolved_cache: dict[str, Optional[dict[str, Any]]] = {}
+
+    def _preview(tmpl: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        cid = str(tmpl.get("id") or "")
+        if cid not in resolved_cache:
+            out = resolve_card_from_markets(tmpl, market_details, frozen_at, day_seed=day_str)
+            resolved_cache[cid] = out[0] if out is not None else None
+        return resolved_cache[cid]
+
+    # Ensure Easy has both <50 and >50 playable `side` primaries when spares provide one.
+    easy_sides = [
+        (idx, tmpl, _preview(tmpl))
+        for idx, tmpl in enumerate(step_cards["easy"])
+        if tmpl.get("kind") == "side"
+    ]
+    playable_easy_sides = [(i, t, c) for i, t, c in easy_sides if c is not None]
+    if len(playable_easy_sides) >= 2:
+        has_lt50 = any(c["answer"] < 50 for _, _, c in playable_easy_sides)
+        has_gt50 = any(c["answer"] > 50 for _, _, c in playable_easy_sides)
+        if not (has_lt50 and has_gt50):
+            want_gt = not has_gt50
+            for s_idx, s_tmpl in enumerate(spares["easy"]):
+                if s_tmpl.get("kind") != "side":
+                    continue
+                sc = _preview(s_tmpl)
+                if sc is None:
+                    continue
+                if (want_gt and sc["answer"] > 50) or (not want_gt and sc["answer"] < 50):
+                    swap_pos = playable_easy_sides[-1][0]
+                    old = step_cards["easy"][swap_pos]
+                    step_cards["easy"][swap_pos] = s_tmpl
+                    spares["easy"][s_idx] = old
+                    break
+
+    # Ensure each of the 3 topics meets the >=3 floor using playable spares of matching kind.
+    for _ in range(9):
+        counts = {t: 0 for t in topics}
+        for step_key in _STEP_KEYS:
+            for tmpl in step_cards[step_key]:
+                t = str(tmpl.get("topic") or "")
+                if t in counts:
+                    counts[t] += 1
+        short = [t for t in topics if counts[t] < 3]
+        if not short:
+            break
+        need_topic = min(short, key=lambda t: counts[t])
+        swapped = False
+        for step_key in ("hard", "easy", "medium"):
+            for p_idx, p_tmpl in enumerate(step_cards[step_key]):
+                pt = str(p_tmpl.get("topic") or "")
+                if counts.get(pt, 0) <= 3:
+                    continue
+                for s_idx, s_tmpl in enumerate(spares[step_key]):
+                    if str(s_tmpl.get("topic") or "") != need_topic:
+                        continue
+                    if str(s_tmpl.get("kind") or "") != str(p_tmpl.get("kind") or ""):
+                        continue
+                    if _preview(s_tmpl) is None:
+                        continue
+                    step_cards[step_key][p_idx] = s_tmpl
+                    spares[step_key][s_idx] = p_tmpl
+                    swapped = True
+                    break
+                if swapped:
+                    break
+            if swapped:
+                break
+        if not swapped:
+            break
+
+    return repaired
+
+
+def _collect_bank_resolution_report(
+    day_pt: date,
+    schedule_day: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]],
+    frozen_at: datetime,
+) -> tuple[int, dict[str, str]]:
+    """Measure how many unique templates resolve cleanly vs refusal reason per refused card."""
+    day_str = day_pt.isoformat()
+    resolved_count = 0
+    refusals: dict[str, str] = {}
+    seen_ids: set[str] = set()
+    for bucket_name in ("step_cards", "spares"):
+        bucket = schedule_day.get(bucket_name) or {}
+        for step_key in _STEP_KEYS:
+            for tmpl in bucket.get(step_key) or ():
+                if not isinstance(tmpl, Mapping):
+                    continue
+                cid = str(tmpl.get("id") or "")
+                if cid in seen_ids:
+                    continue
+                seen_ids.add(cid)
+                reasons: list[str] = []
+                outcome = resolve_card_from_markets(
+                    tmpl,
+                    market_details,
+                    frozen_at,
+                    day_seed=day_str,
+                    refusal_reasons_out=reasons,
+                )
+                if outcome is not None:
+                    resolved_count += 1
+                else:
+                    refusals[cid] = reasons[0] if reasons else "unplayable"
+    return resolved_count, refusals
+
+
+async def _recent_frozen_bank_fps(db: AsyncSession, day: date) -> set[str]:
+    """Return bank fingerprints from already-frozen editions in the preceding 6 days."""
+    window_start = day - timedelta(days=_BANK_NO_REPEAT_WINDOW_DAYS - 1)
+    window_end = day - timedelta(days=1)
+    rows = (
+        await db.scalars(
+            select(GuessDailyEdition.pack_json).where(
+                GuessDailyEdition.day_pt >= window_start,
+                GuessDailyEdition.day_pt <= window_end,
+            )
+        )
+    ).all()
+    fps: set[str] = set()
+    for pack in rows:
+        if not isinstance(pack, Mapping):
+            continue
+        for card in pack.get("cards") or ():
+            if not isinstance(card, Mapping):
+                continue
+            cid = str(card.get("id") or "")
+            if cid.startswith("b_") and len(cid) >= 16:
+                fps.add(cid.split("_", 2)[2].split("_", 1)[0])
+    return fps
+
+
 async def get_or_freeze_daily_edition(
     db: AsyncSession,
     requested_day: Optional[date] = None,
@@ -1374,11 +1754,23 @@ async def get_or_freeze_daily_edition(
         return existing
 
     sched = schedule or load_daily_schedule()
-    day_entry = (sched.get("days") or {}).get(day.isoformat())
-    if not isinstance(day_entry, Mapping):
-        raise GuessEditionUnscheduledError(
-            f"No daily schedule configured for {day.isoformat()} PT."
+    raw_day_entry = (sched.get("days") or {}).get(day.isoformat())
+    is_auto_bank = not isinstance(raw_day_entry, Mapping)
+    if is_auto_bank:
+        extra_recent = await _recent_frozen_bank_fps(db, day)
+        day_entry = synthesize_daily_schedule_day(
+            day, sched, extra_recent_fps=extra_recent
         )
+        if not isinstance(day_entry, Mapping):
+            logger.warning(
+                "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
+                day.isoformat(),
+            )
+            raise GuessEditionUnscheduledError(
+                f"No daily schedule configured for {day.isoformat()} PT."
+            )
+    else:
+        day_entry = raw_day_entry
 
     market_ids = _schedule_market_ids(day_entry)
     resolved_details = (
@@ -1387,7 +1779,35 @@ async def get_or_freeze_daily_edition(
         else await load_site_market_details(db, market_ids)
     )
 
-    pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
+    try:
+        pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
+    except GuessEditionUnavailableError as exc:
+        if is_auto_bank:
+            repaired_entry = _repair_auto_bank_entry(
+                day, day_entry, resolved_details, now
+            )
+            try:
+                if repaired_entry is None:
+                    raise exc
+                pack, provenance = build_daily_pack(
+                    day, repaired_entry, resolved_details, now
+                )
+            except GuessEditionUnavailableError as repaired_exc:
+                resolved_count, refusals = _collect_bank_resolution_report(
+                    day, day_entry, resolved_details, now
+                )
+                logger.warning(
+                    "Guess auto-daily fallback for %s PT: resolved=%d card(s) across bank (<15 playable set); error=%s; refusals=%s",
+                    day.isoformat(),
+                    resolved_count,
+                    repaired_exc,
+                    refusals,
+                )
+                raise GuessEditionUnscheduledError(
+                    f"No daily schedule configured for {day.isoformat()} PT."
+                ) from repaired_exc
+        else:
+            raise
     code = str(pack["code"])
 
     try:

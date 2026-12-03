@@ -78,8 +78,10 @@ final class ThemedPageTypography5908Tests: XCTestCase {
         let source = try String(contentsOf: card, encoding: .utf8)
 
         let mark = "Label(item.src.capitalized, systemImage: \"chart.bar.fill\")"
-        let start = try XCTUnwrap(source.range(of: mark),
-                                  "WeatherView no longer draws the mark this scan aims at — re-aim it")
+        let a11yBranch = try XCTUnwrap(source.range(of: "if dynamicTypeSize.isAccessibilitySize"))
+        let standardBranch = try XCTUnwrap(source.range(of: "} else {", range: a11yBranch.upperBound ..< source.endIndex))
+        let start = try XCTUnwrap(source.range(of: mark, range: standardBranch.upperBound ..< source.endIndex),
+                                  "WeatherView no longer draws the standard-size mark this scan aims at — re-aim it")
         // The modifiers belong to THIS label, so read only as far as the next one.
         let next = try XCTUnwrap(source.range(of: "Label(\"Closes", range: start.upperBound ..< source.endIndex))
         let chain = String(source[start.upperBound ..< next.lowerBound])

@@ -22,9 +22,15 @@ final class ContainerDiscoveryViewModel: ObservableObject {
     func load(asOf now: Date = Date()) async {
         requestVersion += 1
         let version = requestVersion
-        // A prior published list is not evidence it is still available.
-        entries = []
-        failedLeagues = []
+        let fetched = await fetchResult(asOf: now)
+        guard version == requestVersion, !Task.isCancelled else { return }
+        // Commit once after every league request resolves so nothing clears or
+        // repaints mid-read (#14341).
+        entries = fetched.entries
+        failedLeagues = fetched.failedLeagues
+    }
+
+    private func fetchResult(asOf now: Date) async -> (entries: [ContainerDiscoveryEntry], failedLeagues: [ContainerDiscoveryLeague]) {
         let service = service
         let results = await withTaskGroup(of: Read.self, returning: [Read].self) { group in
             for league in ContainerDiscoveryLeague.allCases {
@@ -44,18 +50,20 @@ final class ContainerDiscoveryViewModel: ObservableObject {
             for await result in group { results.append(result) }
             return results
         }
-        guard version == requestVersion, !Task.isCancelled else { return }
         // Stable league order; preserve the producer's relevance order within it.
+        var nextEntries: [ContainerDiscoveryEntry] = []
+        var nextFailedLeagues: [ContainerDiscoveryLeague] = []
         for league in ContainerDiscoveryLeague.allCases {
             for result in results {
                 switch result {
                 case .available(let readLeague, let cards) where readLeague == league:
-                    entries.append(contentsOf: cards)
+                    nextEntries.append(contentsOf: cards)
                 case .failed(let readLeague) where readLeague == league:
-                    failedLeagues.append(league)
+                    nextFailedLeagues.append(readLeague)
                 default: break
                 }
             }
         }
+        return (nextEntries, nextFailedLeagues)
     }
 }

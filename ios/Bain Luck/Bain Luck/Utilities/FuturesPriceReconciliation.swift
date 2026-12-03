@@ -30,7 +30,8 @@ nonisolated enum FuturesPriceReconciliation {
     static func adopting(_ incoming: FuturesMarketDetail, over held: FuturesMarketDetail?,
                          withdrawals: inout [Int: Withdrawal]) -> FuturesMarketDetail {
         guard let held else {
-            for outcome in incoming.outcomes where outcome.probability == nil {
+            for outcome in incoming.outcomes where outcome.probability == nil
+                && outcome.id != incoming.loneQuoteWithheldOutcomeId {
                 withdrawals[outcome.id] = Withdrawal(lastKnownObservation: observationDate(outcome.lastUpdated))
             }
             return incoming
@@ -55,12 +56,22 @@ nonisolated enum FuturesPriceReconciliation {
         if incoming.effectiveRepresentation == .verifiedTitle
             || held.effectiveRepresentation == .verifiedTitle {
             withdrawals = [:]
-            for outcome in incoming.outcomes where outcome.probability == nil {
+            for outcome in incoming.outcomes where outcome.probability == nil
+                && outcome.id != incoming.loneQuoteWithheldOutcomeId {
                 withdrawals[outcome.id] = Withdrawal(lastKnownObservation: observationDate(outcome.lastUpdated))
             }
             return incoming
         }
         let old = Dictionary(held.outcomes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let previousLoneQuote = held.loneQuoteWithheldOutcomeId
+        let incomingLoneQuote = incoming.loneQuoteWithheldOutcomeId
+        let quotePolicyChanged = previousLoneQuote != incomingLoneQuote
+        var supportedAgain = false
+        if previousLoneQuote != nil, incomingLoneQuote == nil, !isSettled(incoming) {
+            let pricedCount = incoming.outcomes.filter { $0.probability != nil }.count
+            if incoming.outcomes.count >= 3, pricedCount == 1 { return held }
+            supportedAgain = pricedCount > 0
+        }
         // Displayed probabilities in a mutually exclusive field share a divisor.
         // A newer sibling can legitimately move an unchanged-clock row; adopt
         // the full nonregressive vector, never splice old/new normalized bodies.
@@ -75,8 +86,9 @@ nonisolated enum FuturesPriceReconciliation {
         var nextWithdrawals = withdrawals
         var preserved = false
         var outcomes = incoming.outcomes.map { outcome -> FuturesOutcome in
+            let loneQuote = outcome.id == incomingLoneQuote
             guard let prior = old[outcome.id] else {
-                if outcome.probability == nil {
+                if outcome.probability == nil && !loneQuote {
                     nextWithdrawals[outcome.id] = Withdrawal(lastKnownObservation: observationDate(outcome.lastUpdated))
                 }
                 return outcome
@@ -101,8 +113,10 @@ nonisolated enum FuturesPriceReconciliation {
                     preserved = true
                     return prior
                 }
-                nextWithdrawals[outcome.id] = Withdrawal(lastKnownObservation:
-                    [watermark, observationDate(outcome.lastUpdated)].compactMap { $0 }.max())
+                if !loneQuote {
+                    nextWithdrawals[outcome.id] = Withdrawal(lastKnownObservation:
+                        [watermark, observationDate(outcome.lastUpdated)].compactMap { $0 }.max())
+                }
                 return outcome
             }
             if let withdrawal = nextWithdrawals[outcome.id] {
@@ -114,8 +128,10 @@ nonisolated enum FuturesPriceReconciliation {
                 nextWithdrawals.removeValue(forKey: outcome.id)
             }
             if let before = observationDate(prior.lastUpdated) {
+                let restoredQuote = supportedAgain && outcome.id == previousLoneQuote
                 guard let after = observationDate(outcome.lastUpdated), after >= before,
-                      after != before || outcome.probability == prior.probability || normalizedChange else {
+                      after != before || outcome.probability == prior.probability
+                        || normalizedChange || restoredQuote else {
                     preserved = true
                     return prior
                 }
@@ -128,7 +144,7 @@ nonisolated enum FuturesPriceReconciliation {
             outcomes.append(prior)
         }
         guard preserved else { withdrawals = nextWithdrawals; return incoming }
-        if normalized { return held }
+        if normalized || quotePolicyChanged { return held }
         // A retained quote cannot wear a new provider identity. Wait for a
         // fully acceptable authoritative body if the market provenance changes.
         guard incoming.source == held.source, incoming.externalId == held.externalId,
@@ -146,7 +162,8 @@ nonisolated enum FuturesPriceReconciliation {
             questionIdentity: incoming.questionIdentity,
             contributingSources: incoming.contributingSources,
             representationFallback: incoming.representationFallback,
-            createdAt: incoming.createdAt ?? held.createdAt)
+            createdAt: incoming.createdAt ?? held.createdAt,
+            loneQuoteWithheldOutcomeId: incomingLoneQuote)
     }
 
     /// Only an accepted, dated new quote or authoritative result is activity.

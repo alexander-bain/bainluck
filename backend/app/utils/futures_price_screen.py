@@ -1130,3 +1130,12 @@ async def withheld_price_outcome_ids_for_markets(
             continue
         withheld[market.id] = ids
     return withheld
+
+
+async def withheld_price_outcome_ids(
+    db: AsyncSession,
+    market: FuturesMarket,
+) -> set[int]:
+    """Return withheld outcome ids for one loaded market without route imports."""
+    by_market = await withheld_price_outcome_ids_for_markets(db, [market])
+    return set(by_market.get(market.id, ()))
