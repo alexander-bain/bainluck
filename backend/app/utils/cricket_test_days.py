@@ -24,6 +24,7 @@ from app.utils.name_normalization import strip_diacritics
 
 MULTIDAY_TEST_SPORT_KEYS = frozenset({"cricket_test_match"})
 MULTIDAY_TEST_MIN_GAP = timedelta(hours=16)
+MULTIDAY_TEST_CONSECUTIVE_MAX_GAP = timedelta(hours=32)
 MULTIDAY_TEST_MAX_SPAN = timedelta(days=4, hours=4)
 MULTIDAY_TEST_CLOCK_DRIFT = timedelta(hours=2)
 
@@ -53,27 +54,41 @@ def _time_of_day_diff_seconds(a: datetime, b: datetime) -> int:
     return min(raw, _SECONDS_PER_DAY - raw)
 
 
-def is_same_multiday_test_day(
-    day1_commence: Optional[datetime],
+def _within_multiday_window(
+    start_commence: Optional[datetime],
     candidate_commence: Optional[datetime],
+    max_gap: timedelta,
 ) -> bool:
-    """True when ``candidate_commence`` is Days 2..5 of ``day1_commence``'s Test.
-
-    Enforces a hard 5-day ceiling from Day 1 (``MULTIDAY_TEST_MIN_GAP`` ..
-    ``MULTIDAY_TEST_MAX_SPAN``) and matching daily session start hour within
-    ``MULTIDAY_TEST_CLOCK_DRIFT``. Anchor-to-Day-1 prevents consecutive Tests in
-    a series (separated by >=3-4 rest days after Day 5) from ever chaining.
-    """
-    t0 = _as_utc(day1_commence)
+    t0 = _as_utc(start_commence)
     tk = _as_utc(candidate_commence)
     if t0 is None or tk is None:
         return False
     delta = tk - t0
-    if not (MULTIDAY_TEST_MIN_GAP <= delta <= MULTIDAY_TEST_MAX_SPAN):
+    if not (MULTIDAY_TEST_MIN_GAP <= delta <= max_gap):
         return False
     return (
         _time_of_day_diff_seconds(t0, tk)
         <= int(MULTIDAY_TEST_CLOCK_DRIFT.total_seconds())
+    )
+
+
+def is_same_multiday_test_day(
+    day1_commence: Optional[datetime],
+    candidate_commence: Optional[datetime],
+) -> bool:
+    """True when ``candidate_commence`` lies within one Test match span of Day 1."""
+    return _within_multiday_window(
+        day1_commence, candidate_commence, MULTIDAY_TEST_MAX_SPAN
+    )
+
+
+def is_consecutive_multiday_test_day(
+    prev_commence: Optional[datetime],
+    next_commence: Optional[datetime],
+) -> bool:
+    """True when ``next_commence`` starts one day after ``prev_commence`` at the same hour."""
+    return _within_multiday_window(
+        prev_commence, next_commence, MULTIDAY_TEST_CONSECUTIVE_MAX_GAP
     )
 
 

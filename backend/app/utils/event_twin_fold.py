@@ -162,6 +162,7 @@ from typing import Any, Iterable, Optional
 from app.utils.aggregation import parse_source_entry
 from app.utils.cricket_test_days import (
     MULTIDAY_TEST_SPORT_KEYS,
+    is_consecutive_multiday_test_day,
     is_same_multiday_test_day,
     squash_multiday_team,
 )
@@ -4214,12 +4215,14 @@ def _merge_multiday_cricket_test_matches(
                 day1_members,
                 key=lambda m: (m.commence_time, getattr(m, "id", 0) or 0),
             )
+            chain_latest = max(m.commence_time for m in day1_members)
             j = i + 1
             while j < len(ordered_indices):
                 cand_idx = ordered_indices[j]
                 cand_members = clusters[cand_idx]
                 if not all(
                     is_same_multiday_test_day(day1_anchor.commence_time, m.commence_time)
+                    and is_consecutive_multiday_test_day(chain_latest, m.commence_time)
                     for m in cand_members
                 ):
                     j += 1
@@ -4230,6 +4233,7 @@ def _merge_multiday_cricket_test_matches(
                 merged_into[cand_idx] = day1_idx
                 if forced_loser_ids is not None:
                     forced_loser_ids.update(id(m) for m in cand_members)
+                chain_latest = max(chain_latest, *(m.commence_time for m in cand_members))
                 ordered_indices.pop(j)
             i += 1
 

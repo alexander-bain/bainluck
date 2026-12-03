@@ -40,12 +40,6 @@ def _utc(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
-@pytest.fixture(autouse=True)
-def _freeze_test_clock(monkeypatch):
-    monkeypatch.setattr("datetime.datetime", datetime, raising=False)  # noqa: ERA001 — pin for #12252/#14091
-    monkeypatch.setattr(pytest, "now", lambda: _utc("2026-12-02T12:00:00Z"), raising=False)
-
-
 def _row(
     eid: int,
     ext: str | None,
@@ -232,12 +226,39 @@ class TestProductionFiveDaySpecimenFold:
         res = fold_twin_events(test1 + test2)
         assert [e.id for e in res.events] == [15349834, 15353332]
 
+    def test_mid_series_list_from_test1_day5_onward_keeps_two_tests_separate(self):
+        # Test 1 day 5 (Nov 22) + Test 2 days 1..5 (Nov 26..30) must stay two Tests.
+        test1_day5 = _row(
+            15352710, "e4bf6bb6d218aa5f21d99414b652b17e", "2026-11-22T22:00:00Z"
+        )
+        test2 = [
+            _row(15353332, "b7adb0aa06320363df4bfe6b6c90bc72", "2026-11-26T22:00:00Z"),
+            _row(15354904, "535c4ca1f9ce8c46343531eae8a8ae51", "2026-11-27T22:00:00Z"),
+            _row(15355284, "9f971f6e19cd233346fbf1cc6fd1645c", "2026-11-28T22:00:00Z"),
+            _row(15355818, "fe4244f352619fcd98ca1a551edfec0c", "2026-11-29T22:00:00Z"),
+            _row(15356462, "4e2c3aa84121e295b53d09746b8bd770", "2026-11-30T22:00:00Z"),
+        ]
+        res = fold_twin_events([test1_day5] + test2)
+        assert [e.id for e in res.events] == [15352710, 15353332]
+
+    def test_test1_day5_and_test2_day1_pair_stays_separate(self):
+        # Four days apart (Nov 22 and Nov 26): consecutive chaining rejects bridging.
+        test1_day5 = _row(
+            15352710, "e4bf6bb6d218aa5f21d99414b652b17e", "2026-11-22T22:00:00Z"
+        )
+        test2_day1 = _row(
+            15353332, "b7adb0aa06320363df4bfe6b6c90bc72", "2026-11-26T22:00:00Z"
+        )
+        res = fold_twin_events([test1_day5, test2_day1])
+        assert [e.id for e in res.events] == [15352710, 15353332]
+
     def test_minor_over_rate_start_shift_folds_but_wide_hour_gap_refuses(self):
         day1 = _row(1, "ext1", "2026-09-09T10:00:00Z", home="England", away="Pakistan")
-        day3_early = _row(2, "ext2", "2026-09-11T09:30:00Z", home="England", away="Pakistan")
-        day3_different_hour = _row(3, "ext3", "2026-09-11T15:30:00Z", home="England", away="Pakistan")
-        res = fold_twin_events([day1, day3_early, day3_different_hour])
-        assert [e.id for e in res.events] == [1, 3]
+        day2 = _row(2, "ext2", "2026-09-10T10:00:00Z", home="England", away="Pakistan")
+        day3_early = _row(3, "ext3", "2026-09-11T09:30:00Z", home="England", away="Pakistan")
+        day3_different_hour = _row(4, "ext4", "2026-09-11T15:30:00Z", home="England", away="Pakistan")
+        res = fold_twin_events([day1, day2, day3_early, day3_different_hour])
+        assert [e.id for e in res.events] == [1, 4]
 
 
 class TestIngestionGuardDoesNotMintPerDay:
