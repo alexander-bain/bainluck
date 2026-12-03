@@ -48,6 +48,7 @@ from app.routes import events as events_route
 from app.utils import cache_envelope_store
 from app.utils import event_concept_cache as concept_cache
 from app.utils import game_markets_cache as gmc
+from tests import test_finished_one_step_ladder_thinning_487a as prop_fixtures
 
 _ABSENT = object()
 
@@ -492,3 +493,50 @@ async def test_ordinary_final_game_response_picks_up_official_grades(
     assert builds == 2
     assert short_ttl == gmc.FRESH_TTL_LIVE
     assert redis.ttls[gmc.keys_for(7).primary] == gmc.FRESH_TTL_FINAL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("age", "expected_mark", "expected_ttl"),
+    [(timedelta(minutes=10), True, 30), (timedelta(days=3), None, 3600)],
+    ids=["recent-final", "old-final"],
+)
+async def test_builder_marks_recent_finals_with_ungraded_results(
+    monkeypatch, age, expected_mark, expected_ttl
+):
+    final = datetime(2026, 11, 30, 4, 30, tzinfo=timezone.utc)
+    now = final
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(events_route, "datetime", Clock)
+    monkeypatch.setattr(prop_fixtures, "datetime", Clock)
+    event = prop_fixtures._make_nfl_event()
+    event.commence_time = final - timedelta(hours=3)
+    event.completed_at = final
+    market = prop_fixtures._make_market(
+        id=141,
+        name="New Orleans Saints vs Cincinnati Bengals: Rushing Yards",
+        external_id="KXNFLANYRSHYDS-26NOV29NOSCIN",
+        status="closed",
+    )
+    market.commence_time = event.commence_time
+    outcome = prop_fixtures._make_prop_outcome(
+        id=142, market_id=market.id, player="Chase Brown", threshold=30, settled=False
+    )
+    db = prop_fixtures._mock_db(event, [market], [outcome])
+
+    now = final + age
+    payload, status, _ = await events_route._build_game_markets(event.id, db)
+
+    (prop,) = payload["player_props"]
+    assert prop["resolution_source"] is None
+    assert prop["hit"] is None
+    assert payload["stream_market_ids"] == []
+    assert payload["open_winner_quote"] is None
+    assert status == "completed"
+    assert payload.get(gmc.PENDING_RESULTS_REFRESH_FIELD) is expected_mark
+    assert gmc.payload_fresh_ttl(status, payload) == expected_ttl

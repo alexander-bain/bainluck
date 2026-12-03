@@ -259,7 +259,11 @@ def mark_pending_results_refresh(
 
 
 def payload_fresh_ttl(status: Any, payload: Any) -> int:
-    """Apply the same refresh policy in Redis and the in-process cache."""
+    """Apply the same refresh policy in Redis and the in-process cache.
+
+    Event 15324542 still showed an open quote at 99% 22 minutes after the venue
+    resolved the market (#10610). The shorter TTL lets the result reach the page.
+    """
     if is_final(status) and isinstance(payload, dict) and (
         holds_open_winner_quote(payload)
         or payload.get(PENDING_RESULTS_REFRESH_FIELD) is True
