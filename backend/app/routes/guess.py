@@ -63,6 +63,7 @@ _GROUP_WINDOW_S = 60
 _GROUP_LIMIT = 20
 _RATE_WINDOW_S = 3600
 _RATE_LIMIT = 60
+_RATE_DEDUP_WINDOW_S = 86400
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
 _PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v1:"
@@ -322,17 +323,48 @@ _RATING_COL_BY_KEY: dict[tuple[str, str], str] = {
 }
 
 
-async def _enforce_rate_burst_limit(request: Request) -> None:
+async def _enforce_rate_burst_limit(request: Request) -> str:
     now_s = int(time.time())
     salt = await _get_daily_rate_limit_salt(now_s)
-    client_count = await _hit_window(
-        f"rate:{_ephemeral_client_bucket(request, salt)}", _RATE_WINDOW_S, now_s
-    )
+    bucket = _ephemeral_client_bucket(request, salt)
+    client_count = await _hit_window(f"rate:{bucket}", _RATE_WINDOW_S, now_s)
     if client_count > _RATE_LIMIT:
         raise HTTPException(
             status_code=429,
             detail="Too many ratings sent from here right now. Please try again later.",
         )
+    return bucket
+
+
+async def _claim_rate_vote_slot(
+    bucket: str, day_pt_val: date, card_id: str, target: str
+) -> bool:
+    """Hold one vote per `(reader_bucket, day, card_id, target)` for 24h (zero PII)."""
+    dedup_key = f"guess_rl:rate_once:{day_pt_val.isoformat()}:{bucket}:{card_id}:{target}"
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            claimed = await asyncio.wait_for(
+                redis_cli.set(dedup_key, "1", nx=True, ex=_RATE_DEDUP_WINDOW_S),
+                timeout=1.0,
+            )
+            return bool(claimed)
+        except Exception:
+            pass
+
+    now_s = int(time.time())
+    if len(_MEM_BUCKETS) > 2048:
+        stale = [k for k, (exp, _) in _MEM_BUCKETS.items() if k.startswith("guess_rl:rate_once:") and exp <= now_s]
+        for k in stale[:1024]:
+            _MEM_BUCKETS.pop(k, None)
+        if len(_MEM_BUCKETS) > 2048:
+            _MEM_BUCKETS.clear()
+
+    existing = _MEM_BUCKETS.get(dedup_key)
+    if existing is not None and existing[0] > now_s:
+        return False
+    _MEM_BUCKETS[dedup_key] = (now_s + _RATE_DEDUP_WINDOW_S, 1)
+    return True
 
 
 @router.post("/rate")
@@ -342,7 +374,7 @@ async def rate_guess_card(
     db: AsyncSession = Depends(get_db_rw),
 ):
     """Increment aggregate card or roast thumbs counter for one frozen daily card."""
-    await _enforce_rate_burst_limit(request)
+    reader_bucket = await _enforce_rate_burst_limit(request)
 
     edition = await db.scalar(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == payload.day)
@@ -370,6 +402,15 @@ async def rate_guess_card(
         raise HTTPException(
             status_code=422, detail="Only slider cards show roast lines to rate."
         )
+
+    if not await _claim_rate_vote_slot(reader_bucket, payload.day, clean_cid, payload.target):
+        return {
+            "status": "already_recorded",
+            "day": payload.day.isoformat(),
+            "card_id": clean_cid,
+            "target": payload.target,
+            "vote": payload.vote,
+        }
 
     col_name = _RATING_COL_BY_KEY[(payload.target, payload.vote)]
     now_utc = datetime.now(timezone.utc)

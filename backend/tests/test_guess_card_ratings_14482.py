@@ -96,6 +96,9 @@ async def test_post_guess_rate_records_card_and_roast_counts_and_feeds_eval_summ
 
     app.dependency_overrides[get_db] = _override
     app.dependency_overrides[get_db_rw] = _override
+    frozen_ts = datetime(2026, 12, 6, 16, 0, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(guess_routes.time, "time", lambda: frozen_ts)
+    monkeypatch.setattr(guess_routes, "today_pt", lambda now=None: day)
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
     monkeypatch.setattr(guess_routes, "_check_admin_secret", lambda *a, **k: None)
     monkeypatch.setattr(guess_routes, "admin_account_identity", lambda: "owner")
@@ -108,16 +111,31 @@ async def test_post_guess_rate_records_card_and_roast_counts_and_feeds_eval_summ
                     json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
                 )
                 assert r1.status_code == 200
-                r2 = await client.post(
+                assert r1.json()["status"] == "recorded"
+
+                # Same reader voting on the same (day, card, target) is deduplicated (limit 1/24h)
+                r1_dup = await client.post(
                     "/api/guess/rate",
-                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
+                    json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "up"},
                 )
+                assert r1_dup.status_code == 200
+                assert r1_dup.json()["status"] == "already_recorded"
+
+                # A second reader (different client address) still increments card_down cleanly
+                with patch("app.routes.guess._router_peer_ip", return_value="198.51.100.2"):
+                    r2 = await client.post(
+                        "/api/guess/rate",
+                        json={"day": "2026-12-06", "card_id": "w_e_tap1", "target": "card", "vote": "down"},
+                    )
                 assert r2.status_code == 200
+                assert r2.json()["status"] == "recorded"
+
                 r3 = await client.post(
                     "/api/guess/rate",
                     json={"day": "2026-12-06", "card_id": "w_h_chance1", "target": "roast", "vote": "up"},
                 )
                 assert r3.status_code == 200
+                assert r3.json()["status"] == "recorded"
 
                 # Tap card has no roast line -> 422
                 r_tap_roast = await client.post(
