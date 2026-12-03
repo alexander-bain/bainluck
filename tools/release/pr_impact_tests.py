@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections import deque
 import json
 import os
 import re
@@ -237,12 +238,43 @@ def _is_test_module(repo_rel: str) -> bool:
     return repo_rel.startswith("backend/tests/") and name.startswith("test_") and name.endswith(".py")
 
 
-def _matches_changed_module(refs: set[str], target_mod: str) -> bool:
-    candidates = [target_mod]
+def _module_lookup_keys(target_mod: str) -> tuple[str, ...]:
+    keys = [target_mod]
     for root_prefix in ("tests.", "scripts."):
         if target_mod.startswith(root_prefix):
-            candidates.append(target_mod.removeprefix(root_prefix))
-    for cand in candidates:
+            keys.append(target_mod.removeprefix(root_prefix))
+    return tuple(keys)
+
+
+def _index_ref_prefixes(rev: dict[str, set[str]], owner_mod: str, refs: set[str]) -> None:
+    """Index ``owner_mod`` by each ref and every dotted prefix matching ``r.startswith(cand + '.')``."""
+    for ref in refs:
+        rev.setdefault(ref, set()).add(owner_mod)
+        idx = ref.find(".")
+        while idx != -1:
+            rev.setdefault(ref[:idx], set()).add(owner_mod)
+            idx = ref.find(".", idx + 1)
+
+
+def _build_reverse_indices(
+    mod_deps: dict[str, set[str]],
+    mod_to_repo_path: dict[str, str],
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Build O(1) lookup tables `(rev_test_deps, rev_caller_deps)` equivalent to `_matches_changed_module`."""
+    rev_test_deps: dict[str, set[str]] = {}
+    rev_caller_deps: dict[str, set[str]] = {}
+    for mod, refs in mod_deps.items():
+        if mod.startswith("tests."):
+            _index_ref_prefixes(rev_test_deps, mod, refs)
+        else:
+            rel_path = mod_to_repo_path.get(mod, "")
+            if rel_path not in GLOBAL_HUBS and not rel_path.endswith("/__init__.py"):
+                _index_ref_prefixes(rev_caller_deps, mod, refs)
+    return rev_test_deps, rev_caller_deps
+
+
+def _matches_changed_module(refs: set[str], target_mod: str) -> bool:
+    for cand in _module_lookup_keys(target_mod):
         if cand in refs:
             return True
         prefix = cand + "."
@@ -272,18 +304,23 @@ def _doc_ref_matches(repo_rel: str, ref: str) -> bool:
 def _propagate_test_closure(
     seed_mods: set[str],
     mod_deps: dict[str, set[str]],
+    rev_test_deps: dict[str, set[str]] | None = None,
 ) -> set[str]:
-    affected = set(seed_mods)
-    while True:
-        next_set = set(affected)
+    if rev_test_deps is None:
+        rev_test_deps = {}
         for mod, refs in mod_deps.items():
-            if not mod.startswith("tests."):
-                continue
-            if any(_matches_changed_module(refs, t) for t in affected):
-                next_set.add(mod)
-        if next_set == affected:
-            return affected
-        affected = next_set
+            if mod.startswith("tests."):
+                _index_ref_prefixes(rev_test_deps, mod, refs)
+    affected = set(seed_mods)
+    queue: deque[str] = deque(seed_mods)
+    while queue:
+        cur = queue.popleft()
+        for key in _module_lookup_keys(cur):
+            for dep in rev_test_deps.get(key, ()):
+                if dep not in affected:
+                    affected.add(dep)
+                    queue.append(dep)
+    return affected
 
 
 def _is_migration_or_models(repo_rel: str) -> bool:
@@ -334,6 +371,13 @@ def analyze_pr_impact(
     if parse_error:
         return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
 
+    rev_test_deps, rev_caller_deps = _build_reverse_indices(mod_deps, mod_to_repo_path)
+    test_path_deps: list[tuple[str, set[str]]] = [
+        (mod_to_repo_path[mod].removeprefix("backend/"), p_refs)
+        for mod, p_refs in path_deps.items()
+        if _is_test_module(mod_to_repo_path.get(mod, ""))
+    ]
+
     selected: set[str] = set()
     for repo_rel in clean_changed:
         # Ignore pure frontend/ios files beside placed backend/doc edits when frontend-build/native handles them.
@@ -349,7 +393,7 @@ def analyze_pr_impact(
             }
             if not doc_seed_mods:
                 continue
-            affected_doc = _propagate_test_closure(doc_seed_mods, mod_deps)
+            affected_doc = _propagate_test_closure(doc_seed_mods, mod_deps, rev_test_deps)
             doc_tests = {
                 mod_to_repo_path[mod].removeprefix("backend/")
                 for mod in affected_doc
@@ -363,10 +407,9 @@ def analyze_pr_impact(
             # Cross-tier frontend file (scope != frontend): find backend tests referencing this path.
             tokens = {repo_rel, Path(repo_rel).name}
             matched_ct = {
-                mod_to_repo_path[mod].removeprefix("backend/")
-                for mod, p_refs in path_deps.items()
-                if _is_test_module(mod_to_repo_path.get(mod, ""))
-                and any(any(tok == ref or ref.endswith("/" + tok) or tok in ref for tok in tokens) for ref in p_refs)
+                rel_path
+                for rel_path, p_refs in test_path_deps
+                if any(any(tok == ref or ref.endswith("/" + tok) or tok in ref for tok in tokens) for ref in p_refs)
             }
             if not matched_ct:
                 return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
@@ -393,29 +436,14 @@ def analyze_pr_impact(
             return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
 
         target = module_name(repo_rel)
-        affected_for_file = {target}
-        direct_callers = [
-            mod
-            for mod, refs in mod_deps.items()
-            if not mod.startswith("tests.")
-            and mod_to_repo_path.get(mod, "") not in GLOBAL_HUBS
-            and not mod_to_repo_path.get(mod, "").endswith("/__init__.py")
-            and _matches_changed_module(refs, target)
-        ]
+        direct_callers: set[str] = set()
+        for key in _module_lookup_keys(target):
+            direct_callers.update(rev_caller_deps.get(key, ()))
         if len(direct_callers) > MAX_APP_FANOUT:
             return {"pr_mode": "full_pr", "pr_tests": [], "run_db_groups": run_db_groups}
-        affected_for_file.update(direct_callers)
-
-        while True:
-            next_set = set(affected_for_file)
-            for mod, refs in mod_deps.items():
-                if not mod.startswith("tests."):
-                    continue
-                if any(_matches_changed_module(refs, t) for t in affected_for_file):
-                    next_set.add(mod)
-            if next_set == affected_for_file:
-                break
-            affected_for_file = next_set
+        affected_for_file = _propagate_test_closure(
+            {target, *direct_callers}, mod_deps, rev_test_deps
+        )
 
         tokens = {repo_rel, target}
         file_tests: set[str] = set()
@@ -423,13 +451,12 @@ def analyze_pr_impact(
             rel_path = mod_to_repo_path.get(mod, "")
             if _is_test_module(rel_path):
                 file_tests.add(rel_path.removeprefix("backend/"))
-        for mod, p_refs in path_deps.items():
-            rel_path = mod_to_repo_path.get(mod, "")
-            if _is_test_module(rel_path) and any(
+        for rel_path, p_refs in test_path_deps:
+            if any(
                 any(tok == ref or ref.endswith("/" + tok) or tok in ref for tok in tokens)
                 for ref in p_refs
             ):
-                file_tests.add(rel_path.removeprefix("backend/"))
+                file_tests.add(rel_path)
 
         if not file_tests:
             # Changed module has zero placed tests -> fail closed to full suite.
