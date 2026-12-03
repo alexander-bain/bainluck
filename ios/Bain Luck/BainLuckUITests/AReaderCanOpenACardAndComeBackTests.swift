@@ -29,6 +29,10 @@ final class AReaderCanOpenACardAndComeBackTests: XCTestCase {
     func testTappingACardOpensItsDetailAndBackReturnsToDiscover() throws {
         let app = UITestLaunch.launchApp()
         JourneyPrecondition.tabBar(of: app)
+        if !app.navigationBars["Discover"].waitForExistence(timeout: 5), app.navigationBars["My Stuff"].exists {
+            // Ruling 295: A opens populated installs on My Stuff; switch to Discover before tapping a card.
+            JourneyPrecondition.openTab("Discover", in: app)
+        }
         let card = try JourneyPrecondition.firstCard(in: app)
 
         let discover = app.navigationBars["Discover"]
@@ -75,6 +79,10 @@ final class AReaderCanOpenACardAndComeBackTests: XCTestCase {
     func testLeavingDiscoverForAnotherTabAndComingBackLandsOnDiscover() {
         let app = UITestLaunch.launchApp()
         JourneyPrecondition.tabBar(of: app)
+        if !app.navigationBars["Discover"].waitForExistence(timeout: 5), app.navigationBars["My Stuff"].exists {
+            // Ruling 295: A opens populated installs on My Stuff; start tab round-trip from Discover.
+            JourneyPrecondition.openTab("Discover", in: app)
+        }
 
         XCTAssertTrue(
             app.navigationBars["Discover"].waitForExistence(timeout: UITestLaunch.launchTimeout),

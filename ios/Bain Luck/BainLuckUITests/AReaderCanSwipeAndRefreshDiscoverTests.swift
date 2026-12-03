@@ -32,6 +32,10 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
     func testDiscoverOpensOnRealCards() {
         let app = UITestLaunch.launchApp()
         JourneyPrecondition.tabBar(of: app)
+        if !app.navigationBars["Discover"].waitForExistence(timeout: 5), app.navigationBars["My Stuff"].exists {
+            // Ruling 295: A opens populated installs on My Stuff; open Discover to verify its feed cards.
+            JourneyPrecondition.openTab("Discover", in: app)
+        }
 
         XCTAssertTrue(
             app.navigationBars["Discover"].waitForExistence(timeout: UITestLaunch.launchTimeout),
@@ -85,6 +89,7 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
     func testAVerticalSwipeMovesTheFeed() throws {
         let app = UITestLaunch.launchApp()
         JourneyPrecondition.tabBar(of: app)
+        Self.openDiscoverIfLandedOnMyStuff(in: app)
         _ = try JourneyPrecondition.firstCard(in: app)
 
         let scrollView = app.scrollViews.firstMatch
@@ -148,7 +153,8 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
             "Guest right swipe must not show 'More like this'."
         )
         XCTAssertFalse(
-            app.buttons["Sign in with Apple"].waitForExistence(timeout: 2),
+            app.buttons["Sign in with Apple"].waitForExistence(timeout: 2)
+                || app.buttons["Continue with Apple"].exists,
             "Call 71: guest right swipe must not open a sign-in sheet."
         )
         XCTAssertFalse(
@@ -166,7 +172,8 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
             "Guest left swipe must not show 'Less like this'."
         )
         XCTAssertFalse(
-            app.buttons["Sign in with Apple"].waitForExistence(timeout: 2),
+            app.buttons["Sign in with Apple"].waitForExistence(timeout: 2)
+                || app.buttons["Continue with Apple"].exists,
             "Call 71: guest left swipe must not open a sign-in sheet."
         )
         XCTAssertFalse(
@@ -215,15 +222,41 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
 
         try action(app, target)
 
-        let signIn = app.buttons["Sign in with Apple"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 10), "Guest feedback did not present the existing sign-in invitation.")
+        let signIn: XCUIElement
+        let googleSignIn: XCUIElement
+        if app.buttons["Sign in with Apple"].waitForExistence(timeout: 5) {
+            signIn = app.buttons["Sign in with Apple"]
+            googleSignIn = app.buttons["Sign in with Google"]
+        } else {
+            // Populated guest installs render MyStuffLandingView295A (LazyVStack) in the My Stuff
+            // invitation sheet, where EarnedSignInCard212A renders "Continue with Apple" after scrolling.
+            XCTAssertTrue(
+                app.navigationBars["My Stuff"].waitForExistence(timeout: 10),
+                "Guest feedback did not present the existing sign-in invitation."
+            )
+            let continueApple = app.buttons["Continue with Apple"]
+            var materialized = app.buttons["earnedSignIn212A.apple"].exists || continueApple.exists
+            var findAttempts = 0
+            while !materialized, findAttempts < 6 {
+                app.swipeUp()
+                findAttempts += 1
+                materialized = app.buttons["earnedSignIn212A.apple"].exists || continueApple.exists
+            }
+            signIn = app.buttons["earnedSignIn212A.apple"].exists
+                ? app.buttons["earnedSignIn212A.apple"]
+                : continueApple
+            googleSignIn = app.buttons["earnedSignIn212A.google"].exists
+                ? app.buttons["earnedSignIn212A.google"]
+                : app.buttons["Continue with Google"]
+            XCTAssertTrue(signIn.waitForExistence(timeout: 5), "Guest feedback did not present the existing sign-in invitation.")
+        }
         var scrollAttempts = 0
         while !signIn.isHittable, scrollAttempts < 3 {
             app.swipeUp()
             scrollAttempts += 1
         }
         XCTAssertTrue(signIn.isHittable, "The sign-in invitation exists but its auth controls are not reachable.")
-        XCTAssertTrue(app.buttons["Sign in with Google"].exists, "The existing Google sign-in option is missing.")
+        XCTAssertTrue(googleSignIn.exists, "The existing Google sign-in option is missing.")
 
         // Dismiss through the native sheet drag. No auth button is pressed:
         // this run proves guest browsing, not a sign-in completion.
@@ -239,6 +272,12 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
         XCTAssertTrue(retained?.isHittable == true, "The retained guest card cannot be touched after invitation dismissal.")
     }
 
+    static func openDiscoverIfLandedOnMyStuff(in app: XCUIApplication) {
+        if !app.navigationBars["Discover"].waitForExistence(timeout: 5), app.navigationBars["My Stuff"].exists {
+            JourneyPrecondition.openTab("Discover", in: app)
+        }
+    }
+
     /// Resolve auth through existing My Stuff UI without injecting a session or
     /// attempting provider sign-in. Settings is offered for every authenticated
     /// account, including one still awaiting onboarding. Shared with the
@@ -246,15 +285,27 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
     static func isSignedInForFeedback(in app: XCUIApplication) throws -> Bool {
         JourneyPrecondition.openTab("My Stuff", in: app)
         let deadline = Date().addingTimeInterval(UITestLaunch.launchTimeout)
+        let scrollAtDeadline = Date().addingTimeInterval(5)
+        var swipesUsed = 0
         var signedIn: Bool?
         while Date() < deadline {
             if app.navigationBars["My Stuff"].buttons["Settings"].exists {
                 signedIn = true
                 break
             }
-            if app.buttons["Sign in with Apple"].exists {
+            if app.buttons["Sign in with Apple"].exists
+                || app.buttons["earnedSignIn212A.apple"].exists
+                || app.buttons["Continue with Apple"].exists {
                 signedIn = false
                 break
+            }
+            // Populated guest installs render MyStuffLandingView295A (LazyVStack) where
+            // EarnedSignInCard212A sits at the bottom of the scroll view.
+            if Date() >= scrollAtDeadline, swipesUsed < 6, app.navigationBars["My Stuff"].exists {
+                app.swipeUp()
+                swipesUsed += 1
+                Thread.sleep(forTimeInterval: 0.4)
+                continue
             }
             Thread.sleep(forTimeInterval: 0.25)
         }
@@ -374,6 +425,7 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
         let app = UITestLaunch.launchApp(extra: ["-launch_debug_counts", "YES"])
 
         JourneyPrecondition.tabBar(of: app)
+        Self.openDiscoverIfLandedOnMyStuff(in: app)
         _ = try JourneyPrecondition.firstCard(in: app)
 
         let badge = app.descendants(matching: .any).matching(identifier: "discover-debug-counts").firstMatch
@@ -465,6 +517,7 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
     func testACompletedPullSaysSoAtTheTopOfTheFeed() throws {
         let app = UITestLaunch.launchApp()
         JourneyPrecondition.tabBar(of: app)
+        Self.openDiscoverIfLandedOnMyStuff(in: app)
         _ = try JourneyPrecondition.firstCard(in: app)
 
         let notice = app.descendants(matching: .any)
@@ -605,6 +658,7 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
         let app = UITestLaunch.launchApp(extra: ["-launch_debug_counts", "YES"])
 
         JourneyPrecondition.tabBar(of: app)
+        Self.openDiscoverIfLandedOnMyStuff(in: app)
         _ = try JourneyPrecondition.firstCard(in: app)
 
         let badge = app.descendants(matching: .any).matching(identifier: "discover-debug-counts").firstMatch
@@ -730,6 +784,7 @@ final class AReaderCanSwipeAndRefreshDiscoverTests: XCTestCase {
         ])
 
         JourneyPrecondition.tabBar(of: app)
+        Self.openDiscoverIfLandedOnMyStuff(in: app)
         _ = try JourneyPrecondition.firstCard(in: app)
 
         let badge = app.descendants(matching: .any).matching(identifier: "discover-debug-counts").firstMatch
