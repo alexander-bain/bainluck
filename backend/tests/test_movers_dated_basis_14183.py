@@ -391,11 +391,12 @@ def test_call77_excludes_decided_tennis_match_both_legs_and_weather_bracket():
     )
 
     payload = _movers_payload(tennis_rows + [weather_rows[2]] + open_rows, 24)
-    assert [r["market_id"] for r in payload["movers"]] == [70442903, 70442903]
+    # #14183 Call 102: one market gives one row (the rising Yes leg at +0.60).
+    assert [(r["market_id"], r["name"]) for r in payload["movers"]] == [(70442903, "Yes")]
 
 
 def test_call77_keeps_independent_market_with_99pct_leg_beside_60pct_legs():
-    """#14183 Call 77 Done-when #1: an independent Yes/No at 99% beside legs at 60% stays."""
+    """#14183 Call 77 + Call 102: undecided market stays and emits its single biggest-moving leg."""
     independent_rows = _attach_outcomes(
         mid=91001,
         market_name="Which teams make the playoffs?",
@@ -407,7 +408,7 @@ def test_call77_keeps_independent_market_with_99pct_leg_beside_60pct_legs():
         ],
     )
     payload = _movers_payload(independent_rows, 24)
-    assert {r["outcome_id"] for r in payload["movers"]} == {910011, 910012, 910013}
+    assert [r["outcome_id"] for r in payload["movers"]] == [910012]
 
 
 def test_call77_orders_by_printed_dated_delta_not_stored_per_write_delta():
@@ -658,8 +659,9 @@ def test_decision_535a_narrowed_decided_rule_age_and_game_link():
 
     payload = _movers_payload(old_unlinked + young_unlinked + old_game_tied + undecided, 24)
     returned_ids = [r["market_id"] for r in payload["movers"]]
-    assert returned_ids == [95001, 95001, 95004, 95004]
-    assert [r["probability_change_24h"] for r in payload["movers"][:2]] == pytest.approx([0.65, -0.65])
+    # #14183 535: A + Call 102: 30d unlinked decided market and undecided market each keep 1 row (rising side).
+    assert returned_ids == [95001, 95004]
+    assert [r["probability_change_24h"] for r in payload["movers"]] == pytest.approx([0.65, 0.22])
 
 
 def test_decision_535a_settled_means_settled_excludes_graded_markets():
@@ -861,9 +863,9 @@ def test_decision_535a_ladder_with_graded_and_live_rungs_keeps_live_drops_graded
         specs=specs,
     )
     payload = _movers_payload(rows, 24)
-    returned_oids = {r["outcome_id"] for r in payload["movers"]}
-    assert returned_oids == {970106 + j for j in range(12)}
-    assert returned_oids.isdisjoint(graded_map)
+    # #14183 Call 102: graded legs are dropped and the single largest live leg represents the market.
+    assert [r["outcome_id"] for r in payload["movers"]] == [970106]
+    assert payload["movers"][0]["outcome_id"] not in graded_map
 
 
 def test_decision_535a_season_eliminated_and_crowned_winner_vs_live():
@@ -913,12 +915,12 @@ def test_decision_535a_season_eliminated_and_crowned_winner_vs_live():
     )
     payload = _movers_payload(season_rows + crowned_market + all_graded_nonexcl, 24)
     returned_oids = {r["outcome_id"] for r in payload["movers"]}
-    assert returned_oids == {970203, 970204, 970205, 970206, 970207}
+    assert returned_oids == {970203}
     assert returned_oids.isdisjoint({970200, 970201, 970202, 970501, 970502, 970401, 970402})
 
 
 def test_decision_535a_golf_withdrawn_drops_withdrawn_keeps_live_golfers():
-    """Mutually-exclusive golf market: withdrawn golfer drops without hiding live golfers."""
+    """Mutually-exclusive golf market: withdrawn golfer drops and top live golfer leads."""
     now = datetime.now(timezone.utc)
     golf_rows = _attach_outcomes(
         mid=9703,
@@ -934,4 +936,133 @@ def test_decision_535a_golf_withdrawn_drops_withdrawn_keeps_live_golfers():
         ],
     )
     payload = _movers_payload(golf_rows, 24)
-    assert [r["outcome_id"] for r in payload["movers"]] == [970302, 970303]
+    assert [r["outcome_id"] for r in payload["movers"]] == [970302]
+
+
+def test_call102_excludes_finished_game_container_without_event_id_even_when_14_days_old():
+    """Fault 1 (#14183 Call 102): Kentucky-Virginia 71087346 shape stays off movers."""
+    now = datetime.now(timezone.utc)
+    # 1a. Both resolution_date passed (2.5h ago) AND venue game group + sport + commence_time set.
+    ky_uva_past_res = _attach_outcomes(
+        mid=71087346,
+        market_name="Kentucky Wildcats vs. Virginia Cavaliers",
+        source="polymarket",
+        event_id=None,
+        created_at=now - timedelta(days=14),
+        mutually_exclusive=False,
+        specs=[
+            (280001, "Spread -2.5", 0.995, 0.925, 0.070),
+            (280002, "Spread -1.5", 0.005, -0.830, 0.835),
+        ],
+    )
+    ky_uva_past_res[0].market.group_id = "polymarket:1414405"
+    ky_uva_past_res[0].market.llm_sport_category = "basketball"
+    ky_uva_past_res[0].market.sport_id = 12
+    ky_uva_past_res[0].market.commence_time = now - timedelta(days=14)
+    ky_uva_past_res[0].market.resolution_date = now - timedelta(hours=2, minutes=30)
+
+    # 1b. Game container with resolution_date missing -> group_id + sport + commence_time alone still excludes.
+    game_container_no_res = _attach_outcomes(
+        mid=71087347,
+        market_name="Duke vs. North Carolina",
+        source="polymarket",
+        event_id=None,
+        created_at=now - timedelta(days=14),
+        mutually_exclusive=False,
+        specs=[
+            (280003, "Spread -4.5", 0.995, 0.80, 0.195),
+            (280004, "Spread -5.5", 0.005, -0.80, 0.805),
+        ],
+    )
+    game_container_no_res[0].market.group_id = "polymarket:1414999"
+    game_container_no_res[0].market.llm_sport_category = "basketball"
+    game_container_no_res[0].market.commence_time = now - timedelta(days=14)
+    game_container_no_res[0].market.resolution_date = None
+
+    # 2. Undecided market whose resolution_date already passed is excluded unconditionally.
+    expired_undecided = _attach_outcomes(
+        mid=71087348,
+        market_name="Expired Undecided Market",
+        source="polymarket",
+        event_id=None,
+        created_at=now - timedelta(days=20),
+        specs=[
+            (280005, "Yes", 0.65, 0.30, 0.35),
+            (280006, "No", 0.35, -0.30, 0.65),
+        ],
+    )
+    expired_undecided[0].market.resolution_date = now - timedelta(minutes=5)
+
+    # 3. Genuine 535: A long-running market (60d old, resolution_date 30d ahead) stays ON.
+    long_running = _attach_outcomes(
+        mid=98001,
+        market_name="Long-running Nominee Market",
+        source="kalshi",
+        event_id=None,
+        created_at=now - timedelta(days=60),
+        specs=[
+            (280007, "Yes", 0.995, 0.55, 0.445),
+            (280008, "No", 0.005, -0.55, 0.555),
+        ],
+    )
+    long_running[0].market.resolution_date = now + timedelta(days=30)
+
+    payload = _movers_payload(ky_uva_past_res + game_container_no_res + expired_undecided + long_running, 24)
+    assert [r["market_id"] for r in payload["movers"]] == [98001]
+    assert payload["movers"][0]["outcome_id"] == 280007
+
+
+def test_call102_one_market_one_row_flood_and_two_sided_tie_and_quiet_day():
+    """Fault 2 (#14183 Call 102): one row per market, rising leg wins ties, quiet day still serves."""
+    now = datetime.now(timezone.utc)
+    # 1. Flood from Grizzlies vs. Pistons (11 outcomes on mid=71087229) vs 5 other distinct markets.
+    grizzlies_rows = _attach_outcomes(
+        mid=71087229,
+        market_name="Grizzlies vs. Pistons",
+        source="polymarket",
+        created_at=now - timedelta(days=1),
+        mutually_exclusive=False,
+        specs=[
+            (722900 + i, f"O/U {188 + i}.5", 0.05 + 0.01 * i, -(0.90 - 0.02 * i), 0.95 - 0.01 * i)
+            for i in range(11)
+        ],
+    )
+    grizzlies_rows[0].market.resolution_date = now + timedelta(hours=4)
+
+    # 2. Two-sided tie with slight float precision drift: rising No (+0.8109999999999999) beats falling Yes (-0.811).
+    two_sided = _attach_outcomes(
+        mid=73447555,
+        market_name="Two-sided event market",
+        source="polymarket",
+        created_at=now - timedelta(days=3),
+        specs=[
+            (734401, "Yes", 0.044, -0.811, 0.855),
+            (734402, "No", 0.956, 0.8109999999999999, 0.145),
+        ],
+    )
+    two_sided[0].market.resolution_date = now + timedelta(days=2)
+
+    others = [
+        row
+        for idx in range(4)
+        for row in _attach_outcomes(
+            mid=80001 + idx,
+            market_name=f"Other Market {idx}",
+            source="kalshi",
+            created_at=now - timedelta(days=2),
+            specs=[(80010 + idx, "Yes", 0.60, 0.25 - 0.02 * idx, 0.35 + 0.02 * idx)],
+        )
+    ]
+
+    payload = _movers_payload(grizzlies_rows + two_sided + others, 24, limit=10)
+    mids = [r["market_id"] for r in payload["movers"]]
+    assert len(mids) == 6
+    assert len(mids) == len(set(mids)), f"duplicate market in movers: {mids}"
+    assert mids[0] == 71087229
+    assert payload["movers"][0]["outcome_id"] == 722900  # largest move (-0.90)
+    assert mids[1] == 73447555
+    assert payload["movers"][1]["outcome_id"] == 734402  # rising No side won the tie
+
+    # 3. Quiet day guard: only 2 distinct markets still return both cleanly.
+    quiet = _movers_payload(two_sided + others[:1], 24, limit=10)
+    assert [r["market_id"] for r in quiet["movers"]] == [73447555, 80001]
