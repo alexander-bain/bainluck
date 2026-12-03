@@ -3215,6 +3215,19 @@ def apply_discover_display_chain(
         )
     )
 
+    if (
+        discover_mode
+        and not my_teams_only
+        and os.getenv("DISCOVER_SIX_TOPIC_MIX_CANDIDATE", "").strip() == "1"
+    ):
+        from app.utils.discover_six_topic_mix import maybe_apply_six_topic_candidate
+
+        items = maybe_apply_six_topic_candidate(
+            items,
+            top_n=DISCOVER_COMPOSITION_WINDOW,
+            protected_prefix=1,
+        )
+
     return items, {
         "surface": surface_profile.surface,
         "reviewed_filtered_count": reviewed_filtered_count,
@@ -6131,6 +6144,16 @@ async def get_feed(
                         apply_opening_mix=bool(_opening_seating),
                         defer_odd_from_first_three=_defer_odd_for_new_reader,
                     )
+                    if os.getenv("DISCOVER_SIX_TOPIC_MIX_CANDIDATE", "").strip() == "1":
+                        from app.utils.discover_six_topic_mix import (
+                            maybe_apply_six_topic_candidate,
+                        )
+
+                        _spliced_items = maybe_apply_six_topic_candidate(
+                            _spliced_items,
+                            top_n=DISCOVER_COMPOSITION_WINDOW,
+                            protected_prefix=10 if bool(_opening_seating) else 1,
+                        )
                     _base_body = {
                         **_base_body,
                         "items": _spliced_items,
@@ -7598,6 +7621,21 @@ async def get_feed(
             from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
 
             feed_items = defer_odd_cards_from_first_seats(feed_items)
+
+        if (
+            not sports_mode
+            and not my_teams_only
+            and not category
+            and not sport
+            and os.getenv("DISCOVER_SIX_TOPIC_MIX_CANDIDATE", "").strip() == "1"
+        ):
+            from app.utils.discover_six_topic_mix import maybe_apply_six_topic_candidate
+
+            feed_items = maybe_apply_six_topic_candidate(
+                feed_items,
+                top_n=DISCOVER_COMPOSITION_WINDOW,
+                protected_prefix=10 if bool(_opening_seating) else 1,
+            )
 
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —
